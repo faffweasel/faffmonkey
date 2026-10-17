@@ -56,7 +56,7 @@ Sam mentioned the visa appointment is on May 16...
 
 - Results are recency-weighted: a match from today outranks an equally good match from months ago, so the top result reflects the current state, not a stale note. When you specifically want the oldest mentions ("when did I first mention..."), pass `--no-recency`.
 - For fuller context, file_read the source file at the line range shown.
-- FTS mode is keyword-based (OR across tokens), good for names, IDs, and specific terms; it misses conceptual matches with different wording. Vector/hybrid finds meaning-based matches but needs a configured embedding provider (see HUMAN.md); without one, search silently falls back to FTS.
+- FTS mode is keyword-based (OR across query terms), good for names, IDs, and specific terms; it misses conceptual matches with different wording. A hyphenated term such as `alpha-beta` requires adjacent words in order, matching both `alpha-beta` and `alpha beta`. Operator words such as `AND` are searched literally. Vector/hybrid finds meaning-based matches but needs a configured embedding provider (see HUMAN.md); without one, search silently falls back to FTS.
 - No matches does not mean the fact is absent: try different terms, or grep if you know an exact string.
 
 ## Limitations

@@ -14,6 +14,13 @@ for semantic search.
 - `search` runs one of three modes: FTS (BM25 keyword, always available),
   vector (cosine similarity over embeddings), or hybrid (both, merged via
   Reciprocal Rank Fusion). Hybrid is the default when embeddings exist.
+- FTS combines whitespace-separated terms with OR and searches each cleaned
+  term literally, including words such as `AND`, `OR` and `NOT`. A compound
+  such as `alpha-beta` matches adjacent `alpha beta` words in that
+  order, including the hyphenated form; neither word alone is sufficient.
+  The tokenizer treats hyphens and underscores as word separators. Other
+  query punctuation is stripped, so quotes and parentheses do not enable
+  phrase or grouping syntax. Punctuation-only terms are ignored.
 - Scores are recency-weighted: each chunk carries a date (a YYYY-MM-DD in
   the filename for daily logs, otherwise the file's mtime) and its score
   is halved for every `recency_half_life_days` of age. This keeps stale

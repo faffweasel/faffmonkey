@@ -155,6 +155,56 @@ class TestFTS5:
         results = fts_search(db, "xyznonexistent", 10)
         assert results == []
 
+    def test_hyphenated_compound_matches_adjacent_words(self, db, workspace):
+        """A compound requires both words next to each other, in order."""
+        contents = [
+            "alpha-beta", "alpha beta", "alpha", "beta",
+            "alpha unrelated beta", "beta alpha",
+        ]
+        for i, content in enumerate(contents):
+            path = workspace / "memory" / f"{i}.md"
+            path.write_text(content)
+            index_file(db, workspace, path, 1600, None, force=False)
+
+        results = fts_search(db, "alpha-beta", 10)
+
+        assert {r["content"] for r in results} == {"alpha-beta", "alpha beta"}
+
+    @pytest.mark.parametrize(("query", "expected"), [
+        ("alpha-beta audit", {"alpha-beta", "alpha beta", "audit"}),
+        ("AND", {"AND"}),
+        ("OR", {"OR"}),
+        ("NOT", {"NOT"}),
+        ("audit AND beta", {
+            "audit", "AND", "alpha-beta", "alpha beta", "beta",
+            "alpha unrelated beta",
+        }),
+        ("audit OR", {"audit", "OR"}),
+        ("-alpha-beta", {"alpha-beta", "alpha beta"}),
+        ("--alpha--beta", {"alpha-beta", "alpha beta"}),
+        ('"alpha-beta"', {"alpha-beta", "alpha beta"}),
+        ("(alpha-beta)", {"alpha-beta", "alpha beta"}),
+        ("", set()),
+        ("   ", set()),
+        ("!@#$%", set()),
+        ("--- ___", set()),
+        ('"()"', set()),
+    ])
+    def test_query_terms_are_literals(self, db, workspace, query, expected):
+        """Terms are OR alternatives; punctuation cannot introduce FTS syntax."""
+        contents = [
+            "alpha-beta", "alpha beta", "alpha", "beta",
+            "alpha unrelated beta", "audit", "AND", "OR", "NOT",
+        ]
+        for i, content in enumerate(contents):
+            path = workspace / "memory" / f"{i}.md"
+            path.write_text(content)
+            index_file(db, workspace, path, 1600, None, force=False)
+
+        results = fts_search(db, query, 20)
+
+        assert {r["content"] for r in results} == expected
+
 
 # --- Recency weighting ---
 
@@ -555,12 +605,11 @@ class TestSnippet:
 
 class TestSanitiseFTSQuery:
     def test_normal_query(self):
-        assert _sanitise_fts_query("hello world") == "hello OR world"
+        assert _sanitise_fts_query("hello world") == '"hello" OR "world"'
 
     def test_special_characters_stripped(self):
         result = _sanitise_fts_query('hello "world" (test)')
-        assert '"' not in result
-        assert "(" not in result
+        assert result == '"hello" OR "world" OR "test"'
 
     def test_empty_query(self):
         assert _sanitise_fts_query("") == ""

@@ -93,12 +93,13 @@ def fts_search(
 
 
 def _sanitise_fts_query(query: str) -> str:
+    """Quote complete cleaned terms so input cannot become FTS5 syntax."""
     tokens = query.split()
     safe: list[str] = []
     for t in tokens:
         cleaned = "".join(c for c in t if c.isalnum() or c in "-_")
-        if cleaned:
-            safe.append(cleaned)
+        if any(c.isalnum() for c in cleaned):
+            safe.append(f'"{cleaned}"')
     if not safe:
         return ""
     return " OR ".join(safe)

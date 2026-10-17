@@ -634,9 +634,16 @@ saw them.
   created as needed, found via memory-search, not auto-loaded.
 - **Memory index** (`skills-data/memory-search/index.sqlite`): the
   memory-search skill's FTS5 index over `memory/`, `MEMORY.md` and
-  `LEARNINGS.md`. The skill refreshes it before every search, and the
-  loop refreshes it after its own writes (a saved memory flush, an
-  appended daily note) by invoking the skill's `index` action through
+  `LEARNINGS.md`. Keyword search combines whitespace-separated terms with
+  OR, strips query punctuation other than hyphens and underscores, and
+  quotes each complete term to prevent interpretation as FTS5 syntax.
+  Punctuation-only terms are ignored. The default tokenizer treats
+  hyphens and underscores as separators, so `alpha-beta` matches the
+  adjacent words `alpha beta` in order, including the hyphenated
+  form, rather than either word independently. The skill refreshes it
+  before every search, and the loop refreshes it after its own writes
+  (a saved memory flush, an appended daily note) by invoking the skill's
+  `index` action through
   `skills.invoke`, so it does not fall behind when the agent goes days
   without searching. Incremental and hash-based; a refresh failure is
   logged and never fails the write. Absent when the skill is not
