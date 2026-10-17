@@ -1224,6 +1224,41 @@ class TestRotateSession:
         assert backoff.failure_count == 2
         assert backoff.next_retry_after > time.monotonic() + 50
 
+    @pytest.mark.parametrize("outcome", ["failed", RuntimeError("models down")])
+    @pytest.mark.parametrize("deliver_mode", ["none", "announce"])
+    def test_failed_rotation_review_reaches_running_loop(self, tmp_path, outcome, deliver_mode):
+        """The next conversation turn sees a stored review even when rotation fails."""
+        from faffmonkey.runtime.loop import AgentLoop
+        from faffmonkey.seams.channel_noop import NoopChannel
+
+        scheduler, provider = self._make_scheduler(tmp_path)
+        dirty = threading.Event()
+        scheduler.history_dirty_events = {"telegram": dirty}
+        loop = AgentLoop(
+            resolve_provider=scheduler.resolve_provider, config=scheduler.config,
+            channel=NoopChannel(), db_path=scheduler.state_dir / "sessions.db",
+            channel_id="telegram", session_key=MAIN_SESSION_KEY, history_dirty=dirty,
+        )
+        loop.handle_message("Start the conversation.")
+        original_id = loop._session_id
+        provider.complete.return_value = CompletionResponse(text="Evening review.", model="test")
+        job = CronJob(id="evening", prompt="Review today", session="main",
+                      deliver_mode=deliver_mode, deliver_channel="telegram", rotate_session=True)
+        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True), \
+             patch("faffmonkey.runtime.compaction.memory_flush") as flush:
+            if isinstance(outcome, Exception):
+                flush.side_effect = outcome
+            else:
+                flush.return_value = outcome
+            assert scheduler.run_job(job).status == "error"
+
+        scheduler.channels["telegram"].send.assert_not_called()
+        loop.handle_message("What did the evening review say?")
+        request = provider.complete.call_args.args[0]
+        assert any(m.role == "assistant" and m.content == "Evening review." for m in request.messages[:-1])
+        assert loop._session_id == original_id
+        loop._store.close()
+
     def test_busy_rotation_retains_retry(self, tmp_path):
         """An active conversation turn defers a pending save without blocking."""
         from faffmonkey.runtime.scheduler import _main_session_lock

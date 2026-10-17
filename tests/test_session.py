@@ -1,4 +1,7 @@
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 
 import pytest
 
@@ -51,6 +54,52 @@ class TestSchemaVersioning:
         s2.close()
         assert len(rows) == 1
         assert rows[0][0] == SCHEMA_VERSION
+
+    def test_flush_progress_upgrade_preserves_existing_history(self, db_path):
+        """A database without flush progress opens without changing its conversations."""
+        store = SessionStore(db_path)
+        session = store.get_or_create_main_session("main")
+        store.append_message(session.id, "user", "Keep this history.")
+        store.close()
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("ALTER TABLE sessions DROP COLUMN memory_flush")
+        conn.commit()
+        conn.close()
+
+        store = SessionStore(db_path)
+        assert store.get_or_create_main_session("main").id == session.id
+        assert [m.content for m in store.get_history(session.id)] == ["Keep this history."]
+        assert store.memory_flush_progress(session.id) is None
+        store.close()
+
+    def test_concurrent_openers_can_upgrade_flush_progress(self, db_path):
+        """Channel and scheduler startup can open the same database during an upgrade."""
+        store = SessionStore(db_path)
+        session = store.get_or_create_main_session("main")
+        store.close()
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("ALTER TABLE sessions DROP COLUMN memory_flush")
+        conn.commit()
+        conn.close()
+        ready = threading.Barrier(2)
+        begin = SessionStore.begin
+
+        def concurrent_begin(store):
+            ready.wait(timeout=5)
+            begin(store)
+
+        def open_store():
+            store = SessionStore(db_path)
+            try:
+                assert store.memory_flush_progress(session.id) is None
+            finally:
+                store.close()
+
+        with patch.object(SessionStore, "begin", new=concurrent_begin):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [pool.submit(open_store) for _ in range(2)]
+                for future in futures:
+                    future.result(timeout=10)
 
 
 class TestSessionCRUD:

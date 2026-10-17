@@ -2,7 +2,7 @@ import json
 import logging
 import sqlite3
 import uuid
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    daily_note_at TEXT
+    daily_note_at TEXT,
+    memory_flush TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_sessions_active
@@ -58,6 +59,20 @@ class Session:
     active: bool
     created_at: str
     updated_at: str
+
+
+@dataclass
+class FlushWrite:
+    call: ToolCall
+    before_hash: str | None = None
+    after_hash: str | None = None
+    saved: bool = False
+
+
+@dataclass
+class MemoryFlushProgress:
+    through: str
+    writes: list[FlushWrite]
 
 
 class SessionStore:
@@ -110,6 +125,18 @@ class SessionStore:
             cursor.execute("ALTER TABLE sessions ADD COLUMN daily_note_at TEXT")
             self._conn.commit()
             logger.info("added sessions.daily_note_at column")
+        if "sessions" in tables and "memory_flush" not in session_columns:
+            self.begin()
+            try:
+                # Channel and scheduler stores can open together during an upgrade.
+                columns = {row[1] for row in cursor.execute("PRAGMA table_info(sessions)")}
+                if "memory_flush" not in columns:
+                    cursor.execute("ALTER TABLE sessions ADD COLUMN memory_flush TEXT")
+                    logger.info("added sessions.memory_flush column")
+                self.commit()
+            except Exception:
+                self.rollback()
+                raise
 
     def _now(self) -> str:
         return datetime.now(timezone.utc).isoformat()
@@ -276,6 +303,43 @@ class SessionStore:
         self._conn.execute(
             "UPDATE sessions SET daily_note_at = ? WHERE id = ?",
             (timestamp, session_id),
+        )
+        if not self._in_transaction:
+            self._conn.commit()
+
+    def memory_flush_progress(self, session_id: str) -> MemoryFlushProgress | None:
+        row = self._conn.execute(
+            "SELECT memory_flush FROM sessions WHERE id = ?", (session_id,),
+        ).fetchone()
+        if row is None or row[0] is None:
+            return None
+        raw = json.loads(row[0])
+        if (not isinstance(raw, dict) or not isinstance(raw.get("through"), str)
+                or not isinstance(raw.get("writes"), list)):
+            raise ValueError("invalid memory flush progress")
+        writes: list[FlushWrite] = []
+        for entry in raw["writes"]:
+            if not isinstance(entry, dict) or not isinstance(entry.get("call"), dict):
+                raise ValueError("invalid memory flush write")
+            call = entry["call"]
+            before = entry.get("before_hash")
+            after = entry.get("after_hash")
+            if (not isinstance(call.get("id"), str) or call.get("name") != "file_write"
+                    or not isinstance(call.get("arguments"), dict)
+                    or not isinstance(entry.get("saved"), bool)
+                    or (before is not None and not isinstance(before, str))
+                    or (after is not None and not isinstance(after, str))
+                    or (before is None) != (after is None)):
+                raise ValueError("invalid memory flush write")
+            writes.append(FlushWrite(
+                call=ToolCall(**call), before_hash=before, after_hash=after, saved=entry["saved"],
+            ))
+        return MemoryFlushProgress(through=raw["through"], writes=writes)
+
+    def set_memory_flush_progress(self, session_id: str, progress: MemoryFlushProgress) -> None:
+        self._conn.execute(
+            "UPDATE sessions SET memory_flush = ? WHERE id = ?",
+            (json.dumps(asdict(progress)), session_id),
         )
         if not self._in_transaction:
             self._conn.commit()

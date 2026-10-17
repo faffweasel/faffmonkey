@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import logging
 import os
 import shutil
@@ -11,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from faffmonkey.config import CompactionConfig, Config, ConfigError, DailyNoteConfig, ModelConfig
-from faffmonkey.runtime.session import SessionStore
+from faffmonkey.runtime.session import FlushWrite, MemoryFlushProgress, SessionStore
 from faffmonkey.runtime.skills import invoke as skill_invoke
 from faffmonkey.runtime.tokens import count_tokens
 from faffmonkey.seams.provider import Provider
@@ -174,7 +175,11 @@ def _may_overwrite(path_str: str) -> bool:
 _FLUSH_BLOCKED_PREFIXES = ("skills/", "config/", "extensions/")
 
 
-def _execute_flush_writes(tool_calls: list[ToolCall], workspace: Path) -> tuple[int, int]:
+def _execute_flush_writes(
+    tool_calls: list[ToolCall], workspace: Path,
+    receipt: FlushWrite | None = None,
+    prepare_write: Callable[[str, str], None] | None = None,
+) -> tuple[int, int]:
     """Execute file_write tool calls. Returns (attempted, succeeded) counts."""
     if not tool_calls:
         return (0, 0)
@@ -208,8 +213,26 @@ def _execute_flush_writes(tool_calls: list[ToolCall], workspace: Path) -> tuple[
         if not target.is_relative_to(ws_resolved):
             logger.warning("flush: path escaped workspace: %s", path_str)
             continue
+        digest = hashlib.sha256()
+        try:
+            exists = target.exists()
+            if exists and receipt is not None:
+                with target.open("rb") as f:
+                    digest = hashlib.file_digest(f, "sha256")
+            before_hash = digest.hexdigest() if exists else ""
+            # The file may have been written before its SQLite acknowledgement.
+            if receipt is not None and receipt.after_hash is not None:
+                if before_hash == receipt.after_hash:
+                    succeeded += 1
+                    continue
+                if before_hash != receipt.before_hash:
+                    logger.warning("flush: file changed during pending write: %s", path_str)
+                    continue
+        except OSError as e:
+            logger.warning("flush: cannot inspect %s: %s", path_str, e)
+            continue
         append = False
-        if target.exists():
+        if exists:
             if not _may_overwrite(path_str):
                 logger.warning("flush: refused to overwrite existing file: %s", path_str)
                 continue
@@ -221,12 +244,17 @@ def _execute_flush_writes(tool_calls: list[ToolCall], workspace: Path) -> tuple[
             append = True
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
+            addition = "\n" + content.rstrip("\n") + "\n" if append else content
+            if receipt is not None and receipt.after_hash is None:
+                digest.update(addition.encode("utf-8"))
+                if prepare_write is not None:
+                    prepare_write(before_hash, digest.hexdigest())
             if append:
-                with target.open("a") as f:
-                    f.write("\n" + content.rstrip("\n") + "\n")
+                with target.open("a", encoding="utf-8") as f:
+                    f.write(addition)
                 logger.info("flush: appended to %s", path_str)
             else:
-                target.write_text(content)
+                target.write_text(content, encoding="utf-8")
                 logger.info("flush: wrote %s", path_str)
             succeeded += 1
         except OSError as e:
@@ -257,15 +285,15 @@ def _flush_attempt(
     provider: Provider,
     messages: list[Message],
     model_config: ModelConfig,
-    workspace: Path,
-) -> str:
-    """One model's go at the flush: the request, one nudge, the writes.
+) -> list[ToolCall] | None:
+    """One model's go at a flush batch: the request and one nudge.
 
     The reply must be file_write calls or the nothing-to-save marker.
     Anything else (prose, or a tool the history shows but this step does
     not offer) is corrected once, naming what the model did instead,
     because the model is choosing from the tools it saw in the history
-    rather than the one it was given.
+    rather than the one it was given. None means failure; an empty batch
+    means the model explicitly had nothing to save.
     """
     request = CompletionRequest(
         messages=messages, model=model_config.model, tools=[_FLUSH_TOOL_SCHEMA],
@@ -274,15 +302,11 @@ def _flush_attempt(
     for nudged in (False, True):
         tool_calls = response.tool_calls or []
         if any(tc.name == "file_write" for tc in tool_calls):
-            attempted, succeeded = _execute_flush_writes(tool_calls, workspace)
-            if succeeded == attempted:
-                return FLUSH_SAVED
-            logger.warning("memory_flush: %d of %d writes failed", attempted - succeeded, attempted)
-            return FLUSH_FAILED
+            return [tc for tc in tool_calls if tc.name == "file_write"]
         if not tool_calls and _is_nothing_to_save(response.text):
-            return FLUSH_NOTHING
+            return []
         if nudged:
-            return FLUSH_FAILED
+            return None
         if tool_calls:
             names = ", ".join(sorted({tc.name for tc in tool_calls}))
             logger.warning("memory_flush: %s called %s instead of file_write", model_config.model, names)
@@ -305,7 +329,32 @@ def _flush_attempt(
             tools=[_FLUSH_TOOL_SCHEMA],
         )
         response = provider.complete(request)
-    return FLUSH_FAILED
+    return None
+
+
+def _resume_flush(
+    session_store: SessionStore, session_id: str, workspace: Path,
+    progress: MemoryFlushProgress,
+) -> bool:
+    for write in progress.writes:
+        if write.saved:
+            continue
+
+        def prepare_write(before_hash: str, after_hash: str) -> None:
+            write.before_hash = before_hash
+            write.after_hash = after_hash
+            session_store.set_memory_flush_progress(session_id, progress)
+
+        attempted, succeeded = _execute_flush_writes(
+            [write.call], workspace, receipt=write, prepare_write=prepare_write,
+        )
+        if succeeded != attempted:
+            return False
+        write.saved = True
+        session_store.set_memory_flush_progress(session_id, progress)
+    progress.writes = []
+    session_store.set_memory_flush_progress(session_id, progress)
+    return True
 
 
 def memory_flush(
@@ -317,8 +366,17 @@ def memory_flush(
 ) -> str:
     """FLUSH_SAVED, FLUSH_NOTHING or FLUSH_FAILED for this session."""
     history = session_store.get_history(session_id)
+    progress = session_store.memory_flush_progress(session_id)
+    resumed = progress is not None and bool(progress.writes)
+    if progress is not None:
+        if resumed:
+            if not _resume_flush(session_store, session_id, workspace, progress):
+                return FLUSH_FAILED
+            refresh_memory_index(workspace, str(config.timezone))
+        pending = [m for m in history if m.timestamp and m.timestamp > progress.through]
+        history = _determine_protected_tail(history, len(pending)) if pending else []
     if not history:
-        return FLUSH_NOTHING
+        return FLUSH_SAVED if resumed else FLUSH_NOTHING
 
     messages = [
         Message(role="system", content=_FLUSH_SYSTEM_PROMPT),
@@ -337,14 +395,20 @@ def memory_flush(
         if key in answered_wrongly:
             continue
         try:
-            outcome = _flush_attempt(provider_fn(model_config), messages, model_config, workspace)
+            calls = _flush_attempt(provider_fn(model_config), messages, model_config)
         except Exception as e:
             logger.warning("memory_flush failed with %s model: %s", task, e)
             continue
-        if outcome == FLUSH_SAVED:
-            refresh_memory_index(workspace, str(config.timezone))
-        if outcome != FLUSH_FAILED:
-            return outcome
+        if calls is not None:
+            progress = MemoryFlushProgress(
+                through=history[-1].timestamp or "", writes=[FlushWrite(call=tc) for tc in calls],
+            )
+            session_store.set_memory_flush_progress(session_id, progress)
+            if calls:
+                if not _resume_flush(session_store, session_id, workspace, progress):
+                    return FLUSH_FAILED
+                refresh_memory_index(workspace, str(config.timezone))
+            return FLUSH_SAVED if resumed or calls else FLUSH_NOTHING
         answered_wrongly.add(key)
 
     logger.error("memory_flush: all models failed, proceeding without flush")

@@ -1077,6 +1077,165 @@ class TestMemoryFlushEmptyToolCalls:
         assert result == FLUSH_SAVED
 
 
+class TestFlushRetries:
+    @pytest.mark.parametrize("restart", [False, True])
+    def test_partial_flush_resumes_without_repeating_saved_writes(self, tmp_path, restart):
+        """A retry resumes its accepted batch, including after reopening the database."""
+        store = SessionStore(tmp_path / "state" / "sessions.db")
+        session = store.get_or_create_main_session("test")
+        store.append_message(session.id, "user", "Keep this decision and person fact.")
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        daily = workspace / "memory/daily/2026-10-17.md"
+        person = workspace / "memory/people/Sam.md"
+        person.parent.mkdir(parents=True)
+        person.write_text("Existing person record.")
+        response = faux_response(tool_calls=[
+            {"name": "file_write", "arguments": {
+                "path": "memory/daily/2026-10-17.md", "content": "A decision worth keeping.",
+            }},
+            {"name": "file_write", "arguments": {
+                "path": "memory/people/Sam.md", "content": "A person fact worth keeping.",
+            }},
+        ])
+        provider = MagicMock()
+        provider.complete.return_value = response
+        config = _make_config()
+
+        assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_FAILED
+        if restart:
+            store.close()
+            store = SessionStore(tmp_path / "state" / "sessions.db")
+        assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_FAILED
+        assert daily.read_text().count("A decision worth keeping.") == 1
+        assert person.read_text() == "Existing person record."
+
+        person.unlink()
+        assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_SAVED
+        assert person.read_text() == "A person fact worth keeping."
+        assert daily.read_text().count("A decision worth keeping.") == 1
+        assert provider.complete.call_count == 1
+        store.close()
+
+    def test_retry_also_saves_messages_added_after_its_batch(self, tmp_path):
+        """Completing a pending batch does not acknowledge later conversation as saved."""
+        store = SessionStore(tmp_path / "state" / "sessions.db")
+        session = store.get_or_create_main_session("test")
+        store.append_message(session.id, "user", "First decision.")
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        blocked = workspace / "blocked.md"
+        blocked.write_text("Existing file.")
+        provider = FauxProvider([
+            faux_response(tool_calls=[
+                {"name": "file_write", "arguments": {"path": "MEMORY.md", "content": "First decision."}},
+                {"name": "file_write", "arguments": {"path": "blocked.md", "content": "First batch."}},
+            ]),
+            faux_response(tool_calls=[
+                {"name": "file_write", "arguments": {"path": "MEMORY.md", "content": "Second decision."}},
+            ]),
+        ])
+        config = _make_config()
+
+        assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_FAILED
+        store.append_message(session.id, "user", "Second decision.")
+        blocked.unlink()
+        assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_SAVED
+        assert (workspace / "MEMORY.md").read_text().count("First decision.") == 1
+        assert "Second decision." in (workspace / "MEMORY.md").read_text()
+        assert [m.content for m in provider.calls[1].messages[1:]] == ["Second decision."]
+        assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_NOTHING
+        provider.assert_exhausted()
+        store.close()
+
+    def test_new_tool_result_keeps_its_previously_flushed_call(self, tmp_path):
+        """A flush cursor cannot leave a tool result orphaned in the provider request."""
+        store = SessionStore(tmp_path / "state" / "sessions.db")
+        session = store.get_or_create_main_session("test")
+        store.append_message(session.id, "user", "Look up a fact.")
+        store.append_message(session.id, "assistant", tool_calls=[
+            ToolCall(id="lookup", name="web_search", arguments={"query": "a fact"}),
+        ])
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        provider = FauxProvider([
+            faux_response(text="NOTHING_TO_SAVE"),
+            faux_response(tool_calls=[{
+                "name": "file_write", "arguments": {"path": "MEMORY.md", "content": "The fact."},
+            }]),
+        ])
+        config = _make_config()
+        assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_NOTHING
+        store.append_message(session.id, "tool", "The fact.", tool_call_id="lookup")
+
+        assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_SAVED
+        sent = provider.calls[1].messages[1:]
+        assert [m.role for m in sent] == ["assistant", "tool"]
+        assert sent[0].tool_calls[0].id == sent[1].tool_call_id == "lookup"
+        provider.assert_exhausted()
+        store.close()
+
+    @pytest.mark.parametrize("path", ["MEMORY.md", "memory/people/Sam.md"])
+    def test_retry_recognises_write_before_database_acknowledgement(self, tmp_path, path):
+        """An interrupted acknowledgement cannot repeat an append or reject a created file."""
+        store = SessionStore(tmp_path / "state" / "sessions.db")
+        session = store.get_or_create_main_session("test")
+        store.append_message(session.id, "user", "Remember a decision.")
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        if path == "MEMORY.md":
+            (workspace / path).write_text("Existing facts.")
+        provider = FauxProvider([faux_response(tool_calls=[
+            {"name": "file_write", "arguments": {"path": path, "content": "A decision."}},
+        ])])
+        config = _make_config()
+        persist = store.set_memory_flush_progress
+
+        def interrupt_acknowledgement(session_id, progress):
+            if any(write.saved for write in progress.writes):
+                raise RuntimeError("interrupted acknowledgement")
+            persist(session_id, progress)
+
+        with patch.object(store, "set_memory_flush_progress", side_effect=interrupt_acknowledgement):
+            with pytest.raises(RuntimeError, match="interrupted acknowledgement"):
+                memory_flush(store, session.id, workspace, lambda mc: provider, config)
+        store.close()
+        store = SessionStore(tmp_path / "state" / "sessions.db")
+        assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_SAVED
+        assert (workspace / path).read_text().count("A decision.") == 1
+        assert len(provider.calls) == 1
+        store.close()
+
+    @pytest.mark.parametrize("changed", ["Operator correction.", "Existing facts.\nA dec"])
+    def test_pending_write_refuses_unexpected_file_changes(self, tmp_path, changed):
+        """A retry cannot write over an operator edit or replay a partly written append."""
+        store = SessionStore(tmp_path / "state" / "sessions.db")
+        session = store.get_or_create_main_session("test")
+        store.append_message(session.id, "user", "Remember a decision.")
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        memory = workspace / "MEMORY.md"
+        memory.write_text("Existing facts.")
+        provider = FauxProvider([faux_response(tool_calls=[
+            {"name": "file_write", "arguments": {"path": "MEMORY.md", "content": "A decision."}},
+        ])])
+        config = _make_config()
+        original_open = Path.open
+
+        def unavailable(target, mode="r", *args, **kwargs):
+            if target == memory and mode == "a":
+                raise OSError("disk unavailable")
+            return original_open(target, mode, *args, **kwargs)
+
+        with patch("pathlib.Path.open", new=unavailable):
+            assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_FAILED
+        memory.write_text(changed)
+        assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_FAILED
+        assert memory.read_text() == changed
+        assert len(provider.calls) == 1
+        store.close()
+
+
 class TestFlushWriteCounts:
     def test_all_writes_fail_oserror(self, tmp_path):
         state_dir = tmp_path / "state"

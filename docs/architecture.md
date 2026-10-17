@@ -242,8 +242,8 @@ prompt. The compaction slot is normally `cheap`, whose window can be a
 fraction of the conversation model's; a single request holding the
 whole head is refused by exactly the pairings that need summarising
 most. Pipeline: checkpoint
-(SQLite backup, abort compaction if it fails), an unconditional
-memory-flush LLM turn (write important facts to memory files before
+(SQLite backup, abort compaction if it fails), a memory flush
+(write important facts to memory files before
 they are summarised away), summarise via the cheap model into
 structured sections, rebuild the context with the summary plus a
 protected tail (`protect_last_n`, default 20, minimum 1;
@@ -434,6 +434,8 @@ backoff, independently of the cron schedule and without repeating the
 review completion. Retries use the memory-flush model routes, without
 probing the review model first. Delivery waits for successful rotation.
 Lock contention defers rotation through the same retry path.
+Writing the review signals channel loops to reload history on their next
+turn, even when rotation fails or delivery is disabled.
 
 A retry checks that the original session is still active. If `/new` or
 another rotation has replaced it, the pending work is cancelled with a
@@ -637,8 +639,8 @@ saw them.
   note (see Compaction) and the memory flush; the agent writes to them
   directly only when asked.
 - **Memory flush** (before compaction, on `/new`, on session rotation):
-  the history is sent with a single `file_write` tool, described as
-  append-only and as the only tool in the step, and the instruction to
+  the history not yet flushed is sent with a single `file_write` tool,
+  described as append-only and as the only tool in the step, and the instruction to
   reply `NOTHING_TO_SAVE` when there is nothing worth keeping. Images in
   the history are replaced by a count of what was omitted: the step runs
   on the `compaction` and `conversation` slots, and a text-only model
@@ -651,6 +653,20 @@ saw them.
   `/clear` to start fresh without saving, and prevents scheduled rotation
   until a retry succeeds. A successful flush
   confirms its attempted writes, not completeness of memory capture.
+  Each accepted batch and the timestamp of its last message are stored
+  in the session's nullable `memory_flush` column, added automatically
+  when an existing database opens. Each write's completion is recorded
+  separately. A partial failure retries the remaining batch, including
+  after a restart, without asking another model to recreate it. Later
+  messages are flushed in a new batch once the pending batch completes;
+  a leading tool result brings its assistant call along for context.
+  A completed batch retains only its timestamp, so another flush of the
+  same history makes no model call. Before a write, the intended file
+  hashes are recorded: a retry recognises a completed write even if its
+  database acknowledgement was interrupted. A partially written or
+  unexpectedly changed file keeps the flush failed rather than risking
+  a repeated append or overwriting an edit. Path and overwrite guards
+  apply on every attempt.
 - **Person and project files** (`memory/people/`, `memory/projects/`):
   created as needed, found via memory-search, not auto-loaded.
 - **Memory index** (`skills-data/memory-search/index.sqlite`): the

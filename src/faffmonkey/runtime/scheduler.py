@@ -1662,6 +1662,8 @@ class Scheduler:
                         job, self.config, self.resolve_provider,
                         self.workspace, self.state_dir,
                     )
+                    if text.strip():
+                        self._record_and_signal(job, text)
                     if job.rotate_session and text.strip():
                         from faffmonkey.runtime.redaction import redact
                         from faffmonkey.runtime.session import SessionStore
