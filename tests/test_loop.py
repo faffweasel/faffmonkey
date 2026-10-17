@@ -104,29 +104,25 @@ class TestSlashCommands:
         assert result == "Session saved and reset."
         assert order == ["flush", "clear", "new_session"]
 
-    def test_new_flush_failure_does_not_block(self):
-        cleared = []
+    @pytest.mark.parametrize("outcome", [FLUSH_FAILED, RuntimeError("both models down"), None])
+    def test_new_keeps_session_when_flush_fails(self, outcome):
+        """A failed or invalid save never clears history or starts a session."""
         config = _make_config()
-
-        def bad_flush():
-            raise RuntimeError("both models down")
-
+        clear = MagicMock()
+        new_session = MagicMock()
+        flush = MagicMock(return_value=outcome)
+        if isinstance(outcome, Exception):
+            flush.side_effect = outcome
         result = handle_slash_command(
-            "/new", config,
-            lambda: cleared.append(True),
-            memory_flush_fn=bad_flush,
+            "/new", config, clear, new_session, memory_flush_fn=flush,
         )
-        assert result == "Session reset (memory was not saved)."
-        assert len(cleared) == 1
-
-    def test_new_flush_failed(self):
-        config = _make_config()
-        result = handle_slash_command(
-            "/new", config,
-            lambda: None,
-            memory_flush_fn=lambda: FLUSH_FAILED,
+        assert result == (
+            "Memory could not be saved. Session kept. Try /new again, or use "
+            "/clear to start fresh without saving."
         )
-        assert result == "Session reset (memory was not saved)."
+        clear.assert_not_called()
+        new_session.assert_not_called()
+        flush.assert_called_once()
 
     def test_new_with_nothing_to_save_is_not_reported_as_a_failure(self):
         config = _make_config()
@@ -139,11 +135,15 @@ class TestSlashCommands:
 
     def test_new_without_flush_fn(self):
         config = _make_config()
+        clear = MagicMock()
+        new_session = MagicMock()
         result = handle_slash_command(
-            "/new", config,
-            lambda: None,
+            "/new", config, clear, new_session,
         )
-        assert result == "Session reset (memory was not saved)."
+        assert "Session kept" in result
+        assert "/clear" in result
+        clear.assert_not_called()
+        new_session.assert_not_called()
 
     def test_clear_skips_memory_flush(self):
         cleared = []
@@ -405,7 +405,7 @@ class TestAgentLoop:
         loop.handle_message("/clear")
         assert len(loop.history) == 0
 
-    def test_new_resets_history(self):
+    def test_new_keeps_history_when_saving_unavailable(self):
         config = _make_config()
         provider = _make_provider("response")
         loop = AgentLoop(
@@ -415,8 +415,11 @@ class TestAgentLoop:
         )
 
         loop.handle_message("hello")
-        loop.handle_message("/new")
-        assert len(loop.history) == 0
+        history = list(loop.history)
+        result = loop.handle_message("/new")
+        assert loop.history == history
+        assert "Session kept" in result
+        assert "/clear" in result
 
     def test_retryable_error_propagates(self):
         config = _make_config()
@@ -520,10 +523,13 @@ class TestAgentLoop:
 
 
 class TestSessionSlashCommands:
-    def test_new_deactivates_old_session_and_creates_new(self, tmp_path):
+    @pytest.mark.parametrize("outcome", [FLUSH_SAVED, FLUSH_NOTHING])
+    def test_new_deactivates_old_session_and_creates_new(self, tmp_path, outcome):
         config = _make_config()
         provider = _make_provider("response")
         db_path = tmp_path / "sessions.db"
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
 
         loop = AgentLoop(
             resolve_provider=lambda m: provider,
@@ -531,13 +537,15 @@ class TestSessionSlashCommands:
             channel=NoopChannel(),
             db_path=db_path,
             channel_id="cli",
+            workspace=workspace,
         )
 
         loop.handle_message("hello")
         old_session_id = loop._session_id
         assert old_session_id is not None
 
-        loop.handle_message("/new")
+        with patch("faffmonkey.runtime.compaction.memory_flush", return_value=outcome):
+            loop.handle_message("/new")
 
         row = loop._store._conn.execute(
             "SELECT active FROM sessions WHERE id = ?",
@@ -547,6 +555,37 @@ class TestSessionSlashCommands:
 
         assert loop._session_id is not None
         assert loop._session_id != old_session_id
+
+    @pytest.mark.parametrize("raises", [False, True])
+    def test_failed_new_preserves_active_session_and_history(self, tmp_path, raises):
+        """A failed reset keeps the stored and loaded history usable until explicitly cleared."""
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        loop = AgentLoop(
+            resolve_provider=lambda m: _make_provider("response"),
+            config=_make_config(), channel=NoopChannel(),
+            db_path=tmp_path / "sessions.db", channel_id="cli", workspace=workspace,
+        )
+        loop.handle_message("hello")
+        original_id = loop._session_id
+        history = list(loop.history)
+        stored = loop._store.get_history(original_id)
+        usage = loop.usage_total
+        with patch("faffmonkey.runtime.compaction.memory_flush", return_value=FLUSH_FAILED) as flush:
+            if raises:
+                flush.side_effect = RuntimeError("save unavailable")
+            result = loop.handle_message("/new")
+            assert "Session kept" in result and "/clear" in result
+            assert loop._session_id == original_id
+            assert loop.history == history
+            assert loop._store.get_history(original_id) == stored
+            assert loop._store.get_or_create_main_session("cli").id == original_id
+            assert loop.usage_total is usage
+            assert loop.handle_message("/clear") == "Session reset."
+            flush.assert_called_once()
+        assert loop._session_id != original_id
+        assert loop.history == []
+        assert loop._store.get_history(original_id) == stored
 
     def test_clear_deactivates_old_session_and_creates_new(self, tmp_path):
         config = _make_config()

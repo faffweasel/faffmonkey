@@ -425,6 +425,25 @@ channel, or `none`); `enabled`; `rotate_session` (main only: flush
 memory and rotate the session after the run); `context: "heartbeat"`
 for the heartbeat tick (below).
 
+Rotation requires a memory flush that reports saved or nothing to save.
+A failed flush, including an exception, keeps the current session active,
+leaves rotation events unset and records an error in the job's run log.
+The scheduler retains the session id and redacted review output in
+`state/cron-state.json`. Pending rotations retry on later ticks after
+backoff, independently of the cron schedule and without repeating the
+review completion. Retries use the memory-flush model routes, without
+probing the review model first. Delivery waits for successful rotation.
+Lock contention defers rotation through the same retry path.
+
+A retry checks that the original session is still active. If `/new` or
+another rotation has replaced it, the pending work is cancelled with a
+skipped run, without flushing or rotating the replacement or delivering
+the old review. A cancelled one-shot is removed. Removing or disabling
+the job, changing its session mode or turning rotation off cancels its
+pending rotation on the next tick. Manual `faff cron run` calls report
+failures but do not persist pending retries, like their other scheduler
+state.
+
 Jobs are validated as whole shapes, not field by field: `enabled` and
 `rotate_session` must be real booleans (the string `"false"` is truthy
 and is what LLM-written JSON produces), `rotate_session: true` is
@@ -627,9 +646,11 @@ saw them.
   that is neither (prose, or a tool the history shows but the step does
   not offer) is corrected once, naming what the model did; a model
   that answers wrongly twice hands over to the `compaction` slot. The
-  outcome is saved, nothing or failed; only failed makes compaction
-  preserve the head as a blob or `/new` report that memory was not
-  saved.
+  outcome is saved, nothing or failed; failed makes compaction preserve
+  the head as a blob, makes `/new` keep the current session and suggest
+  `/clear` to start fresh without saving, and prevents scheduled rotation
+  until a retry succeeds. A successful flush
+  confirms its attempted writes, not completeness of memory capture.
 - **Person and project files** (`memory/people/`, `memory/projects/`):
   created as needed, found via memory-search, not auto-loaded.
 - **Memory index** (`skills-data/memory-search/index.sqlite`): the

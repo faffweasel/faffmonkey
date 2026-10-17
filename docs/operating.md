@@ -88,13 +88,19 @@ startup.
 |---|---|
 | `/help` | List these |
 | `/status` | Routing, the conversation model's context window and compaction threshold, session id and message count, token usage this process, cron health (runs in the last 24h, failures) |
-| `/new` | Save memory, then start a new session |
+| `/new` | Save memory, then start a new session; keep the current session if saving fails |
 | `/clear` | New session without the memory flush |
 | `/model` | Show slots and routing; `/model <slot> <model>` switches the model, `/model <slot> <provider> <model>` also switches provider (live, persisted to `state/config.json`; the provider's API key must already be in the environment, otherwise it says so and changes nothing). Either form asks the provider for the new model's context window and says what it found, or that it kept the old value |
 | `/compact` | Compact the context now |
 | `/skill <name> [action] [args]` | Read a SKILL.md, or run an action directly |
 | `/cron` | List cron jobs with status and next fire time; `/cron history <job-id>` shows recent runs. No model call, so it works even when the model is what you are debugging |
 | `/goal <text>` | Start an autonomous goal; `/goal status` checks, `/goal stop` ends it |
+
+If `/new` cannot save memory, it keeps the current session and suggests
+trying `/new` again or using `/clear` to start fresh without saving.
+`/clear` skips the save, retaining the old session history in SQLite and
+leaving existing memory files intact. A failed `/new` does not schedule
+an automatic retry or cancel a pending scheduled rotation.
 
 ### Sending files to the agent
 
@@ -118,7 +124,7 @@ without a restart.
 | `model` | no | A slot name; default `routing.cron_default` |
 | `deliver` | no | `{"mode": "announce", "channel": "telegram"}`, or `"channel": "last"` for wherever you last spoke, or `{"mode": "none"}` |
 | `enabled` | no | `true` by default |
-| `rotate_session` | no | `main` only; start a fresh session after the run |
+| `rotate_session` | no | `main` only; start a fresh session after the run's memory flush succeeds or reports nothing to save |
 | `context` | no | `"heartbeat"` for the heartbeat job |
 
 The first channel wizard creates four jobs, the day's skeleton:
@@ -133,6 +139,15 @@ The first channel wizard creates four jobs, the day's skeleton:
 The three that speak deliver to `last`. Edit or remove them like any other job;
 the wizard never recreates one that exists, and never touches one you
 wrote with the same id.
+
+If the evening memory save fails, the conversation stays active and the
+job reports an error in cron history and status. The scheduler retries
+the save after backoff, without repeating the evening review, including
+after a restart. Any announcement waits until rotation succeeds. Starting
+a new session yourself cancels the old pending rotation; it cannot close
+the replacement session. Disabling or removing the job also cancels its
+pending rotation. A manual `faff cron run` reports failure but does not
+schedule an automatic retry.
 
 Three ways to manage jobs: ask the agent (it uses the cron-manager
 skill: `list`, `add`, `update`, `remove`, `enable`, `disable`,

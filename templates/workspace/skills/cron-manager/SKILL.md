@@ -73,7 +73,13 @@ history heartbeat 25
 | `model` | No | `routing.cron_default` | Any model slot configured in `state/config.json`, commonly `main` or `cheap`. Slots are user-defined, so this is not a fixed list. Ignored for `none`. |
 | `deliver` | No | `{"mode": "announce"}` | See delivery modes below. |
 | `enabled` | No | `true` | Set `false` to disable without deleting. |
-| `rotate_session` | No | `false` | `main` sessions only: start a fresh main session after the job completes. |
+| `rotate_session` | No | `false` | `main` sessions only: start a fresh main session after the memory flush succeeds or explicitly has nothing to save. |
+
+Failed rotation keeps the current conversation active and reports an error.
+The scheduler retries the pending save after backoff, including after a
+restart, without repeating the review. Announcements wait for rotation.
+Replacing the active session or disabling/removing the job cancels the
+pending rotation. Manual `faff cron run` failures do not schedule retries.
 
 **Session modes:**
 

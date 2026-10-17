@@ -442,15 +442,18 @@ def handle_slash_command(
             try:
                 outcome = memory_flush_fn()
             except Exception:
-                logger.warning("memory flush failed during /new, proceeding anyway")
+                logger.warning("memory flush failed during /new; keeping current session")
+        if outcome not in (FLUSH_SAVED, FLUSH_NOTHING):
+            return (
+                "Memory could not be saved. Session kept. Try /new again, or use "
+                "/clear to start fresh without saving."
+            )
         clear_history()
         if new_session is not None:
             new_session()
         if outcome == FLUSH_SAVED:
             return "Session saved and reset."
-        if outcome == FLUSH_NOTHING:
-            return "Session reset (nothing new to save)."
-        return "Session reset (memory was not saved)."
+        return "Session reset (nothing new to save)."
     if cmd == "/clear":
         clear_history()
         if new_session is not None:
