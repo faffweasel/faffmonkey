@@ -2,6 +2,13 @@
 
 Read-only ICS calendar viewer. No OAuth, no CalDAV, no dependencies.
 
+## After installation
+
+- Add at least one calendar source to calendars.json: an ICS file inside
+  the workspace or a subscription URL. No scheduled job is needed.
+- Ask your agent: "Help me configure my calendar sources for the calendar skill."
+- Or configure the sources yourself using the instructions in HUMAN.md.
+
 ## Config
 
 `workspace/skills-data/calendar/calendars.json` (the agent can write it;

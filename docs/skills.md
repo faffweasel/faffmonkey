@@ -99,7 +99,11 @@ docker compose run --rm faffmonkey faff skill install word-daily --force
 
 Rules: install refuses to overwrite a same-named skill that did not come from contrib; re-running on an unmodified install updates it; a locally modified install needs `--force`. `faff update` reports stale or modified contrib installs alongside stale extensions, but it compares against the same contrib it would install from, so inside a container built before the fix it reports the old install as current.
 
-Each contrib skill ships a `SKILL.md` (runtime instructions for the agent) and a `HUMAN.md` (setup and configuration notes for you). Read the HUMAN.md after installing; a skill that declares a `requires` env var you have not set is silently absent from the catalog (see "Load-time gating" below) and the agent will say it cannot do that.
+Each contrib skill ships a `SKILL.md` (runtime instructions for the agent) and a `HUMAN.md` (setup and configuration notes for you). Installation reports declared dependencies and prints the `## After installation` section of HUMAN.md, when present. Put concise required setup, optional automation and suggested requests to the agent in that section; keep detailed instructions in subsequent sections.
+
+Installing makes the skill available subject to its dependencies; it does not create cron jobs or configure skill settings. Follow the printed steps yourself or ask the agent to help, using cron-manager for jobs. Required scheduling (such as reminder delivery and weekly reflections) is distinguished from optional automation (such as weather monitoring). The checklist does not inspect existing jobs or settings, so on reinstall check what is already configured before creating anything.
+
+Read HUMAN.md for the full setup instructions; a skill that declares a `requires` env var you have not set is silently absent from the catalog (see "Load-time gating" below) and the agent will say it cannot do that.
 
 ## Skill data directories
 

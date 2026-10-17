@@ -4,6 +4,15 @@
 live in `workspace/skills-data/reminders/reminders.json` (legacy
 `config/reminders.json` is still read); delivery rides the cron system.
 
+## After installation
+
+- Required for automatic delivery: one shared `reminder-check` cron job
+  checks all saved reminders, normally every five minutes. Adding a reminder
+  saves its due time; it does not create a delivery job.
+- Ask your agent: "Check reminder delivery is scheduled on this channel;
+  use cron-manager to add the reminder-check job if missing."
+- Or add the job yourself using the setup instructions in HUMAN.md.
+
 ## Setup
 
 1. Install the skill.

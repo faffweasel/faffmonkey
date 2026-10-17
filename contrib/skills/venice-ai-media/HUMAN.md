@@ -3,6 +3,15 @@
 Image generation, editing, upscaling, and image-to-video via Venice AI.
 Stdlib only, no pip packages.
 
+## After installation
+
+- Check the models available to your account with `--list-models` on the
+  image, edit or video action and choose models your account supports.
+- Optional integration: set IMAGE_GEN_CMD and IMAGE_EDIT_CMD in
+  state/commands.json so other skills can use this image provider.
+- Ask your agent to explain the command settings, then add them yourself
+  using HUMAN.md. The agent cannot edit state/commands.json.
+
 ## Setup
 
 1. Get an API key at venice.ai/settings/api and add to `state/.env`:

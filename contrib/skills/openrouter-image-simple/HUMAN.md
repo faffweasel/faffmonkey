@@ -3,6 +3,14 @@
 Image generation, editing, and vision analysis through OpenRouter. Stdlib
 only, no pip packages.
 
+## After installation
+
+- Check the image models available to your account with `generate --check`.
+- Optional integration: set IMAGE_GEN_CMD and IMAGE_EDIT_CMD in
+  state/commands.json so other skills can use this image provider.
+- Ask your agent to explain the command settings, then add them yourself
+  using HUMAN.md. The agent cannot edit state/commands.json.
+
 ## Setup
 
 1. Get an API key at openrouter.ai/settings/keys and add to `state/.env`:

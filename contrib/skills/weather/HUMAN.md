@@ -3,6 +3,17 @@
 Current conditions and 5-day forecast from OpenWeatherMap's free tier.
 Stdlib only.
 
+## After installation
+
+- Configure your default location with real coordinates, or name a city
+  when asking for weather.
+- Optional automation: schedule the `weather-sensor` cron job to record
+  readings and trigger rain alerts. Alerts need the heartbeat enabled
+  during the hours you want them. On-demand queries need no job.
+- Ask your agent: "Set up weather monitoring and rain alerts for my location;
+  use cron-manager and reuse an existing sensor job if present."
+- Or configure the location and optional job yourself using HUMAN.md.
+
 ## Setup
 
 1. Get a free API key at https://openweathermap.org/appid and add to

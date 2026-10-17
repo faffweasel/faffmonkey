@@ -4,6 +4,17 @@ Air quality data from the World Air Quality Index project (aqicn.org).
 Stdlib-only. The free token's default quota is 1,000 requests per second,
 so polling is never the constraint.
 
+## After installation
+
+- Configure your location with real coordinates for nearby readings, or
+  pin a station for current readings.
+- Optional automation: schedule the `aqi-sensor` cron job to record readings.
+  Threshold alerts also need a watch_threshold setting and the heartbeat
+  enabled during the hours you want alerts. On-demand queries need no job.
+- Ask your agent: "Set up AQI monitoring for my location and chosen alert
+  threshold; use cron-manager and reuse an existing sensor job if present."
+- Or configure the location, threshold and optional job yourself using HUMAN.md.
+
 ## Setup
 
 1. Get a free API key: https://aqicn.org/data-platform/token/

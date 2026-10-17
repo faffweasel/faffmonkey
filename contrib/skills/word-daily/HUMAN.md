@@ -3,6 +3,16 @@
 One word a day in a language you're learning, with spaced repetition driven
 by your 0-5 replies. Works for any language pair.
 
+## After installation
+
+- Choose your learning language and translation language, and prepare the
+  wordlist. The bundled example is Vietnamese with Chinese translations.
+- Required for automatic daily delivery: a `word-daily` cron job with an
+  agent session, a delivery channel and your preferred time.
+- Ask your agent: "Set up word-daily for my language pair and preferred
+  delivery time; use cron-manager and reuse an existing job if present."
+- Or configure the wordlist and job yourself using HUMAN.md.
+
 ## Setup
 
 1. Install the skill. On first run the example wordlist (Vietnamese with

@@ -385,6 +385,14 @@ installs that match the current template. Contrib skills are reported
 stale or modified with the `faff skill install` command to refresh
 (local modifications need `--force`).
 
+Contrib installation reports declared dependencies, then prints the
+`## After installation` section from HUMAN.md up to the next level-two
+heading, when present. That section names required configuration and
+scheduling, optional automation, and requests the user can give the agent.
+The checklist does not inspect existing jobs or skill settings, and
+installation does not create or change either. HUMAN.md remains the
+source of the detailed setup instructions.
+
 **Command seam.** Skills that provide a capability to other skills
 (image generation, image editing) are wired through named commands in
 `state/commands.json`, injected into skill subprocess environments on

@@ -131,7 +131,7 @@ def run_skill_install(workspace_dir: Path, name: str, force: bool = False) -> in
     origin_path.write_text(json.dumps(origin, indent=2) + "\n")
 
     _print_setup_checklist(dest, workspace_dir)
-    print(f"\nSkill {name} is active (skills are live on creation).")
+    print(f"\nSkill {name} installed.")
     return 0
 
 
@@ -155,9 +155,7 @@ def _env_satisfied(var: str, state_env: Path) -> bool:
 
 
 def _print_setup_checklist(dest: Path, workspace_dir: Path) -> None:
-    """What this install still needs before the skill works: missing API
-    keys and command wiring.
-    """
+    """Report dependencies and the skill's human-facing setup steps."""
     skill_md = dest / "SKILL.md"
     missing: list[str] = []
     if skill_md.is_file():
@@ -180,7 +178,7 @@ def _print_setup_checklist(dest: Path, workspace_dir: Path) -> None:
         for entry in missing:
             print(f"    - {entry}")
     else:
-        print("\n  All declared requirements are satisfied.")
+        print("\n  Declared dependencies are satisfied.")
 
     human_md = dest / "HUMAN.md"
     if human_md.is_file():
@@ -188,7 +186,14 @@ def _print_setup_checklist(dest: Path, workspace_dir: Path) -> None:
             human_text = human_md.read_text()
         except OSError:
             human_text = ""
-        if "commands.json" in human_text:
+        next_steps = human_text.partition("\n## After installation\n")[2]
+        next_steps = next_steps.split("\n## ", 1)[0].strip()
+        if next_steps:
+            print("\n  Setup to check (if not already configured):")
+            print("  Installation does not configure jobs or skill settings.")
+            for line in next_steps.splitlines():
+                print(f"    {line}" if line else "")
+        elif "commands.json" in human_text:
             print(
                 "  Optional: can back command seams (IMAGE_GEN_CMD and "
                 "friends); see HUMAN.md for state/commands.json wiring."

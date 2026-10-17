@@ -279,8 +279,7 @@ class TestInstallIsAtomic:
 
 
 class TestInstallSetupChecklist:
-    """"installed" is more than "files copied": the checklist names the API
-    keys and command wiring the skill still needs."""
+    """Installation explains dependencies and follow-up setup without scheduling jobs."""
 
     def _make_skill(self, project_root, name, metadata=None, human=""):
         skill = project_root / "contrib" / "skills" / name
@@ -303,6 +302,8 @@ class TestInstallSetupChecklist:
         out = capsys.readouterr().out
         assert "still needs" in out
         assert "FAKE_SKILL_KEY in state/.env" in out
+        assert "Skill needy installed." in out
+        assert "is active" not in out
 
     def test_key_in_state_env_counts_as_satisfied(self, project_root, workspace, capsys, monkeypatch):
         monkeypatch.delenv("FAKE_SKILL_KEY", raising=False)
@@ -315,7 +316,7 @@ class TestInstallSetupChecklist:
         )
         assert _install(project_root, workspace, "needy") == 0
         out = capsys.readouterr().out
-        assert "All declared requirements are satisfied" in out
+        assert "Declared dependencies are satisfied" in out
 
     def test_command_seam_wiring_is_pointed_out(self, project_root, workspace, capsys):
         self._make_skill(
@@ -329,4 +330,72 @@ class TestInstallSetupChecklist:
     def test_no_requirements_reports_satisfied(self, project_root, workspace, capsys):
         assert _install(project_root, workspace, "weather") == 0
         out = capsys.readouterr().out
-        assert "All declared requirements are satisfied" in out
+        assert "Declared dependencies are satisfied" in out
+        assert "Setup to check" not in out
+
+    def test_setup_steps_are_visible_without_dumping_the_manual(
+        self, project_root, workspace, capsys,
+    ):
+        self._make_skill(
+            project_root, "scheduled",
+            human=(
+                "# Scheduled skill\n\n"
+                "## After installation\n\n"
+                "- Required: schedule delivery.\n"
+                "- Ask your agent to schedule it, or follow HUMAN.md yourself.\n\n"
+                "### Optional integration\n\n"
+                "Configure state/commands.json if wanted.\n\n"
+                "## Setup\n\n"
+                "Detailed instructions omitted from installer output.\n"
+            ),
+        )
+        assert _install(project_root, workspace, "scheduled") == 0
+        out = capsys.readouterr().out
+        assert "Setup to check (if not already configured)" in out
+        assert "Installation does not configure jobs or skill settings" in out
+        assert "Required: schedule delivery" in out
+        assert "Ask your agent to schedule it, or follow HUMAN.md yourself" in out
+        assert "Configure state/commands.json if wanted" in out
+        assert "Detailed instructions omitted" not in out
+        assert "Optional: can back command seams" not in out
+        assert str(workspace / "skills" / "scheduled" / "HUMAN.md") in out
+
+    @pytest.mark.parametrize(("name", "expected"), [
+        ("reminders", ["one shared `reminder-check`", "does not create a delivery job"]),
+        ("word-daily", ["learning language", "Required for automatic daily delivery"]),
+        ("digest-engine", ["separate cron job for each digest", "alone does not run anything"]),
+        ("github-deps", ["public repositories", "On-demand checks do not need a job"]),
+        ("weekly-state-of-me", ["Sundays at 08:00", "capable model slot"]),
+        ("aqi", ["Optional automation", "watch_threshold", "On-demand queries need no job"]),
+        ("weather", ["Optional automation", "rain alerts", "On-demand queries need no job"]),
+        ("calendar", ["at least one calendar source", "No scheduled job is needed"]),
+        ("openrouter-image-simple", ["Optional integration", "IMAGE_GEN_CMD", "add them yourself"]),
+        ("venice-ai-media", ["Optional integration", "IMAGE_GEN_CMD", "add them yourself"]),
+    ])
+    def test_shipped_skills_explain_setup_without_changing_jobs_or_settings(
+        self, workspace, capsys, name, expected,
+    ):
+        project_root = Path(__file__).resolve().parent.parent
+        config = workspace / "config"
+        config.mkdir()
+        jobs = config / "jobs.json"
+        existing_jobs = '[{"id": "existing", "schedule": "0 8 * * *"}]\n'
+        jobs.write_text(existing_jobs)
+
+        assert _install(project_root, workspace, name) == 0
+        out = " ".join(capsys.readouterr().out.split())
+        for message in expected:
+            assert message in out
+        assert "is active" not in out
+        assert jobs.read_text() == existing_jobs
+        assert not (workspace / "skills-data").exists()
+        assert not (workspace.parent / "state" / "commands.json").exists()
+
+    @pytest.mark.parametrize("name", ["currency", "timezone", "unit-converter"])
+    def test_on_demand_skills_do_not_require_scheduling(self, workspace, capsys, name):
+        project_root = Path(__file__).resolve().parent.parent
+        assert _install(project_root, workspace, name) == 0
+        out = capsys.readouterr().out
+        assert "Declared dependencies are satisfied" in out
+        assert "Setup to check" not in out
+        assert "is active" not in out

@@ -4,6 +4,16 @@ A weekly written self-reflection: what the agent thinks is happening to it,
 the relationship, and whether its SOUL.md still fits. Personality evolution
 happens only through proposals you review; never by direct edits.
 
+## After installation
+
+- Required for automatic weekly reflections: a `weekly-state-of-me` cron
+  job with an agent session and a capable model slot. The suggested
+  schedule is Sundays at 08:00 in the agent's configured timezone.
+- Ask your agent: "Schedule weekly-state-of-me for Sundays at 08:00 using
+  a capable model slot; use cron-manager and reuse an existing job if present."
+- Or add the job yourself using the setup instructions in HUMAN.md.
+- Optional visual journal: configure an image provider and IMAGE_GEN_CMD.
+
 ## Setup
 
 Add the cron job to `workspace/config/jobs.json`:

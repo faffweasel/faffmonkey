@@ -3,6 +3,15 @@
 Multi-topic news/feed digests: reliable RSS/Atom parsing, dedup across runs,
 agent-side filtering, delivery on your schedule.
 
+## After installation
+
+- Configure the topics, sources and filters you want in your digests.
+- Required for automatic delivery: a separate cron job for each digest.
+  The schedule saved in digests.json alone does not run anything.
+- Ask your agent: "Set up my digest topics, sources, filters and delivery
+  times; use cron-manager and reuse existing digest jobs if present."
+- Or configure the digests and jobs yourself using HUMAN.md.
+
 ## Setup
 
 1. Tell the agent what to watch and it writes

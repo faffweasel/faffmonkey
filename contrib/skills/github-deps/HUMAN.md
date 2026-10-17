@@ -3,6 +3,16 @@
 Release tracking for repos you depend on, via GitHub's public Atom feeds.
 No API key, no rate-limit trouble at personal scale.
 
+## After installation
+
+- Choose which public repositories to watch and save them in repos.json.
+- Optional automation: add a cron job for regular release reports.
+  On-demand checks do not need a job.
+- Ask your agent: "Configure the repositories I want github-deps to watch."
+  For automatic reports, also ask it to schedule checks through cron-manager,
+  reusing an existing job if present.
+- Or configure the repositories and optional job yourself using HUMAN.md.
+
 ## Setup
 
 Tell the agent which repos to watch and it writes
