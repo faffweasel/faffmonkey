@@ -12,6 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from venice_common import (
     load_config,
+    load_safe_mode,
     append_prompt_log,
     api_json,
     require_api_key,
@@ -161,8 +162,10 @@ def main() -> int:
     ap.add_argument("--style-preset", help="Visual style preset")
     ap.add_argument("--resolution", help="Resolution preset (1K, 2K, 4K)")
     ap.add_argument("--aspect-ratio", help="Aspect ratio (1:1, 16:9, etc.)")
-    ap.add_argument("--safe-mode", action="store_true", default=True, help="Blur adult content (default: true)")
-    ap.add_argument("--no-safe-mode", action="store_false", dest="safe_mode", help="Disable safe mode")
+    ap.add_argument(
+        "--safe-mode", action=argparse.BooleanOptionalAction,
+        help="Enable Venice's maturity setting; --no-safe-mode disables it (default: image.safe_mode config, otherwise true)",
+    )
     ap.add_argument("--hide-watermark", action="store_true", help="Remove Venice watermark")
     ap.add_argument("--embed-exif", action="store_true", help="Embed prompt info in image EXIF metadata")
     ap.add_argument("--lora-strength", type=int, help="LoRA strength 0-100 for applicable models")
@@ -174,6 +177,13 @@ def main() -> int:
     ap.add_argument("--list-styles", action="store_true", help="List available style presets and exit")
     ap.add_argument("--no-validate", action="store_true", help="Skip model validation")
     args = ap.parse_args()
+
+    try:
+        configured_safe_mode = load_safe_mode("image")
+    except ValueError as e:
+        ap.error(str(e))
+    if args.safe_mode is None:
+        args.safe_mode = configured_safe_mode
 
     if not args.model:
         print(

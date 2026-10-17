@@ -19,7 +19,9 @@ timeout: 600
 ```
 venice-image --prompt "text" [--output path] [--width N --height N | --resolution 2K | --aspect-ratio 16:9]
              [--model ID] [--count N] [--style-preset X] [--negative-prompt "..."] [--seed N]
+             [--safe-mode | --no-safe-mode]
 venice-edit  --input img.png --prompt "instructions" [--output path] [--aspect-ratio auto]
+             [--safe-mode | --no-safe-mode]
 venice-upscale img.png [--scale 1-4] [--enhance --enhance-prompt "..."]
 venice-video --image img.png --prompt "motion" [--duration 5s] [--resolution 720p] [--audio]
 ```
@@ -28,6 +30,7 @@ All commands print a `MEDIA:` line so the file attaches to your reply. Without `
 
 ## Behaviour
 
+- `--safe-mode` enables Venice's maturity setting; `--no-safe-mode` disables it. Flags override `image.safe_mode` or `edit.safe_mode` in `skills-data/venice-ai-media/config.json`. Both generation and editing default to true.
 - Video generation is slow (minutes) and polls; warn the user it may take a while before starting, and only for explicit requests.
 - Describe the result in a sentence when sending; do not narrate steps or dump parameters.
 - On auth errors, check VENICE_API_KEY is configured (HUMAN.md); on model errors, run the relevant `--list-models` and retry with an available model.

@@ -1,9 +1,11 @@
 {
   "image": {
-    "model": "qwen-image-3"
+    "model": "qwen-image-3",
+    "safe_mode": true
   },
   "edit": {
-    "model": "firered-image-edit-1.1"
+    "model": "firered-image-edit-1.1",
+    "safe_mode": true
   },
   "video": {
     "model": "wan-3-0-image-to-video"

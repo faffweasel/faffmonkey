@@ -282,3 +282,14 @@ def load_config() -> dict:
         # config.
         print(f"warning: {path} unreadable ({e}); no model configured", file=sys.stderr)
         return {}
+
+
+def load_safe_mode(section: str) -> bool:
+    """Read a boolean safe-mode default from this skill's configuration."""
+    settings = load_config().get(section, {})
+    if not isinstance(settings, dict):
+        raise ValueError(f"{_config_file()}: {section} must be an object")
+    value = settings.get("safe_mode", True)
+    if not isinstance(value, bool):
+        raise ValueError(f"{_config_file()}: {section}.safe_mode must be a boolean (true or false)")
+    return value

@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from venice_common import (
     load_config,
+    load_safe_mode,
     append_prompt_log,
     default_out_dir,
     make_request,
@@ -32,6 +33,7 @@ def edit_image_from_file(
     prompt: str,
     model_id: str = DEFAULT_MODEL,
     aspect_ratio: str | None = None,
+    safe_mode: bool = True,
 ) -> bytes:
     """
     Edit an image via Venice API using multipart file upload.
@@ -57,9 +59,13 @@ def edit_image_from_file(
     body.write(b'\r\n')
     
     body.write(f'--{boundary}\r\n'.encode())
-    body.write(b'Content-Disposition: form-data; name="modelId"\r\n\r\n')
+    body.write(b'Content-Disposition: form-data; name="model"\r\n\r\n')
     body.write(model_id.encode())
     body.write(b'\r\n')
+
+    body.write(f'--{boundary}\r\n'.encode())
+    body.write(b'Content-Disposition: form-data; name="safe_mode"\r\n\r\n')
+    body.write(b'true\r\n' if safe_mode else b'false\r\n')
     
     if aspect_ratio:
         body.write(f'--{boundary}\r\n'.encode())
@@ -87,6 +93,7 @@ def edit_image_from_url(
     prompt: str,
     model_id: str = DEFAULT_MODEL,
     aspect_ratio: str | None = None,
+    safe_mode: bool = True,
 ) -> bytes:
     """
     Edit an image via Venice API using a URL.
@@ -95,7 +102,8 @@ def edit_image_from_url(
     payload = {
         "image": image_url,
         "prompt": prompt,
-        "modelId": model_id,
+        "model": model_id,
+        "safe_mode": safe_mode,
     }
 
     if aspect_ratio:
@@ -123,11 +131,22 @@ def main() -> int:
     ap.add_argument("--prompt", "-p", help="Edit instructions (e.g., 'add sunglasses', 'change sky to sunset')")
     ap.add_argument("--model", default=DEFAULT_MODEL, help=f"Model ID (default: {DEFAULT_MODEL or 'none configured'})")
     ap.add_argument("--aspect-ratio", help="Output aspect ratio (auto, 1:1, 3:2, 16:9, 21:9, 9:16, 2:3, 3:4, 4:5)")
+    ap.add_argument(
+        "--safe-mode", action=argparse.BooleanOptionalAction,
+        help="Enable Venice's maturity setting; --no-safe-mode disables it (default: edit.safe_mode config, otherwise true)",
+    )
     ap.add_argument("--out-dir", help="Output directory (default: shared/media/venice-edit/)")
     ap.add_argument("--output", "-o", help="Output filename (default: auto-generated)")
     ap.add_argument("--list-models", action="store_true", help="List available edit/inpaint models and exit")
     ap.add_argument("--no-validate", action="store_true", help="Skip model validation")
     args = ap.parse_args()
+
+    try:
+        configured_safe_mode = load_safe_mode("edit")
+    except ValueError as e:
+        ap.error(str(e))
+    if args.safe_mode is None:
+        args.safe_mode = configured_safe_mode
 
     if not args.model:
         print(
@@ -193,6 +212,7 @@ def main() -> int:
                 prompt=args.prompt,
                 model_id=args.model,
                 aspect_ratio=args.aspect_ratio,
+                safe_mode=args.safe_mode,
             )
         except RuntimeError as e:
             print(f"Error: {e}", file=sys.stderr)
@@ -227,6 +247,7 @@ def main() -> int:
                 prompt=args.prompt,
                 model_id=args.model,
                 aspect_ratio=args.aspect_ratio,
+                safe_mode=args.safe_mode,
             )
         except RuntimeError as e:
             print(f"Error: {e}", file=sys.stderr)

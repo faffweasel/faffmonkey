@@ -528,15 +528,15 @@ class TestVeniceMedia:
         assert result.returncode == 2
         assert "VENICE_API_KEY" in result.stderr
 
-    def _load_venice_image(self, monkeypatch, tmp_path):
+    def _load_venice_script(self, monkeypatch, tmp_path, script="venice-image"):
         import importlib.util
         # The script loads its config at import and seeds skills-data under
         # whatever workspace it resolves; never let that be the checkout.
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
-        path = _CONTRIB_SKILLS / "venice-ai-media" / "scripts" / "venice-image.py"
+        path = _CONTRIB_SKILLS / "venice-ai-media" / "scripts" / f"{script}.py"
         sys.path.insert(0, str(path.parent))
         try:
-            spec = importlib.util.spec_from_file_location("venice_image_under_test", path)
+            spec = importlib.util.spec_from_file_location(script.replace("-", "_") + "_under_test", path)
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
         finally:
@@ -546,7 +546,7 @@ class TestVeniceMedia:
     def test_sizing_params_sent_only_when_requested(self, monkeypatch, tmp_path):
         """Unconditional width/height defaults break every aspect-ratio
         model, including the skill's own default."""
-        mod = self._load_venice_image(monkeypatch, tmp_path)
+        mod = self._load_venice_script(monkeypatch, tmp_path)
         captured = {}
         monkeypatch.setattr(
             mod, "api_json",
@@ -580,6 +580,101 @@ class TestVeniceMedia:
         )
         assert captured["width"] == 1024 and captured["height"] == 768
 
+    @pytest.mark.parametrize("operation", [
+        "image-single", "image-batch", "image-random", "edit-file", "edit-url",
+    ])
+    @pytest.mark.parametrize("configured, flag, expected", [
+        (None, None, False),
+        (False, None, False),
+        (True, None, True),
+        (False, "--safe-mode", True),
+        (True, "--no-safe-mode", False),
+    ])
+    def test_safe_mode_and_model_on_wire(
+        self, monkeypatch, tmp_path, operation, configured, flag, expected,
+    ):
+        """Every request sends the resolved boolean; edits use the model field."""
+        import email.policy
+        from email.parser import BytesParser
+        from unittest.mock import patch
+
+        editing = operation.startswith("edit")
+        section = "edit" if editing else "image"
+        script = f"venice-{section}"
+        settings = {"model": "test-model"}
+        if configured is not None:
+            settings["safe_mode"] = configured
+        config_dir = tmp_path / "skills-data" / "venice-ai-media"
+        config_dir.mkdir(parents=True)
+        (config_dir / "config.json").write_text(json.dumps({section: settings}))
+        mod = self._load_venice_script(monkeypatch, tmp_path, script)
+        args = [script, "--no-validate"]
+        if flag:
+            args.append(flag)
+        if operation != "image-random":
+            args.extend(["--prompt", "Change the lighting"])
+        if operation in ("image-single", "edit-file", "edit-url"):
+            args.extend(["--output", str(tmp_path / "output.png")])
+        else:
+            args.extend(["--out-dir", str(tmp_path / "output")])
+        if operation == "edit-url":
+            args.extend(["--url", "https://example.com/image.png"])
+        if operation == "edit-file":
+            image = tmp_path / "input.png"
+            image.write_bytes(b"\x89PNG\r\n\x1a\n")
+            args.extend(["--input", str(image)])
+        monkeypatch.setattr(sys, "argv", args)
+        monkeypatch.setenv("VENICE_API_KEY", "test-key")
+
+        with patch("urllib.request.urlopen") as urlopen:
+            response = urlopen.return_value.__enter__.return_value
+            response.read.return_value = (
+                b"\x89PNG\r\n\x1a\n" if editing else b'{"images": ["iVBORw0KGgo="]}'
+            )
+            assert mod.main() == 0
+        urlopen.assert_called_once()
+        request = urlopen.call_args.args[0]
+        endpoint = "edit" if editing else "generate"
+        assert request.full_url == f"https://api.venice.ai/api/v1/image/{endpoint}"
+        assert request.get_method() == "POST"
+        if operation == "edit-file":
+            content_type = request.get_header("Content-type")
+            message = BytesParser(policy=email.policy.default).parsebytes(
+                f"Content-Type: {content_type}\r\n\r\n".encode() + request.data
+            )
+            fields = {
+                part.get_param("name", header="content-disposition"): part.get_payload(decode=True)
+                for part in message.iter_parts()
+            }
+            assert fields["safe_mode"] == (b"true" if expected else b"false")
+            assert fields["model"] == b"test-model"
+            assert "modelId" not in fields
+            assert fields["image"] == b"\x89PNG\r\n\x1a\n"
+        else:
+            payload = json.loads(request.data)
+            assert payload["safe_mode"] is expected
+            assert payload["model"] == "test-model"
+            assert "modelId" not in payload
+
+    @pytest.mark.parametrize("section", ["image", "edit"])
+    @pytest.mark.parametrize("invalid", ["false", "true", 0, 1, None, [], {}])
+    def test_invalid_safe_mode_rejected_before_auth(self, tmp_path, section, invalid):
+        """Safe-mode config must be a JSON boolean, even with a CLI override."""
+        config_dir = tmp_path / "skills-data" / "venice-ai-media"
+        config_dir.mkdir(parents=True)
+        (config_dir / "config.json").write_text(json.dumps({
+            section: {"model": "test-model", "safe_mode": invalid},
+        }))
+        result = _run(
+            "venice-ai-media", f"venice-{section}.py",
+            ["--prompt", "Change the lighting", "--no-safe-mode", "--no-validate"],
+            {"WORKSPACE": str(tmp_path), "VENICE_API_KEY": ""},
+        )
+        assert result.returncode == 2
+        assert f"{section}.safe_mode must be a boolean" in result.stderr
+        assert "VENICE_API_KEY" not in result.stderr
+        assert "Traceback" not in result.stderr
+
     def test_edit_defaults_to_shared_media(self):
         """Edits go to shared/media as HUMAN.md documents, not beside the
         input image."""
@@ -598,7 +693,7 @@ class TestVeniceMedia:
             importlib.reload(venice_common)
         finally:
             sys.path.pop(0)
-        mod = self._load_venice_image(monkeypatch, tmp_path)
+        mod = self._load_venice_script(monkeypatch, tmp_path)
 
         def boom(**kwargs):
             raise RuntimeError("model rejected the request")
@@ -628,6 +723,8 @@ class TestVeniceMedia:
         cfg = venice_common.load_config()
         assert cfg["edit"]["model"] == "firered-image-edit-1.1"
         assert cfg["image"]["model"] == "qwen-image-3"
+        assert cfg["image"]["safe_mode"] is True
+        assert cfg["edit"]["safe_mode"] is True
         assert "gpt" not in json.dumps(cfg)
         copied = tmp_path / "skills-data" / "venice-ai-media" / "config.json"
         assert json.loads(copied.read_text()) == cfg
