@@ -229,24 +229,23 @@ def save_pin(pin):
         f.write("\n")
 
 
-def get_current():
-    """The reading to give when nobody named a station.
-
-    The pinned station if there is one; otherwise the multi-station
-    aggregate around the configured location. A box average is the wrong
-    answer once the user has seen one station read 4 and the next read
-    101, which is why pinning exists.
-    """
+def get_current() -> dict:
+    """Read the pinned station, otherwise the nearest to the configured coordinates."""
     pin = load_pin()
     if pin is not None:
         result = get_aqi_by_id(pin["uid"])
         if "error" not in result:
             result["pinned"] = True
         return result
-    result = get_local_multi()
-    if isinstance(result, dict) and "error" in result:
-        result["error"] += " (or pin a station: aqi pin <uid>)"
-    return result
+    loc = _load_location()
+    if not loc:
+        return {"error": "No location configured: set real coordinates in "
+                "config/location.json (or pin a station: aqi pin <uid>)"}
+    lat, lng, city = loc
+    problem = _coordinate_problem(lat, lng)
+    if problem:
+        return {"error": f"location.json for {city}: {problem}; set the real coordinates"}
+    return get_aqi_by_geo(lat, lng)
 
 
 def get_local_multi():
@@ -390,7 +389,7 @@ if __name__ == "__main__":
         print("  aqi.py station <uid>            — AQI from specific station ID")
         print("  aqi.py geo <lat> <lng>          — nearest station to coordinates")
         print("  aqi.py multi                    — all stations near configured location")
-        print("  aqi.py current                  — the pinned station, else multi")
+        print("  aqi.py current                  — the pinned station, else the nearest station")
         print("  aqi.py pin <uid>                — make a station the default for current")
         print("  aqi.py pin                      — show the pinned station")
         print("  aqi.py unpin                    — clear it")
@@ -402,10 +401,8 @@ if __name__ == "__main__":
         result = get_current()
         if isinstance(result, dict) and "error" in result:
             print(f"Error: {result['error']}")
-        elif result.get("pinned"):
-            _print_reading(result)
         else:
-            _print_multi(result)
+            _print_reading(result)
         sys.exit(0)
 
     if cmd == "pin":
@@ -427,11 +424,14 @@ if __name__ == "__main__":
 
     if cmd == "unpin":
         save_pin(None)
-        print("Unpinned. `aqi current` falls back to all stations near the configured location.")
+        print("Unpinned. `aqi current` uses the nearest station to the configured coordinates.")
         sys.exit(0)
 
     if cmd == "search":
-        keyword = sys.argv[2] if len(sys.argv) > 2 else "hanoi"
+        if len(sys.argv) < 3:
+            print("Usage: aqi.py search <keyword>")
+            sys.exit(1)
+        keyword = sys.argv[2]
         results = search_stations(keyword)
         if isinstance(results, dict) and "error" in results:
             print(f"Error: {results['error']}")
@@ -464,7 +464,7 @@ if __name__ == "__main__":
         else:
             _print_reading(result)
 
-    elif cmd in ("hanoi-multi", "multi", "local-multi"):
+    elif cmd in ("multi", "local-multi"):
         _print_multi(get_local_multi())
 
     elif len(sys.argv) > 2 and sys.argv[2] == "forecast":

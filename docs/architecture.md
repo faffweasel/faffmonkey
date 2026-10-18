@@ -35,11 +35,11 @@ contrib/            reviewed reference extensions, skills, provider data
 templates/          default workspace files and built-in skills
 
 Data root ($FAFF_HOME, default ~/.faffmonkey; never in the checkout):
-workspace/          agent workspace, bind-mounted read-write
-state/              runtime config and secrets; outside the file-tool boundary
-state/backups/      compaction checkpoints
-extensions/         active extensions, user-controlled, mounted read-only
-backups/            faff backup and faff update snapshots
+workspace/              agent workspace, bind-mounted read-write
+state/                  runtime config and secrets; outside the file-tool boundary
+state/backups/          compaction checkpoints
+extensions/             active extensions, user-controlled, mounted read-only
+backups/                faff backup and faff update snapshots
 requirements.extra.txt  extension pip deps (a build mirror stays in the checkout)
 ```
 
@@ -58,9 +58,8 @@ is a second checkout with its own .env and data root.
   inbound media), config/ (jobs.json, location.json), documents/.
 - **state/** holds config.json, .env (secrets), commands.json,
   sessions.db, trusted.json, cron-state.json, logs/, backups/. File
-  tools cannot reach it; shell
-  can, because the container, not the path check, is the security
-  perimeter.
+  tools cannot reach it; shell can, because the container, not the path
+  check, is the security perimeter.
 - **contrib/** supplies seam implementations and optional skills. Setup
   wizards copy seam modules into extensions/; `faff skill install <name>`
   copies skills into workspace/skills/. Both record provenance in
@@ -98,10 +97,9 @@ into a megabyte of base64 per turn.
 ### Agent loop
 
 `runtime/loop.py`. Synchronous. One turn: sync history with the store,
-slash-command dispatch, persist the user
-message, resolve the model slot,
-then the completion loop: call the provider, dispatch any tool calls
-through the registry, append results, repeat until a text-only
+slash-command dispatch, persist the user message, resolve the model
+slot, then the completion loop: call the provider, dispatch any tool
+calls through the registry, append results, repeat until a text-only
 response. Guards: 50 tool calls per turn, 25 LLM round-trips per turn,
 and two turn clocks: a 600s inactivity timeout that genuinely resets on
 each provider response and each tool result, plus a 3600s absolute cap
@@ -109,13 +107,12 @@ so a turn that keeps making progress cannot run all day. Each provider
 call times out after 120s by default (`timeout` on the model entry), so
 a hung provider spends its 3 attempts inside one inactivity window and
 fails over; messages queue behind a turn, so a long wait here stalls
-every one of them. Empty
-responses retry up to 3 times with a nudge; before that can trigger,
-the provider parser treats a response whose content is empty but whose
-reasoning/reasoning_content field carries text (reasoning models over
-OpenAI-compatible endpoints, e.g. Kimi via Ollama Cloud) as that
-reasoning text, and logs the response shape whenever content comes back
-empty so the failure is diagnosable. When a turn is cut short
+every one of them. Empty responses retry up to 3 times with a nudge;
+before that can trigger, the provider parser treats a response whose
+content is empty but whose reasoning/reasoning_content field carries
+text (reasoning models over OpenAI-compatible endpoints, e.g. Kimi via
+Ollama Cloud) as that reasoning text, and logs the response shape whenever
+content comes back empty so the failure is diagnosable. When a turn is cut short
 mid-batch, every remaining tool call still gets an error result, since
 an assistant message with unanswered tool calls is rejected by strict
 providers on every later turn. On the wire every message carries a
@@ -169,10 +166,9 @@ Three model slots by default (`main`, `cheap`, `vision`), and routing
 rules mapping tasks to slots: conversation, compaction, heartbeat,
 cron_default, image_understanding. `models` is an open map, so extra
 slots can be added and named by a job's `model` override. Cron jobs can
-override per job. On
-rate-limit, timeout, or connection errors the provider layer retries
-with exponential backoff (honouring retry_after) then walks
-`fallback_models`; auth errors skip retry and fall through
+override per job. On rate-limit, timeout, or connection errors the
+provider layer retries with exponential backoff (honouring retry_after)
+then walks `fallback_models`; auth errors skip retry and fall through
 immediately.
 
 Before cron and heartbeat runs, local provider endpoints receive a
@@ -189,9 +185,8 @@ mode, so `"cron_default": "cheap"` covers every job without a `model`.
 `runtime/bootstrap.py` assembles, in order: SOUL.md, IDENTITY.md,
 USER.md, AGENTS.md, tool summary, voice note (when a transcriber or
 synthesiser is configured), skill catalog (names and descriptions
-only), instruction-source policy, current time and
-location, MEMORY.md, LEARNINGS.md, today and yesterday's daily logs
-(memory/daily/YYYY-MM-DD.md),
+only), instruction-source policy, current time and location, MEMORY.md,
+LEARNINGS.md, today and yesterday's daily logs (memory/daily/YYYY-MM-DD.md),
 pending carry-over items, and the preconscious buffer. Isolated cron
 sessions load a reduced subset: SOUL.md, IDENTITY.md, USER.md, AGENTS.md,
 the time and MEMORY.md. Main and agent cron sessions use the full
@@ -267,10 +262,10 @@ capture, elapsed time is measured from the first pending user message.
 It tries the compaction route first, then the conversation route if the
 first route is unavailable or its provider call fails.
 The runtime appends the content, prefixed with the local time, to
-`memory/daily/<today>.md` in the
-configured timezone; the model never chooses the path and nothing is
-ever overwritten. No tool call means nothing worth keeping; the cursor
-still advances. Nothing else changes: no compaction, no new session,
+`memory/daily/<today>.md` in the configured timezone; the model never
+chooses the path and nothing is ever overwritten. No tool call means
+nothing worth keeping; the cursor still advances. Nothing else changes:
+no compaction, no new session,
 history untouched. Idle sessions make no calls. The evening job's full
 flush remains the detailed write-up; the note is what survives when it
 fails.
@@ -331,7 +326,14 @@ image installs them if present. The core image has zero pip packages.
 
 A skill is a directory under `workspace/skills/`: `SKILL.md` (required)
 plus optional `scripts/`, `references/`, `assets/`, and a `HUMAN.md`.
-Runtime data lives separately in `workspace/skills-data/<name>/`, and so does a skill's own configuration; `config/` holds only cross-skill files (`location.json`) and the restricted `jobs.json`. `location.json` coordinates are checked by `bootstrap.coordinate_problem` (a warning at prompt assembly, and a `faff doctor` line): `0,0` and out-of-range values are placeholders, and the weather and aqi skills refuse them rather than query a real point under the configured city's name.
+
+Runtime data lives separately in `workspace/skills-data/<name>/`, and so
+does a skill's own configuration; `config/` holds only cross-skill files
+(`location.json`) and the restricted `jobs.json`. `location.json`
+coordinates are checked by `bootstrap.coordinate_problem` (a warning at
+prompt assembly, and a `faff doctor` line): `0,0` and out-of-range values
+are placeholders, and the weather and aqi skills refuse them rather than
+query a real point under the configured city's name.
 
 **Two documents per skill.** SKILL.md is LLM-facing runtime
 instruction: when to invoke, actions, how to interpret output. HUMAN.md
@@ -477,13 +479,14 @@ success); a deterministic 0-5 minute stagger for top-of-hour jobs
 past rather than a window it has to land inside; JSONL run logs per job
 in `state/logs/cron/`, timestamped in UTC and rendered in the config
 timezone at display time, kept for 14 days and at most 2000 lines per
-job; output of a bare `NO_REPLY` (quotes,
-backticks and trailing punctuation tolerated) suppresses delivery; a stale-ack guard re-prompts once when the response looks
-like "on it" rather than a result; `faff cron list|run|history` for
-operations. `faff cron run` has no channels, so it prints the job's
-output and says which channel the scheduler would deliver to, rather
-than recording a failed delivery. Cron OR-semantics gotcha: day-of-month and day-of-week both
-set matches either, not both.
+job; output of a bare `NO_REPLY` (quotes, backticks and trailing
+punctuation tolerated) suppresses delivery; a stale-ack guard re-prompts
+once when the response looks like "on it" rather than a result;
+`faff cron list|run|history` for operations. `faff cron run` has no
+channels, so it prints the job's output and says which channel the
+scheduler would deliver to, rather than recording a failed delivery.
+Cron OR-semantics gotcha: day-of-month and day-of-week both set matches
+either, not both.
 
 A tick will look back for a fire it owes by a six-minute catch-up plus
 the five-minute stagger allowance, eleven minutes in total. That covers
@@ -715,8 +718,6 @@ container's egress is the real limit on exfiltration.
 
 ## Tools
 
-<!-- Keep defaults aligned with DEFAULT_TOOL_PERMISSIONS in src/faffmonkey/config.py and the tools table in docs/configuration.md. -->
-
 | Tool | Default | Notes |
 |---|---|---|
 | file_read / file_list / file_write / file_edit | always | workspace-only; file_list is one directory, non-recursive, symlinks skipped; file_write has mode=append; post-write lint (.py/.json/.toml/.yaml, informational). Each path component reuses an unambiguous case-insensitive match to an existing non-symlink entry. file_write reports the actual written path |
@@ -757,9 +758,9 @@ Telegram registers them as the bot's command menu and strips the
 the slash command includes a one-line cron health summary.
 
 Docker is required for production: multi-stage build, digest-pinned
-base, tzdata, BuildKit, log rotation caps, and the bind mounts
-from the data root (workspace rw, state rw, extensions read-only). The process runs as
-an unprivileged user (uid 1000, overridable via `FAFF_UID`/`FAFF_GID`
+base, tzdata, BuildKit, log rotation caps, and the bind mounts from the
+data root (workspace rw, state rw, extensions read-only). The process
+runs as an unprivileged user (uid 1000, overridable via `FAFF_UID`/`FAFF_GID`
 in compose) so files it writes to the mounts belong to the operator,
 not root. `faff` is on PATH in the image and there is no entrypoint, so
 `docker compose run` and `docker compose exec` both take the same

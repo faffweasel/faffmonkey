@@ -32,16 +32,18 @@ so polling is never the constraint.
    }
    ```
 
-   The `multi` command aggregates all stations within roughly 5km of these
-   coordinates. If you move cities, update this file; every location-aware
-   skill adapts automatically.
+   Without a station pin, `current` reads the nearest station to these
+   coordinates. `multi` explicitly compares stations within roughly 5km.
+   If you move cities, update this file; every location-aware skill adapts
+   automatically. Preserve existing fields when updating it.
 
 ## Station pinning
 
-The default city lookup returns whichever station the API selects, which can
-vary, and `multi` averages every station in the box, so one station reporting
-4 next to one reporting 101 gives a meaningless middle. Find your nearby
-stations with `aqi search <area>` and pin the one you trust:
+`aqi current` reads one station: the pinned station, otherwise the nearest
+station to the configured coordinates. `aqi <city>` lets the API choose a
+station for that city. `aqi multi` compares nearby stations and returns an
+average and range. Find nearby stations with `aqi search <area>` and pin
+the one you trust:
 
 ```
 aqi pin 1451
@@ -50,13 +52,13 @@ aqi pin 1451
 (or tell the agent "pin station 1451"). From then on `aqi current`, which is
 what the agent uses for a plain "what's the air like" and for the morning
 briefing, reads that station. The pin lives in `skills-data/aqi/config.json`;
-`aqi unpin` clears it.
+`aqi unpin` clears it and restores nearest-station selection.
 
 ## Sensor: readings and a threshold alert
 
 `scripts/run.py` is the sensor entry point. On a `session: "none"` cron
-job it appends the current reading (the pinned station, else the
-average of the stations near your location) to
+job it appends the current reading (the pinned station, otherwise the
+nearest station to the configured coordinates) to
 `workspace/readings/aqi.jsonl`, kept for seven days, and drops a
 heartbeat trigger the first time each day the AQI is above your
 threshold. The heartbeat then wakes the agent with the reading and
@@ -69,6 +71,10 @@ your standing instructions, and it decides what to say.
    ```json
    {"watch_threshold": 180}
    ```
+
+   This example is a single setting. Merge it into the existing JSON
+   object, preserving `pinned_station` and all other keys. Use the example
+   as the whole file only when creating a new configuration.
 
    Without it the sensor only records readings, which still lets the
    agent answer "how has the air been this week" from the file.

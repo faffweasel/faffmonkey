@@ -85,18 +85,6 @@ def main() -> int:
         level = aqi.aqi_description(value)
         summary = f"AQI {value} ({level}) at {city}, dominant {result.get('dominant', '?')}"
         data = {"aqi": value, "level": level, "city": city, "dominant": result.get("dominant")}
-    elif isinstance(result.get("avg_aqi"), (int, float)):
-        # Every station near the configured location, averaged.
-        value = result["avg_aqi"]
-        level = aqi.aqi_description(value)
-        summary = (
-            f"AQI {value} ({level}) average of {result.get('count', '?')} stations near {city}, "
-            f"range {result.get('min_aqi', '?')}-{result.get('max_aqi', '?')}, worst {result.get('worst', '?')}"
-        )
-        data = {
-            "aqi": value, "level": level, "city": city,
-            "min": result.get("min_aqi"), "max": result.get("max_aqi"), "worst": result.get("worst"),
-        }
     else:
         print(f"error: no AQI value in reading: {result}", file=sys.stderr)
         return 1

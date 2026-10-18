@@ -84,20 +84,89 @@ class TestAqi:
         result = _run("aqi", "aqi.py", ["london"], {"AQICN_API_KEY": ""})
         assert "AQICN_API_KEY not set" in result.stdout
 
-    def test_multi_without_location_reports_config(self, tmp_path):
+    def test_search_requires_a_keyword(self):
+        """Station searches must not silently choose a city."""
+        result = _run("aqi", "aqi.py", ["search"], {"AQICN_API_KEY": ""})
+        assert result.returncode == 1
+        assert result.stdout.strip() == "Usage: aqi.py search <keyword>"
+
+    @pytest.mark.parametrize("command", ["current", "multi"])
+    def test_without_location_reports_config(self, tmp_path, command):
         result = _run(
-            "aqi", "aqi.py", ["multi"],
+            "aqi", "aqi.py", [command],
             {"AQICN_API_KEY": "x", "WORKSPACE": str(tmp_path)},
         )
         assert "No location configured" in result.stdout
 
-    def test_multi_with_placeholder_coordinates_refused(self, tmp_path):
-        _write_location(tmp_path, 0, 0)
+    @pytest.mark.parametrize("command", ["current", "multi"])
+    @pytest.mark.parametrize("lat,lng,problem", [(0, 0, "placeholder"), (91, 0, "out of range")])
+    def test_invalid_coordinates_refused(self, tmp_path, command, lat, lng, problem):
+        """Missing or invalid coordinates cannot select a real monitoring station."""
+        _write_location(tmp_path, lat, lng)
         result = _run(
-            "aqi", "aqi.py", ["multi"],
-            {"AQICN_API_KEY": "x", "WORKSPACE": str(tmp_path)},
+            "aqi", "aqi.py", [command],
+            {"AQICN_API_KEY": "", "WORKSPACE": str(tmp_path)},
         )
-        assert "placeholder" in result.stdout
+        assert problem in result.stdout
+
+    @pytest.mark.parametrize("pinned", [False, True])
+    def test_current_displays_one_station(self, monkeypatch, tmp_path, capsys, pinned):
+        """Current selects the pin or nearest station and reports its own reading."""
+        import runpy
+        from unittest.mock import patch
+
+        _write_location(tmp_path, 38.722, -9.139)
+        skill_data = tmp_path / "skills-data" / "aqi"
+        if pinned:
+            skill_data.mkdir(parents=True)
+            (skill_data / "config.json").write_text(json.dumps({
+                "pinned_station": {"uid": 4321, "name": "Riverside Park"},
+            }))
+        monkeypatch.setenv("WORKSPACE", str(tmp_path))
+        monkeypatch.setenv("SKILL_DATA", str(skill_data))
+        monkeypatch.setenv("AQICN_API_KEY", "test-key")
+        monkeypatch.setattr(sys, "argv", ["aqi.py", "current"])
+        feed = {"status": "ok", "data": {
+            "aqi": 101, "dominentpol": "pm25",
+            "city": {"name": "Riverside Park"}, "time": {"s": "2026-08-23 14:00"},
+        }}
+        with patch("urllib.request.urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = json.dumps(feed).encode()
+            with pytest.raises(SystemExit) as exited:
+                runpy.run_path(str(_CONTRIB_SKILLS / "aqi" / "scripts" / "aqi.py"), run_name="__main__")
+        assert exited.value.code == 0
+        urlopen.assert_called_once()
+        endpoint = "@4321" if pinned else "geo:38.722;-9.139"
+        assert urlopen.call_args.args[0].full_url == f"https://api.waqi.info/feed/{endpoint}/?token=test-key"
+        output = capsys.readouterr().out
+        assert "Riverside Park: AQI 101" in output
+        assert "Measured: 2026-08-23 14:00" in output
+        assert ("[pinned station]" in output) is pinned
+        assert "Range:" not in output and "avg" not in output
+
+    def test_failed_pin_does_not_select_another_station(self, monkeypatch, tmp_path, capsys):
+        """An unavailable pinned station stays pinned and its error is reported."""
+        import runpy
+        from unittest.mock import patch
+
+        _write_location(tmp_path, 38.722, -9.139)
+        skill_data = tmp_path / "skills-data" / "aqi"
+        skill_data.mkdir(parents=True)
+        config = {"pinned_station": {"uid": 4321, "name": "Riverside Park"}, "watch_threshold": 180}
+        config_path = skill_data / "config.json"
+        config_path.write_text(json.dumps(config))
+        monkeypatch.setenv("WORKSPACE", str(tmp_path))
+        monkeypatch.setenv("SKILL_DATA", str(skill_data))
+        monkeypatch.setenv("AQICN_API_KEY", "test-key")
+        monkeypatch.setattr(sys, "argv", ["aqi.py", "current"])
+        with patch("urllib.request.urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = b'{"status":"error","data":"station unavailable"}'
+            with pytest.raises(SystemExit):
+                runpy.run_path(str(_CONTRIB_SKILLS / "aqi" / "scripts" / "aqi.py"), run_name="__main__")
+        urlopen.assert_called_once()
+        assert "/feed/@4321/" in urlopen.call_args.args[0].full_url
+        assert "station unavailable" in capsys.readouterr().out
+        assert json.loads(config_path.read_text()) == config
 
     def test_location_loaded_from_workspace_env(self, tmp_path):
         config = tmp_path / "config"
@@ -126,6 +195,10 @@ class TestAqi:
         env = {"AQICN_API_KEY": "x", "WORKSPACE": str(tmp_path), "SKILL_DATA": str(data_dir)}
 
         assert "No station pinned" in _run("aqi", "aqi.py", ["pin"], env).stdout
+        data_dir.mkdir(parents=True)
+        config_path = data_dir / "config.json"
+        settings = {"watch_threshold": 180, "other_setting": {"enabled": True}}
+        config_path.write_text(json.dumps(settings))
 
         sys.path.insert(0, str(_CONTRIB_SKILLS / "aqi" / "scripts"))
         try:
@@ -144,10 +217,14 @@ class TestAqi:
                     by_id.assert_called_once_with(4321)
                 assert result["pinned"] is True and result["aqi"] == 101
                 assert json.loads((data_dir / "config.json").read_text())["pinned_station"]["uid"] == 4321
+                assert json.loads(config_path.read_text()) == {
+                    **settings, "pinned_station": {"uid": 4321, "name": "Riverside Park"},
+                }
 
                 aqi.save_pin(None)
                 assert aqi.load_pin() is None
-                with patch.object(aqi, "get_local_multi", return_value={"error": "No location configured"}):
+                assert json.loads(config_path.read_text()) == settings
+                with patch.object(aqi, "_load_location", return_value=None):
                     assert "pin a station" in aqi.get_current()["error"]
             finally:
                 del os.environ["SKILL_DATA"]
@@ -1609,14 +1686,24 @@ class TestAqiSensor:
         assert not self._trigger(tmp_path).exists()
         assert (tmp_path / "readings" / "aqi.jsonl").exists()
 
-    def test_multi_station_result_uses_the_average(self, monkeypatch, tmp_path):
-        reading = {"city": "Hanoi", "count": 3, "avg_aqi": 200, "min_aqi": 150, "max_aqi": 240, "worst": "Old Quarter"}
-        sensor, patched = self._sensor(monkeypatch, tmp_path, reading)
-        with patched:
+    def test_unpinned_sensor_records_nearest_station(self, monkeypatch, tmp_path):
+        """The unattended sensor uses the same nearest-station selection as current."""
+        from unittest.mock import patch
+
+        _write_location(tmp_path, 38.722, -9.139)
+        monkeypatch.setenv("WORKSPACE", str(tmp_path))
+        monkeypatch.setenv("SKILL_DATA", str(tmp_path / "skills-data" / "aqi"))
+        monkeypatch.setenv("TZ", "UTC")
+        sensor = _load_sensor("aqi", "aqi_sensor")
+        feed = {"status": "ok", "data": {
+            "aqi": 101, "dominentpol": "pm25", "city": {"name": "Riverside Park"},
+        }}
+        with patch.object(sensor.aqi, "_fetch", return_value=feed) as fetch:
             assert sensor.main() == 0
-        summary = json.loads((tmp_path / "readings" / "aqi.jsonl").read_text())["summary"]
-        assert "AQI 200" in summary and "3 stations" in summary and "Old Quarter" in summary
-        assert self._trigger(tmp_path).exists()
+        fetch.assert_called_once_with("https://api.waqi.info/feed/geo:38.722;-9.139/")
+        reading = json.loads((tmp_path / "readings" / "aqi.jsonl").read_text())
+        assert reading["data"]["aqi"] == 101 and reading["data"]["city"] == "Riverside Park"
+        assert "average" not in reading["summary"] and "range" not in reading["summary"]
 
     def test_error_result_fails_the_run(self, monkeypatch, tmp_path, capsys):
         sensor, patched = self._sensor(monkeypatch, tmp_path, {"error": "No location configured"})
