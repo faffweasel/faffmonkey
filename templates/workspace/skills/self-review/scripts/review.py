@@ -187,7 +187,12 @@ def main() -> None:
 
     if promotion_candidates:
         print(f"\n## Promotion Candidates ({len(promotion_candidates)} groups)")
-        print("3+ similar entries suggest a recurring pattern. Promote to AGENTS.md or MEMORY.md.")
+        print(
+            "Review recurring patterns: promote reusable facts or rules to AGENTS.md or MEMORY.md. "
+            "For a proven multi-step workflow not covered by an existing skill, propose a skill "
+            "with a one-line description and its expected benefit. Create it only after the user "
+            "requests it or approves the proposal."
+        )
         for group in promotion_candidates:
             print()
             print("  Group:")

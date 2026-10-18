@@ -1,16 +1,16 @@
 ---
 name: skill-writer
-description: Create a new skill when the user asks for one, or when you identify a repeated task that should become a reusable automation. Also use when the user says 'save this as a skill' or 'make a skill for this'. Creates the full directory structure and a SKILL.md template. Always tell the user to review the generated files.
+description: Create a new skill when the user asks for one or approves a proposed skill. When you identify a repeated task worth automating, propose it with a one-line description before creating anything. Also use when the user says 'save this as a skill' or 'make a skill for this'. Creates the full directory structure and a SKILL.md template. Always tell the user to review the generated files.
 actions: init_skill, quick_validate, package_skill
 ---
 
 ## Core principles
 
-**The context window is a public good.** Skills share it with the system prompt, conversation history, other skills' metadata, and the user's request. Only add what the agent doesn't already know. Challenge every paragraph: does this justify its token cost?
+Include only task-specific instructions the agent needs to perform the skill.
 
-**Match specificity to fragility.** High freedom (prose instructions) when multiple approaches work. Medium freedom (pseudocode, parameterised scripts) when a preferred pattern exists. Low freedom (deterministic scripts, few parameters) when operations are fragile and consistency is critical. Think of it as a path: a narrow bridge needs guardrails, an open field doesn't.
+Use prose where judgement is needed. Use scripts where fragile operations need consistent execution.
 
-**SKILL.md is for the agent, HUMAN.md is for the human.** SKILL.md contains runtime instructions only: when to invoke, actions, how to interpret output. Setup steps, API keys, configuration, architecture explanations, and maintenance notes go in HUMAN.md, which is never loaded into context. Every skill gets both. No other auxiliary documentation (README.md, INSTALLATION_GUIDE.md, CHANGELOG.md): a skill contains what the agent needs to do the job, plus HUMAN.md for its human.
+Every skill gets SKILL.md for runtime instructions and HUMAN.md for setup, API key configuration, architecture and maintenance. HUMAN.md is never loaded into context. Do not add auxiliary documentation such as README.md, INSTALLATION_GUIDE.md or CHANGELOG.md.
 
 ## Anatomy of a skill
 
@@ -33,11 +33,11 @@ Companion data directory (indexes, caches, queues): `workspace/skills-data/<name
 | `description` | Yes | 1-1024 chars. Appears in every system prompt (Tier 1). Must be good enough for the agent to decide whether to invoke. |
 | `actions` | No | Comma-separated list of available script actions. Each must match a script filename in scripts/ exactly (`decay` runs `decay.py`; hyphens are not translated to underscores). |
 | `metadata` | No | Single-line JSON. Use `metadata: {"faffmonkey": {"requires": {"env": ["KEY"], "bins": ["ffmpeg"]}}}` for load-time gating. |
-| `timeout` | No | Seconds the harness allows an action to run (default 60, capped at 600). Declare it when an action calls a slow external API, and leave headroom above any subprocess timeout inside the script. |
+| `timeout` | No | Seconds the harness allows an action to run (default 600, capped at 600). Set a lower timeout when appropriate, leaving headroom above any subprocess timeout inside the script. |
 
 ### Body conventions
 
-Five required sections: **When to use**, **What it does**, **Arguments and flags**, **Examples**, **Limitations**. Max ~500 lines. Content beyond that belongs in `references/`. Sections can merge when the skill is simple (arguments folded into action descriptions, examples inline), but the content of all five must be present.
+Cover **When to use**, **What it does**, **Arguments and flags**, **Examples**, and **Limitations**. Combine sections where useful, but cover all five topics. Keep SKILL.md under ~500 lines; put detailed material in `references/`.
 
 ### Script naming rules
 
@@ -56,17 +56,7 @@ Not every skill needs all three. Most need only scripts/.
 
 ## Structural patterns
 
-Choose the pattern that fits, then fill in the five body sections:
-
-**Workflow-based** (sequential processes): init -> configure -> validate -> deploy. Best when there are clear step-by-step procedures.
-
-**Task-based** (independent operations): list, add, remove, search. Best when the skill offers different operations. Most faffmonkey skills use this.
-
-**Reference/guidelines** (standards, specs): brand colours, API schema, coding rules. Best for knowledge the agent should follow.
-
-**Capabilities-based** (interrelated features): auth + sessions + tokens. Best when features are tightly coupled.
-
-Patterns can mix. Start with task-based, add workflow elements for complex operations.
+Organise independent operations by action and sequential work as ordered steps. Organise reference guidance by topic and group tightly related capabilities together. Combine these layouts when needed.
 
 ## Description-writing checklist
 
@@ -75,13 +65,11 @@ The description is the primary trigger mechanism. The agent sees it in every sys
 1. **Front-load capability keywords.** "Schedule, list, and manage recurring tasks" not "A tool for managing tasks."
 2. **Include both what and when.** "Use when the user says 'every morning', 'remind me', 'check daily'."
 3. **Trigger-based, not implementation-based.** Describe what the user says, not how the code works.
-4. **Slightly pushy.** "Also use when you identify a repeated task that should become reusable automation" encourages the agent to invoke proactively.
+4. **Respect creation approval.** A repeated task can justify proposing a skill. Create it only when the user requests it or approves the proposal.
 5. **Negative boundaries.** "Do NOT use for running jobs manually. Use `faff cron run` for that."
 6. **Under 1024 characters.** The bootstrap loads every skill's description. Keep them tight.
 
 ## Process
-
-Three scripts map to the creation workflow:
 
 ### 1. init_skill.py: scaffold
 
@@ -118,13 +106,14 @@ package_skill my-new-skill
 
 ## Skill extraction from learnings
 
-When self-review identifies a recurring pattern worth automating, skill-writer creates the skill. Extraction criteria:
+When self-review identifies a recurring workflow worth automating, check existing skills before proposing a new one with a one-line description and its expected benefit. Extraction criteria:
 
 - **Recurring:** 3+ similar learnings about the same task or workflow.
-- **Verified:** the learnings have status resolved (the approach works).
+- **Verified:** the approach has been successfully used, with observed results confirming that it works.
 - **Non-obvious:** the pattern requires domain knowledge the agent wouldn't have.
 - **Broadly applicable:** the pattern applies across conversations, not just one context.
-- **User-flagged:** the user explicitly says "save this as a skill" or "make a skill for this".
+
+Create the skill only when the user requests it or approves the proposal. An explicit request such as "save this as a skill" already authorises creation.
 
 When extracting: the learnings become the seed content for the SKILL.md body. The recurring corrections become the "Limitations" or "When to use" contrast blocks.
 
@@ -132,7 +121,7 @@ When extracting: the learnings become the seed content for the SKILL.md body. Th
 
 When two skills have overlapping triggers (e.g. cron-manager and a reminders skill), add disambiguation blocks in both:
 
-- In descriptions: "Use cron-manager for precise scheduled tasks. Use reminders for casual 'remind me' requests without specific times."
+- In descriptions: "Use reminders for simple one-shot or recurring reminders, including requests with specific times. Use cron-manager for scheduled agent tasks involving prompts, tools, model selection or delivery configuration."
 - In "When to use" sections: explicit contrast blocks explaining when to choose one over the other.
 
 Document the overlap. Silent collisions waste context on double-loading and confuse the agent.
