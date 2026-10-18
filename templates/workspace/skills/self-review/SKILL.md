@@ -28,7 +28,7 @@ Run `review` when LEARNINGS.md exceeds ~30 entries, after a burst of corrections
 
 ```
 add --tag LRN --summary "stdlib-only means no requests library, use urllib.request" --priority high --area backend
-add --tag ERR --summary "Docker build fails on ARM64" --details "FROM python:3.11-slim needs --platform=linux/amd64 on Apple Silicon" --area infra
+add --tag ERR --summary "API request timed out" --details "No response arrived before the request timeout. The cause is not yet established." --area backend
 ```
 
 **review**, analyse LEARNINGS.md against AGENTS.md and MEMORY.md. Read-only; outputs recommendations:
