@@ -121,10 +121,8 @@ class TestFormatTime:
 
 
 class TestReadLocation:
-    """The schema is the one aqi, weather and timezone HUMAN.md all document
-    and their three scripts all read. This reader wanted a flat "city" that
-    nothing else in the system writes, so the line never reached a prompt.
-    """
+    """Bootstrap reads the nested location schema used by the shipped
+    location skills and also accepts the flat city form."""
 
     def test_reads_documented_nested_city(self, tmp_path):
         config = tmp_path / "config"
@@ -177,8 +175,10 @@ class TestReadLocation:
 
 
 class TestCoordinateProblem:
-    """The agent wrote lat 0, lng 0 for Hanoi. Nothing in the runtime
-    noticed, and the weather skill reported the Gulf of Guinea as Hanoi."""
+    """Coordinate validation flags placeholders, invalid ranges and nonnumeric
+    values. Bootstrap warns about problems while retaining the configured city.
+    Missing coordinates are allowed.
+    """
 
     def test_placeholder_zero_zero(self):
         assert "placeholder" in coordinate_problem({"city": "Hanoi", "lat": 0, "lng": 0})
@@ -312,8 +312,8 @@ class TestLoadBootstrapFullMode:
         assert "shell_exec: ask" in result.text
 
     def test_voice_facts_only_when_configured(self, tmp_path):
-        """Told nothing, the agent said it could not send voice messages
-        while the runtime synthesised its reply into one."""
+        """The full prompt explains transcription and spoken replies when voice
+        is configured. Unconfigured and cron prompts omit those instructions."""
         from dataclasses import replace
         from faffmonkey.config import VoiceConfig
 

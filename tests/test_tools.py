@@ -1172,16 +1172,14 @@ class TestIsProtected:
         assert _is_protected("config/jobs.json") is True
 
     def test_identity_files_are_the_agents_own(self):
-        """The agent is in charge of its own identity; the rule about asking
-        before rewriting SOUL.md lives in AGENTS.md, not here. The hardcoded
-        block also stopped the heartbeat skill doing what it documents."""
+        """Identity files are writable through file tools. AGENTS.md governs
+        when changes require user approval."""
         for name in ("SOUL.md", "IDENTITY.md", "AGENTS.md", "USER.md", "HEARTBEAT.md"):
             assert _is_protected(name) is False, name
 
     def test_skills_are_the_agents_own(self):
-        """skills/ is the agent's own, not protected like the identity files:
-        skill-writer scaffolds SKILL.md for the agent to fill in, and every
-        "customise this skill" instruction depends on it."""
+        """Skill files are writable so scaffolded and installed skills can
+        be customised."""
         assert _is_protected("skills/my-skill/SKILL.md") is False
         assert _is_protected("skills/morning-routine/scripts/prepare.py") is False
 
@@ -1205,8 +1203,8 @@ class TestIsProtected:
 
 
 class TestWorkspacePrefixRejected:
-    """The agent wrote workspace/cake.md, every doc it had read called the
-    directory that, and got workspace/workspace/cake.md."""
+    """File tools reject a leading workspace/ prefix and explain how to use
+    a path relative to the workspace root."""
 
     def test_write_with_workspace_prefix_is_refused_with_the_right_path(self, ws):
         reg = _registry(ws, {"file_write": "always"})
@@ -1226,8 +1224,8 @@ class TestWorkspacePrefixRejected:
         assert result.is_error and "documents/" in result.content
 
     def test_state_prefix_is_refused_as_operator_territory(self, ws):
-        """"Created state/commands.json" landed in workspace/state/, which
-        nothing reads, and the agent said it was done."""
+        """File tools reject state/ paths so runtime configuration is not
+        mistakenly created inside the workspace."""
         reg = _registry(ws, {"file_write": "always"})
         result = reg.dispatch(ToolCall(id="t1", name="file_write", arguments={
             "path": "state/commands.json", "content": "{}",
@@ -1246,10 +1244,8 @@ class TestWorkspacePrefixRejected:
 
 
 class TestProtectedFileHintNamesTheRoute:
-    """The refusal said "confirm with the user before writing". The agent
-    asked, was told yes, tried again, failed again, and told the user the
-    protection "sometimes clears on a new conversation". It should have
-    run cron-manager update."""
+    """Protected-file refusals identify the supported editing route without
+    suggesting user approval bypasses the protection."""
 
     def test_jobs_json_points_at_cron_manager(self, ws):
         (ws / "config").mkdir()
@@ -1265,10 +1261,8 @@ class TestProtectedFileHintNamesTheRoute:
 
 
 class TestCaseOnlyPathDifference:
-    """memory/people/Sam.md and memory/people/sam.md both existed in a
-    real workspace, each with half the record, because the model
-    capitalised the name as the user last typed it and the container
-    filesystem is case-sensitive."""
+    """File tools resolve case variations to existing paths so one record
+    is not split across differently capitalised names."""
 
     def _write(self, reg, path, content, **extra):
         call = ToolCall(id="t1", name="file_write", arguments={
@@ -1609,8 +1603,8 @@ class TestFileEdit:
         assert "ask" in (ws / "state" / "config.json").read_text()
 
     def test_heartbeat_md_edit_is_how_the_agent_keeps_its_watch_list(self, ws):
-        """The heartbeat skill tells the agent to add lines to HEARTBEAT.md;
-        while the file was hardcoded as protected that could never work."""
+        """HEARTBEAT.md can be extended through file_edit to maintain standing
+        instructions."""
         (ws / "HEARTBEAT.md").write_text("# Heartbeat\n")
         reg = self._make_registry(ws)
         call = ToolCall(id="t1", name="file_edit", arguments={
@@ -1776,13 +1770,8 @@ class TestExtractWorkspaceFileHashes:
         assert raw in hashes
 
     def test_records_nonexistent_file_as_absent(self, ws):
-        """A path that does not exist yet is recorded, not skipped.
-
-        Skipping it meant an approval for "bash deploy.sh", given while
-        deploy.sh did not exist, still stood after the agent wrote
-        deploy.sh: the path was in no hash map, so nothing compared it and
-        the approved command ran a script the operator never saw.
-        """
+        """Record missing paths as absent so creating a command's input file
+        invalidates any cached approval based on its absence."""
         hashes = _extract_workspace_file_hashes("bash missing.sh", ws)
         assert hashes == {str(ws / "missing.sh"): "absent"}
 
@@ -2461,10 +2450,8 @@ class TestFileReadSymlinkRejection:
 
 
 class TestFileList:
-    """The agent could read any workspace file it could name and had no way
-    to learn the names: shell_exec is an ask, and an ask under faff run is
-    a denial. Listing is read-only and workspace-scoped, so it is always
-    allowed, like file_read."""
+    """Workspace listing is read-only and allowed by default without an
+    interactive shell approval."""
 
     def _list(self, ws, path=None, permissions=None):
         registry = _registry(ws, permissions or {"file_list": "always"}, wrap=False)

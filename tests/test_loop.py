@@ -1157,12 +1157,7 @@ class TestOutboundRedaction:
 
 
 class TestIdleReceiveDoesNotEndTheSession:
-    """None from receive() means "nothing yet", not "we are finished".
-
-    Telegram and Discord return None on every idle poll, so a loop that
-    broke on None ended one second after start and never consumed a
-    message. Only is_closed() may end the loop.
-    """
+    """None from receive() is an idle poll; only is_closed() ends the loop."""
 
     def test_idle_polls_are_skipped_and_the_later_message_is_handled(self):
         from tests.fakes import FakeChannel, inbound
@@ -2065,8 +2060,7 @@ class TestVoicePipeline:
         assert sent.audio is None
 
     def test_transcription_failure_runs_no_turn(self):
-        # A placeholder here was persisted as the user's own words and
-        # answered by the model.
+        # A failed transcription must not become invented user speech in history.
         transcriber = MagicMock()
         transcriber.transcribe.side_effect = RuntimeError("api down")
         synthesiser = MagicMock()
@@ -2288,9 +2282,8 @@ class TestUsageResetsWithTheSession:
         assert loop.usage_total.total_tokens == 0
 
     def test_nightly_rotation_resets_the_counter(self, tmp_path):
-        """The 23:50 rotate_session job deactivates the session from another
-        thread; the loop adopted the new session but kept counting, so
-        /status reported tokens since the container started."""
+        """Adopting a rotated session resets accumulated token usage so /status
+        reports usage for the active session."""
         from faffmonkey.runtime.session import SessionStore
 
         loop = AgentLoop(
@@ -2559,12 +2552,7 @@ class TestMediaAttachmentsReachTheChannel:
 
 
 class TestInboundAttachmentsReachTheAgent:
-    """A saved document has to arrive as a path the agent can open.
-
-    Telegram downloaded the file to the inbox and dropped the path, and
-    _turn never read InboundMessage.attachments, so the agent was told a
-    document had arrived and could only find it by guessing.
-    """
+    """Saved attachment paths reach the agent as readable file references."""
 
     def test_attachment_path_is_named_in_the_turn(self, tmp_path):
         from tests.fakes import FakeChannel, inbound

@@ -132,12 +132,9 @@ def _serialize_messages(
 
 
 def _without_images(messages: list[Message]) -> list[Message]:
-    """History for a summariser, carrying that an image was sent but not
-    the image. The flush runs on the compaction and conversation slots,
-    which are routed to cheap text models; one that cannot accept image
-    input rejects the whole request, losing every memory the flush would
-    have written. Everything else on the message is kept, because dropping
-    a tool_call here would orphan the tool result that follows it.
+    """Represent images as text notices because capture models may not
+    support image input. Preserve other fields so tool calls remain
+    paired with their results.
     """
     stripped: list[Message] = []
     for msg in messages:
@@ -753,15 +750,15 @@ def _strip_orphaned_tool_messages(tail: list[Message]) -> list[Message]:
     return tail
 
 
-# count_tokens divides characters by 3.5; the summariser's input is sized
-# in characters from the model's window through the same ratio, using
-# half the window so the prompt, the running summary and the reply fit.
+# Estimate input size at 3.5 characters per token, targeting half the
+# context window to leave room for prompts, the running summary and
+# the reply. Character-based sizing does not guarantee a token limit.
 _CHARS_PER_TOKEN = 3.5
 _SUMMARY_INPUT_FRACTION = 0.5
 
 
 def _input_chunks(serialised: str, context_window: int) -> list[str]:
-    """Split the summariser's input so every request fits its model."""
+    """Split the summariser's input using a character-based token estimate."""
     budget = max(int(context_window * _SUMMARY_INPUT_FRACTION * _CHARS_PER_TOKEN), 1024)
     chunks: list[str] = []
     current: list[str] = []

@@ -49,8 +49,8 @@ def _base_dir_arg(value: str | None) -> Path:
 def _check_config_exists(state_dir: Path) -> bool:
     config_path = state_dir / "config.json"
     if not config_path.exists():
-        # A pre-release install kept its data in the checkout; point at
-        # the migration instead of suggesting a fresh init beside real data.
+        # Checkout-local data needs migration so a fresh init does not
+        # create a separate installation beside it.
         try:
             from faffmonkey.cli.init import _find_project_root
             legacy = _find_project_root() / "state" / "config.json"

@@ -95,8 +95,8 @@ class TestCheckDirs:
 
 
 class TestCheckRouting:
-    """A slot vanished from models while a routing entry and a cron job
-    still named it. Nothing reported it until the job failed at its tick."""
+    """Doctor flags explicit routing and cron job references to missing
+    model slots."""
 
     def _dirs(self, tmp_path, raw_config, jobs=None):
         state = tmp_path / "state"
@@ -134,8 +134,8 @@ class TestCheckRouting:
 
 
 class TestCheckLocation:
-    """A location.json with lat 0, lng 0 passed every check while the
-    weather skill reported the Gulf of Guinea as Hanoi."""
+    """Doctor flags unusable location coordinates; location configuration
+    is optional."""
 
     def _write(self, workspace, payload):
         (workspace / "config").mkdir(parents=True)

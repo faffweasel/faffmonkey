@@ -69,7 +69,11 @@ def api_json(
     api_key: str | None = None,
     timeout: int = 120,
 ) -> dict:
-    """Make JSON request to Venice API."""
+    """Encode nonempty payloads as UTF-8 JSON and decode the response.
+
+    HTTP and transport failures raise RuntimeError; malformed response JSON
+    raises json.JSONDecodeError.
+    """
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
 
     if payload:
@@ -83,7 +87,7 @@ def api_json(
 
 
 def list_models(api_key: str, model_type: str = "image") -> list[dict]:
-    """Fetch available models from Venice API."""
+    """Return model entries for the requested type, or [] if 'data' is absent."""
     data = api_json(f"/models?type={model_type}", api_key=api_key, timeout=30)
     return data.get("data", [])
 
@@ -188,7 +192,7 @@ def detect_image_ext(data: bytes) -> str:
         return ".gif"
     if data[:2] in (b"BM",):
         return ".bmp"
-    return ".png"  # safe fallback
+    return ".png"
 
 
 def default_out_dir(prefix: str = "venice") -> Path:

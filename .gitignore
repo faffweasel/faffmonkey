@@ -1,6 +1,5 @@
-# Data lives in $FAFF_HOME; these ignores are a safety net for installs
-# from before the data root existed and for stray local runs, so personal
-# data in the old in-checkout layout can never be committed.
+# Ignore runtime data placed inside the checkout to keep personal
+# data out of commits.
 state/*
 backups/
 workspace/*

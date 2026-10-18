@@ -259,7 +259,6 @@ def main() -> int:
         print("Error: --image is required", file=sys.stderr)
         return 2
 
-    # Validate model if not skipped
     if not args.no_validate:
         exists, available = validate_model(api_key, args.model, "video")
         if not exists and available:

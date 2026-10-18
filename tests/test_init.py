@@ -407,7 +407,7 @@ class TestInitSurvivesDamage:
 
     @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory modes")
     def test_unwritable_data_root_explains_itself(self, project_dir):
-        """A bind mount Docker created as root gave a bare traceback."""
+        """An unwritable data root produces an actionable permission error."""
         project_dir.mkdir(mode=0o500)
         try:
             with pytest.raises(SystemExit) as exc:
@@ -477,8 +477,8 @@ def _answering(active_hours: list[str]):
 
 
 class TestActiveHours:
-    """The 09:00-22:00 window was a hardcoded default that init never
-    asked about, so nobody outside that window ever got a heartbeat."""
+    """Init validates and persists heartbeat active hours, reusing configured
+    hours as the default on reruns."""
 
     def test_default_is_offered_and_kept_on_enter(self, project_dir, capsys):
         project_dir.mkdir()

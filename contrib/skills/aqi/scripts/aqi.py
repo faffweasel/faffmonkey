@@ -50,7 +50,6 @@ def _parse_feed(data):
     if isinstance(d, str):
         return {"error": d}
 
-    # Per-pollutant breakdown from iaqi
     iaqi = d.get("iaqi", {})
     pollutants = {}
     for key in ("pm25", "pm10", "o3", "no2", "co", "so2"):

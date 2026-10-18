@@ -103,8 +103,7 @@ def _sync_templates(workspace: Path) -> None:
         print("  templates: all up to date")
 
 
-# Prompts the wizard wrote before 0.2.0. A job still carrying one has not
-# been edited by the operator, so it is safe to rewrite.
+# Only recognised default prompt strings are eligible for replacement.
 _OLD_HEARTBEAT_PROMPTS = frozenset({
     "Check HEARTBEAT.md items. If nothing needs attention, respond with NO_REPLY",
     "Go through HEARTBEAT.md. If any line asks you to report something now, "
@@ -114,9 +113,12 @@ _OLD_HEARTBEAT_PROMPTS = frozenset({
 
 
 def _migrate_heartbeat_job(workspace: Path) -> None:
-    """A pre-0.2.0 heartbeat job ran a tool-less gate hourly; a wake is an
-    agent turn, and a quiet tick is free, so the job runs every five
-    minutes. Rewritten in place when it still has the old shape."""
+    """Set non-agent heartbeat jobs to agent sessions.
+
+    Change the exact hourly schedule to every five minutes and replace
+    recognised default prompts. Preserve other schedules and prompts;
+    leave existing agent-session jobs unchanged.
+    """
     from faffmonkey.runtime.scheduler import HEARTBEAT_PROMPT
 
     jobs_path = workspace / "config" / "jobs.json"
@@ -146,9 +148,9 @@ def _migrate_heartbeat_job(workspace: Path) -> None:
 
 
 def _migrate_heartbeat_file(workspace: Path) -> None:
-    """HEARTBEAT.md was a checklist a gate evaluated; it is now standing
-    instructions read on a wake. The unmodified old template is replaced;
-    a file with the user's own lines is left, with a note."""
+    """Replace HEARTBEAT.md checklists containing both recognised default
+    markers. Leave other matching checklists unchanged and print guidance.
+    """
     path = workspace / "HEARTBEAT.md"
     if path.is_symlink():
         return
@@ -292,8 +294,8 @@ def classify_origin(base: Path, origin: dict) -> dict[str, list]:
 
         if source:
             if Path(source).is_absolute():
-                # Written by an older wizard. It is not evidence of
-                # tampering, just a value this install cannot verify.
+                # Absolute source paths are unverifiable provenance, not evidence
+                # of tampering.
                 result["unverifiable"].append(
                     (filename, "absolute source path (reinstall to enable verification)"),
                 )

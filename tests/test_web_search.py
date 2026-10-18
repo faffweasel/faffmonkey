@@ -39,8 +39,8 @@ class TestWebSearchWithProvider:
         assert "No search provider is configured" in result.content
 
     def test_noop_provider_reports_it_is_not_configured(self, ws):
-        # An empty list read as "the web has no answer", so the model
-        # concluded the search had run and found nothing.
+        # An unconfigured provider must report an error; an empty result would
+        # imply that a search ran and found nothing.
         registry = _make_registry(ws, search_provider=NoopSearchProvider())
         call = ToolCall(id="tc1", name="web_search", arguments={"query": "test"})
         result = registry.dispatch(call)

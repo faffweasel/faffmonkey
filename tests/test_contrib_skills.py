@@ -26,9 +26,8 @@ def _run(skill: str, script: str, args: list[str], env: dict[str, str]):
 
 
 class TestOpenrouterImageOutput:
-    """The skill required --output, so the agent invented a path and wrote a
-    bare shared/images/<name>.png with no date, while venice-ai-media filed
-    its output under shared/media/ by timestamp."""
+    """Image generation without an explicit output path uses timestamped
+    PNG names under shared/media/openrouter/."""
 
     def test_default_output_is_dated_under_shared_media(self, monkeypatch, tmp_path):
         # WORKSPACE before the reload: generate loads its config at import
@@ -121,9 +120,8 @@ class TestAqi:
             sys.path.pop(0)
 
     def test_pin_round_trip_and_current_uses_it(self, tmp_path):
-        """Two stations 6 km apart read 4 and 101; `multi` averaged them.
-        The morning briefing needs one answer, and the user's choice of
-        station has to survive the session, so it is skill config."""
+        """A pinned station supplies the default reading and persists in skill
+        configuration across sessions."""
         data_dir = tmp_path / "skills-data" / "aqi"
         env = {"AQICN_API_KEY": "x", "WORKSPACE": str(tmp_path), "SKILL_DATA": str(data_dir)}
 
@@ -898,10 +896,8 @@ class TestWeather:
         assert w.wind_direction(270) == "W"
         assert w.wind_direction(None) == "?"
 
-    # An agent that knew the city but not the coordinates wrote lat 0,
-    # lng 0. The skill queried the Gulf of Guinea, labelled the reading
-    # with the configured city, and a 30 km run was planned on 21C advice
-    # in 30C heat.
+    # Reject placeholder coordinates before querying to avoid labelling
+    # readings from another location with the configured city's name.
     def test_placeholder_coordinates_refused(self, tmp_path):
         _write_location(tmp_path, 0, 0)
         result = _run(
@@ -1442,8 +1438,8 @@ class TestWeeklyStateOfMe:
         from datetime import datetime, timedelta, timezone as dt_tz
         memory = tmp_path / "memory"
         (memory / "dreams").mkdir(parents=True)
-        # memory/daily/ is the path bootstrap.py writes; a fixture that
-        # writes memory/ cannot catch the reader looking in the wrong place.
+        # Use the shared memory/daily/ layout so the test catches a reader
+        # looking in the wrong directory.
         (memory / "daily").mkdir(parents=True)
         today = datetime.now(dt_tz.utc)
         for i in range(3):
@@ -1663,8 +1659,8 @@ class TestWeatherSensor:
         return tmp_path / "skills-data" / "heartbeat" / "triggers.d" / "weather-rain.json"
 
     def test_reading_records_the_point_owm_used(self, monkeypatch, tmp_path):
-        """Readings said "at Hanoi" while the coordinates pointed at the
-        Gulf of Guinea; the log must name the point the API actually used."""
+        """Weather readings retain the API's observed location and time alongside
+        the configured target."""
         from unittest.mock import patch
         sensor = self._sensor(monkeypatch, tmp_path)
         with (

@@ -165,12 +165,8 @@ def _update(user_id: str, chat_id: int | None = 99) -> MagicMock:
 
 
 class TestAcceptRecordsChatOnlyForAllowedSenders:
-    """The reply chat must not be recorded before the allow-list check.
-
-    Recording first let any stranger who messaged the bot redirect the
-    owner's in-flight reply, and every later cron announcement, to the
-    stranger's chat.
-    """
+    """Unauthorised updates cannot change the remembered reply target;
+    check the allow-list before recording a chat."""
 
     def test_allowed_sender_records_chat(self):
         ch = _make_channel(allowed_users=["1"])
@@ -206,13 +202,8 @@ class TestAcceptRecordsChatOnlyForAllowedSenders:
 
 
 class TestChatIdSurvivesRestart:
-    """A cron job that fires before the operator speaks has to reach them.
-
-    _last_chat_id was in-process only, so after a container restart send()
-    found no target, returned without raising, and the scheduler recorded
-    the run as delivered. The briefing was in the session and had gone
-    nowhere.
-    """
+    """Persist the direct-chat target so scheduled delivery can resume
+    after a restart before any new input arrives."""
 
     def test_chat_id_is_persisted_and_reloaded(self, tmp_path):
         workspace = tmp_path / "workspace"
@@ -244,10 +235,8 @@ class TestChatIdSurvivesRestart:
 
 class TestPollingThread:
     def test_worker_thread_has_an_event_loop_when_polling_starts(self):
-        """run_polling calls asyncio.get_event_loop(), which raises on a
-        worker thread with no loop set. Every Telegram start died with
-        "There is no current event loop in thread 'telegram-polling'" and
-        the agent exited."""
+        """The polling worker initialises the event loop required by
+        run_polling."""
         import asyncio
         import threading
 
@@ -271,9 +260,8 @@ class TestPollingThread:
 
 
 class TestSlashCommands:
-    """/help in Telegram did nothing: the text handler was registered with
-    ~filters.COMMAND, so commands never reached the runtime that handles
-    them."""
+    """Telegram slash commands reach the runtime text handler, with bot
+    suffixes removed."""
 
     def test_text_handler_does_not_exclude_commands(self):
         from telegram.ext import MessageHandler, filters
@@ -304,8 +292,7 @@ class TestSlashCommands:
         ("start", "start"),
     ])
     def test_start_button_is_answered_with_help(self, text, expected):
-        """Telegram's Start button sends /start; the runtime had no such
-        command, so a new chat opened with "Unknown command"."""
+        """Telegram's Start button sends /start, which maps to /help."""
         assert _normalise_command(text) == expected
 
 
@@ -330,9 +317,8 @@ class TestGroupMessagesAreMarked:
 
 
 class TestAnnouncementsNeverGoToAGroup:
-    """The last chat the owner spoke in was the send target for everything,
-    so a heartbeat composed from the private conversation could land in a
-    group. Only private chats are remembered; a reply carries its room."""
+    """Only private chats become announcement targets; group replies carry
+    their own room."""
 
     def _sending_channel(self) -> TelegramChannel:
         ch = _make_channel(allowed_users=["1"])

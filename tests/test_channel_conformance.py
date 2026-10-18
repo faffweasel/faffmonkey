@@ -44,7 +44,7 @@ class TestChannelMapsAgree:
         assert set(BUILTIN_CHANNELS) == set(CONTRIB_CHANNEL_SOURCES)
 
     def test_doctor_uses_the_shared_map(self):
-        """doctor kept a private copy that had drifted to telegram only."""
+        """Doctor and startup share the channel implementation mapping."""
         import inspect
 
         from faffmonkey.cli import doctor
@@ -71,11 +71,7 @@ class TestGateActuallyRejects:
 
 @pytest.mark.parametrize("name,path", sorted(CONTRIB_CHANNEL_SOURCES.items()))
 class TestContribChannelsCarryInboundImages:
-    """A photo has to reach the loop as an inbox path.
-
-    Every shipped channel saved images to the inbox and then built an
-    InboundMessage that did not mention them, so vision had no input.
-    """
+    """Each shipped channel uses shared/inbox/ as its inbound image directory."""
 
     def test_channel_has_an_inbox(self, name, path, tmp_path):
         cls = _import_class(path)

@@ -93,9 +93,7 @@ class TestWatchdogYesterdayMemory:
 
 
 class TestMorningMissedIsRaisedOnceADay:
-    """With no morning job the trigger was true on every hourly tick after
-    08:00, so the heartbeat escalated and told the user about the missed
-    morning every hour until midnight."""
+    """The morning_missed trigger is emitted at most once per day."""
 
     def test_second_tick_on_the_same_day_is_quiet(self, tmp_path):
         skill_data = tmp_path / "skills-data" / "heartbeat"
@@ -153,8 +151,8 @@ class TestWatchdogLearningsFull:
         assert "35" in triggers[0]
 
     def test_counts_self_review_entries(self, tmp_path):
-        """self-review's add writes the TEMPLATES.md heading format, not
-        bullets, so a file it filled counted as zero entries."""
+        """Structured self-review headings count toward the LEARNINGS.md entry
+        threshold, alongside handwritten bullets."""
         entry = (
             "## [LRN-20260824-{n:03d}] label\n**Status**: pending\n"
             "**Priority**: low\n**Area**: docs\n**Summary**: one line\n\n"
@@ -223,8 +221,7 @@ class TestWatchdogRunFull:
         assert any("learnings_full" in t for t in result["triggers"])
 
     def test_learnings_full_is_raised_once_a_day(self, tmp_path):
-        """A full LEARNINGS.md stays full until someone runs self-review,
-        so without the stamp the heartbeat escalated about it every hour."""
+        """A persistent learnings_full condition triggers at most one alert per day."""
         tz = ZoneInfo("UTC")
         workspace = tmp_path / "workspace"
         workspace.mkdir()
@@ -533,9 +530,8 @@ class TestHeartbeatTick:
 
 
 class TestHeartbeatFileTrust:
-    """HEARTBEAT.md is always-trusted, so the symlink rejection the bootstrap
-    applies to SOUL.md and friends must hold on the path that actually reads
-    it every hour."""
+    """Heartbeat wakes reject symlinked HEARTBEAT.md files when reading
+    instructions."""
 
     def test_symlinked_heartbeat_is_ignored(self, tmp_path, caplog):
         config = _make_config()
@@ -603,7 +599,7 @@ class TestHeartbeatConfigIsHonoured:
             )
 
         assert skip is None
-        # attention short-circuits the gate: one full call, not gate + escalate
+        # Attention triggers one agent turn.
         provider.complete.assert_called_once()
         sent = provider.complete.call_args[0][0].messages[-1].content
         assert "morning_missed" in sent

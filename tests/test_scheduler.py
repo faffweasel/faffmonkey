@@ -183,13 +183,13 @@ class TestCronMatching:
 
     def test_dom_wild_dow_restricted(self):
         fields = parse_cron("0 9 * * 1-5")
-        # 2026-05-14 is a Wednesday
-        dt_wed = datetime(2026, 5, 14, 9, 0, tzinfo=ZoneInfo("UTC"))
-        assert _matches_cron(dt_wed, fields)
+        # 2026-05-14 is a Thursday
+        dt_thu = datetime(2026, 5, 14, 9, 0, tzinfo=ZoneInfo("UTC"))
+        assert _matches_cron(dt_thu, fields)
 
-        # 2026-05-17 is a Saturday
-        dt_sat = datetime(2026, 5, 17, 9, 0, tzinfo=ZoneInfo("UTC"))
-        assert not _matches_cron(dt_sat, fields)
+        # 2026-05-17 is a Sunday
+        dt_sun = datetime(2026, 5, 17, 9, 0, tzinfo=ZoneInfo("UTC"))
+        assert not _matches_cron(dt_sun, fields)
 
     def test_dow_wild_dom_restricted(self):
         fields = parse_cron("0 9 1,15 * *")
@@ -233,8 +233,8 @@ class TestTimezone:
         assert nft.utcoffset() == timedelta(hours=-4)
 
     def test_dst_fall_back_returns_the_first_of_the_repeated_pair(self):
-        # US/Eastern: 01:30 happens twice on 1 November 2026. next_fire_time
-        # walks wall-clock minutes, so it returns the first, at -04:00.
+        # US/Eastern: 01:30 happens twice on 1 November 2026. The search
+        # returns the first occurrence, at -04:00.
         fields = parse_cron("30 1 * * *")
         tz = ZoneInfo("US/Eastern")
         after = datetime(2026, 10, 31, 2, 0, tzinfo=tz)
@@ -370,7 +370,7 @@ class TestNoReply:
         assert _is_no_reply(text) is False
 
     def test_punctuated_no_reply_suppresses_delivery(self, tmp_path):
-        """Models add a full stop or quotes; an exact match delivered it."""
+        """Quoted or punctuated NO_REPLY suppresses delivery."""
         config = _make_config()
         workspace = tmp_path / "workspace"
         (workspace / "config").mkdir(parents=True)
@@ -548,12 +548,8 @@ class TestRecentCronRuns:
         assert [r.job_id for r in recent_cron_runs(tmp_path)] == ["b", "a", "a"]
 
     def test_sorts_by_instant_across_timestamp_formats(self, tmp_path):
-        """History spans the switch from local offsets to UTC Z suffixes.
-
-        Sorting the strings put every "+07:00" entry before every "Z" one
-        whatever instant each named, because "+" precedes "Z" in ASCII.
-        These three are an hour apart and written in three formats.
-        """
+        """Run logs sort newest first by represented instant, regardless of
+        timestamp format."""
         _log_run(tmp_path, RunLog(timestamp="2026-05-14T10:00:00+07:00", job_id="oldest", status="success"))
         _log_run(tmp_path, RunLog(timestamp="2026-05-14T04:00:00Z", job_id="middle", status="success"))
         _log_run(tmp_path, RunLog(timestamp="2026-05-14T05:00:00", job_id="newest", status="success"))
@@ -678,12 +674,8 @@ class TestLoadJobs:
         assert jobs[0].rotate_session is True
 
     def test_rejects_rotate_session_on_non_main(self, tmp_path, caplog):
-        """Documented as main-only in architecture.md and cron-manager's SKILL.md.
-
-        It was accepted on any mode and acted on unconditionally, so an
-        isolated job could flush memory and rotate a main session it had
-        never run in. The job here omits session, which defaults to agent.
-        """
+        """Rotation is allowed only for session='main'; an omitted session
+        defaults to agent."""
         workspace = tmp_path / "workspace"
         (workspace / "config").mkdir(parents=True)
         (workspace / "config" / "jobs.json").write_text(
@@ -3091,8 +3083,7 @@ class TestStaleAckConfigured:
 # -- log rotation --
 
 class TestLogRotation:
-    """Run logs only trimmed on size, so a daily job kept every run for
-    years and `cron history` showed a week-old failure as if it were news."""
+    """Cron log retention limits both entry age and entry count."""
 
     def _seed(self, tmp_path, entries):
         state_dir = tmp_path / "state"
@@ -3868,7 +3859,8 @@ class TestRunLogTimestamps:
 
 
 class TestCronLogRetention:
-    """Run logs are retention-trimmed; /status reads every line of each."""
+    """Logs for deleted jobs are removed; returned entries are bounded
+    to the last _MAX_LOG_LINES_READ lines per file."""
 
     def test_logs_for_deleted_jobs_are_removed(self, tmp_path):
         _log_run(tmp_path, RunLog(timestamp=utc_now_iso(), job_id="live", status="success"))
@@ -3992,13 +3984,8 @@ class TestCorruptCronLogIsVisible:
 
 
 class TestRecordedDeliveryCarriesItsPrompt:
-    """The delivered message alone says what, never why.
-
-    An agent asked "why did you send me that?" could quote its own output
-    and had nothing else, and an operator reading the conversation back
-    weeks later could not tell which job instruction produced which
-    message.
-    """
+    """Delivered messages retain the job ID and a condensed originating prompt
+    so the conversation explains why they were sent."""
 
     def _recorded(self, state_dir) -> str:
         from faffmonkey.runtime.session import SessionStore

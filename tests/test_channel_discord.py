@@ -255,9 +255,7 @@ class TestSend:
 
 
 class TestAnnouncementsNeverGoToAGuild:
-    """The last room the owner spoke in was the send target for everything,
-    so a heartbeat composed from the DM conversation could land in a guild
-    channel. A reply names its room; an announcement goes to the DM."""
+    """Replies target their guild room; announcements target the owner's DM."""
 
     def _sending_channel(self):
         ch = _make_channel(allowed_users=["123"])
@@ -358,11 +356,8 @@ class TestSendAudio:
 
 
 class TestReplyChannelSurvivesRestart:
-    """The same restart problem Telegram had, on the reply channel.
-
-    _reply_channel is a discord.py object and cannot be persisted, so the
-    id is, and on_ready resolves it back through the client.
-    """
+    """Persist the reply target's ID because its discord.py object cannot
+    be persisted. Resolve the ID through the client after a restart."""
 
     def test_channel_id_is_persisted_and_reloaded(self, tmp_path):
         workspace = tmp_path / "workspace"
@@ -398,10 +393,8 @@ class TestReplyChannelSurvivesRestart:
 
 
 class TestReplyChannelRestoredThroughTheApi:
-    """A DM channel is not in discord.py's cache after a restart, so
-    get_channel returned None, the log said the channel was "no longer
-    reachable", and every heartbeat until the owner next spoke was silently
-    dropped while recorded as delivered."""
+    """Resolve a persisted DM target through the API when it is absent
+    from the client cache."""
 
     def _ready_channel(self, tmp_path, channel_id=987):
         workspace = tmp_path / "workspace"

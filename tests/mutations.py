@@ -1,21 +1,12 @@
 #!/usr/bin/env python3
-"""Break the source on purpose and see whether the suite notices.
-
-Coverage says a line ran. This says a line mattered. Each entry below is a
-change that makes the code wrong in a way an operator would eventually
-feel; a suite worth keeping fails on every one of them.
+"""Run source mutations and check that the test suite detects each change.
 
 Run:  .venv/bin/python tests/mutations.py            # every mutation
       .venv/bin/python tests/mutations.py -k compact # matching ones
       .venv/bin/python tests/mutations.py --list
 
-A mutation whose `old` text is no longer in the file is an ERROR, never a
-pass. Otherwise a refactor would silently retire the check and the report
-would still read green.
-
-Add one entry per defect found from here on. That is the point: the file
-grows by exactly the mistakes this project has actually made, and a
-regression has to get past a test that was written because it happened.
+A mutation whose `old` text is absent is an error, preventing source
+changes from silently retiring a check.
 """
 
 from __future__ import annotations
@@ -43,7 +34,7 @@ class Mutation:
 
 
 MUTATIONS: list[Mutation] = [
-    # -- the two that shipped --
+    # -- compaction and delivery integration --
     Mutation(
         name="compaction-disconnected",
         path="src/faffmonkey/runtime/loop.py",
@@ -160,7 +151,7 @@ MUTATIONS: list[Mutation] = [
         new='"class": "BraveSearch",',
         why="The config names a class that does not exist; wiring crashes.",
     ),
-    # -- probes into areas nothing here has verified by hand --
+    # -- security and runtime safeguards --
     Mutation(
         name="blocklist-never-blocks",
         path="src/faffmonkey/runtime/blocklist.py",

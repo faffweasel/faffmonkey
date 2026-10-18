@@ -148,14 +148,11 @@ class SessionStore:
         )
 
     def get_or_create_main_session(self, channel_id: str) -> Session:
-        """The active main session for a session key.
+        """Return the active main session for a session key, creating it if needed.
 
-        The column is called channel_id for historical reasons; the value
-        is a session key. `faff run` keys every direct conversation on
-        MAIN_SESSION_KEY, whichever channel it arrived by, so Telegram and
-        Discord are two doors into one conversation. Group and guild rooms
-        get their own key (`<channel>:<group_id>`), and `faff chat` keeps
-        `cli`.
+        The channel_id column stores a session key. Direct conversations
+        under `faff run` share MAIN_SESSION_KEY across channels. Group and
+        guild rooms use `<channel>:<group_id>`; `faff chat` uses `cli`.
         """
         # The lookup and the insert are one transaction: two processes opening
         # the same channel concurrently would otherwise both see no row and

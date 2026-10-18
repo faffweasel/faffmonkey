@@ -279,9 +279,7 @@ class TestDetectContextWindow:
 
 
 class TestUpdateConfigModels:
-    """Re-running the wizard replaced the whole models map with main, cheap
-    and vision. A hand-added slot ("dream", pointed at by a cron job) was
-    silently gone, and the job failed at its next tick."""
+    """Provider reconfiguration preserves custom model slots and routing."""
 
     def _write(self, tmp_path, models):
         config_path = tmp_path / "config.json"

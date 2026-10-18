@@ -418,11 +418,10 @@ def prune_cron_logs(state_dir: Path, live_job_ids: set[str]) -> list[str]:
 
 
 def recent_cron_runs(state_dir: Path, limit: int | None = 10) -> list[RunLog]:
-    """Read every job log under state/logs/cron, newest first.
+    """Return recent job runs from state/logs/cron, newest first.
 
-    The inverse of _log_run. Malformed lines are skipped, not fatal. Only
-    the tail of each file is read: a caller wanting the last ten runs has
-    no use for a year of history, and /status reads this on every call.
+    Read each file in full, then parse only its last _MAX_LOG_LINES_READ
+    lines. Skip malformed entries.
     """
     log_dir = state_dir / "logs" / "cron"
     if not log_dir.is_dir():

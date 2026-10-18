@@ -658,8 +658,8 @@ class TestDetectMode:
 
 
 class TestAutoIndexOnSearch:
-    """Nothing else in the install builds the index, so search builds or
-    refreshes it before every query."""
+    """Search builds or refreshes the index before every query so results
+    include current files."""
 
     def _env(self, tmp_path, monkeypatch):
         workspace = tmp_path / "ws"

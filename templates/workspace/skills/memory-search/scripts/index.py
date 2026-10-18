@@ -1,7 +1,7 @@
-"""Index memory files into SQLite FTS5 for memory-search skill.
+"""Index configured memory paths into SQLite FTS5.
 
-Crawls workspace/memory/ and workspace/MEMORY.md, chunks by heading
-structure, and stores in FTS5 at skills-data/memory-search/index.sqlite.
+Defaults to memory/ and LEARNINGS.md under the workspace. Chunks by
+heading structure and stores the index in skills-data/memory-search/index.sqlite.
 Uses SHA-256 content hashing for incremental updates.
 """
 from __future__ import annotations

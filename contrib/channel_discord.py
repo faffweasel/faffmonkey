@@ -77,12 +77,8 @@ class DiscordChannel:
         self._reply_channel_id: int | None = self._load_channel_id()
 
     def _load_channel_id(self) -> int | None:
-        """The channel this bot last replied in, from a previous process.
-
-        Without this, a cron job firing after a restart and before the
-        operator has spoken has no reply channel: send() returns without
-        raising and the scheduler records the run as delivered.
-        """
+        """Load the saved direct-message target so scheduled announcements
+        can be delivered after a restart before new input arrives."""
         if self._state_path is None or not self._state_path.is_file():
             return None
         try:

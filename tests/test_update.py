@@ -565,8 +565,8 @@ class TestUpdateExtension:
         )
 
     def test_read_only_extensions_dir_says_run_on_the_host(self, tmp_path, capsys):
-        """Run inside the container, where extensions/ is a read-only mount,
-        it got as far as creating the .bak and died with a raw OSError."""
+        """When extensions/ is read-only, updating exits with host instructions
+        before creating backups or replacing files."""
         ext_dir = tmp_path / "extensions"
         ext_dir.mkdir()
         (ext_dir / "channel_telegram.py").write_text("# installed")
@@ -844,9 +844,10 @@ class TestDataRootMigration:
 
 
 class TestMigrateHeartbeat:
-    """0.2.0 turned the heartbeat from a tool-less hourly gate into an agent
-    wake every five minutes. An installed job still in the old shape is
-    rewritten; one the operator changed is left alone."""
+    """Heartbeat migration converts non-agent jobs to agent sessions, replaces
+    recognised defaults and preserves custom prompts and schedules.
+    Existing agent jobs remain unchanged.
+    """
 
     def _workspace(self, tmp_path, job):
         workspace = tmp_path / "workspace"

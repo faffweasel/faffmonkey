@@ -22,7 +22,6 @@ SKILL_DIR = os.path.dirname(SCRIPT_DIR)
 WORKSPACE = Path(os.environ.get("WORKSPACE", "")) if os.environ.get("WORKSPACE") \
     else Path(SKILL_DIR).parent.parent
 MEMORY_DIR = WORKSPACE / "memory"
-# Daily logs live in memory/daily/, where runtime/bootstrap.py writes them.
 DAILY_DIR = MEMORY_DIR / "daily"
 STATE_DIR = MEMORY_DIR / "state-of-me"
 PROPOSALS_DIR = MEMORY_DIR / "soul-proposals"

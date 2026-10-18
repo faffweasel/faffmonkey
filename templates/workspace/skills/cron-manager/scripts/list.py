@@ -38,8 +38,6 @@ def main() -> None:
         status = "enabled" if enabled else "disabled"
         prompt = job.get("prompt", job.get("skill", ""))
         deliver = job.get("deliver") or {}
-        # Show the delivery target, so the agent can tell where a job's
-        # output goes.
         if deliver.get("mode", "announce") == "none":
             where = "deliver: none"
         elif deliver.get("channel"):

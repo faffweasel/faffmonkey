@@ -430,8 +430,7 @@ class TestCronManagerTemplate:
         return subprocess.run(cmd, capture_output=True, text=True, env=env)
 
     def test_update_changes_fields_in_place(self, workspace):
-        """The agent's only way to change a job was disable plus add, and
-        add refused the existing id, so the job stayed disabled."""
+        """Existing jobs can be updated in place while preserving unrelated fields."""
         (workspace / "config" / "jobs.json").write_text(json.dumps([
             {"id": "heartbeat", "schedule": "0 * * * *", "prompt": "check",
              "session": "isolated", "context": "heartbeat",
@@ -487,8 +486,8 @@ class TestCronManagerTemplate:
         assert result.returncode != 0 and "not found" in result.stderr
 
     def test_history_shows_runs_newest_first_with_skip_reason(self, tmp_path):
-        """The agent had no view of the run log, so when a heartbeat never
-        arrived it could only guess whether the scheduler had fired."""
+        """Cron history shows actual run results newest first, including failure
+        and skip reasons."""
         workspace = tmp_path / "workspace"
         (workspace / "config").mkdir(parents=True)
         log_dir = tmp_path / "state" / "logs" / "cron"
@@ -536,8 +535,8 @@ class TestCronManagerTemplate:
         assert result.returncode != 0 and "limit" in result.stderr
 
     def test_list_shows_where_each_job_delivers(self, workspace):
-        """A reminder job ran "successfully" and nothing arrived; the agent
-        could not see from list that the job had no channel."""
+        """Job listings distinguish configured channels, suppressed delivery and
+        missing announcement targets."""
         (workspace / "config" / "jobs.json").write_text(json.dumps([
             {"id": "a", "schedule": "0 7 * * *", "prompt": "x",
              "deliver": {"mode": "announce", "channel": "last"}},
@@ -647,12 +646,8 @@ class TestCronManagerTemplate:
         assert result.returncode != 0
 
     def test_omitted_session_runs_as_the_mode_add_validated(self, workspace):
-        """add.py and load_jobs have to agree on the default.
-
-        They did not: add.py validated an omitted session as 'isolated' and
-        the scheduler ran it as 'agent', so a job created the documented way
-        was tool-capable when the operator was told it would not be.
-        """
+        """Job creation and scheduler loading both default an omitted session
+        to agent mode."""
         from faffmonkey.runtime.scheduler import load_jobs
 
         job = json.dumps({"id": "no-session", "schedule": "0 7 * * *", "prompt": "do"})

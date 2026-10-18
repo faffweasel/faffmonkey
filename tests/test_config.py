@@ -697,7 +697,7 @@ class TestSchemaValidationCalledFromLoad:
 
 class TestHeartbeatRangeValidation:
     def test_interval_minutes_is_rejected_with_a_pointer_to_the_schedule(self, tmp_path):
-        # Two sources of truth for the schedule, one of which nothing read.
+        # Heartbeat timing is configured by the job's cron expression.
         path = _write_config(tmp_path, heartbeat={"interval_minutes": 30})
         with pytest.raises(ConfigError, match="cron expression"):
             load_config(path)
@@ -735,8 +735,6 @@ class TestCompactionRangeValidation:
             load_config(path)
 
     def test_protect_last_n_zero_rejected(self, tmp_path):
-        # 0 loaded cleanly and then indexed past the end of the message
-        # list on every compaction.
         path = _write_config(tmp_path, compaction={"protect_last_n": 0})
         with pytest.raises(ConfigError, match="protect_last_n must be a positive integer"):
             load_config(path)

@@ -29,11 +29,8 @@ class TestATurnWorksAtAll:
     def test_the_system_prompt_carries_every_load_bearing_section(
         self, install_factory,
     ):
-        """init copies the templates and bootstrap assembles them.
-
-        Each of these is separately tested; nothing checked that they all
-        arrive in one prompt on a real install.
-        """
+        """An initialised install supplies identity, tools and instruction-source
+        policy together in the system prompt."""
         with install_factory([message("ok")]) as install:
             install.loop().handle_message("hello")
 
@@ -102,10 +99,8 @@ class TestCronDeliveryEntersTheConversation:
 
 
 class TestCompactionIsWiredToTheLoop:
-    """An early return at the top of _maybe_compact left 2474 tests green.
-
-    Every unit worked; nothing drove the loop far enough to need it.
-    """
+    """A long conversation through the real loop triggers compaction,
+    bounding history and retaining a summary."""
 
     def test_a_long_conversation_gets_compacted(self, install_factory):
         turns = 60

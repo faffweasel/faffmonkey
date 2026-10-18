@@ -27,7 +27,8 @@ DEFAULT_MODEL = load_config().get("image", {}).get("model", "")
 
 
 def slugify(text: str, max_len: int = 40) -> str:
-    """Convert text to URL-safe slug."""
+    """Create a lowercase ASCII filename slug, falling back to 'image'
+    before truncating to max_len."""
     text = text.lower().strip()
     text = re.sub(r"[^a-z0-9]+", "-", text)
     text = re.sub(r"-{2,}", "-", text).strip("-")
@@ -120,7 +121,6 @@ def generate_image(
     if height is not None:
         payload["height"] = height
 
-    # Use variants for efficient batch generation (API supports 1-4)
     if variants > 1:
         payload["variants"] = min(variants, 4)
 

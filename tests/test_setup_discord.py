@@ -31,9 +31,7 @@ def _no_requirements_mirror(monkeypatch):
 class TestValidateToken:
     @patch("faffmonkey.cli.setup_discord.urllib.request.urlopen")
     def test_sends_a_user_agent(self, mock_urlopen: MagicMock) -> None:
-        """Discord fronts the API with a filter that 403s urllib's default
-        User-Agent before the token is ever checked, so every token looked
-        invalid."""
+        """Token validation sends bot authorisation and a faffmonkey User-Agent."""
         resp = MagicMock()
         resp.read.return_value = b'{"username": "bot"}'
         mock_urlopen.return_value.__enter__.return_value = resp

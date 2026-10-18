@@ -1,18 +1,13 @@
-"""Every seam implementation must match its Protocol, signature included.
+"""Seam implementations and test fakes must match Protocol method signatures.
 
-`runtime_checkable` isinstance only asks whether the method NAMES exist, so
-`isinstance(x, Channel)` passes for a class whose `send()` takes no
-arguments at all. That blindness is why TelegramChannel shipped without
-`poll()`: nothing compared an implementation to the Protocol.
+Runtime Protocol checks inspect member presence rather than signatures,
+so a send() method with no arguments can still pass a Channel check.
+This module compares method parameters for built-in, noop and contrib
+implementations and the test fakes.
 
-(A bare MagicMock does NOT pass isinstance on 3.12+, which resolves
-Protocol members with `getattr_static` and so ignores auto-created
-attributes. `MagicMock(spec=...)` does pass, at name level only.)
-
-This module compares parameters, not just names, for:
-  - the noop and built-in implementations
-  - the contrib implementations, which are what an install copies
-  - the test fakes, so a test built on one is testing the real contract
+Protocol checks use getattr_static, so a bare MagicMock's dynamically
+created attributes do not satisfy them. A mock with a suitable spec can
+pass member checks without proving signature compatibility.
 """
 
 from __future__ import annotations

@@ -90,7 +90,7 @@ class TestCheckBudget:
         assert result.max_tokens == 600
 
     def test_custom_fraction(self):
-        text = "a" * 700  # 200 tokens
+        text = "a" * 700
         result = check_budget(text, model_context_window=1000, max_fraction=0.1)
         assert result.ok is False
         assert result.max_tokens == 100

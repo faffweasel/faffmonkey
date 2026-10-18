@@ -18,9 +18,9 @@ Usage:
 import sys
 
 # --- Ingredient density table ---
-# Grams per US cup (236.588 ml), sourced from King Arthur Baking,
-# FAO Density Database, and consensus across major baking references.
-# "spoon and level" method unless noted.
+# Standard unit conversion factors are public-domain facts.
+# Ingredient weights are approximate grams per US cup (236.588 ml);
+# product type, preparation and packing affect the result.
 INGREDIENTS = {
     # Flours
     "flour":              125,   # all-purpose, spoon & level
@@ -409,7 +409,7 @@ if __name__ == "__main__":
 
         result_val, result_str = convert_ingredient(value, from_unit, to_unit, ingredient_key)
         if result_val is None:
-            print(result_str)  # error message
+            print(result_str)
             sys.exit(1)
         f = normalise(from_unit)
         t = normalise(to_unit)

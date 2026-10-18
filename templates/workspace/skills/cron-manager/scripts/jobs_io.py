@@ -16,7 +16,8 @@ from pathlib import Path
 
 @contextmanager
 def locked_jobs(jobs_path: Path):
-    """Yield the current job list; write back whatever the caller returns.
+    """Yield the current job list under an exclusive lock and persist its
+    in-place changes on normal exit.
 
     Usage:
 

@@ -1054,7 +1054,6 @@ class AgentLoop:
                         dispatch_ceiling = 120.0
                     result = self._dispatch_with_timeout(tc, dispatch_ceiling)
                     self._mark_activity()
-                    # A skill's MEDIA: files reach the channel with the reply.
                     self._turn_attachments.extend(result.attachments)
                     redacted_content = redact(result.content)
                 except Exception as e:

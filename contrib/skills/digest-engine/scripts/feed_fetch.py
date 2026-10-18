@@ -94,7 +94,7 @@ def save_seen(digest_name, seen):
     cutoff = (datetime.now(timezone.utc) - timedelta(days=SEEN_MAX_AGE_DAYS)).isoformat()
     pruned = {
         k: v for k, v in seen.items()
-        if v.get("last_seen", "") >= cutoff[:10]  # Compare date prefix
+        if v.get("last_seen", "") >= cutoff[:10]
     }
 
     try:

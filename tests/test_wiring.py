@@ -477,12 +477,8 @@ class TestWireSearchProvider:
         assert isinstance(runtime.search_provider, BraveSearchProvider)
 
     def test_no_module_field_tries_the_extensions_path_first(self, tmp_path, monkeypatch):
-        """The wizard writes an extensions path; the lookup table said contrib.
-
-        An operator who drops the module field, thinking `provider: "brave"`
-        is enough, hit a contrib path that is only importable when the repo
-        is on sys.path, which an installed agent's is not.
-        """
+        """Search providers without an explicit module try their installed
+        extension first."""
         monkeypatch.setenv("SEARCH_TEST_API_KEY", "env-key")
         self._write_config(tmp_path, {
             "provider": "brave",

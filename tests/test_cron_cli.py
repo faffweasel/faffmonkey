@@ -198,9 +198,8 @@ class TestCronListReportsRejects:
 
 
 class TestCronRunPrintsOutput:
-    """A manual run has no channels, so an announce job was recorded as
-    'could not deliver to channel' and the operator never saw what the
-    job produced."""
+    """Manual cron runs print redacted output without requiring a live
+    delivery channel."""
 
     def test_announce_job_prints_output_and_succeeds(self, tmp_path, capsys):
         from unittest.mock import MagicMock, patch

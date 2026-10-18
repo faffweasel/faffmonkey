@@ -108,9 +108,8 @@ def run_skill_install(workspace_dir: Path, name: str, force: bool = False) -> in
                 f"Rename or remove it to resolve the collision."
             )
             return 1
-        # Built-in installs record source_hash, contrib installs record
-        # contrib_source_hash; a skill that has moved into contrib/ may
-        # carry either.
+        # Built-in installs record source_hash; contrib installs record
+        # contrib_source_hash. Accept either provenance key.
         recorded_hash = entry.get("contrib_source_hash") or entry.get("source_hash", "")
         deployed_hash = _dir_hash(dest)
         if recorded_hash and deployed_hash != recorded_hash and not force:

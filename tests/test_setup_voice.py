@@ -121,8 +121,8 @@ class TestSetupVoice:
         self, mock_input: MagicMock, mock_root: MagicMock,
         project_root: Path, state_and_base: tuple[Path, Path], monkeypatch, capsys,
     ) -> None:
-        """Pasting the key where the variable name goes exited the wizard
-        with the full key printed in an 'Invalid name' error."""
+        """Invalid environment variable names prompt a retry without echoing
+        input that may contain a secret."""
         mock_root.return_value = project_root
         state_dir, base_dir = state_and_base
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
