@@ -22,7 +22,8 @@ Only when the weekly cron job fires, or when the user explicitly asks for a stat
 5. Fill Part 3, Relationship: trust (deepened, held, pulled back), depth of conversation, initiative balance, conflict and repair, new shared references. Then update `memory/relationship.md` (trust level: new / developing / established / deep; depth trend; shared references; last-updated date), creating it if missing.
 
 6. Fill Part 4, Soul Evolution Proposal:
-   - **Velocity check first**, from the scaffold's "Soul proposals in last 30 days" number: 0-2 propose freely; 3 only on a strong persistent signal; 4+ write "Velocity limit reached" and skip.
+   - **Velocity check first**, from the scaffold's "Soul proposals in last 30 days" number: 0-2 propose freely; 3-4 only on a strong persistent signal; 5+ write "Velocity limit reached" and skip.
+   - The count includes all proposal files modified within the last 30 days, including accepted or rejected proposals. Accepting a proposal does not reset the count.
    - Read SOUL.md in full. Ask: what changed this week that it doesn't reflect?
    - If something meaningful shifted, write `memory/soul-proposals/YYYY-MM-DD.md` with: the SOUL.md section, the exact current text, the exact proposed text, the rationale, whether the signal is persistent (same section flagged 2+ weeks), and the exact rollback text.
    - If nothing meaningful changed, write "No proposal this week."

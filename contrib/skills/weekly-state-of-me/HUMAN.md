@@ -39,9 +39,22 @@ Use a capable model slot; this needs reasoning, not just coherence. Add
 ## Soul evolution proposals
 
 Proposals land in `memory/soul-proposals/YYYY-MM-DD.md` with exact
-current/proposed/rollback text. To apply one, edit SOUL.md yourself (or tell
-the agent to apply it in chat, where you can confirm). Velocity limits: at
-most 3 proposals per rolling 30 days before the skill stops proposing.
+current/proposed/rollback text. The agent announces each new proposal for
+your review. To apply one, edit SOUL.md yourself or explicitly tell the agent
+to apply it in chat.
+
+The velocity limit controls how often the agent asks you to review identity
+changes. Using the scaffold's "Soul proposals in last 30 days" count:
+
+- 0-2: propose freely if something meaningful changed.
+- 3-4: propose only on a strong persistent signal (the same section flagged
+  for 2+ weeks).
+- 5+: write "Velocity limit reached" and skip proposing.
+
+The count includes all proposal files modified within the last 30 days,
+including accepted or rejected proposals. Acceptance is not tracked
+automatically and does not reset the count. Editing a proposal file refreshes
+its age in the count.
 
 ## Optional integrations
 
