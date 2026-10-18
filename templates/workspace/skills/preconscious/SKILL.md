@@ -19,7 +19,7 @@ Do not add routine task completions, trivial observations, durable facts (memory
 | | Preconscious | Carry-Over | Memory Files |
 |---|---|---|---|
 | Direction | Agent to agent (internal state) | Agent to user (things to tell them) | Agent reference (persistent facts) |
-| Lifespan | Days/weeks, decays daily | Consumed at next session start | Permanent until updated |
+| Lifespan | Days/weeks, decays daily | Persists until marked done | Permanent until updated |
 | Example | "User seemed burned out on Friday" | "Ask user about the Japan trip" | "User's timezone is Asia/Ho_Chi_Minh" |
 
 The buffer holds at most **5 items** and is loaded into your system prompt at session start; you do not need to read it explicitly.

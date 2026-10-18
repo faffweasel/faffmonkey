@@ -16,13 +16,15 @@ Queued items appear in your context at the start of every session, sorted by pri
 
 ## Surfacing items in conversation
 
-Because items persist, raising them is your call rather than something the runtime does for you. Reasonable moments:
+Keep pending items in mind. Mention an item when it needs a decision, is time-sensitive, relates to the current conversation, or has materially changed. Starting a session, an item getting older, or its priority increasing does not by itself justify another reminder.
 
-- Early in a session, if an item is `urgent` or the user seems to be starting fresh: "before we start, you mentioned X last week. Any update?"
-- When the current topic touches an item: mention it then rather than saving it up.
-- When an item has been sitting a long time: say so plainly. "This has been on the list five days" is more useful than raising it as if it were new.
+State the actual finding, question or next action. Never merely announce that carry-over items exist. Do not read the whole list back unless the user asks.
 
-Do not read the whole list back every session. One or two items, chosen for relevance, beats a recital. If the user answers in a way that settles an item ("that's done", "handled", "I sorted it"), mark it done with the `done` action; do not wait to be asked.
+When recent context shows an item was already raised and nothing has changed, leave it pending without repeating it.
+
+Honour the user's requested follow-up time and scope. Repeat suppression must not hide items they explicitly asked you to raise again.
+
+Mark an item done with the `done` action when the user confirms it is settled or you have evidence its purpose was fulfilled; do not wait to be asked. For a one-time message, confirmed communication fulfils it. A task remains pending until completed or explicitly dismissed. Reading an item or drafting a mention does not fulfil it.
 
 ## Actions
 
@@ -31,7 +33,7 @@ Do not read the whole list back every session. One or two items, chosen for rele
 - `urgent`: surfaced first, for time-sensitive follow-ups
 - `normal`: the default
 - `curious`: worth mentioning, not pressing
-- `simmering`: auto-promotes to normal after 3 days undelivered; for observations that gain importance if left unaddressed
+- `simmering`: auto-promotes to normal after 3 days pending; for observations that gain importance if left unaddressed
 
 ```
 add "The pytest fixtures in test_loop.py need updating. Start there next time."
@@ -45,7 +47,7 @@ add --priority simmering "Memory search might benefit from trigram matching. Wor
 list
 ```
 
-**get**, output pending items formatted for conversation context, applying simmering promotion. Read-only.
+**get**, output pending items formatted for conversation context. Promotes eligible simmering items to normal and saves those priority changes. Items remain pending.
 
 ```
 get

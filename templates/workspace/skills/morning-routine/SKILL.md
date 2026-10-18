@@ -16,7 +16,7 @@ Invoke `prepare`. It creates today's memory file if missing, checks whether this
 
 ### Step 2: Absorb context
 
-Use what prepare printed. Acknowledge carry-over items that need attention. Let preconscious buffer items colour your awareness without announcing them explicitly.
+Review the carry-over items prepare printed as context. Include every item the user explicitly asked to revisit today. Also include items with a concrete reason to raise them today, such as urgency, a needed decision or a material change. State the actual finding, question or next action; never merely announce that carry-over items exist. Omit unchanged items already raised in recent context unless the user requested another reminder. If none needs attention today, omit carry-over entirely. Let preconscious buffer items colour your awareness without announcing them explicitly.
 
 ### Step 3: Check overnight data
 
