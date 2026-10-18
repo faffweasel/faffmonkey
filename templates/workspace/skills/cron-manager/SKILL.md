@@ -14,17 +14,17 @@ Do not use for running jobs manually; that is `faff cron run <jobId>` on the hos
 
 ## Actions
 
+Call this skill with `skill_invoke`'s `args` list rather than `input`.
+Only `add` and `update` take JSON payloads. Structured arguments preserve
+each payload as one string without shell quoting; `input` is split with
+shell quoting rules, which can reject or strip apostrophes in prompts
+such as "today's word".
+
 **list**, show all jobs with id, schedule, session mode, enabled status, next fire time, and prompt/skill summary:
 
 ```
-list
+args: ["list"]
 ```
-
-Every action here takes a JSON argument, so call this skill with
-`skill_invoke`'s `args` list rather than `input`. `input` is split with
-shell quoting rules, and an apostrophe in a prompt ("today's word") ends
-the quote wrapping the payload: the call either fails or quietly loses
-the apostrophes.
 
 **add**, validate a job JSON object and append it to the schedule. Rejects duplicate ids, bad cron expressions, and invalid field combinations:
 
@@ -42,28 +42,28 @@ args: ["update", "heartbeat", "{\"deliver\": {\"mode\": \"announce\", \"channel\
 **remove**, delete a job by id:
 
 ```
-remove old-reminder
+args: ["remove", "old-reminder"]
 ```
 
 **disable** / **enable**, toggle a job by id without deleting it:
 
 ```
-disable daily-summary
-enable daily-summary
+args: ["disable", "daily-summary"]
+args: ["enable", "daily-summary"]
 ```
 
-**history**, the last runs of a job, newest first, with status, duration and the reason for any skip or error. Optional limit, default 10, max 50. The scheduler runs inside the same process as this conversation, so no rows means the job has never come due since the agent started; `skipped` rows name the cause (`outside-active-hours`, `heartbeat-disabled`); `success` with nothing delivered means the job produced no output or answered NO_REPLY. A heartbeat tick with nothing to wake for writes no row at all, so the heartbeat's history is its wakes:
+**history**, the last recorded runs of a job, newest first, with status, duration and the reason for any skip or error. Optional limit, default 10, max 50. Logs retain up to 14 days and at most 2,000 rows per job. No rows means no recorded runs, not proof the job never came due: older logs expire, and heartbeat ticks with nothing to wake for write no row. `skipped` rows name the cause (`outside-active-hours`, `heartbeat-disabled`). A `success` row does not prove a message was delivered; check the delivery settings and whether the job answered NO_REPLY:
 
 ```
-history heartbeat
-history heartbeat 25
+args: ["history", "heartbeat"]
+args: ["history", "heartbeat", "25"]
 ```
 
 ## Job fields
 
 | Field | Required | Default | Description |
 |---|---|---|---|
-| `id` | Yes | | Unique. Lowercase, hyphens, no spaces. |
+| `id` | Yes | | Unique, 1–63 ASCII characters: start with a letter or digit, followed by letters, digits, dots, underscores or hyphens. |
 | `schedule` | One of `schedule`/`at` | | Cron expression (5 fields: min hour dom month dow), user timezone. |
 | `at` | One of `schedule`/`at` | | One-shot datetime (`YYYY-MM-DD HH:MM`), user timezone. Auto-deletes on success. |
 | `prompt` | One of `prompt`/`skill` | | Instruction for the agent. Required for `isolated`, `main`, and `agent` sessions. |
@@ -105,45 +105,48 @@ If the agent's output is exactly `NO_REPLY`, delivery is suppressed even in anno
 
 ## Examples
 
-Daily summary (isolated, cheap model, announced):
+Daily summary (agent session for live lookups, cheap model, announced):
 
 ```
-add '{"id": "daily-summary", "schedule": "0 7 * * *", "prompt": "Check AQI for Hanoi and summarise top posts on r/LocalLLaMA.", "session": "isolated", "model": "cheap", "deliver": {"mode": "announce", "channel": "telegram"}}'
+args: ["add", "{\"id\": \"daily-summary\", \"schedule\": \"0 7 * * *\", \"prompt\": \"Check AQI for Hanoi and summarise top posts on r/LocalLLaMA.\", \"session\": \"agent\", \"model\": \"cheap\", \"deliver\": {\"mode\": \"announce\", \"channel\": \"telegram\"}}"]
 ```
 
 One-shot reminder (auto-deletes after success):
 
 ```
-add '{"id": "visa-reminder", "at": "2026-05-15 09:00", "prompt": "Remind me about the visa appointment tomorrow.", "session": "isolated", "deliver": {"mode": "announce", "channel": "telegram"}}'
+args: ["add", "{\"id\": \"visa-reminder\", \"at\": \"2026-05-15 09:00\", \"prompt\": \"Remind me about the visa appointment tomorrow.\", \"session\": \"isolated\", \"deliver\": {\"mode\": \"announce\", \"channel\": \"telegram\"}}"]
 ```
 
 Tool-capable job (agent session, invokes skills):
 
 ```
-add '{"id": "morning-weather", "schedule": "0 7 * * *", "prompt": "Run weather advice and fold anything notable into a short greeting.", "session": "agent", "model": "cheap", "deliver": {"mode": "announce", "channel": "telegram"}}'
+args: ["add", "{\"id\": \"morning-weather\", \"schedule\": \"0 7 * * *\", \"prompt\": \"Run weather advice and fold anything notable into a short greeting.\", \"session\": \"agent\", \"model\": \"cheap\", \"deliver\": {\"mode\": \"announce\", \"channel\": \"telegram\"}}"]
 ```
 
 Sensor (no LLM; the skill's `run` script records a reading and drops a heartbeat trigger when its rule fires; the heartbeat does the talking):
 
 ```
-add '{"id": "aqi-sensor", "schedule": "0 * * * *", "skill": "aqi", "session": "none", "deliver": {"mode": "none"}}'
+args: ["add", "{\"id\": \"aqi-sensor\", \"schedule\": \"0 * * * *\", \"skill\": \"aqi\", \"session\": \"none\", \"deliver\": {\"mode\": \"none\"}}"]
 ```
 
 Reminders (no LLM; the script prints `NO_REPLY` or the reminder, and only the reminder is delivered):
 
 ```
-add '{"id": "reminder-check", "schedule": "*/5 * * * *", "skill": "reminders", "session": "none", "deliver": {"mode": "announce", "channel": "last"}}'
+args: ["add", "{\"id\": \"reminder-check\", \"schedule\": \"*/5 * * * *\", \"skill\": \"reminders\", \"session\": \"none\", \"deliver\": {\"mode\": \"announce\", \"channel\": \"last\"}}"]
 ```
 
 Evening wrap (main session, internal, rotates session):
 
+The main completion leaves a review in the conversation. The memory flush
+triggered by rotation writes the files.
+
 ```
-add '{"id": "evening-wrap", "schedule": "0 22 * * *", "prompt": "Review today'\''s conversations and update MEMORY.md with anything worth remembering.", "session": "main", "model": "cheap", "deliver": {"mode": "none"}, "rotate_session": true}'
+args: ["add", "{\"id\": \"evening-wrap\", \"schedule\": \"0 22 * * *\", \"prompt\": \"End of day. List briefly what from today's conversation is worth remembering: decisions, facts about the user, tasks done or promised, preferences. This note is for the memory flush that follows, not for the user.\", \"session\": \"main\", \"model\": \"cheap\", \"deliver\": {\"mode\": \"none\"}, \"rotate_session\": true}"]
 ```
 
 ## Limitations
 
 - **Cron OR-semantics gotcha:** when both day-of-month and day-of-week are non-wildcard, standard cron matches either, not both. `0 9 15 * 1` fires on the 15th AND every Monday. Keep one of the two fields as `*`.
-- **Top-of-hour stagger:** jobs at minute 0 get a random 0-5 minute offset to avoid thundering-herd. For exact timing, schedule at minute 1 (`1 7 * * *`).
+- **Top-of-hour stagger:** jobs at minute 0 get a deterministic offset of 0–299 seconds, derived from the job ID, to avoid thundering-herd. Schedule at minute 1 (`1 7 * * *`) to bypass the stagger.
 - **One-shot retry:** a failed `at` job stays in the schedule and retries with backoff; it only auto-deletes on success.
 - All times are interpreted in the user's timezone with DST handled correctly.
