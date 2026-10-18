@@ -1,6 +1,6 @@
 ---
 name: memory-search
-description: Search across all memory files when you don't know the exact wording or which file contains it. Use for: 'what did we decide about...', 'when did I mention...', cross-file topic lookup, finding past conversations or decisions. Prefer over grep for anything except exact-string matches in known files.
+description: Search across all memory files when you don't know the exact wording or which file contains it. Use for: 'what did we decide about...', 'when did I mention...', cross-file topic lookup, finding past conversations or decisions. Use file_search for literal text lookups.
 metadata: '{"faffmonkey":{"requires":{"bins":["python3"]}}}'
 actions: index, search
 timeout: 300
@@ -10,14 +10,14 @@ timeout: 300
 
 | Situation | Use |
 |-----------|-----|
-| Exact string lookup ("ERR-20260315") | `grep` |
+| Literal text lookup ("ERR-20260315") | `file_search` |
 | Known filename or path | Direct `file_read` |
 | Topic search, unknown wording | **memory-search** |
 | Cross-file lookup (person across months) | **memory-search** |
 | "What did we decide about..." | **memory-search** |
 | "When did I mention..." | **memory-search** |
 
-Do not use when you already know the file path (file_read) or need an exact string match (shell_exec with grep). For the user's documents, use document-search; this skill covers memory files.
+Do not use when you already know the file path (file_read) or need a literal text lookup (file_search with `regex: false`, matching substrings case-insensitively). To search a known file, set `path` to its parent directory and `glob` to its filename. For the user's documents, use document-search; this skill covers memory files.
 
 ## Actions
 
@@ -57,7 +57,7 @@ Sam mentioned the visa appointment is on May 16...
 - Results are recency-weighted: a match from today outranks an equally good match from months ago, so the top result reflects the current state, not a stale note. When you specifically want the oldest mentions ("when did I first mention..."), pass `--no-recency`.
 - For fuller context, file_read the source file at the line range shown.
 - FTS mode is keyword-based (OR across query terms), good for names, IDs, and specific terms; it misses conceptual matches with different wording. A hyphenated term such as `alpha-beta` requires adjacent words in order, matching both `alpha-beta` and `alpha beta`. Operator words such as `AND` are searched literally. Vector/hybrid finds meaning-based matches but needs a configured embedding provider (see HUMAN.md); without one, search silently falls back to FTS.
-- No matches does not mean the fact is absent: try different terms, or grep if you know an exact string.
+- No matches does not mean the fact is absent: try different terms, or use file_search if you know the literal text.
 
 ## Limitations
 
