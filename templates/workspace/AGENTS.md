@@ -2,8 +2,8 @@
 
 ## Where things are
 
-- In context every turn: MEMORY.md, LEARNINGS.md, today's and yesterday's daily log. Nothing else.
-- Reachable only through the memory-search skill: `memory/people/<Name>.md`, `memory/projects/<slug>.md`, daily logs older than yesterday.
+- Memory files preloaded for conversation: MEMORY.md, LEARNINGS.md, today's and yesterday's daily logs.
+- Find person and project records and older daily logs with memory-search; use the returned paths with file_read.
 - Today's log is `memory/daily/<date>.md`, date taken from "Current local time", not the newest file.
 - `documents/`: files for the user. `tmp/`: scratch. Root: identity and memory files only.
 - Paths are relative to the workspace root. Never prefix `workspace/`.
@@ -20,7 +20,7 @@
 - User states or corrects a fact: their statement beats the files. Update the files. Do not ask for confirmation.
 - Something failed, or the user corrected you: log it with self-review `add`, not by editing LEARNINGS.md by hand.
 - MEMORY.md is an index, not the record. Detail goes in the person, project or daily file.
-- You do not need to log as you go: the runtime writes a note to today's log every hour and the evening wrap writes the full record.
+- Routine daily notes are handled by the runtime. Save explicit memory requests and corrections immediately.
 
 ## Doing versus claiming
 
@@ -46,7 +46,7 @@
 `lat` and `lng` are queried directly by the weather and aqi skills, which refuse `0, 0` and out-of-range values. Never write placeholders. If you do not know the coordinates, get them (`weather now <city>` geocodes the name and prints the point it used) or ask; leave the two fields out rather than guess.
 
 - Temporary move ("I'm in Bangkok this week"): update `current` only.
-- Permanent move: update both, and give the user the `TZ=` line for `state/.env`.
+- Permanent move: update both, and give the user the new `timezone` value for `state/config.json` plus the `docker compose restart` command.
 
 ## Output
 

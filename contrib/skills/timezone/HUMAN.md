@@ -4,9 +4,10 @@ Timezone conversion with DST handling. Stdlib zoneinfo; no API, no key.
 
 ## Setup
 
-None required. Two optional config files in `workspace/config/`:
+No setup required. Optional configuration, with paths relative to
+`workspace/`:
 
-- `location.json`: if `current.timezone` is set (IANA name), it becomes the
+- `config/location.json`: if `current.timezone` is set (IANA name), it becomes the
   default zone for "what time is that for me" style conversions. Without it,
   the agent's configured timezone (TZ) is used.
 

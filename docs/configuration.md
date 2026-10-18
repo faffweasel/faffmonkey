@@ -1,7 +1,7 @@
 # Configuration
 
-Everything the runtime reads from `state/`: `config.json` key by key,
-`.env`, and the provider setup that writes most of it for you.
+Runtime settings in `state/config.json`, secrets supplied through
+environment variables, and the provider setup that configures them.
 
 Validation is strict. Unknown top-level keys warn; `tool_permissions`
 and `permissions` (old names for `tools`) are hard errors; wrong types,
@@ -36,6 +36,11 @@ traceback. `faff doctor` validates the whole file.
 IANA name. Every cron schedule, `at` time, active-hours window and
 displayed timestamp uses it. `faff init` detects it and asks.
 
+To change the scheduling timezone, edit `timezone` in `state/config.json`
+and run `docker compose restart`. A `TZ=` entry in `state/.env` does not
+select the scheduler's timezone. Updating `workspace/config/location.json`
+changes location-aware skill behaviour, not cron timing.
+
 ### models
 
 A map of named slots. `main` is required; `faff setup provider`
@@ -64,9 +69,14 @@ tasks can share a slot.
 |---|---|
 | `conversation` | Normal turns |
 | `compaction` | Summarising the context; the request is chunked to this model's window, so a small model here still works |
-| `heartbeat` | The heartbeat gate (runs every hour, keep it cheap) |
-| `cron_default` | Cron jobs without a `model`, and heartbeat escalation |
+| `heartbeat` | Agent turns triggered by the heartbeat watchdog |
+| `cron_default` | Cron jobs without a `model` override; fallback route for heartbeat |
 | `image_understanding` | Any turn that carries an image, including a cron job's `agent` turn with its own `model` override |
+
+Heartbeat model selection: the job's `model`, then `routing.heartbeat`,
+then `routing.cron_default`. The wizard sets the job's `model` to `cheap`,
+so changing `routing.heartbeat` alone does not change that job's model.
+Change or remove its `model` override in `workspace/config/jobs.json`.
 
 ### fallback_models
 
@@ -93,7 +103,9 @@ request fails.
 
 The schedule itself is the heartbeat job's cron expression in
 `workspace/config/jobs.json`; there is no interval here, and a leftover
-`interval_minutes` is a config error.
+`interval_minutes` is a config error. The wizard sets a five-minute
+schedule. Each active tick runs the watchdog; only a trigger starts
+an agent turn and calls a model.
 
 ### compaction
 
@@ -108,11 +120,16 @@ The schedule itself is the heartbeat job's cron expression in
 
 | Field | Default | Description |
 |---|---|---|
-| `every_turns` | `10` | User turns since the last note before the loop asks the compaction-routed model for a daily-log entry |
-| `every_minutes` | `60` | Minutes since the last note before it asks anyway; whichever comes first |
+| `every_turns` | `10` | New user turns before daily-note capture becomes due |
+| `every_minutes` | `60` | Elapsed minutes before daily-note capture becomes due |
 
-Both are positive integers. Nothing fires while nobody is talking; see
-the Daily note section of [architecture.md](architecture.md).
+Both are positive integers. After each reply, capture is due when either
+`every_turns` new user turns have accumulated or `every_minutes` have
+elapsed since the last capture, whichever comes first. Before the first
+capture, elapsed time is measured from the first pending user message.
+At least one new user message is required; idle sessions make no calls.
+See [Daily note](architecture.md#daily-note) for model selection and
+persistence.
 
 ### channels
 
@@ -139,6 +156,8 @@ model at all.
 (`fnmatch` against the whole command) that `shell_exec` runs without
 asking. The hardline blocklist still applies first and cannot be
 overridden.
+
+<!-- Keep defaults aligned with DEFAULT_TOOL_PERMISSIONS in src/faffmonkey/config.py and the tools table in docs/architecture.md. -->
 
 | Tool | Default |
 |---|---|
@@ -196,11 +215,10 @@ and `faff skill install` reads it to check a skill's required vars.
 `state/.env` is separate from the `.env` next to `docker-compose.yml`,
 which only holds `FAFF_UID`, `FAFF_GID` and `FAFF_HOME`.
 
-The runtime does not read the file itself: compose injects it as the
-container's environment at creation time. After adding or changing a
-key, `docker compose up -d` (or `--force-recreate` if it says nothing
-changed); `docker compose restart` keeps the environment the container
-started with and the new key stays invisible.
+Compose injects the file as the container's environment at creation time.
+After changing `state/.env`, run `docker compose up -d` to apply the
+updated environment. `docker compose restart` does not apply environment
+changes.
 
 ## Provider setup
 

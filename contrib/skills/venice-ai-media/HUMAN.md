@@ -27,8 +27,8 @@ Stdlib only, no pip packages.
 
 ## As the media provider for other skills
 
-To make Venice the image backend for command-seam consumers (dreaming,
-weekly-state-of-me, selfie, ...), add to `state/commands.json`:
+To make Venice the image backend for command-seam consumers such as
+weekly-state-of-me, add to `state/commands.json`:
 
 ```json
 {

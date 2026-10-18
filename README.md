@@ -2,12 +2,13 @@
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 
-A minimal, self-hosted personal AI agent. One agent, stdlib-only 
-Python core, Docker-required deployment. Talks to you on Telegram 
-or Discord (or the terminal), remembers across sessions, runs cron 
-jobs and an hourly heartbeat, and is extended through typed seams: 
-channels, LLM providers (any OpenAI-compatible API), web search, 
-and voice. Runs with zero optional config out of the box.
+A minimal, self-hosted personal AI agent. One agent, stdlib-only
+Python core, Docker-required deployment. Talks to you on Telegram,
+Discord or the terminal, remembers across sessions, and runs cron
+jobs. Its heartbeat watchdog checks every five minutes by default
+and calls the model only when triggered. Extended through typed
+seams: channels, LLM providers (any OpenAI-compatible API), web
+search, and voice. Runs with zero optional config out of the box.
 
 ## Status
 
@@ -17,12 +18,16 @@ roadmap, and issues and pull requests may go unanswered.
 
 ## Quickstart
 
+After cloning, if your host user is not 1000:1000, configure
+[file ownership](docs/installation.md#file-ownership) before running
+Docker commands. To use another data root, set `FAFF_HOME=/absolute/path`
+in the checkout's `.env` and create the four directories under that path
+instead of `~/.faffmonkey`.
+
 ```bash
 git clone https://github.com/faffweasel/faffmonkey.git
 cd faffmonkey
 mkdir -p ~/.faffmonkey/{workspace,state,extensions,backups}
-# Relocating the data root? Put FAFF_HOME=/absolute/path in .env here and
-# create these four directories under it instead.
 docker compose build
 docker compose run --rm faffmonkey faff init
 docker compose run --rm faffmonkey faff setup provider
@@ -48,13 +53,13 @@ checkout freely; the agent's data never lives inside it.
 | [docs/skills.md](docs/skills.md) | Built-in and contrib skills, writing a skill |
 | [docs/architecture.md](docs/architecture.md) | How it works and why, the security model |
 
-`CLAUDE.md` is the guide for working on the code: stack, code rules, file layout.
+[AGENTS.md](AGENTS.md) covers working on the code: stack, code rules and file layout.
 
 ## Troubleshooting
 
 - **"No config found"**: run `faff init` first
 - **"No LLM provider configured"**: run `faff setup provider`
-- **"env var not set"**, or a skill saying its key is not configured: the key is missing from `state/.env`, or you added it and ran `docker compose restart`; it takes `docker compose up -d` to reload the environment
+- **"env var not set"**, or a skill saying its key is not configured: add or correct the key in `state/.env`. After changing `state/.env`, run `docker compose up -d` to apply the updated environment. `docker compose restart` does not apply environment changes.
 - **Bootstrap exceeds context budget**: trim workspace files, raise the slot's `context_window`, or use `--allow-overflow`
 - **Tool call denied**: check the `tools` block in `state/config.json`; `shell_exec` is `ask` by default and nobody can answer under `faff run`
 - **Cron jobs not firing**: `faff cron list`, `faff cron history <id>`, then `faff doctor`

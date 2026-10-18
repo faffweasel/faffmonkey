@@ -2,7 +2,7 @@
 
 A small scored buffer of things the agent keeps top-of-mind across
 sessions: not facts, not reminders, just ambient awareness that fades
-naturally. No setup required.
+naturally.
 
 ## How it works
 
@@ -20,12 +20,14 @@ naturally. No setup required.
 
 ## Setup
 
-Daily decay runs via cron. Add to `workspace/config/jobs.json`:
+The channel setup wizards create a `preconscious-decay` job at 06:01
+in the configured timezone. Check `faff cron list` before adding one.
+If the job is missing, add this to `workspace/config/jobs.json`:
 
 ```json
 {
   "id": "preconscious-decay",
-  "schedule": "0 4 * * *",
+  "schedule": "1 6 * * *",
   "skill": "preconscious",
   "session": "none",
   "deliver": {"mode": "none"}

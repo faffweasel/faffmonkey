@@ -28,20 +28,6 @@ edit `queue.json` and change the item's `"status"` to `"done"`.
 To wipe the list in one go, ask for `clear` (marks everything done) or
 `clear --all` (empties the file, including the resolved log).
 
-## What changed, and why
-
-Items used to be marked delivered as soon as the agent replied for the
-first time in a session. That made the queue an outbox rather than a list:
-anything you did not act on immediately vanished from the next session's
-prompt, so the one case the feature exists for, a follow-up nobody has got
-to yet, was the case it dropped. Nothing marks an item done now except you
-or the agent saying so.
-
-The cost is that the list needs tending. An item nobody resolves is in
-every prompt from now on, which is the point, but a list of thirty stale
-items is a bill you pay on every turn. `list` and `clear` are how you keep
-it honest.
-
 ## Notes
 
 - Carry-over content is always loaded as untrusted content. There is no
@@ -52,6 +38,9 @@ it honest.
   the two belong in the same turn. Adding an item renumbers the rest.
 
 ## Maintenance
+
+Unresolved items remain in prompts. Resolve completed follow-ups and
+clear stale items to keep the list useful.
 
 The resolved log accumulates in queue.json. If the file grows large, ask
 the agent to run `clear --all`, or edit the file directly. The queue is

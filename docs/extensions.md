@@ -7,10 +7,11 @@ that implements one of the seam protocols in `src/faffmonkey/seams/`:
 is flat by design: wiring rejects nested packages under `extensions/`
 and refuses to load if `extensions/__init__.py` exists.
 
-The ones that ship with faffmonkey live in `contrib/` and are copied
-into `extensions/` by the setup wizards, with provenance (source path,
-SHA-256 of the copy, timestamp) recorded in `extensions/.origin.json`.
-Nothing in `contrib/` is loaded directly.
+The supplied implementations live in `contrib/`. Setup wizards copy
+them into `extensions/` and record the source path, SHA-256 and timestamp
+in `extensions/.origin.json`. Wiring also supports direct `contrib.`
+imports, including the Brave fallback and default OpenAI-compatible
+voice implementations.
 
 ```
 contrib/
@@ -44,11 +45,22 @@ Each wizard copies the module, records it in `.origin.json`, asks for
 what it needs, writes secrets to `state/.env` (0600) and config to
 `state/config.json`. Re-running a wizard updates the config in place.
 
+### Applying changes
+
+- Config or extension-module changes: `docker compose restart`.
+- Changes to `state/.env`: `docker compose up -d` to apply the updated
+  environment.
+- Dependency changes: `docker compose build`, then
+  `docker compose up -d`.
+
+`docker compose restart` does not apply environment changes.
+
 ### Telegram
 
 ```bash
 ./bin/faff setup telegram
 docker compose build
+docker compose up -d
 ```
 
 1. Copies `channel_telegram.py`; adds `python-telegram-bot>=21,<22` to
@@ -58,10 +70,8 @@ docker compose build
 3. Writes `TELEGRAM_BOT_TOKEN` to `state/.env`.
 4. Asks for your Telegram user id (from @userinfobot) and writes the
    channel config with you as the only allowed user.
-5. Adds the `heartbeat`, `morning`, `evening` and `preconscious-decay`
-   jobs to `workspace/config/jobs.json`, whichever are missing, the
-   speaking ones delivering to `last` (the channel you most recently
-   spoke on).
+5. Adds any missing [default daily jobs](operating.md#cron), leaving
+   existing jobs unchanged.
 
 At startup the channel registers the slash commands as the bot's
 command menu, replacing whatever a reused bot token had before. The
@@ -72,6 +82,7 @@ Start button's `/start` is answered as `/help`.
 ```bash
 ./bin/faff setup discord
 docker compose build
+docker compose up -d
 ```
 
 1. Copies `channel_discord.py`; adds `discord.py>=2,<3`.
@@ -81,8 +92,8 @@ docker compose build
 3. Writes `DISCORD_BOT_TOKEN` to `state/.env`.
 4. Asks for your Discord user id and writes the channel config with
    `group_policy: "mention"`.
-5. Adds the `heartbeat`, `morning`, `evening` and `preconscious-decay`
-   jobs, whichever are missing, the speaking ones delivering to `last`.
+5. Adds any missing [default daily jobs](operating.md#cron), leaving
+   existing jobs unchanged.
 6. Prints the OAuth2 URL to invite the bot to a server.
 
 `group_policy` controls guild channels: `mention` answers only when
@@ -106,7 +117,7 @@ bot out of the group (Telegram) until that is fixed.
 
 ```bash
 ./bin/faff setup search
-docker compose restart
+docker compose up -d
 ```
 
 1. Lists the available search providers (currently Brave Search).
@@ -115,17 +126,15 @@ docker compose restart
    `state/.env`.
 4. Writes the `search` block to `state/config.json`.
 
-After setup the `web_search` tool is live. No pip dependency, so a
-restart is enough. If `search.provider` is `brave` with no `module`,
-wiring tries `extensions.search_provider_brave` and then
-`contrib.search_provider_brave`, so a hand-written config works
-without the copy.
+Search has no pip dependency. With `search.provider` set to `brave`
+and no explicit `module`, wiring tries `extensions.search_provider_brave`,
+then `contrib.search_provider_brave`.
 
 ### Voice
 
 ```bash
 ./bin/faff setup voice
-docker compose restart
+docker compose up -d
 ```
 
 1. Asks which sides to enable: transcription, synthesis, or both.
@@ -166,8 +175,8 @@ inside `contrib/`, keeps the current copy as `.bak` (`.bak2`, `.bak3`,
 Already up to date is reported and nothing changes. A file that did not
 come from contrib cannot be updated this way.
 
-The restart makes the running agent import the new copy. A rebuild is
-only needed if the extension's pip dependency changed.
+Restart to load the updated module. If its pip dependency changed,
+rebuild the image and run `docker compose up -d`.
 
 ## Writing your own
 

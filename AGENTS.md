@@ -1,4 +1,4 @@
-# CLAUDE.md: faffmonkey
+# AGENTS.md: faffmonkey
 
 ## What this is
 
@@ -122,9 +122,7 @@ Do not create files outside these two trees without asking. Do not add subdirect
 
 ## Python
 
-- Python 3.14+. The suite is only ever run on 3.14, so that is what is
-  supported; claiming 3.11 while never testing it hid a whole test file that
-  could not import. `tomllib` and `zoneinfo` are the stdlib floor.
+- Python 3.14+ is required. Run the test suite on Python 3.14.
 - `dataclasses` for all data types. No pydantic, no attrs.
 - `typing.Protocol` for seam interfaces. Not `abc.ABC`.
 - `sqlite3` with WAL mode for all persistence.

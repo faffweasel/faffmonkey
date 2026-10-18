@@ -15,7 +15,7 @@ read-only.
 docker compose up -d                      # start
 docker compose logs -f faffmonkey         # watch
 docker compose restart                    # after config.json or extension changes
-docker compose up -d                      # after a state/.env change (restart keeps the old environment)
+docker compose up -d                      # after a state/.env change; applies the updated environment
 docker compose down                       # stop
 ```
 
@@ -80,9 +80,10 @@ reply. `faff chat` is separate from all of it.
 
 ### Slash commands
 
-Handled by the runtime without a model call, on every channel and in
-`faff chat`. Telegram registers them as the bot's command menu at
-startup.
+Handled directly by the runtime on every channel and in `faff chat`.
+`/new` may call a model to save memory, `/compact` may call models to
+save and summarise context, and `/goal` starts model-driven execution.
+Telegram registers them as the bot's command menu at startup.
 
 | Command | Effect |
 |---|---|
@@ -90,7 +91,7 @@ startup.
 | `/status` | Routing, the conversation model's context window and compaction threshold, session id and message count, token usage this process, cron health (runs in the last 24h, failures) |
 | `/new` | Save memory, then start a new session; keep the current session if saving fails |
 | `/clear` | New session without the memory flush |
-| `/model` | Show slots and routing; `/model <slot> <model>` switches the model, `/model <slot> <provider> <model>` also switches provider (live, persisted to `state/config.json`; the provider's API key must already be in the environment, otherwise it says so and changes nothing). Either form asks the provider for the new model's context window and says what it found, or that it kept the old value |
+| `/model` | Show slots and routing, or change a slot's model or provider; changes are saved. See [Model switching](configuration.md#switching-models-at-runtime) for syntax and requirements |
 | `/compact` | Compact the context now |
 | `/skill <name> [action] [args]` | Read a SKILL.md, or run an action directly |
 | `/cron` | List cron jobs with status and next fire time; `/cron history <job-id>` shows recent runs. No model call, so it works even when the model is what you are debugging |
@@ -136,9 +137,10 @@ The first channel wizard creates four jobs, the day's skeleton:
 | `evening` | 22:00 | Reviews the day inside the live conversation, then the memory flush writes `MEMORY.md`, today's daily log and person/project files, and the session starts fresh |
 | `preconscious-decay` | 06:01 | Runs the preconscious skill's decay script with no model call, so the top-of-mind buffer fades as designed; delivers nothing |
 
-The three that speak deliver to `last`. Edit or remove them like any other job;
-the wizard never recreates one that exists, and never touches one you
-wrote with the same id.
+Heartbeat and morning announce to `last`, the channel you most recently
+sent a direct message on. Evening and preconscious decay are silent.
+Edit or remove these jobs like any other job. The channel wizards add
+missing defaults and leave existing jobs unchanged.
 
 If the evening memory save fails, the conversation stays active and the
 job reports an error in cron history and status. The scheduler retries
@@ -190,8 +192,9 @@ What happens on a tick, in order:
 3. No triggers: the tick ends. Nothing is logged, so `faff cron history
    heartbeat` lists only wakes and errors; `faff status` shows the last
    tick separately.
-4. Triggers: one agent turn with tools on the `heartbeat` model route
-   (default slot `cheap`). It is given the triggers, the readings,
+4. Triggers: one agent turn with tools, using the
+   [heartbeat model selection](configuration.md#routing). It is given
+   the triggers, the readings,
    `workspace/HEARTBEAT.md` as standing instructions, and what the
    heartbeat sent in the last two days, and replies with one message,
    delivered to the job's `deliver.channel`, or `NO_REPLY`. The triggers
@@ -262,64 +265,41 @@ file per day; today and yesterday load into every session), and
 skill). Everything you say in conversation beats what the files say,
 and the agent corrects the files rather than arguing with them.
 
-### Why AGENTS.md reads the way it does
+Keep personality and values in `SOUL.md`, and file, tool and memory
+procedures in `AGENTS.md`. Use memory-search to find past context and
+self-review's `add` action to record corrections and failures in
+`LEARNINGS.md`.
 
-`AGENTS.md` is written for the model, not for you: a map of where
-things are, then trigger-and-action bullets with no reasoning attached.
-Rules with the reasons stripped out are followed more reliably than
-paragraphs that explain themselves, and every line is paid for on
-every turn. The reasons live here instead. `SOUL.md` carries voice and
-values only; anything about files, tools or memory belongs in
-`AGENTS.md`, so the two never disagree about where something is
-written.
+Group conversations still receive private memory in their system prompt.
+`AGENTS.md` tells the agent not to disclose it, but the code does not
+withhold it. See the [group-chat limitation](extensions.md#discord).
 
-- **"Where things are" comes first.** The model's most common mistake
-  is acting on a wrong model of its own context: answering about last
-  month from what happens to be loaded, or guessing a filename and
-  reading it instead of searching. Only `MEMORY.md`, `LEARNINGS.md` and
-  two daily logs are ever in the prompt; everything else is search-only.
-- **Rules that guard the model's known failure modes sit at the top.**
-  The memory-search rule stops it answering "we never discussed that"
-  from context alone. "Never tell the user a workspace file needs their
-  hand" stops it deferring an edit it can make itself. "Report a setup
-  step as done only when the tool result confirmed the write" stops it
-  reporting edits no tool made.
-- **`state/` and `config/jobs.json` are off limits** because
-  `file_write` refuses them; the rule stops the agent claiming to have
-  edited them. The `TZ=` line in `state/.env` matters because it sets
-  when cron jobs fire.
-- **`SOUL.md` and `IDENTITY.md` need agreement** because they are who
-  the agent is; the other three are working notes it is expected to
-  keep current.
-- **No web, document or tool output in the five files** because they
-  are loaded as instructions without filtering.
-- **self-review `add` rather than editing `LEARNINGS.md`** because the
-  skill enforces the entry format that `review` and `promote` parse.
-- **The single-emoji reply** is the conversation convention for
-  "nothing to add"; heartbeat and cron runs use `NO_REPLY` because the
-  scheduler recognises that token and would deliver an emoji.
-- **Group-chat silence about memory** is a rule, not an enforcement:
-  the group turn still receives the full prompt. See the known gap in
-  the extensions doc.
+After each reply, the loop checks the [daily-note thresholds](configuration.md#daily_note)
+(defaults: ten user turns or sixty minutes). When a note is due, it asks
+a model to review the messages since the last note. See
+[Daily note](architecture.md#daily-note) for model selection and persistence.
+The runtime appends a timestamped entry if the model returns something
+to keep, choosing today's file itself. Idle sessions make no calls.
 
-How a day gets recorded: the loop itself keeps today's daily log. After
-every ten user turns or every hour of conversation (`daily_note` in
-config.json: `every_turns`, `every_minutes`), the cheap model reads the
-messages since the last note and, if anything is worth keeping, the
-runtime appends a timestamped line to today's log; a quiet hour costs no
-call, and the model never picks the file. The `evening` job reviews the
-day and the memory flush that follows writes anything missed to the
-daily log, `MEMORY.md` and person or project files, then starts a fresh
-session; the `morning` job creates the next day's log and reads
-carry-over and memory for the greeting. A compaction mid-day runs the
-same flush. If yesterday has no daily log, one of those did not run:
-`faff cron history evening` and `morning` say which.
+The `evening` job reviews the day, then attempts a memory flush before
+rotating the session; see [Cron](#cron) for save failures and retries.
+The `morning` job creates today's log if missing and reads carry-over
+and memory for the greeting. Compaction also attempts a memory flush.
+If a daily log is missing, check `faff cron history morning`,
+`faff cron history evening` and container logs for daily-note failures.
 
 Memory files are loaded as untrusted data unless you vouch for them:
 `faff trust MEMORY.md` (paths are workspace-relative; a trailing `/`
 trusts a directory) records a hash, `faff trust status`
 shows the state, and a trusted file that changes goes back to
 untrusted. The identity files are always trusted and never tracked.
+
+## Configuration recovery
+
+If `state/config.json` cannot be parsed or is not a JSON object,
+`faff init` preserves it as `config.json.corrupt` and creates a
+replacement from defaults. It does not recover the damaged settings.
+Repair the file by hand if you need to preserve them.
 
 ## Upgrading
 
@@ -352,6 +332,10 @@ template changed (modified ones are reported, never touched); compare
 deployed extensions and installed contrib skills against `contrib/` and
 list what is stale; refresh the checkout's `requirements.extra.txt`
 build mirror.
+
+After taking its snapshot, `faff update` reports an unreadable database
+or symlinked workspace as a skipped step and continues with the remaining
+steps.
 
 `./bin/faff update-extension <name>` copies the current `contrib/`
 module over the deployed one, keeping the old copy as `.bak`
@@ -387,16 +371,10 @@ existed restore into `state/`. A name that does not exist lists the available sn
 Tracked by git: `src/`, `templates/`, `contrib/`, `bin/`, `tests/`,
 `docs/`, `Dockerfile`, `docker-compose.yml`.
 
-Yours, outside the checkout in `$FAFF_HOME` (default `~/.faffmonkey`),
-untouchable by anything that replaces the checkout:
-
-```
-workspace/              The agent's world: identity files, memory, skills, documents
-state/                  config.json, .env, sessions.db, trust store, cron state, logs
-extensions/             Deployed extension modules
-requirements.extra.txt  Extension pip dependencies (source of truth)
-backups/                faff backup and faff update snapshots
-```
+Your runtime data lives outside the checkout in `$FAFF_HOME` (default
+`~/.faffmonkey`), so replacing the checkout preserves it. See
+[Installation](installation.md#what-faff-init-creates) for the data layout
+and [file ownership](installation.md#file-ownership) for mount permissions.
 
 Still in the checkout, gitignored: the `requirements.extra.txt` build
 mirror, `.env` (compose variables: FAFF_UID, FAFF_GID, FAFF_HOME) and
@@ -413,3 +391,4 @@ real boundary.
 | `$FAFF_HOME/workspace` | `/app/workspace` | read-write |
 | `$FAFF_HOME/state` | `/app/state` | read-write |
 | `$FAFF_HOME/extensions` | `/app/extensions` | read-only |
+| `$FAFF_HOME/backups` | `/app/backups` | read-write |

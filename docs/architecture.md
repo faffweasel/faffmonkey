@@ -1,18 +1,18 @@
 # faffmonkey architecture
 
-The living description of how faffmonkey works, as built. The original
-design document (SPEC v1.3) is retired; this file and the code are
-authoritative.
+This document describes the current implementation. Where it disagrees
+with the code, the code takes precedence.
 
 A deliberately minimal, self-hosted personal AI agent. One agent, one
 config directory, does the boring thing reliably.
 
 ## Principles
 
-1. **Security first.** The container is the trust boundary. Secrets are
-   never visible to the agent. Unconfigured permissions deny. The core
-   runtime has zero external dependencies; every pip package is an
-   attack vector.
+1. **Security first.** The container is the trust boundary. File tools
+   are workspace-restricted; shell and skill subprocesses can access
+   state and inherit API keys. Tool permissions have documented defaults
+   (see [Configuration](configuration.md#tools)). The core runtime has
+   zero external dependencies.
 2. **Upgrades just work.** The data directory is the contract. Replace
    the container, data survives. Schema changes follow
    expand-migrate-contract.
@@ -35,17 +35,16 @@ contrib/            reviewed reference extensions, skills, provider data
 templates/          default workspace files and built-in skills
 
 Data root ($FAFF_HOME, default ~/.faffmonkey; never in the checkout):
-workspace/          the agent's entire visible world, bind-mounted rw
-state/              runtime config and secrets; the agent never sees it
+workspace/          agent workspace, bind-mounted read-write
+state/              runtime config and secrets; outside the file-tool boundary
 state/backups/      compaction checkpoints
 extensions/         active extensions, user-controlled, mounted read-only
 backups/            faff backup and faff update snapshots
 requirements.extra.txt  extension pip deps (a build mirror stays in the checkout)
 ```
 
-The split exists because a deploy replaces the checkout wholesale: on
-2026-08-24 a deploy rsync deleted an install's workspace, state and the
-backups stored inside state/, all of which lived in the checkout.
+Runtime data lives outside the disposable checkout so replacing the
+code preserves the data.
 Inside the container the image pins FAFF_HOME=/app, where compose
 mounts the host's data root, so container paths never change. On the
 host, bin/faff reads FAFF_HOME from the .env beside docker-compose.yml
@@ -62,10 +61,11 @@ is a second checkout with its own .env and data root.
   tools cannot reach it; shell
   can, because the container, not the path check, is the security
   perimeter.
-- **contrib/** code is never loaded directly; it is copied into
-  extensions/ (seam implementations, via `faff setup <name>`) or
-  workspace/skills/ (skills, via `faff skill install <name>`) with
-  provenance recorded in a `.origin.json` beside the copies.
+- **contrib/** supplies seam implementations and optional skills. Setup
+  wizards copy seam modules into extensions/; `faff skill install <name>`
+  copies skills into workspace/skills/. Both record provenance in
+  `.origin.json`. Wiring also supports direct `contrib.` module imports;
+  see [Extensions](extensions.md).
 
 ## Runtime
 
@@ -98,7 +98,7 @@ into a megabyte of base64 per turn.
 ### Agent loop
 
 `runtime/loop.py`. Synchronous. One turn: sync history with the store,
-slash-command check (handled without an LLM call), persist the user
+slash-command dispatch, persist the user
 message, resolve the model slot,
 then the completion loop: call the provider, dispatch any tool calls
 through the registry, append results, repeat until a text-only
@@ -129,17 +129,14 @@ a provider outage is visible in the conversation rather than killing
 a channel thread that Docker's restart policy cannot see.
 
 An inbound voice message that cannot be transcribed is answered with a
-note and runs no turn at all. Substituting a placeholder persisted it
-as the user's own words.
+note and starts no agent turn.
 
 ### Sessions
 
 - **Main**: the one continuous conversation, persisted in sessions.db
   (WAL), resumed on restart. Under `faff run` every channel loop keys
-  it on `MAIN_SESSION_KEY`, so Telegram and Discord are two doors into
-  the same history; the spec always described one MEMORY.md, one daily
-  log and one greeting, and a session per channel was the one line
-  that disagreed. Turns are serialised across loops by the shared
+  it on `MAIN_SESSION_KEY`, so Telegram and Discord share the same
+  history. Turns are serialised across loops by the shared
   session lock (an RLock held for the whole turn), every persist sets
   the other loops' "history dirty" event, and each loop re-syncs at the
   start of its next turn and never mid-turn, because a mid-turn reload
@@ -156,16 +153,15 @@ as the user's own words.
   of the room.
   `faff chat` keeps its own `cli` session: it is a separate process with
   no way to hear the signals.
-- **Isolated**: fresh context for cron and heartbeat runs, ephemeral,
-  completion-only.
+- **Isolated**: fresh context for completion-only cron runs, ephemeral.
 - **Agent** (cron only): one ephemeral tool-capable AgentLoop turn.
-  Zero persistence (sessions.db is never touched), standard loop
-  budgets, `ask` permissions denied with a "not available on this
-  channel" result (no human present, so no retry loop), `job.model`
-  routes the turn, except that a request carrying an image goes to
+  Its history stays in memory. Standard loop budgets apply, and `ask`
+  permissions are denied with a "not available on this channel" result.
+  `job.model` routes the turn, except that a request carrying an image goes to
   `image_understanding` whatever the override says (see cron modes
-  below). The only durable artefacts are what skills write to the
-  workspace.
+  below). The agent session's history is discarded. File tools and skill
+  actions can leave workspace changes; the scheduler separately records
+  run logs and appends delivered replies to the main conversation.
 
 ### Model routing
 
@@ -177,17 +173,13 @@ override per job. On
 rate-limit, timeout, or connection errors the provider layer retries
 with exponential backoff (honouring retry_after) then walks
 `fallback_models`; auth errors skip retry and fall through
-immediately. Local endpoints get a preflight probe (a reachable answer
-is cached 5 minutes, a failed one 1 minute) before cron and
-heartbeat runs. It is not there to save tokens: a dead local endpoint
-costs nothing to call, it simply fails. It is there so an outage is
-recorded as an outage. Without it every job against a stopped Ollama
-becomes a logged failure with backoff, and a delivering job sends the
-error to the channel; with it the run is recorded as skipped, which is
-what actually happened. Remote endpoints are not probed: the probe
-carries no credentials, so a 401 from a remote provider is not evidence
-of an outage. Any HTTP status counts as reachable; only a transport
-error with no status means down.
+immediately.
+
+Before cron and heartbeat runs, local provider endpoints receive a
+preflight probe without credentials. Reachable results are cached for
+five minutes and failures for one minute. Any HTTP status counts as
+reachable; a transport failure skips the run with `preflight failed`.
+Remote endpoints are not probed.
 
 Cron jobs on `session: "agent"` resolve `cron_default` like every other
 mode, so `"cron_default": "cheap"` covers every job without a `model`.
@@ -200,11 +192,13 @@ synthesiser is configured), skill catalog (names and descriptions
 only), instruction-source policy, current time and
 location, MEMORY.md, LEARNINGS.md, today and yesterday's daily logs
 (memory/daily/YYYY-MM-DD.md),
-pending carry-over items, and the preconscious buffer. Cron mode loads
-a reduced subset: SOUL.md, IDENTITY.md, USER.md, AGENTS.md, the time
-and MEMORY.md. The heartbeat gate does not use the bootstrap at all;
-it builds its own prompt from HEARTBEAT.md and the time (see Cron and
-heartbeat).
+pending carry-over items, and the preconscious buffer. Isolated cron
+sessions load a reduced subset: SOUL.md, IDENTITY.md, USER.md, AGENTS.md,
+the time and MEMORY.md. Main and agent cron sessions use the full
+bootstrap; main jobs include conversation history but have no tools.
+The heartbeat runs the watchdog first. When triggered, it starts an
+agent turn with the full bootstrap and adds the triggers, readings,
+HEARTBEAT.md and recent announcements to the job prompt.
 
 Bootstrap tokens are counted (len/3.5 heuristic) against a hard 60%
 cap of the model's context window; overflow refuses to start with a
@@ -244,19 +238,20 @@ whole head is refused by exactly the pairings that need summarising
 most. Pipeline: checkpoint
 (SQLite backup, abort compaction if it fails), a memory flush
 (write important facts to memory files before
-they are summarised away), summarise via the cheap model into
+they are summarised away), summarise via the compaction-routed model into
 structured sections, rebuild the context with the summary plus a
 protected tail (`protect_last_n`, default 20, minimum 1;
-tool-call/result pairs never split). Three-tier fallback ends in
-deterministic truncation, so compaction always succeeds: the routed
-compaction model, then the `cheap` model **slot** if it differs, then
-truncation. Tier 2 reads the slot directly rather than routing, because
-`cheap` is a slot and no config has a routing task by that name.
+tool-call/result pairs never split).
+
+Summarisation tries the routed compaction model, then the `cheap` model
+slot if it differs, then deterministic truncation. Model failures
+therefore do not prevent context reduction. A failed database checkpoint
+aborts compaction before this sequence begins.
 
 A tool call that is still unanswered when its turn is compacted gets a
-stub error result, timestamped one microsecond after the assistant
-message it belongs to, because history is ordered by timestamp and the
-stub must sit beside its call.
+stub error result. Its timestamp keeps it beside the assistant message
+that issued the call, preserving tool-call/result ordering when history
+is reloaded.
 
 ### Daily note
 
@@ -265,10 +260,14 @@ Recording the day is the loop's job, not the model's. After each reply,
 is `sessions.daily_note_at`, the timestamp of the last message noted,
 so it survives restarts and is shared by every loop on the session).
 When `every_turns` have accumulated or `every_minutes` have passed
-since the last note, whichever first, `daily_note` sends the user and
-assistant text since the cursor to the compaction-routed model with a
-single tool, `daily_note(content)`. The runtime appends the content,
-prefixed with the local time, to `memory/daily/<today>.md` in the
+since the last capture, whichever first, `daily_note` sends the user and
+assistant text since the cursor with a single tool, `daily_note(content)`.
+A capture requires at least one new user message; before the first
+capture, elapsed time is measured from the first pending user message.
+It tries the compaction route first, then the conversation route if the
+first route is unavailable or its provider call fails.
+The runtime appends the content, prefixed with the local time, to
+`memory/daily/<today>.md` in the
 configured timezone; the model never chooses the path and nothing is
 ever overwritten. No tool call means nothing worth keeping; the cursor
 still advances. Nothing else changes: no compaction, no new session,
@@ -286,10 +285,9 @@ re-injects the goal, a `GOAL_DONE` token stops the loop, a turn budget
 
 A seam is a typed `Protocol` in `src/faffmonkey/seams/` that abstracts
 a swappable dependency. Every optional seam has a noop default, so the
-agent runs with zero optional config. A noop that produces a *result*
-lies to the model, so the search and transcriber noops raise instead:
-an empty result list read as "the web has no answer", and a
-transcription placeholder was persisted as the user's own words.
+agent runs with zero optional config. Unconfigured search and
+transcription raise explicit errors rather than returning empty search
+results or placeholder text.
 
 | Seam | Built-in | Contrib implementations |
 |---|---|---|
@@ -359,39 +357,17 @@ its entry script `run.py`; that is the only script such jobs execute.
 Scripts must never share a name with a Python stdlib module (the script
 directory is sys.path[0] in its own subprocess).
 
-**Two skill tiers.**
-
-- **Built-ins** (`templates/workspace/skills/`, installed for everyone
-  by `faff init`, reconciled by `faff update`): carry-over (a to-do
-  list shared with the operator across sessions), cron-manager (jobs.json CRUD with schema
-  validation), document-search (FTS5 over workspace/documents/),
-  heartbeat (watchdog checks), memory-search (FTS5 plus optional
-  embedding hybrid over memory files, recency-weighted, self-indexing
-  on every search), morning-routine (idempotent
-  daily briefing composer), preconscious (decaying top-of-mind buffer),
-  self-review (LEARNINGS.md lifecycle), skill-writer (scaffold,
-  validate, package new skills).
-- **Contrib** (`contrib/skills/`, opt-in via `faff skill install`):
-  weather, calendar, reminders, aqi, currency, timezone,
-  unit-converter, digest-engine, github-deps, word-daily,
-  openrouter-image-simple, venice-ai-media, weekly-state-of-me.
+**Skill tiers.** Built-ins ship in `templates/workspace/skills/` and are
+installed by default. Contrib skills live in `contrib/skills/` and are
+opt-in installations. See [Skills](skills.md) for the complete inventory.
 
 **Provenance and update.** Installs record source path and a directory
-content hash in `workspace/skills/.origin.json`. `faff update`
-auto-updates built-in skills whose installed copy is byte-identical to
-what was installed (pristine) when the template has changed, warns and
-leaves locally modified copies alone, and adopts pre-provenance
-installs that match the current template. Contrib skills are reported
-stale or modified with the `faff skill install` command to refresh
-(local modifications need `--force`).
-
-Contrib installation reports declared dependencies, then prints the
-`## After installation` section from HUMAN.md up to the next level-two
-heading, when present. That section names required configuration and
-scheduling, optional automation, and requests the user can give the agent.
-The checklist does not inspect existing jobs or skill settings, and
-installation does not create or change either. HUMAN.md remains the
-source of the detailed setup instructions.
+content hash in `workspace/skills/.origin.json`. Pristine built-ins
+are updated automatically when their templates change; locally modified
+copies are preserved. Contrib updates use an explicit `faff skill install`.
+Installing a skill does not create cron jobs. See
+[Installation](skills.md#installation) and
+[Contrib skills](skills.md#contrib-skills) for update rules and setup steps.
 
 **Command seam.** Skills that provide a capability to other skills
 (image generation, image editing) are wired through named commands in
@@ -464,15 +440,9 @@ the message is delivered as written and `NO_REPLY` sends nothing, which
 makes a `none` job a zero-token watch; empty output is recorded as a
 failed run.
 
-No mode is both tool-capable and in the live conversation, and that is
-deliberate. `main` is completion-only because a tool-calling AgentLoop
-driven from the scheduler thread against the shared session is a
-second agent in the user's conversation, and nothing in the day cycle
-needs one: the morning job is `agent` (tools, no history), the evening
-job is `main` (history, no tools) and its memory flush does the file
-writes. What a `main` job would otherwise gain over `agent` is the
-record of what it sent, and every delivering mode gets that from the
-delivery step below.
+Tool-capable cron runs use fresh `agent` sessions. Jobs that need live
+conversation history use `main` without tools; the memory flush handles
+file writes before rotation.
 
 `agent` resolves its slot itself and passes it to the loop, rather than
 routing for `conversation`. Image turns still route through
@@ -589,10 +559,9 @@ crossed), `occasion` (something is due) or `new` (something appeared);
 `text` is the line the model reads and the only required field. The
 file stem stands in for a missing `source` and an unknown `kind` reads
 as `alert`. Writing the same key again replaces the earlier file. The
-heartbeat skill's `poke` action drops an `occasion` trigger by hand;
-scheduled at fixed times, that is the "look around" wake, the one
-place a model runs on a timetable rather than because a script found
-something.
+heartbeat skill's `poke` action drops an `occasion` trigger by hand.
+Scheduling `poke` at fixed times provides a "look around" wake even
+when no sensor has raised a trigger.
 
 **Readings.** A sensor appends one JSON line per run to
 `workspace/readings/<source>.jsonl`: `at`, `summary` (one line the
@@ -636,60 +605,51 @@ saw them.
   people, lessons). Not the source of truth.
 - **Daily logs** (`memory/daily/YYYY-MM-DD.md`): the detailed record; today
   and yesterday auto-load into context. Written by the loop's daily
-  note (see Compaction) and the memory flush; the agent writes to them
-  directly only when asked.
-- **Memory flush** (before compaction, on `/new`, on session rotation):
-  the history not yet flushed is sent with a single `file_write` tool,
-  described as append-only and as the only tool in the step, and the instruction to
-  reply `NOTHING_TO_SAVE` when there is nothing worth keeping. Images in
-  the history are replaced by a count of what was omitted: the step runs
-  on the `compaction` and `conversation` slots, and a text-only model
-  there rejects the whole request rather than the image alone. A reply
-  that is neither (prose, or a tool the history shows but the step does
-  not offer) is corrected once, naming what the model did; a model
-  that answers wrongly twice hands over to the `compaction` slot. The
-  outcome is saved, nothing or failed; failed makes compaction preserve
-  the head as a blob, makes `/new` keep the current session and suggest
-  `/clear` to start fresh without saving, and prevents scheduled rotation
-  until a retry succeeds. A successful flush
-  confirms its attempted writes, not completeness of memory capture.
-  Each accepted batch and the timestamp of its last message are stored
-  in the session's nullable `memory_flush` column, added automatically
-  when an existing database opens. Each write's completion is recorded
-  separately. A partial failure retries the remaining batch, including
-  after a restart, without asking another model to recreate it. Later
-  messages are flushed in a new batch once the pending batch completes;
-  a leading tool result brings its assistant call along for context.
-  A completed batch retains only its timestamp, so another flush of the
-  same history makes no model call. Before a write, the intended file
-  hashes are recorded: a retry recognises a completed write even if its
-  database acknowledgement was interrupted. A partially written or
-  unexpectedly changed file keeps the flush failed rather than risking
-  a repeated append or overwriting an edit. Path and overwrite guards
-  apply on every attempt.
+  note (see [Daily note](#daily-note)) and the memory flush; the agent
+  writes to them directly only when asked.
 - **Person and project files** (`memory/people/`, `memory/projects/`):
   created as needed, found via memory-search, not auto-loaded.
 - **Memory index** (`skills-data/memory-search/index.sqlite`): the
   memory-search skill's FTS5 index over `memory/`, `MEMORY.md` and
-  `LEARNINGS.md`. Keyword search combines whitespace-separated terms with
-  OR, strips query punctuation other than hyphens and underscores, and
-  quotes each complete term to prevent interpretation as FTS5 syntax.
-  Punctuation-only terms are ignored. The default tokenizer treats
-  hyphens and underscores as separators, so `alpha-beta` matches the
-  adjacent words `alpha beta` in order, including the hyphenated
-  form, rather than either word independently. The skill refreshes it
-  before every search, and the loop refreshes it after its own writes
-  (a saved memory flush, an appended daily note) by invoking the skill's
-  `index` action through
-  `skills.invoke`, so it does not fall behind when the agent goes days
-  without searching. Incremental and hash-based; a refresh failure is
-  logged and never fails the write. Absent when the skill is not
-  installed.
+  `LEARNINGS.md`. The skill refreshes it before every search. The loop
+  refreshes it after saved memory flushes and appended daily notes,
+  invoking the skill's `index` action through `skills.invoke`.
+  Refreshes are incremental and hash-based; failures are logged without
+  failing the memory write. Absent when the skill is not installed.
+  See the [memory-search guide](../templates/workspace/skills/memory-search/HUMAN.md#how-it-works)
+  for query syntax and ranking.
 - **sessions.db**: conversation history; disposable without losing
   identity.
 
 The user's direct statement in conversation always beats memory files;
 files are corrected, they do not arbitrate.
+
+### Memory flush
+
+Memory flushing runs before compaction, on `/new` and during session
+rotation. It sends history not yet saved to a model with one append-only
+`file_write` tool. Images are replaced with omission counts so text-only
+models can process the history. `NOTHING_TO_SAVE` explicitly records
+that no write is needed.
+
+Invalid responses receive one correction before falling back to the
+compaction route. The outcome is saved, nothing to save, or failed. A
+failed flush keeps `/new` and scheduled rotation from replacing the
+current session. Compaction preserves the unflushed history as a blob.
+A successful flush confirms the requested writes completed, not that
+every useful fact was captured.
+
+**Retry guarantees.** The session's `memory_flush` record stores the
+accepted write batch, source-message timestamp and progress for each
+write. Partial failures resume the remaining batch after a restart
+without asking the model to recreate it. Newer messages form a later
+batch; leading tool results retain their assistant calls for context.
+
+Intended file hashes are recorded before writing, allowing retries to
+recognise writes completed before an interrupted acknowledgement.
+Partial writes or unexpected file changes keep the flush failed. Path
+and overwrite guards apply on every attempt. Completed batches retain
+their source timestamp so the same history is not flushed again.
 
 ## Security model
 
@@ -697,7 +657,8 @@ Defence in depth, from the outside in:
 
 1. **Container boundary** is the primary perimeter; all tool execution
    happens inside it.
-2. **Zero-dependency core**: no supply chain surface in the runtime.
+2. **Stdlib-only core**: the core runtime has no third-party Python
+   dependencies. Optional seam implementations may add packages.
 3. **Workspace restriction**: file tools resolve-then-prefix-check
    paths, reject traversal and symlinks (writes use O_NOFOLLOW).
 4. **Shell controls**: default `ask`, glob pre-approval list, approval
@@ -708,9 +669,8 @@ Defence in depth, from the outside in:
 5. **Protected paths**: writes to `state/.env`, `state/config.json`
    and `config/jobs.json` are refused by the file tools, with a result
    naming the route instead: the cron-manager skill for jobs.json, the
-   operator by hand for `state/`. There is no approval flow, and the
-   result says so; "confirm with the user" had the agent asking, being
-   told yes, and failing again. The identity files (SOUL.md,
+   operator by hand for `state/`. The result states that there is no
+   file-tool approval override. The identity files (SOUL.md,
    IDENTITY.md, USER.md, AGENTS.md, HEARTBEAT.md) and `skills/` are the
    agent's own and are writable: it creates skills with skill-writer
    and fills in what the scaffold leaves, and customises installed
@@ -742,8 +702,9 @@ Defence in depth, from the outside in:
 9. **Outbound redaction** (`runtime/redaction.py`): known API key,
    token, and JWT patterns replaced with `[REDACTED]` on all channel
    output.
-10. **Deny by default**: unconfigured tools are `never`; unknown
-    senders are dropped.
+10. **Permissions and access control**: known tools omitted from config
+    retain their built-in defaults. Calls to tools absent from the
+    registry's permission map are denied. Unknown senders are dropped.
 
 Skill and shell subprocesses deliberately inherit the full environment
 including API keys: skills need the keys to function, and in-process
@@ -754,9 +715,11 @@ container's egress is the real limit on exfiltration.
 
 ## Tools
 
+<!-- Keep defaults aligned with DEFAULT_TOOL_PERMISSIONS in src/faffmonkey/config.py and the tools table in docs/configuration.md. -->
+
 | Tool | Default | Notes |
 |---|---|---|
-| file_read / file_list / file_write / file_edit | always | workspace-only; file_list is one directory, non-recursive, symlinks skipped; file_write has mode=append; post-write lint (.py/.json/.toml/.yaml, informational). A path component that differs from exactly one existing non-symlink entry only by case is that entry, for every file tool: the container filesystem is case-sensitive and the model capitalised a person's name as the user last typed it, so `memory/people/Sam.md` and `sam.md` both existed. file_write's result names the file actually written when the case differed |
+| file_read / file_list / file_write / file_edit | always | workspace-only; file_list is one directory, non-recursive, symlinks skipped; file_write has mode=append; post-write lint (.py/.json/.toml/.yaml, informational). Each path component reuses an unambiguous case-insensitive match to an existing non-symlink entry. file_write reports the actual written path |
 | file_search / file_copy / file_move / file_delete | always | the grep/cp/mv/rm the agent would otherwise need a shell for, under the same workspace-only, symlink and protected-path guards; search is recursive, case-insensitive, capped at 100 matches and 5000 files; copy and move refuse an existing destination; delete needs recursive=true for a non-empty directory and refuses the workspace root or a directory holding a protected file |
 | web_search | always | via SearchProvider seam; errors if unconfigured |
 | web_fetch | always | 50KB cap, 30s timeout, SSRF-guarded, no redirects |
@@ -765,73 +728,33 @@ container's egress is the real limit on exfiltration.
 
 ## Configuration
 
-- **state/config.json**: timezone, model slots and routing,
-  fallback_models, channels (with allowed_users), heartbeat block,
-  compaction parameters, daily_note interval, search and voice seam
-  config, tool permissions and shell_preapproved. Validation lives in `config.py`
-  and is strict: bad api_key_env naming, insecure base_urls, wrong
-  types, and security-typo'd keys are ConfigErrors.
-- **state/.env**: secrets only. Compose injects it as the container's
-  environment; the runtime reads env vars and never the file.
-- **state/commands.json**: the command seam (see Skills).
-- **workspace/config/jobs.json**: cron jobs (see Cron).
+Runtime configuration lives in `state/config.json`. Validation in
+`config.py` rejects invalid types, insecure provider URLs and malformed
+secret-variable names. See [Configuration](configuration.md) for
+fields, defaults and model routing.
 
-`faff doctor` validates all of it and doubles as an onboarding guide.
-It reports cron jobs the scheduler refuses to load (`faff cron list`
-cannot tell a broken file from an empty one) and repairs a
-`schema_version` table left without a row by an interrupted first run.
-It also checks the conversation slot's `context_window` against what
-the provider reports for the model, and warns when the slot has none
-set: the 128000 default hides a 1M model and a 4k one alike, and
-before the wizard wrote the value nothing said which was in play.
+Secrets enter the runtime through environment variables. Compose loads
+them from `state/.env` when creating the container.
+`state/commands.json` supplies command-seam entries, and
+`workspace/config/jobs.json` holds the scheduler's jobs.
 
-`faff update` snapshots, checks the database schema version (no
-migrations exist yet; the first schema change introduces them
-following expand-migrate-contract), syncs templates and
-built-in skills, and flags stale contrib copies. Damage it finds after
-the snapshot (an unreadable database, a symlinked `workspace/`) is a
-reported skipped step, not an abort. Extension backups are versioned
-(`.bak`, `.bak2`, ...) so repeated updates never refuse. `faff export`
-gets conversation history out as portable JSON.
-
-`faff init` is what both `faff doctor` and the provider check recommend
-for a broken config, so it survives one: an unparseable or non-object
-`config.json` is reported with the parse error and the line it failed
-on, kept as `config.json.corrupt`, and recreated from defaults. Note
-what that does and does not mean. It does not merge or salvage a
-damaged file: a config that fails to parse loses whatever was in it
-beyond the timezone, and the `.corrupt` copy is the only record. Fixing
-the file by hand is usually the better move, and the printed parse
-error exists to make that possible. A re-run offers the **configured** timezone as the default,
-not the machine-detected one, which inside the container is always
-UTC.
-
-A misconfiguration reaches the operator as one line and exit 1. Pass
-`--debug` for the traceback.
+`faff doctor` checks configuration and installation health. See
+[Installation](installation.md#start-and-verify) for diagnostics and
+[Operating](operating.md#upgrading) for the update procedure.
 
 ## Operational surface
 
-CLI: `faff init`, `faff setup provider|search|telegram|discord|voice`,
-`faff skill install|list`, `faff chat`, `faff run`, `faff status`,
-`faff doctor`, `faff cron list|run|history`, `faff trust|untrust`,
-`faff backup`, `faff restore`, `faff update`, `faff update-extension`,
-`faff export`.
+See Operating for the [CLI reference](operating.md#command-reference)
+and [slash commands](operating.md#slash-commands).
 
-In-session slash commands (handled by the runtime, no LLM call):
-`/goal`, `/new`, `/clear`, `/model`, `/compact`, `/status`, `/skill`,
-`/cron`, `/help`. They work on every channel; the Telegram channel also
-registers them as the bot's command menu at startup, replacing
-whatever a reused bot had before, and strips the `@botname` suffix
-groups append.
+Slash commands are dispatched directly by the runtime. Their handlers
+may call models for memory capture, compaction or goal execution.
+Telegram registers them as the bot's command menu and strips the
+`@botname` suffix used in groups.
 
-`/status` reports routing (task to model and slot), the conversation
-slot's context window and the compaction threshold, the session id and
-its message count, token usage accumulated by the loop this process,
-and a one-line cron health summary (runs in the last 24h and any
-failures). It reads cron logs through `scheduler.recent_cron_runs`, the
-inverse of `_log_run`, which `faff status` also uses for its longer
-table. The channel user gets the health line because they have no
-terminal; the full run history stays in the CLI.
+`faff status` and `/status` read cron logs through
+`scheduler.recent_cron_runs`. The CLI displays a recent-run table;
+the slash command includes a one-line cron health summary.
 
 Docker is required for production: multi-stage build, digest-pinned
 base, tzdata, BuildKit, log rotation caps, and the bind mounts

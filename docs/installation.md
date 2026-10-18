@@ -4,7 +4,7 @@ Getting from a clone to a running agent. Everything after that
 (running, upgrading, backups, cron, heartbeat) is in
 [operating.md](operating.md).
 
-## Docker (recommended)
+## Docker deployment
 
 ### Prerequisites
 
@@ -13,12 +13,43 @@ Getting from a clone to a running agent. Everything after that
 - Python 3.14+ on the host, only for the extension wizards
   (`./bin/faff setup telegram` and friends run outside the container)
 
+Clone the repository anywhere (`git clone https://github.com/faffweasel/faffmonkey.git`).
+The checkout is only code: your data lives in the data root, `$FAFF_HOME`
+(default `~/.faffmonkey`), which `faff init` populates.
+
+### File ownership
+
+The container runs as uid 1000, not root, so everything it writes to
+the `workspace/` and `state/` bind mounts is owned by uid 1000 on the
+host. If your user is not 1000:1000, set `FAFF_UID` and `FAFF_GID` for
+every compose command, either in the shell or in a `.env` file next to
+`docker-compose.yml` (that file holds `FAFF_UID`, `FAFF_GID` and
+`FAFF_HOME`, is read by compose and by `./bin/faff`, and is separate
+from `state/.env`):
+
+```bash
+echo "FAFF_UID=$(id -u)" >> .env
+echo "FAFF_GID=$(id -g)" >> .env
+```
+
+Create the data-root directories before the first compose command (the
+`mkdir -p` in the quickstart), so compose never has to create them as
+root. If an older run already left root-owned files behind, repair them
+once with `sudo chown -R $(id -u):$(id -g) ~/.faffmonkey`.
+
 ### Build and initialise
 
-Clone the repository anywhere (`git clone https://github.com/faffweasel/faffmonkey.git`). The checkout is only code: your data
-lives in the data root, `$FAFF_HOME` (default `~/.faffmonkey`), which
-`faff init` populates. Create its directories first, so Docker never
-has to create the mounts as root.
+Configure file ownership as described above before running these commands.
+Create the data-root directories yourself so Docker does not create
+them as root.
+
+To use another data root, set `FAFF_HOME=/absolute/path` in the checkout's
+`.env` before running these commands. Replace `~/.faffmonkey` in the
+directory-creation command with that path. All four are bind mounts;
+one you have not created is created by Docker as root and the container
+cannot write to it. Both compose and `./bin/faff` read the file. A
+relative path resolves against the checkout, which is exactly where
+data must not live.
 
 ```bash
 mkdir -p ~/.faffmonkey/{workspace,state,extensions,backups}
@@ -26,14 +57,6 @@ docker compose build
 docker compose run --rm faffmonkey faff init
 docker compose run --rm faffmonkey faff setup provider
 ```
-
-To put the data root somewhere else, write `FAFF_HOME=/absolute/path`
-into a `.env` file next to `docker-compose.yml` before any of the
-above, and create the four directories under that path instead of
-`~/.faffmonkey`. All four are bind mounts; one you have not created
-is created by Docker as root and the container cannot write to it. Both compose and `./bin/faff` read the file. A
-relative path resolves against the checkout, which is exactly where
-data must not live.
 
 ### Several agents on one machine
 
@@ -58,26 +81,6 @@ writes the `main`, `cheap` and `vision` model slots. See
 [configuration.md](configuration.md) for what it writes and how to
 change it.
 
-### File ownership
-
-The container runs as uid 1000, not root, so everything it writes to
-the `workspace/` and `state/` bind mounts is owned by uid 1000 on the
-host. If your user is not 1000:1000, set `FAFF_UID` and `FAFF_GID` for
-every compose command, either in the shell or in a `.env` file next to
-`docker-compose.yml` (that file holds `FAFF_UID`, `FAFF_GID` and
-`FAFF_HOME`, is read by compose and by `./bin/faff`, and is separate
-from `state/.env`):
-
-```bash
-echo "FAFF_UID=$(id -u)" >> .env
-echo "FAFF_GID=$(id -g)" >> .env
-```
-
-Create the data-root directories before the first compose command (the
-`mkdir -p` in the quickstart), so compose never has to create them as
-root. If an older run already left root-owned files behind, repair them
-once with `sudo chown -R $(id -u):$(id -g) ~/.faffmonkey`.
-
 ### Channels
 
 `faff run` needs at least one channel. The wizards run on the host, not
@@ -93,16 +96,11 @@ mount and refuse with this guidance.
 docker compose build        # rebuild so the image installs the dependency
 ```
 
-Each wizard walks through creating the bot, validates the token, asks
-for your user id (only listed users get replies), and, the first time,
-creates the four jobs that make the agent's day: a heartbeat every five minutes (free unless something needs the agent),
-a 07:05 morning greeting, a 22:00 evening memory wrap and a silent
-06:01 preconscious-decay pass (no LLM, keeps the top-of-mind buffer
-decaying as designed). They deliver
-to whichever channel you last spoke on, so a second channel changes
-nothing. Discord replies in guild channels are visible to everyone
-in the channel. The wizards are described step by step in
-[extensions.md](extensions.md).
+Each wizard walks through creating the bot, validates its token, asks
+for your user id and configures access. It also adds any missing default
+jobs; see [Cron](operating.md#cron) for their schedules and behaviour.
+Discord replies in guild channels are visible to everyone in the channel.
+See [Extensions](extensions.md) for the wizard steps.
 
 ### Web search (optional)
 
@@ -111,8 +109,10 @@ in the channel. The wizards are described step by step in
 ```
 
 Enables the `web_search` tool via Brave Search; needs a Brave API key
-(brave.com/search/api) but no extra pip packages, so no rebuild, just
-a restart once the agent is running.
+(brave.com/search/api) but no extra pip packages.
+
+After setup, run `docker compose up -d` to reload
+the agent with the updated configuration and API key. No rebuild is needed.
 
 ### Voice (optional)
 
@@ -124,6 +124,9 @@ Voice notes on Telegram and Discord are transcribed before the agent
 sees them, and replies to voice notes are spoken back. Uses an
 OpenAI-compatible API (Whisper-style transcription, TTS-style
 synthesis); needs an API key but no extra pip packages.
+
+After setup, run `docker compose up -d` to reload
+the agent with the updated configuration and API key. No rebuild is needed.
 
 ### Start and verify
 
@@ -142,6 +145,9 @@ schema version, cron jobs the scheduler would reject, and timezone. It
 prints a next-step hint based on what is missing and exits non-zero if
 any check is red.
 
+It also repairs a `schema_version` table left without a row by an
+interrupted first run.
+
 If the container keeps restarting, `faff run` is exiting because no
 channel is configured or a channel failed to start; `docker compose
 logs --tail=30 faffmonkey` shows the one-line reason, and `faff doctor`
@@ -151,27 +157,42 @@ Send the bot a message. From here, [operating.md](operating.md).
 
 ## Local development
 
+Running without Docker is supported for local development. Run all
+commands below from the checkout. First, create the project's Python
+environment and run the automated tests:
+
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install pytest
+python3.14 -m venv .venv
+.venv/bin/python -m pip install pytest
 .venv/bin/pytest tests/ -v --tb=short
 ```
 
-To run the CLI without Docker, do it outside the repo directory so
-`workspace/`, `state/`, `extensions/` and `backups/` are not created in
-the source tree:
+The automated tests use their own temporary data. To try the agent
+manually, create a separate data directory and set `FAFF_HOME` to it.
+This example uses `~/faff-dev`; choose another name if that directory
+already contains data. Keep the checkout as your working directory:
 
 ```bash
-mkdir ~/faff-dev && cd ~/faff-dev
-python3 /path/to/faffmonkey/bin/faff init
-python3 /path/to/faffmonkey/bin/faff setup provider
-python3 /path/to/faffmonkey/bin/faff chat
+mkdir ~/faff-dev
+export FAFF_HOME="$HOME/faff-dev"
+.venv/bin/python bin/faff init
+.venv/bin/python bin/faff setup provider
+```
+
+Host commands read API keys from their environment, not `state/.env`.
+Before starting chat, securely supply the variables required by your
+provider; see [Configuration](configuration.md#stateenv).
+
+```bash
+.venv/bin/python bin/faff chat
 ```
 
 `faff chat` is an interactive terminal session with the same agent
 loop and workspace as the channels. Type `/help` for commands, Ctrl+C
 to exit.
+
+Keep `FAFF_HOME` set throughout the test. Remove the disposable data
+directory when finished.
 
 ## What `faff init` creates
 

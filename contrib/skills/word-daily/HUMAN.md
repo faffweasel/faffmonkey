@@ -56,8 +56,7 @@ by your 0-5 replies. Works for any language pair.
 
    Note: `session: "agent"` (a tool-capable cron session) is required
    because composing the message needs the LLM to invoke the skill and
-   write the example sentence. Until that session mode is available, ask
-   the agent for the daily word interactively.
+   write the example sentence.
 
 ## Notes
 

@@ -18,21 +18,24 @@ workspace/skills-data/<name>/
                         Created automatically on first invocation.
 ```
 
-There are three ways a skill gets run, and they all reach the same script:
+Skills can be used in three ways:
 
 - **The agent decides to.** `skill_invoke` is the tool the agent calls; you never type it. Saying "remind me on Friday" or "what's the weather" is enough.
-- **You run it directly** with the `/skill` slash command, in Telegram, Discord or `faff chat`: `/skill <name>` shows the SKILL.md, `/skill <name> <action> [args]` runs the script with no model involved. Handy for checking what a skill actually returns.
+- **You run it directly** with `/skill <name> [action] [args]` in Telegram, Discord or `faff chat`, without a model call.
 - **Cron** runs a skill's `run.py` on a schedule with `session: "none"`. `run.py` is the skill's unattended entry point: it takes no arguments, keeps its settings and state in `SKILL_DATA`, and prints either `NO_REPLY` or a message. With `deliver: announce` the message goes straight to the channel and `NO_REPLY` sends nothing, so a skill can watch something (a threshold, a change, a due reminder) at zero token cost. Empty output is recorded as a failed run, so print `NO_REPLY` rather than nothing. The contrib `reminders` skill is the worked example.
 
-With just a name and no action, the full SKILL.md comes back. With an action, the matching script in `scripts/` runs and its output comes back.
+For both `skill_invoke` and `/skill`, omitting the action returns the full
+`SKILL.md`. Supplying an action runs its matching script in `scripts/`
+and returns stdout and stderr.
 
 ## Built-in skills
 
-These ship in `templates/workspace/skills/` and are copied to `workspace/skills/` by `faff update` or at first boot (during bootstrap).
+These ship in `templates/workspace/skills/`. See [Installation](#installation)
+for installation and update rules.
 
 | Skill | Actions | Description |
 |-------|---------|-------------|
-| **carry-over** | add, list, get, done, clear | Queue something to tell the user in a future session. Items have priority levels (urgent, normal, curious, simmering) and are surfaced at next session start. |
+| **carry-over** | add, list, get, done, clear | Shared to-do list across sessions. Pending follow-ups appear in context until marked done or cleared, ordered by priority (urgent, normal, curious, simmering) and age. |
 | **document-search** | index, search | Full-text search (FTS5) over `workspace/documents/` (md, txt, csv, xlsx, pdf). |
 | **cron-manager** | list, add, update, remove, disable, enable, history | Schedule, list, and manage recurring tasks and one-shot reminders. CRUD operations on `workspace/config/jobs.json`. |
 | **heartbeat** | run, poke | The heartbeat's watchdog: health checks, then every trigger sensors dropped in `skills-data/heartbeat/triggers.d/` and the latest line of every `workspace/readings/*.jsonl`, written to `triggers.json`. The scheduler wakes the agent (an agent turn with tools) only when there is a trigger. `poke` drops a trigger by hand. |
@@ -50,14 +53,15 @@ Built-in skills are installed by `faff init` and kept current by `faff update`. 
 
 - **Missing**: installed, with provenance recorded.
 - **Unmodified since install, template changed**: replaced with the new template version. Your copy is byte-identical to what shipped, so this is always safe.
-- **Modified locally**: never touched. If the template has also changed, update prints a warning; delete the skill's directory from `workspace/skills/` and re-run `faff update` to re-sync, losing your changes.
+- **Modified locally**: left unchanged. If the template has also changed, update prints a warning.
 - **No provenance** (installed before provenance existed): adopted silently if identical to the current template, otherwise flagged as unverifiable and left alone.
 
 ```bash
 faff update
 ```
 
-To reset any built-in skill to its template version, delete its directory from `workspace/skills/` and run `faff update`.
+To reset any built-in skill to its template version, delete its directory
+from `workspace/skills/` and run `faff update`. This discards your local edits.
 
 ## Contrib skills
 
@@ -84,26 +88,39 @@ docker compose run --rm faffmonkey faff skill install weather
 | **openrouter-image-simple** | Generate, edit and analyse images via OpenRouter | `OPENROUTER_API_KEY` |
 | **venice-ai-media** | Generate, edit and upscale images, image-to-video, via Venice AI | `VENICE_API_KEY` |
 
-A key goes in `state/.env`, then `docker compose up -d` (not `restart`: compose injects `.env` when it creates the container, and a restart keeps the old environment).
+If a skill needs an API key, add it to `state/.env`, then run
+`docker compose up -d` to apply the updated environment.
+`docker compose restart` does not apply environment changes.
 
 Install copies the directory to `workspace/skills/<name>/` and records provenance in `workspace/skills/.origin.json` with a directory content hash. Skills are live on creation and `workspace/` is a volume, so the installed skill needs no rebuild or restart. Contrib skills are stdlib-only; nothing is added to `requirements.extra.txt`.
 
 The copy comes from wherever `faff` is running. Inside the container that is `/app/contrib`, a snapshot of the checkout taken when the image was last built; a `git pull` does not change it. So after pulling a contrib fix, either rebuild before installing, or install from the host, which reads the checkout directly:
 
 ```bash
-docker compose build && docker compose up -d
-docker compose run --rm faffmonkey faff skill install word-daily --force
+docker compose build
+docker compose up -d
+docker compose run --rm faffmonkey faff skill install word-daily
 # or, without a rebuild:
-./bin/faff skill install word-daily --force
+./bin/faff skill install word-daily
 ```
 
 Rules: install refuses to overwrite a same-named skill that did not come from contrib; re-running on an unmodified install updates it; a locally modified install needs `--force`. `faff update` reports stale or modified contrib installs alongside stale extensions, but it compares against the same contrib it would install from, so inside a container built before the fix it reports the old install as current.
 
-Each contrib skill ships a `SKILL.md` (runtime instructions for the agent) and a `HUMAN.md` (setup and configuration notes for you). Installation reports declared dependencies and prints the `## After installation` section of HUMAN.md, when present. Put concise required setup, optional automation and suggested requests to the agent in that section; keep detailed instructions in subsequent sections.
+Each contrib skill ships two documents. `SKILL.md` contains runtime
+instructions for the agent. `HUMAN.md` contains setup, API-key,
+configuration and maintenance instructions for the operator. They are
+separate so loading the skill's runtime instructions does not also load
+its setup guide.
+
+Installation reports declared dependencies and prints the
+`## After installation` section of `HUMAN.md`, when present. Put concise
+required setup, optional automation and suggested requests to the agent
+in that section; keep detailed instructions in subsequent sections.
 
 Installing makes the skill available subject to its dependencies; it does not create cron jobs or configure skill settings. Follow the printed steps yourself or ask the agent to help, using cron-manager for jobs. Required scheduling (such as reminder delivery and weekly reflections) is distinguished from optional automation (such as weather monitoring). The checklist does not inspect existing jobs or settings, so on reinstall check what is already configured before creating anything.
 
-Read HUMAN.md for the full setup instructions; a skill that declares a `requires` env var you have not set is silently absent from the catalog (see "Load-time gating" below) and the agent will say it cannot do that.
+Read `HUMAN.md` for the full setup instructions. If an installed skill is
+missing from the catalog, check [Load-time gating](#load-time-gating).
 
 ## Skill data directories
 
@@ -153,21 +170,28 @@ Fields:
 - `bins`: executables that must be available on `PATH`
 - `env`: environment variables that must be set
 
-This metadata **is** enforced. `scan_skills()` calls `unmet_requirements()` on each skill's frontmatter and, when a declared binary or environment variable is missing, leaves the skill out of the catalog entirely: the agent is never told it exists and cannot invoke it. Check the log for `skill <name> not offered: missing ...` if a skill you installed does not appear.
+At bootstrap, skills with missing required executables or environment
+variables are omitted from the catalog shown to the agent. Check the log
+for `skill <name> not offered: missing ...` if an installed skill does
+not appear.
 
-This matters more than a filtered listing sounds. A skill whose `env` declaration names an unset API key is invisible rather than failing loudly at invocation, so the usual symptom is the agent claiming it has no such capability.
+This filters discovery, not execution. A direct `/skill` or `skill_invoke`
+call can still attempt an action by name; the action may fail if its
+requirements are missing.
 
 ## SKILL.md frontmatter
 
 | Field | Required | Description |
 |-------|----------|-------------|
 | `name` | Yes | Lowercase kebab-case, max 64 characters. Must match directory name. |
-| `description` | Yes | 1-1024 characters. Appears in every system prompt. Must be specific enough for the agent to decide when to invoke. |
+| `description` | Yes | 1-1024 characters. Appears in the system prompt. Front-load the capability and include trigger phrases such as "Use when..." so the agent can decide when to invoke. |
 | `actions` | No | Comma-separated list of available script actions. |
 | `timeout` | No | Script timeout in seconds (default and max 600). |
 | `metadata` | No | Single-line JSON. Used for `requires` declarations. |
 
-The body should contain five sections: When to use, What it does, Arguments and flags, Examples, Limitations.
+Cover when to use the skill, what its actions do, arguments and flags,
+examples, and limitations. Choose headings that suit the skill; simple
+skills can combine these topics.
 
 ## Creating a skill
 
@@ -180,7 +204,9 @@ Ask the agent to write one, or run the scaffolder yourself from any chat:
 /skill skill-writer init_skill my-skill --resources scripts,references
 ```
 
-This creates the directory structure and a SKILL.md template. Edit the template to fill in the five body sections.
+This creates the directory structure and templates for `SKILL.md` and
+`HUMAN.md`. Fill in runtime instructions in `SKILL.md`, and setup,
+configuration and maintenance notes in `HUMAN.md`.
 
 After editing, validate:
 
@@ -188,7 +214,10 @@ After editing, validate:
 /skill skill-writer quick_validate my-skill
 ```
 
-Checks: name format (kebab-case, no consecutive hyphens, max 64 chars), description length (under 1024 chars), no unexpected frontmatter keys, and warns if the description lacks trigger language.
+Checks: name format (kebab-case, no consecutive hyphens, max 64 chars),
+description length (at most 1024 chars) and absence of angle brackets,
+and no unexpected frontmatter keys. Warns if a non-empty description
+lacks trigger language.
 
 ### Manually
 
@@ -238,14 +267,3 @@ rm -rf workspace/skills-data/my-skill
 ```
 
 For built-in skills, deleting the directory means `faff update` will re-copy the template version on next run. There is no clean way to opt out of a built-in: an empty directory in its place stops the re-copy, but `faff update` then reports it as "no provenance and differs from the template" on every run.
-
-## How skills appear to the agent
-
-At bootstrap, `scan_skills()` iterates `workspace/skills/`, reads the `name` and `description` from each SKILL.md frontmatter, and includes them in the system prompt as a list of available skills.
-
-When the agent invokes a skill:
-
-1. With no action: the full SKILL.md content is returned (so the agent can read instructions).
-2. With an action: the matching script runs and its stdout/stderr is returned.
-
-The agent decides when to invoke skills based on the description in the system prompt. Descriptions should front-load capability keywords and include trigger phrases ("Use when the user says...").

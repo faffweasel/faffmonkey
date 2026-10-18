@@ -24,8 +24,8 @@ only, no pip packages.
 
 ## As the image provider for other skills
 
-To make this the image backend for skills that use the command seam
-(dreaming, weekly-state-of-me, ...), add to `state/commands.json`:
+To make this the image backend for command-seam consumers such as
+weekly-state-of-me, add to `state/commands.json`:
 
 ```json
 {

@@ -61,12 +61,9 @@ first search builds it):
   keyword FTS still works fully. Set it to a provider name from
   `providers` to enable semantic search.
 
-**Embeddings send your memory content to the configured endpoint.**
-That is the whole mechanism: every chunk of every indexed memory file
-is posted to it. Keep it local (the Ollama example) unless you have
-deliberately decided otherwise; do not point it at a shared-key cloud
-endpoint just because a key happens to be configured for something
-else. There is no "auto" worth having here.
+**Embeddings send indexed memory content to the configured endpoint.**
+Use a local endpoint unless you deliberately choose to send that memory
+to a remote provider.
 
 Without an embedding provider the skill is FTS-only, which is still
 useful; semantic search is an upgrade, not a requirement.
