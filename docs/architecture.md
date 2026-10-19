@@ -664,11 +664,16 @@ Defence in depth, from the outside in:
    dependencies. Optional seam implementations may add packages.
 3. **Workspace restriction**: file tools resolve-then-prefix-check
    paths, reject traversal and symlinks (writes use O_NOFOLLOW).
-4. **Shell controls**: default `ask`, glob pre-approval list, approval
-   bound to the exact command hash with 300s expiry, TOCTOU hash
-   verification of referenced files, and a hardline blocklist checked
-   before all other logic with no override. Commands are decomposed
-   across pipes, chains, and substitutions before matching.
+4. **Shell controls**: default `ask`. Only `faff chat` can prompt for
+   approval. Under `faff run` (Telegram, Discord) and in cron agent
+   jobs there is no prompt, and an `ask` call is refused with a "not
+   available on this channel" result. Commands matching the glob
+   pre-approval list (`tools.shell_preapproved`) run without approval
+   on every channel, cron included. An approval in `faff chat` is bound
+   to the exact command hash with 300s expiry and TOCTOU hash
+   verification of referenced files. A hardline blocklist is checked
+   before pre-approval and approval, with no override. Commands are
+   decomposed across pipes, chains, and substitutions before matching.
 5. **Protected paths**: writes to `state/.env`, `state/config.json`
    and `config/jobs.json` are refused by the file tools, with a result
    naming the route instead: the cron-manager skill for jobs.json, the
