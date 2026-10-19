@@ -157,16 +157,17 @@ def _find_existing_summary(messages: list[Message]) -> str | None:
 def _may_overwrite(path_str: str) -> bool:
     """The memory files the flush owns. Everything else stays create-only.
 
-    MEMORY.md and the daily log must be updatable on every flush, or the
-    "save my facts before you summarise" contract only holds once.
+    MEMORY.md, the daily log and person and project files must be
+    updatable on every flush, or the "save my facts before you summarise"
+    contract only holds once.
     """
     normalised = path_str.lstrip("./")
     if normalised in ("MEMORY.md", "LEARNINGS.md"):
         return True
-    prefix = "memory/daily/"
-    if not (normalised.startswith(prefix) and normalised.endswith(".md")):
-        return False
-    return "/" not in normalised[len(prefix):]
+    for prefix in ("memory/daily/", "memory/people/", "memory/projects/"):
+        if normalised.startswith(prefix) and normalised.endswith(".md"):
+            return "/" not in normalised[len(prefix):]
+    return False
 
 
 _FLUSH_BLOCKED_PREFIXES = ("skills/", "config/", "extensions/")

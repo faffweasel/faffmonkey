@@ -1083,19 +1083,18 @@ class TestFlushRetries:
         """A retry resumes its accepted batch, including after reopening the database."""
         store = SessionStore(tmp_path / "state" / "sessions.db")
         session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "Keep this decision and person fact.")
+        store.append_message(session.id, "user", "Keep this decision and note.")
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         daily = workspace / "memory/daily/2026-10-17.md"
-        person = workspace / "memory/people/Sam.md"
-        person.parent.mkdir(parents=True)
-        person.write_text("Existing person record.")
+        blocked = workspace / "notes.md"
+        blocked.write_text("Existing note.")
         response = faux_response(tool_calls=[
             {"name": "file_write", "arguments": {
                 "path": "memory/daily/2026-10-17.md", "content": "A decision worth keeping.",
             }},
             {"name": "file_write", "arguments": {
-                "path": "memory/people/Sam.md", "content": "A person fact worth keeping.",
+                "path": "notes.md", "content": "A note worth keeping.",
             }},
         ])
         provider = MagicMock()
@@ -1108,13 +1107,50 @@ class TestFlushRetries:
             store = SessionStore(tmp_path / "state" / "sessions.db")
         assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_FAILED
         assert daily.read_text().count("A decision worth keeping.") == 1
-        assert person.read_text() == "Existing person record."
+        assert blocked.read_text() == "Existing note."
 
-        person.unlink()
+        blocked.unlink()
         assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_SAVED
-        assert person.read_text() == "A person fact worth keeping."
+        assert blocked.read_text() == "A note worth keeping."
         assert daily.read_text().count("A decision worth keeping.") == 1
         assert provider.complete.call_count == 1
+        store.close()
+
+    @pytest.mark.parametrize("path", ["memory/people/Sam.md", "memory/projects/garden.md"])
+    def test_update_to_existing_person_or_project_is_appended(self, tmp_path, path):
+        """The flush prompt asks for person and project updates, so an existing record accepts them."""
+        store = SessionStore(tmp_path / "state" / "sessions.db")
+        session = store.get_or_create_main_session("test")
+        store.append_message(session.id, "user", "A new fact about an existing record.")
+        workspace = tmp_path / "workspace"
+        record = workspace / path
+        record.parent.mkdir(parents=True)
+        record.write_text("Existing record.\n")
+        provider = FauxProvider([faux_response(tool_calls=[
+            {"name": "file_write", "arguments": {"path": path, "content": "A new fact."}},
+        ])])
+        config = _make_config()
+
+        assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_SAVED
+        assert record.read_text() == "Existing record.\n\nA new fact.\n"
+        store.close()
+
+    def test_nested_file_under_people_stays_create_only(self, tmp_path):
+        """Appending is limited to records directly inside the person and project directories."""
+        store = SessionStore(tmp_path / "state" / "sessions.db")
+        session = store.get_or_create_main_session("test")
+        store.append_message(session.id, "user", "A fact.")
+        workspace = tmp_path / "workspace"
+        nested = workspace / "memory/people/Sam/notes.md"
+        nested.parent.mkdir(parents=True)
+        nested.write_text("Existing.")
+        provider = FauxProvider([faux_response(tool_calls=[
+            {"name": "file_write", "arguments": {"path": "memory/people/Sam/notes.md", "content": "A fact."}},
+        ])])
+        config = _make_config()
+
+        assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_FAILED
+        assert nested.read_text() == "Existing."
         store.close()
 
     def test_retry_also_saves_messages_added_after_its_batch(self, tmp_path):

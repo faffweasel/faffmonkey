@@ -611,7 +611,8 @@ saw them.
   note (see [Daily note](#daily-note)) and the memory flush; the agent
   writes to them directly only when asked.
 - **Person and project files** (`memory/people/`, `memory/projects/`):
-  created as needed, found via memory-search, not auto-loaded.
+  created as needed, found via memory-search, not auto-loaded. The memory
+  flush appends to existing ones.
 - **Memory index** (`skills-data/memory-search/index.sqlite`): the
   memory-search skill's FTS5 index over `memory/`, `MEMORY.md` and
   `LEARNINGS.md`. The skill refreshes it before every search. The loop
