@@ -286,7 +286,7 @@ RETIRED: dict[str, str] = {
         "correctly. The invariant that matters is that a repair stub reads "
         "back adjacent to the call it answers, and insertion order satisfies "
         "it: _strip_orphaned_tool_messages puts the stub in list position and "
-        "compaction re-appends the list in order. Only three call sites pass "
+        "compaction re-appends the list in order. Only two call sites pass "
         "an explicit timestamp, all in compaction, all ascending. Removing "
         "BOTH this and _just_after() leaves the suite green, which shows the "
         "asymmetry: ORDER BY timestamp is what makes the stub's timestamp "

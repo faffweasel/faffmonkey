@@ -224,19 +224,17 @@ provider receives them, not at the 2,000-character cut the summariser
 sees. The window is the turn model's: a cron job on another slot or a
 `/model` switch mid-session is sized from its own model.
 
-The summary request is chunked to the compaction model's window (half
-of it per request, in characters through the same ratio `count_tokens`
+The summary request is chunked to the compaction model's window (half of
+it per request, in characters through the same ratio `count_tokens`
 uses), each chunk folded into the running summary with the re-summary
 prompt. The compaction slot is normally `cheap`, whose window can be a
-fraction of the conversation model's; a single request holding the
-whole head is refused by exactly the pairings that need summarising
-most. Pipeline: checkpoint
-(SQLite backup, abort compaction if it fails), a memory flush
-(write important facts to memory files before
-they are summarised away), summarise via the compaction-routed model into
-structured sections, rebuild the context with the summary plus a
-protected tail (`protect_last_n`, default 20, minimum 1;
-tool-call/result pairs never split).
+fraction of the conversation model's; a single request holding the whole
+head is refused by exactly the pairings that need summarising most.
+Pipeline: checkpoint (SQLite backup, abort compaction if it fails),
+summarise via the compaction-routed model into structured sections,
+rebuild the context with the summary plus a protected tail
+(`protect_last_n`, default 20, minimum 1; tool-call/result pairs never
+split).
 
 Summarisation tries the routed compaction model, then the `cheap` model
 slot if it differs, then deterministic truncation. Model failures
@@ -630,18 +628,17 @@ files are corrected, they do not arbitrate.
 
 ### Memory flush
 
-Memory flushing runs before compaction, on `/new` and during session
-rotation. It sends history not yet saved to a model with one append-only
-`file_write` tool. Images are replaced with omission counts so text-only
-models can process the history. `NOTHING_TO_SAVE` explicitly records
-that no write is needed.
+Memory flushing runs on `/new` and during session rotation. It sends
+history not yet saved to a model with one append-only `file_write` tool.
+Images are replaced with omission counts so text-only models can process
+the history. `NOTHING_TO_SAVE` explicitly records that no write is
+needed.
 
 Invalid responses receive one correction before falling back to the
 compaction route. The outcome is saved, nothing to save, or failed. A
 failed flush keeps `/new` and scheduled rotation from replacing the
-current session. Compaction preserves the unflushed history as a blob.
-A successful flush confirms the requested writes completed, not that
-every useful fact was captured.
+current session. A successful flush confirms the requested writes
+completed, not that every useful fact was captured.
 
 **Retry guarantees.** The session's `memory_flush` record stores the
 accepted write batch, source-message timestamp and progress for each

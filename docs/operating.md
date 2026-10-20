@@ -284,7 +284,7 @@ to keep, choosing today's file itself. Idle sessions make no calls.
 The `evening` job reviews the day, then attempts a memory flush before
 rotating the session; see [Cron](#cron) for save failures and retries.
 The `morning` job creates today's log if missing and reads carry-over
-and memory for the greeting. Compaction also attempts a memory flush.
+and memory for the greeting.
 If a daily log is missing, check `faff cron history morning`,
 `faff cron history evening` and container logs for daily-note failures.
 

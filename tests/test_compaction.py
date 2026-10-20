@@ -17,11 +17,8 @@ from faffmonkey.runtime.compaction import (
     FLUSH_NOTHING,
     FLUSH_SAVED,
     MAX_FLUSH_CONTENT_BYTES,
-    MAX_PRESERVED_BLOB_BYTES,
     _AGGRESSIVE_PROMPT,
-    _PRESERVED_MARKER,
     _SUMMARY_PROMPT,
-    _TRUNCATED_DATA_MARKER,
     _checkpoint,
     _determine_protected_tail,
     _deterministic_truncate,
@@ -296,7 +293,7 @@ class TestCheckpoint:
             p for p in backups_dir.glob("checkpoint_*") if p.suffix != ".tmp"
         ]
         assert len(all_checkpoints) == 5
-        old_remaining = [p for p in all_checkpoints if "2025" in p.name]
+        old_remaining = [p for p in all_checkpoints if p.name.startswith("checkpoint_2025")]
         assert len(old_remaining) == 4
 
     def test_aborts_on_backup_failure(self, tmp_path):
@@ -370,9 +367,7 @@ class TestMemoryFlush:
         session = store.get_or_create_main_session("test")
         config = _make_config()
 
-        # An empty history is nothing to save, not a failure. compact()
-        # branches on this to decide whether to preserve the pre-compaction
-        # head as a blob, and /new picks its message from it.
+        # An empty history is nothing to save, not a failure.
         result = memory_flush(store, session.id, workspace, lambda mc: MagicMock(), config)
         assert result == FLUSH_NOTHING
 
@@ -413,9 +408,7 @@ class TestMemoryFlush:
         config = _make_config()
 
         result = memory_flush(store, session.id, workspace, lambda mc: failing, config)
-        # FLUSH_FAILED is what makes compact() preserve the head rather than
-        # discard it. A partial file written before the provider failed would
-        # also be a defect.
+        # Provider failures report FLUSH_FAILED without writing any files.
         assert result == FLUSH_FAILED
         assert list(workspace.iterdir()) == []
 
@@ -529,71 +522,63 @@ class TestThreeTierFallback:
         state_dir = tmp_path / "state"
         state_dir.mkdir()
         (state_dir / "config.json").write_text("{}")
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
         store = SessionStore(state_dir / "sessions.db")
         session = store.get_or_create_main_session("test")
         for i in range(30):
             role = "user" if i % 2 == 0 else "assistant"
             store.append_message(session.id, role, f"message {i}")
         config = _make_config(compaction=CompactionConfig(protect_last_n=5))
-        return store, session, config, workspace, state_dir
+        return store, session, config, state_dir
 
     def test_tier1_succeeds(self, tmp_path):
-        store, session, config, workspace, state_dir = self._make_config_and_store(tmp_path)
+        store, session, config, state_dir = self._make_config_and_store(tmp_path)
         provider = FauxProvider([
-            _flush_ok_response(),
             faux_response(text="## Goal\ntier 1 summary"),
         ])
 
         stats = compact(
-            store, session.id, config, workspace,
+            store, session.id, config,
             lambda mc: provider, state_dir=state_dir,
         )
+        provider.assert_exhausted()
         assert not stats.get("aborted")
         history = store.get_history(session.id)
         assert history[0].role == "system"
         assert "tier 1 summary" in history[0].content
 
     def test_tier1_fails_tier2_succeeds(self, tmp_path):
-        store, session, config, workspace, state_dir = self._make_config_and_store(tmp_path)
+        store, session, config, state_dir = self._make_config_and_store(tmp_path)
+        failing = MagicMock()
+        failing.complete.side_effect = RuntimeError("tier 1 down")
+        provider = FauxProvider([faux_response(text="cheap fallback summary")])
 
         def provider_fn(mc):
             if mc.model == "faux-main":
-                call_count = getattr(provider_fn, "_main_calls", 0) + 1
-                provider_fn._main_calls = call_count
-                if call_count == 1:
-                    return FauxProvider([_flush_ok_response()])
-                failing = MagicMock()
-                failing.complete.side_effect = RuntimeError("tier 1 down")
                 return failing
-            return FauxProvider([faux_response(text="cheap fallback summary")])
+            return provider
 
         stats = compact(
-            store, session.id, config, workspace,
+            store, session.id, config,
             provider_fn, state_dir=state_dir,
         )
+        failing.complete.assert_called_once()
+        provider.assert_exhausted()
         assert not stats.get("aborted")
         history = store.get_history(session.id)
         assert "cheap fallback summary" in history[0].content
 
     def test_all_tiers_fail_uses_truncation(self, tmp_path):
-        store, session, config, workspace, state_dir = self._make_config_and_store(tmp_path)
-
-        call_count = [0]
-
-        def provider_fn(mc):
-            call_count[0] += 1
-            if call_count[0] == 1:
-                return FauxProvider([_flush_ok_response()])
-            failing = MagicMock()
-            failing.complete.side_effect = RuntimeError("all tiers down")
-            return failing
+        store, session, config, state_dir = self._make_config_and_store(tmp_path)
+        failing = MagicMock()
+        failing.complete.side_effect = RuntimeError("all tiers down")
 
         stats = compact(
-            store, session.id, config, workspace,
-            provider_fn, state_dir=state_dir,
+            store, session.id, config,
+            lambda mc: failing, state_dir=state_dir,
         )
+        assert [call.args[0].model for call in failing.complete.call_args_list] == [
+            "faux-main", "faux-cheap",
+        ]
         assert not stats.get("aborted")
         history = store.get_history(session.id)
         assert "[Earlier conversation truncated" in history[0].content
@@ -604,8 +589,6 @@ class TestCompact:
         state_dir = tmp_path / "state"
         state_dir.mkdir()
         (state_dir / "config.json").write_text("{}")
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
 
         store = SessionStore(state_dir / "sessions.db")
         session = store.get_or_create_main_session("test")
@@ -615,14 +598,14 @@ class TestCompact:
 
         config = _make_config(compaction=CompactionConfig(protect_last_n=5))
         provider = FauxProvider([
-            _flush_ok_response(),
             faux_response(text="## Goal\ntest goal\n## Progress\n### Done\nstuff"),
         ])
 
         stats = compact(
-            store, session.id, config, workspace,
+            store, session.id, config,
             lambda mc: provider, state_dir=state_dir,
         )
+        provider.assert_exhausted()
 
         assert stats["before_messages"] == 40
         assert stats["after_messages"] == 6
@@ -636,8 +619,6 @@ class TestCompact:
     def test_aborts_on_checkpoint_failure(self, tmp_path):
         state_dir = tmp_path / "state"
         state_dir.mkdir()
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
 
         store = SessionStore(state_dir / "sessions.db")
         session = store.get_or_create_main_session("test")
@@ -648,7 +629,7 @@ class TestCompact:
 
         with patch("faffmonkey.runtime.compaction._checkpoint", return_value=None):
             stats = compact(
-                store, session.id, config, workspace,
+                store, session.id, config,
                 lambda mc: MagicMock(), state_dir=state_dir,
             )
         assert stats["aborted"]
@@ -659,8 +640,6 @@ class TestCompact:
         state_dir = tmp_path / "state"
         state_dir.mkdir()
         (state_dir / "config.json").write_text("{}")
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
 
         store = SessionStore(state_dir / "sessions.db")
         session = store.get_or_create_main_session("test")
@@ -677,14 +656,14 @@ class TestCompact:
 
         config = _make_config(compaction=CompactionConfig(protect_last_n=4))
         provider = FauxProvider([
-            _flush_ok_response(),
             faux_response(text="## Goal\nsummary"),
         ])
 
         compact(
-            store, session.id, config, workspace,
+            store, session.id, config,
             lambda mc: provider, state_dir=state_dir,
         )
+        provider.assert_exhausted()
 
         history = store.get_history(session.id)
         for i, msg in enumerate(history):
@@ -696,8 +675,6 @@ class TestCompact:
         state_dir = tmp_path / "state"
         state_dir.mkdir()
         (state_dir / "config.json").write_text("{}")
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
 
         store = SessionStore(state_dir / "sessions.db")
         session = store.get_or_create_main_session("test")
@@ -706,7 +683,7 @@ class TestCompact:
 
         config = _make_config(compaction=CompactionConfig(protect_last_n=20))
         stats = compact(
-            store, session.id, config, workspace,
+            store, session.id, config,
             lambda mc: MagicMock(), state_dir=state_dir,
         )
 
@@ -718,8 +695,6 @@ class TestCompact:
         state_dir = tmp_path / "state"
         state_dir.mkdir()
         (state_dir / "config.json").write_text("{}")
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
 
         store = SessionStore(state_dir / "sessions.db")
         session = store.get_or_create_main_session("test")
@@ -728,7 +703,7 @@ class TestCompact:
 
         config = _make_config(compaction=CompactionConfig(protect_last_n=10))
         stats = compact(
-            store, session.id, config, workspace,
+            store, session.id, config,
             lambda mc: MagicMock(), state_dir=state_dir,
         )
         assert stats["before_messages"] == 10
@@ -741,8 +716,6 @@ class TestCompact:
         state_dir = tmp_path / "state"
         state_dir.mkdir()
         (state_dir / "config.json").write_text("{}")
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
 
         store = SessionStore(state_dir / "sessions.db")
         session = store.get_or_create_main_session("test")
@@ -762,16 +735,16 @@ class TestCompact:
             return original_append(*args, **kwargs)
 
         provider = FauxProvider([
-            _flush_ok_response(),
             faux_response(text="## Goal\nsummary"),
         ])
 
         with patch.object(store, "append_message", side_effect=crashing_append):
             with pytest.raises(RuntimeError, match="simulated crash"):
                 compact(
-                    store, session.id, config, workspace,
+                    store, session.id, config,
                     lambda mc: provider, state_dir=state_dir,
                 )
+        provider.assert_exhausted()
 
         history = store.get_history(session.id)
         assert len(history) == 30
@@ -780,8 +753,6 @@ class TestCompact:
         state_dir = tmp_path / "state"
         state_dir.mkdir()
         (state_dir / "config.json").write_text("{}")
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
 
         store = SessionStore(state_dir / "sessions.db")
         session = store.get_or_create_main_session("test")
@@ -807,7 +778,7 @@ class TestCompact:
             return provider
 
         compact(
-            store, session.id, config, workspace,
+            store, session.id, config,
             capturing_provider_fn, state_dir=state_dir,
         )
 
@@ -852,77 +823,6 @@ class TestSessionStoreExtensions:
         db = tmp_path / "sessions.db"
         store = SessionStore(db)
         assert store.db_path == db
-
-
-class TestConcurrentInsertDuringFlush:
-    def test_message_inserted_during_flush_is_preserved(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text("{}")
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        for i in range(30):
-            role = "user" if i % 2 == 0 else "assistant"
-            store.append_message(session.id, role, f"message {i}")
-
-        config = _make_config(compaction=CompactionConfig(protect_last_n=5))
-
-        def flush_that_inserts(*args, **kwargs):
-            store.append_message(session.id, "user", "concurrent message")
-            return FLUSH_SAVED
-
-        provider = FauxProvider([faux_response(text="## Goal\nsummary")])
-
-        with patch("faffmonkey.runtime.compaction.memory_flush", side_effect=flush_that_inserts):
-            stats = compact(
-                store, session.id, config, workspace,
-                lambda mc: provider, state_dir=state_dir,
-            )
-
-        assert not stats.get("aborted")
-        history = store.get_history(session.id)
-        all_content = " ".join(m.content or "" for m in history)
-        assert "concurrent" in all_content
-
-
-class TestFlushFailurePreservesHead:
-    def test_head_preserved_as_text_on_flush_failure(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text("{}")
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        for i in range(30):
-            role = "user" if i % 2 == 0 else "assistant"
-            store.append_message(session.id, role, f"message {i}")
-
-        config = _make_config(compaction=CompactionConfig(protect_last_n=5))
-
-        def flush_fails(*args, **kwargs):
-            return FLUSH_FAILED
-
-        provider = FauxProvider([faux_response(text="## Goal\nsummary")])
-
-        with patch("faffmonkey.runtime.compaction.memory_flush", side_effect=flush_fails):
-            stats = compact(
-                store, session.id, config, workspace,
-                lambda mc: provider, state_dir=state_dir,
-            )
-
-        assert not stats.get("aborted")
-        history = store.get_history(session.id)
-        assert len(history) == 7
-        assert history[0].role == "system"
-        assert "summary" in history[0].content
-        assert history[1].role == "system"
-        assert "memory flush failed" in history[1].content
-        assert "message 0" in history[1].content
 
 
 class TestWorkspaceEscape:
@@ -1010,7 +910,7 @@ class TestCheckpointAtomic:
             p for p in backups_dir.glob("checkpoint_*") if p.suffix != ".tmp"
         ]
         assert len(all_checkpoints) == 5
-        new_ones = [p for p in all_checkpoints if "2025" not in p.name]
+        new_ones = [p for p in all_checkpoints if not p.name.startswith("checkpoint_2025")]
         assert len(new_ones) == 1
         assert (new_ones[0] / "sessions.db").exists()
         assert (new_ones[0] / "sessions.db").stat().st_size > 0
@@ -1020,8 +920,6 @@ class TestEmptyHeadSkipsBeforeCheckpoint:
     def test_checkpoint_not_called_when_head_empty(self, tmp_path):
         state_dir = tmp_path / "state"
         state_dir.mkdir()
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
 
         store = SessionStore(state_dir / "sessions.db")
         session = store.get_or_create_main_session("test")
@@ -1032,7 +930,7 @@ class TestEmptyHeadSkipsBeforeCheckpoint:
 
         with patch("faffmonkey.runtime.compaction._checkpoint") as mock_cp:
             stats = compact(
-                store, session.id, config, workspace,
+                store, session.id, config,
                 lambda mc: MagicMock(), state_dir=state_dir,
             )
 
@@ -1391,80 +1289,6 @@ class TestFindExistingSummaryNoneContent:
         assert result is None
 
 
-class TestPreservedBlobBounds:
-    def _setup(self, tmp_path, head_size):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text("{}")
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        for i in range(head_size):
-            role = "user" if i % 2 == 0 else "assistant"
-            store.append_message(session.id, role, f"msg {'x' * 500} {i}")
-        for i in range(5):
-            role = "user" if i % 2 == 0 else "assistant"
-            store.append_message(session.id, role, f"tail {i}")
-        config = _make_config(compaction=CompactionConfig(protect_last_n=5))
-        return store, session, config, workspace, state_dir
-
-    def test_preserved_blob_capped(self, tmp_path):
-        store, session, config, workspace, state_dir = self._setup(tmp_path, 200)
-
-        def flush_fails(*args, **kwargs):
-            return FLUSH_FAILED
-
-        provider = FauxProvider([faux_response(text="## Goal\nsummary")])
-
-        with patch("faffmonkey.runtime.compaction.memory_flush", side_effect=flush_fails):
-            compact(
-                store, session.id, config, workspace,
-                lambda mc: provider, state_dir=state_dir,
-            )
-
-        history = store.get_history(session.id)
-        preserved_msg = next(m for m in history if m.content and _PRESERVED_MARKER in m.content)
-        blob_content = preserved_msg.content[len(_PRESERVED_MARKER) + 1:]
-        assert len(blob_content) <= MAX_PRESERVED_BLOB_BYTES + len("\n[truncated]")
-
-    def test_repeated_flush_failures_do_not_nest(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text("{}")
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-
-        store.append_message(session.id, "system", "## Goal\nold summary")
-        store.append_message(
-            session.id, "system",
-            f"{_PRESERVED_MARKER}\n[user]: old preserved content",
-        )
-        for i in range(20):
-            role = "user" if i % 2 == 0 else "assistant"
-            store.append_message(session.id, role, f"msg {i}")
-
-        config = _make_config(compaction=CompactionConfig(protect_last_n=5))
-
-        def flush_fails(*args, **kwargs):
-            return FLUSH_FAILED
-
-        provider = FauxProvider([faux_response(text="## Goal\nnew summary")])
-
-        with patch("faffmonkey.runtime.compaction.memory_flush", side_effect=flush_fails):
-            compact(
-                store, session.id, config, workspace,
-                lambda mc: provider, state_dir=state_dir,
-            )
-
-        history = store.get_history(session.id)
-        preserved_msgs = [m for m in history if m.content and _PRESERVED_MARKER in m.content]
-        assert len(preserved_msgs) == 1
-        assert "old preserved content" not in preserved_msgs[0].content
-
-
 class TestExecuteFlushWritesContentCap:
     def test_rejects_oversized_content(self, tmp_path):
         workspace = tmp_path / "workspace"
@@ -1502,8 +1326,6 @@ class TestConcurrentWriteDuringSummarisation:
         state_dir = tmp_path / "state"
         state_dir.mkdir()
         (state_dir / "config.json").write_text("{}")
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
 
         store = SessionStore(state_dir / "sessions.db")
         session = store.get_or_create_main_session("test")
@@ -1532,13 +1354,15 @@ class TestConcurrentWriteDuringSummarisation:
 
         writer_thread = threading.Thread(target=concurrent_writer)
         writer_thread.start()
+        provider = FauxProvider([])
 
         with patch("faffmonkey.runtime.compaction._summarise", side_effect=slow_summarise):
             stats = compact(
-                store, session.id, config, workspace,
-                lambda mc: FauxProvider([_flush_ok_response()]),
+                store, session.id, config,
+                lambda mc: provider,
                 state_dir=state_dir,
             )
+        provider.assert_exhausted()
 
         writer_thread.join(timeout=3.0)
         assert not writer_thread.is_alive()
@@ -1789,8 +1613,6 @@ class TestTimestampPreservation:
         state_dir = tmp_path / "state"
         state_dir.mkdir()
         (state_dir / "config.json").write_text("{}")
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
 
         store = SessionStore(state_dir / "sessions.db")
         session = store.get_or_create_main_session("test")
@@ -1804,14 +1626,14 @@ class TestTimestampPreservation:
 
         config = _make_config(compaction=CompactionConfig(protect_last_n=5))
         provider = FauxProvider([
-            _flush_ok_response(),
             faux_response(text="## Goal\nsummary"),
         ])
 
         compact(
-            store, session.id, config, workspace,
+            store, session.id, config,
             lambda mc: provider, state_dir=state_dir,
         )
+        provider.assert_exhausted()
 
         history_after = store.get_history(session.id)
         tail_after = history_after[1:]
@@ -2006,8 +1828,6 @@ class TestOrphanedToolCalls:
         state_dir = tmp_path / "state"
         state_dir.mkdir()
         (state_dir / "config.json").write_text("{}")
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
 
         store = SessionStore(state_dir / "sessions.db")
         session = store.get_or_create_main_session("test")
@@ -2022,14 +1842,14 @@ class TestOrphanedToolCalls:
 
         config = _make_config(compaction=CompactionConfig(protect_last_n=4))
         provider = FauxProvider([
-            _flush_ok_response(),
             faux_response(text="## Goal\nsummary"),
         ])
 
         compact(
-            store, session.id, config, workspace,
+            store, session.id, config,
             lambda mc: provider, state_dir=state_dir,
         )
+        provider.assert_exhausted()
 
         history = store.get_history(session.id)
         for msg in history:
@@ -2039,210 +1859,6 @@ class TestOrphanedToolCalls:
                     assert len(results) == 1, (
                         f"tool_call {tc.id} has {len(results)} results, expected 1"
                     )
-
-
-class TestTruncatedCheckpointProtection:
-    def test_marked_checkpoint_not_pruned(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        store = SessionStore(state_dir / "sessions.db")
-
-        backups_dir = state_dir / "backups"
-        backups_dir.mkdir()
-        for i in range(5):
-            cp = backups_dir / f"checkpoint_2025{i:02d}01T000000Z"
-            cp.mkdir()
-            (cp / "sessions.db").write_text("old")
-
-        marked = backups_dir / "checkpoint_20250001T000000Z"
-        (marked / _TRUNCATED_DATA_MARKER).write_text(marked.name)
-
-        _checkpoint(store, state_dir)
-
-        assert marked.exists()
-        assert (marked / _TRUNCATED_DATA_MARKER).exists()
-
-    def test_unmarked_checkpoint_still_pruned(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        store = SessionStore(state_dir / "sessions.db")
-
-        backups_dir = state_dir / "backups"
-        backups_dir.mkdir()
-        for i in range(6):
-            cp = backups_dir / f"checkpoint_2025{i:02d}01T000000Z"
-            cp.mkdir()
-            (cp / "sessions.db").write_text("old")
-
-        _checkpoint(store, state_dir)
-
-        all_cps = [
-            p for p in backups_dir.glob("checkpoint_*") if p.suffix != ".tmp"
-        ]
-        assert len(all_cps) <= 5 + 1
-
-    def test_truncated_blob_writes_marker_to_checkpoint(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text("{}")
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        for i in range(200):
-            role = "user" if i % 2 == 0 else "assistant"
-            store.append_message(session.id, role, f"msg {'x' * 500} {i}")
-        for i in range(5):
-            role = "user" if i % 2 == 0 else "assistant"
-            store.append_message(session.id, role, f"tail {i}")
-
-        config = _make_config(compaction=CompactionConfig(protect_last_n=5))
-
-        def flush_fails(*args, **kwargs):
-            return FLUSH_FAILED
-
-        provider = FauxProvider([faux_response(text="## Goal\nsummary")])
-
-        with patch("faffmonkey.runtime.compaction.memory_flush", side_effect=flush_fails):
-            compact(
-                store, session.id, config, workspace,
-                lambda mc: provider, state_dir=state_dir,
-            )
-
-        backups_dir = state_dir / "backups"
-        checkpoints = [
-            p for p in backups_dir.glob("checkpoint_*") if p.suffix != ".tmp"
-        ]
-        assert len(checkpoints) == 1
-        assert (checkpoints[0] / _TRUNCATED_DATA_MARKER).exists()
-
-    def test_small_blob_no_marker(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text("{}")
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        for i in range(30):
-            role = "user" if i % 2 == 0 else "assistant"
-            store.append_message(session.id, role, f"message {i}")
-
-        config = _make_config(compaction=CompactionConfig(protect_last_n=5))
-
-        def flush_fails(*args, **kwargs):
-            return FLUSH_FAILED
-
-        provider = FauxProvider([faux_response(text="## Goal\nsummary")])
-
-        with patch("faffmonkey.runtime.compaction.memory_flush", side_effect=flush_fails):
-            compact(
-                store, session.id, config, workspace,
-                lambda mc: provider, state_dir=state_dir,
-            )
-
-        backups_dir = state_dir / "backups"
-        checkpoints = [
-            p for p in backups_dir.glob("checkpoint_*") if p.suffix != ".tmp"
-        ]
-        assert len(checkpoints) == 1
-        assert not (checkpoints[0] / _TRUNCATED_DATA_MARKER).exists()
-
-    def test_marked_checkpoint_survives_multiple_compactions(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text("{}")
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-
-        for i in range(200):
-            role = "user" if i % 2 == 0 else "assistant"
-            store.append_message(session.id, role, f"msg {'x' * 500} {i}")
-        for i in range(5):
-            role = "user" if i % 2 == 0 else "assistant"
-            store.append_message(session.id, role, f"tail {i}")
-
-        config = _make_config(compaction=CompactionConfig(protect_last_n=5))
-
-        def flush_fails(*args, **kwargs):
-            return FLUSH_FAILED
-
-        provider = FauxProvider([faux_response(text="## Goal\nfirst summary")])
-
-        with patch("faffmonkey.runtime.compaction.memory_flush", side_effect=flush_fails):
-            compact(
-                store, session.id, config, workspace,
-                lambda mc: provider, state_dir=state_dir,
-            )
-
-        backups_dir = state_dir / "backups"
-        marked_cps = [
-            p for p in backups_dir.glob("checkpoint_*")
-            if p.suffix != ".tmp" and (p / _TRUNCATED_DATA_MARKER).exists()
-        ]
-        assert len(marked_cps) == 1
-        marked_name = marked_cps[0].name
-
-        for run in range(6):
-            for i in range(30):
-                role = "user" if i % 2 == 0 else "assistant"
-                store.append_message(session.id, role, f"round {run} msg {i}")
-            provider = FauxProvider([
-                _flush_ok_response(),
-                faux_response(text=f"## Goal\nsummary round {run}"),
-            ])
-            compact(
-                store, session.id, config, workspace,
-                lambda mc: provider, state_dir=state_dir,
-            )
-
-        assert (backups_dir / marked_name).exists()
-        assert (backups_dir / marked_name / _TRUNCATED_DATA_MARKER).exists()
-
-
-class TestPartialFlushPreservesBlob:
-    def test_partial_failure_preserves_head(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text("{}")
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        # An existing file the flush does not own, so the write is refused
-        # and the flush is genuinely partial. MEMORY.md would not do here:
-        # it is appended to, not refused, so the flush would succeed.
-        (workspace / "notes.md").write_text("existing notes")
-
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        for i in range(30):
-            role = "user" if i % 2 == 0 else "assistant"
-            store.append_message(session.id, role, f"important fact {i}")
-
-        config = _make_config(compaction=CompactionConfig(protect_last_n=5))
-
-        provider = FauxProvider([
-            faux_response(tool_calls=[
-                {"name": "file_write", "arguments": {"path": "new_note.md", "content": "ok"}},
-                {"name": "file_write", "arguments": {"path": "notes.md", "content": "overwrite"}},
-            ]),
-            faux_response(text="## Goal\nsummary after partial flush"),
-        ])
-
-        stats = compact(
-            store, session.id, config, workspace,
-            lambda mc: provider, state_dir=state_dir,
-        )
-
-        assert not stats.get("aborted")
-        history = store.get_history(session.id)
-        preserved_msgs = [m for m in history if m.content and _PRESERVED_MARKER in m.content]
-        assert len(preserved_msgs) == 1
-        assert "important fact 0" in preserved_msgs[0].content
 
 
 class TestOrphanStubOrdering:

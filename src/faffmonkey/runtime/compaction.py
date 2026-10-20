@@ -23,9 +23,6 @@ logger = logging.getLogger(__name__)
 MAX_TOOL_RESULT_CHARS = 2000
 MAX_CHECKPOINTS = 5
 MAX_FLUSH_CONTENT_BYTES = 256 * 1024
-MAX_PRESERVED_BLOB_BYTES = 64 * 1024
-_PRESERVED_MARKER = "[pre-compaction history — memory flush failed]"
-_TRUNCATED_DATA_MARKER = "has_truncated_data"
 
 # memory_flush outcomes. Saved and nothing-to-save both mean nothing was
 # lost; only failed means the history held something that was not written.
@@ -641,12 +638,6 @@ def _checkpoint(session_store: SessionStore, state_dir: Path) -> Path | None:
     for cp in list(existing):
         if pruned >= to_prune:
             break
-        if cp.is_dir() and (cp / _TRUNCATED_DATA_MARKER).exists():
-            logger.info(
-                "checkpoint: skipping prune of %s (contains truncated unflushed data)",
-                cp.name,
-            )
-            continue
         if cp.is_dir():
             shutil.rmtree(cp)
         else:
@@ -873,7 +864,6 @@ def compact(
     session_store: SessionStore,
     session_id: str,
     config: Config,
-    workspace: Path,
     provider_fn: Callable[[ModelConfig], Provider],
     context_window: int = 128000,
     state_dir: Path | None = None,
@@ -907,23 +897,7 @@ def compact(
         logger.error("compaction aborted: checkpoint failed")
         return {"aborted": True, "reason": "checkpoint_failed"}
 
-    flush_ok = memory_flush(session_store, session_id, workspace, provider_fn, config) != FLUSH_FAILED
-
-    # Re-read after flush (flush may have triggered appends).
-    history = session_store.get_history(session_id)
-    pre_summary_count = len(history)
-    protected = _determine_protected_tail(history, config.compaction.protect_last_n)
-    head = history[: len(history) - len(protected)]
     protected = _strip_orphaned_tool_messages(protected)
-
-    if not head:
-        return {
-            "before_messages": before_count,
-            "after_messages": len(history),
-            "before_tokens": before_tokens,
-            "after_tokens": count_tokens(_serialize_messages(history)),
-            "skipped": True,
-        }
 
     # Summarise OUTSIDE any transaction -- this makes a network call.
     summary_text = _summarise(head, provider_fn, config)
@@ -932,16 +906,15 @@ def compact(
         logger.info("compaction: fell back to deterministic truncation")
 
     # Acquire write lock ONLY for the atomic swap.
-    flush_preserved = ""
     session_store.begin()
     try:
         current_count = session_store.message_count(session_id)
-        if current_count != pre_summary_count:
+        if current_count != before_count:
             session_store.rollback()
             logger.warning(
                 "compaction aborted: message count changed during summarisation "
                 "(%d -> %d), will retry next cycle",
-                pre_summary_count,
+                before_count,
                 current_count,
             )
             return {"aborted": True, "reason": "concurrent_modification"}
@@ -951,35 +924,6 @@ def compact(
         session_store.append_message(
             session_id, "system", summary_text, timestamp=summary_ts,
         )
-        if not flush_ok:
-            head_without_old = [
-                m for m in head
-                if not (m.content and _PRESERVED_MARKER in m.content)
-            ]
-            flush_preserved = _serialize_messages(head_without_old)
-            if len(flush_preserved) > MAX_PRESERVED_BLOB_BYTES:
-                logger.warning(
-                    "pre-compaction history truncated from %d to %d bytes; "
-                    "full data preserved in checkpoint %s",
-                    len(flush_preserved), MAX_PRESERVED_BLOB_BYTES,
-                    checkpoint_path.name,
-                )
-                flush_preserved = flush_preserved[:MAX_PRESERVED_BLOB_BYTES] + "\n[truncated]"
-                try:
-                    (checkpoint_path / _TRUNCATED_DATA_MARKER).write_text(
-                        checkpoint_path.name,
-                    )
-                except OSError as e:
-                    logger.warning(
-                        "checkpoint: failed to write truncation marker: %s", e,
-                    )
-            preserved_ts = head[-1].timestamp if head and head[-1].timestamp else None
-            session_store.append_message(
-                session_id,
-                "system",
-                f"{_PRESERVED_MARKER}\n{flush_preserved}",
-                timestamp=preserved_ts,
-            )
         for msg in protected:
             session_store.append_message(
                 session_id,
@@ -995,11 +939,8 @@ def compact(
         session_store.rollback()
         raise
 
-    after_count = (2 if not flush_ok else 1) + len(protected)
-    after_text = summary_text
-    if flush_preserved:
-        after_text += flush_preserved
-    after_text += _serialize_messages(protected)
+    after_count = 1 + len(protected)
+    after_text = summary_text + _serialize_messages(protected)
     after_tokens = count_tokens(after_text)
 
     logger.info(

@@ -523,6 +523,48 @@ class TestAgentLoop:
 
 
 class TestSessionSlashCommands:
+    def test_compaction_cannot_write_memory(self, tmp_path):
+        """Compaction makes no tool requests and preserves every workspace path and byte."""
+        config = _make_config(
+            compaction=CompactionConfig(protect_last_n=5),
+            routing={"conversation": "main", "compaction": "main"},
+        )
+        workspace = tmp_path / "workspace"
+        daily = workspace / "memory" / "daily"
+        people = workspace / "memory" / "people"
+        daily.mkdir(parents=True)
+        people.mkdir(parents=True)
+        (workspace / "MEMORY.md").write_bytes(b"# Memory\nExisting facts.\n")
+        today = datetime.now(config.timezone).date().isoformat()
+        (daily / f"{today}.md").write_bytes(b"# Daily log\nExisting decisions.\n")
+        (people / "alice.md").write_bytes(b"# Alice\nExisting preferences.\n")
+        provider = _make_provider("## Goal\nKeep the conversation concise.")
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider,
+            config=config, channel=NoopChannel(),
+            db_path=tmp_path / "sessions.db", channel_id="cli", workspace=workspace,
+        )
+        loop._ensure_db()
+        for i in range(30):
+            role = "user" if i % 2 == 0 else "assistant"
+            loop._store.append_message(loop._session_id, role, f"message {i}")
+        before = {
+            path.relative_to(workspace): path.read_bytes() if path.is_file() else None
+            for path in workspace.rglob("*")
+        }
+
+        result = loop.handle_message("/compact")
+
+        assert result.startswith("Compaction complete.")
+        assert loop._store.message_count(loop._session_id) == 6
+        provider.complete.assert_called_once()
+        assert all(not call.args[0].tools for call in provider.complete.call_args_list)
+        after = {
+            path.relative_to(workspace): path.read_bytes() if path.is_file() else None
+            for path in workspace.rglob("*")
+        }
+        assert after == before
+
     @pytest.mark.parametrize("outcome", [FLUSH_SAVED, FLUSH_NOTHING])
     def test_new_deactivates_old_session_and_creates_new(self, tmp_path, outcome):
         config = _make_config()

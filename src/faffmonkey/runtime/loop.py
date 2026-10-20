@@ -675,7 +675,7 @@ class AgentLoop:
 
         stats = compact(
             self._store, self._session_id, self.config,
-            self._workspace, self.resolve_provider,
+            self.resolve_provider,
             self._turn_window(),
         )
         if not stats.get("aborted"):
