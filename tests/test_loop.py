@@ -1,14 +1,13 @@
 import json
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import DEFAULT, MagicMock, patch
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from faffmonkey.config import Config, CompactionConfig, ConfigError, HeartbeatConfig, ModelConfig
-from faffmonkey.runtime.compaction import FLUSH_FAILED, FLUSH_NOTHING, FLUSH_SAVED
+from faffmonkey.config import Config, CompactionConfig, ConfigError, DailyNoteConfig, HeartbeatConfig, ModelConfig
 from faffmonkey.runtime.loop import (
     AgentLoop,
     EMPTY_RESPONSE_NUDGE,
@@ -92,75 +91,51 @@ class TestSlashCommands:
         result = handle_slash_command("/status", config, lambda: None)
         assert result == "Status unavailable."
 
-    def test_new_calls_flush_then_transitions(self):
+    @pytest.mark.parametrize("outcome", [True, False, RuntimeError("models down")])
+    def test_new_captures_once_before_transition(self, outcome, caplog):
+        """Capture finishes before history is cleared, even when it fails."""
         order = []
-        config = _make_config()
 
-        def flush_fn():
-            order.append("flush")
-            return FLUSH_SAVED
+        def capture():
+            order.append("capture")
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
 
         result = handle_slash_command(
-            "/new", config,
+            "/new", _make_config(),
             lambda: order.append("clear"),
             lambda: order.append("new_session"),
-            memory_flush_fn=flush_fn,
+            capture_fn=capture,
         )
-        assert result == "Session saved and reset."
-        assert order == ["flush", "clear", "new_session"]
-
-    @pytest.mark.parametrize("outcome", [FLUSH_FAILED, RuntimeError("both models down"), None])
-    def test_new_keeps_session_when_flush_fails(self, outcome):
-        """A failed or invalid save never clears history or starts a session."""
-        config = _make_config()
-        clear = MagicMock()
-        new_session = MagicMock()
-        flush = MagicMock(return_value=outcome)
+        assert order == ["capture", "clear", "new_session"]
+        if outcome is True:
+            assert result == "Started a new session."
+        else:
+            assert result == (
+                "Started a new session. This conversation couldn't be noted in "
+                "today's log yet; it's kept, and I'll note it once the provider is back."
+            )
         if isinstance(outcome, Exception):
-            flush.side_effect = outcome
-        result = handle_slash_command(
-            "/new", config, clear, new_session, memory_flush_fn=flush,
-        )
-        assert result == (
-            "Memory could not be saved. Session kept. Try /new again, or use "
-            "/clear to start fresh without saving."
-        )
-        clear.assert_not_called()
-        new_session.assert_not_called()
-        flush.assert_called_once()
+            assert "capture" in caplog.text.lower()
 
-    def test_new_with_nothing_to_save_is_not_reported_as_a_failure(self):
-        config = _make_config()
-        result = handle_slash_command(
-            "/new", config,
-            lambda: None,
-            memory_flush_fn=lambda: FLUSH_NOTHING,
-        )
-        assert result == "Session reset (nothing new to save)."
-
-    def test_new_without_flush_fn(self):
-        config = _make_config()
+    def test_new_without_capture_fn(self):
         clear = MagicMock()
         new_session = MagicMock()
-        result = handle_slash_command(
-            "/new", config, clear, new_session,
-        )
-        assert "Session kept" in result
-        assert "/clear" in result
-        clear.assert_not_called()
-        new_session.assert_not_called()
+        result = handle_slash_command("/new", _make_config(), clear, new_session)
+        assert result == "Started a new session."
+        clear.assert_called_once()
+        new_session.assert_called_once()
 
-    def test_clear_skips_memory_flush(self):
-        cleared = []
-        flushed = []
-        config = _make_config()
+    def test_clear_skips_capture(self):
+        clear = MagicMock()
+        capture = MagicMock(return_value=True)
         result = handle_slash_command(
-            "/clear", config, lambda: cleared.append(True),
-            memory_flush_fn=lambda: (flushed.append(True), FLUSH_SAVED)[1],
+            "/clear", _make_config(), clear, capture_fn=capture,
         )
         assert result == "Session reset."
-        assert len(cleared) == 1
-        assert len(flushed) == 0
+        clear.assert_called_once()
+        capture.assert_not_called()
 
     def test_model_show(self):
         config = _make_config()
@@ -410,7 +385,7 @@ class TestAgentLoop:
         loop.handle_message("/clear")
         assert len(loop.history) == 0
 
-    def test_new_keeps_history_when_saving_unavailable(self):
+    def test_new_resets_history_without_a_store(self):
         config = _make_config()
         provider = _make_provider("response")
         loop = AgentLoop(
@@ -420,11 +395,10 @@ class TestAgentLoop:
         )
 
         loop.handle_message("hello")
-        history = list(loop.history)
         result = loop.handle_message("/new")
-        assert loop.history == history
-        assert "Session kept" in result
-        assert "/clear" in result
+        assert loop.history == []
+        assert result == "Started a new session."
+        provider.complete.assert_called_once()
 
     def test_retryable_error_propagates(self):
         config = _make_config()
@@ -655,68 +629,41 @@ class TestSessionSlashCommands:
         }
         assert after == before
 
-    @pytest.mark.parametrize("outcome", [FLUSH_SAVED, FLUSH_NOTHING])
-    def test_new_deactivates_old_session_and_creates_new(self, tmp_path, outcome):
-        config = _make_config()
-        provider = _make_provider("response")
-        db_path = tmp_path / "sessions.db"
+    @pytest.mark.parametrize("raises", [False, True])
+    def test_failed_new_starts_session_and_preserves_old_messages(self, tmp_path, raises):
+        """An unconfirmed capture retires the session without losing its messages."""
         workspace = tmp_path / "workspace"
         workspace.mkdir()
-
+        provider = _make_provider("response")
         loop = AgentLoop(
             resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-            db_path=db_path,
-            channel_id="cli",
-            workspace=workspace,
-        )
-
-        loop.handle_message("hello")
-        old_session_id = loop._session_id
-        assert old_session_id is not None
-
-        with patch("faffmonkey.runtime.compaction.memory_flush", return_value=outcome):
-            loop.handle_message("/new")
-
-        row = loop._store._conn.execute(
-            "SELECT active FROM sessions WHERE id = ?",
-            (old_session_id,),
-        ).fetchone()
-        assert row[0] == 0
-
-        assert loop._session_id is not None
-        assert loop._session_id != old_session_id
-
-    @pytest.mark.parametrize("raises", [False, True])
-    def test_failed_new_preserves_active_session_and_history(self, tmp_path, raises):
-        """A failed reset keeps the stored and loaded history usable until explicitly cleared."""
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        loop = AgentLoop(
-            resolve_provider=lambda m: _make_provider("response"),
             config=_make_config(), channel=NoopChannel(),
-            db_path=tmp_path / "sessions.db", channel_id="cli", workspace=workspace,
+            db_path=tmp_path / "sessions.db", channel_id="cli",
+            session_key=MAIN_SESSION_KEY, workspace=workspace,
         )
         loop.handle_message("hello")
         original_id = loop._session_id
         stored = loop._store.get_history(original_id)
-        usage = loop.usage_total
-        with patch("faffmonkey.runtime.compaction.memory_flush", return_value=FLUSH_FAILED) as flush:
+        with patch("faffmonkey.runtime.compaction.daily_note", return_value=False) as capture:
             if raises:
-                flush.side_effect = RuntimeError("save unavailable")
+                capture.side_effect = RuntimeError("capture unavailable")
             result = loop.handle_message("/new")
-            assert "Session kept" in result and "/clear" in result
-            assert loop._session_id == original_id
-            assert loop.history == stored
-            assert loop._store.get_history(original_id) == stored
-            assert loop._store.get_or_create_main_session("cli").id == original_id
-            assert loop.usage_total is usage
-            assert loop.handle_message("/clear") == "Session reset."
-            flush.assert_called_once()
+
+        assert result == (
+            "Started a new session. This conversation couldn't be noted in "
+            "today's log yet; it's kept, and I'll note it once the provider is back."
+        )
+        capture.assert_called_once_with(
+            loop._store, original_id, workspace, loop.resolve_provider, loop.config,
+        )
         assert loop._session_id != original_id
         assert loop.history == []
         assert loop._store.get_history(original_id) == stored
+        assert loop._store.get_or_create_main_session(MAIN_SESSION_KEY).id == loop._session_id
+        row = loop._store._conn.execute(
+            "SELECT active FROM sessions WHERE id = ?", (original_id,),
+        ).fetchone()
+        assert row[0] == 0
 
     def test_clear_deactivates_old_session_and_creates_new(self, tmp_path):
         config = _make_config()
@@ -747,55 +694,71 @@ class TestSessionSlashCommands:
         assert loop._session_id is not None
         assert loop._session_id != old_session_id
 
-    def test_new_triggers_memory_flush_with_db(self, tmp_path):
-        config = _make_config()
-        provider = _make_provider("response")
-        db_path = tmp_path / "sessions.db"
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-
-        flush_called = []
-
+    def test_new_captures_once_without_waiting_for_due(self, tmp_path):
+        """A successful /new notes the ended conversation only once."""
+        provider = FauxProvider([
+            faux_response("reply"),
+            faux_response(tool_calls=[{
+                "name": "daily_note", "arguments": {"content": "The user chose Tuesday."},
+            }]),
+            faux_response("new reply"),
+        ])
         loop = AgentLoop(
             resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-            db_path=db_path,
-            channel_id="cli",
-            workspace=workspace,
+            config=_make_config(daily_note=DailyNoteConfig(every_turns=10)),
+            channel=NoopChannel(), db_path=tmp_path / "sessions.db", channel_id="cli",
+            session_key=MAIN_SESSION_KEY, workspace=tmp_path / "workspace",
         )
+        loop.handle_message("Tuesday works")
+        old_id = loop._session_id
+        assert loop.handle_message("/new") == "Started a new session."
+        assert loop._session_id != old_id
+        assert loop.handle_message("hello again") == "new reply"
+        assert len(provider.calls) == 3
+        assert [m.content for m in provider.calls[1].messages if m.role != "system"] == [
+            "Tuesday works", "reply",
+        ]
+        today = datetime.now(loop.config.timezone).date().isoformat()
+        log = (tmp_path / "workspace" / "memory" / "daily" / f"{today}.md").read_text()
+        assert log.count("The user chose Tuesday.") == 1
+        provider.assert_exhausted()
 
-        loop.handle_message("hello")
+    @pytest.mark.parametrize("channel_id", ["telegram", "discord"])
+    def test_group_new_never_captures(self, tmp_path, channel_id):
+        """A group /new retires its conversation without sending it for capture."""
+        from tests.fakes import inbound
 
-        with patch.object(loop, "_do_memory_flush", wraps=loop._do_memory_flush) as mock_flush:
-            mock_flush.return_value = FLUSH_SAVED
-            result = loop.handle_message("/new")
-
-        assert mock_flush.called
-        assert result == "Session saved and reset."
-
-    def test_clear_does_not_trigger_memory_flush_with_db(self, tmp_path):
-        config = _make_config()
-        provider = _make_provider("response")
-        db_path = tmp_path / "sessions.db"
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-
+        provider = _make_provider("reply")
+        channel = FakeChannel(allowed_users=["me"])
         loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-            db_path=db_path,
-            channel_id="cli",
-            workspace=workspace,
+            resolve_provider=lambda m: provider, config=_make_config(), channel=channel,
+            db_path=tmp_path / "sessions.db", channel_id=channel_id,
+            session_key=MAIN_SESSION_KEY, workspace=tmp_path / "workspace",
         )
+        loop._turn(inbound(
+            "hello group", sender_id="me", channel_id=channel_id, group_id="group-42",
+        ))
+        old_id = loop._session_id
+        provider.complete.reset_mock()
+        loop._turn(inbound(
+            "/new", sender_id="me", channel_id=channel_id, group_id="group-42",
+        ))
+        assert channel.sent[-1].text == "Started a new session."
+        assert loop._session_id != old_id
+        provider.complete.assert_not_called()
+        assert not (tmp_path / "workspace" / "memory" / "daily").exists()
 
+    def test_clear_does_not_trigger_capture_with_db(self, tmp_path):
+        loop = AgentLoop(
+            resolve_provider=lambda m: _make_provider("response"),
+            config=_make_config(), channel=NoopChannel(),
+            db_path=tmp_path / "sessions.db", channel_id="cli",
+            session_key=MAIN_SESSION_KEY, workspace=tmp_path / "workspace",
+        )
         loop.handle_message("hello")
-
-        with patch.object(loop, "_do_memory_flush") as mock_flush:
+        with patch("faffmonkey.runtime.compaction.daily_note") as capture:
             result = loop.handle_message("/clear")
-
-        mock_flush.assert_not_called()
+        capture.assert_not_called()
         assert result == "Session reset."
 
 
@@ -2895,6 +2858,107 @@ class TestModelProviderSwitch:
 class TestDailyNoteFromTheLoop:
     """The loop asks for a daily note itself once enough turns have passed,
     so a day of chat cannot leave the daily log empty."""
+
+    def test_new_during_outage_is_caught_up_on_next_ordinary_turn(self, tmp_path):
+        """A retired conversation reaches today's log before the new session is due."""
+        provider = _make_provider("reply")
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider,
+            config=_make_config(daily_note=DailyNoteConfig(every_turns=10)),
+            channel=NoopChannel(), db_path=tmp_path / "sessions.db", channel_id="cli",
+            session_key=MAIN_SESSION_KEY, workspace=tmp_path / "workspace",
+        )
+        loop.handle_message("The delivery is due Tuesday")
+        loop.handle_message("Use the side entrance")
+        old_id = loop._session_id
+        old_messages = loop._store.get_history(old_id)
+        provider.complete.side_effect = RuntimeError("all providers down")
+        result = loop.handle_message("/new")
+        assert "Started a new session." in result and "it's kept" in result
+        assert loop._session_id != old_id
+        assert loop._store.get_history(old_id) == old_messages
+        assert loop._store.daily_note_at(old_id) is None
+        provider.complete.reset_mock()
+        provider.complete.side_effect = [
+            faux_response("welcome back"),
+            faux_response(tool_calls=[{
+                "name": "daily_note",
+                "arguments": {"content": "Delivery Tuesday, using the side entrance."},
+            }]),
+        ]
+        assert loop.handle_message("hello again") == "welcome back"
+        assert provider.complete.call_count == 2
+        request = provider.complete.call_args.args[0]
+        assert [t["function"]["name"] for t in request.tools] == ["daily_note"]
+        assert [(m.role, m.content) for m in request.messages[1:]] == [
+            (m.role, m.content) for m in old_messages
+        ]
+        assert loop._store.daily_note_at(old_id) == old_messages[-1].timestamp
+        assert loop._store.daily_note_at(loop._session_id) is None
+        today = datetime.now(loop.config.timezone).date().isoformat()
+        assert "Delivery Tuesday, using the side entrance." in (
+            tmp_path / "workspace" / "memory" / "daily" / f"{today}.md"
+        ).read_text()
+
+    def test_catch_up_uses_local_retirement_date(self, tmp_path):
+        """Only sessions retired since local midnight feed the current day's catch-up."""
+        config = _make_config(
+            timezone=ZoneInfo("Asia/Ho_Chi_Minh"),
+            daily_note=DailyNoteConfig(every_turns=10),
+        )
+        loop = AgentLoop(
+            resolve_provider=lambda m: _make_provider("reply"), config=config,
+            channel=NoopChannel(), db_path=tmp_path / "sessions.db", channel_id="cli",
+            session_key=MAIN_SESSION_KEY, workspace=tmp_path / "workspace",
+        )
+        loop._ensure_db()
+        yesterday = loop._session_id
+        loop._store.append_message(yesterday, "user", "Yesterday's conversation")
+        with patch.object(loop._store, "_now", return_value="2026-10-19T16:59:59+00:00"):
+            loop.clear_history()
+        loop._new_session()
+        today = loop._session_id
+        loop._store.append_message(today, "user", "Today's conversation")
+        with patch.object(loop._store, "_now", return_value="2026-10-19T17:00:00+00:00"):
+            loop.clear_history()
+        loop._new_session()
+        now = datetime(2026, 10, 20, 3, tzinfo=timezone.utc)
+        with (
+            patch("faffmonkey.runtime.loop.datetime", wraps=datetime) as clock,
+            patch("faffmonkey.runtime.compaction.daily_note", return_value=True) as capture,
+        ):
+            clock.now.return_value = now.astimezone(config.timezone)
+            loop.handle_message("new turn")
+        assert [call.args[1] for call in capture.call_args_list] == [today]
+        assert loop._store.daily_note_at(yesterday) is None
+
+    @pytest.mark.parametrize("failure", [False, RuntimeError("cannot append")])
+    def test_failed_catch_up_continues_oldest_first_and_captures_current(self, tmp_path, failure):
+        """A failed retired session does not block later or current captures."""
+        loop = AgentLoop(
+            resolve_provider=lambda m: _make_provider("reply"),
+            config=_make_config(daily_note=DailyNoteConfig(every_turns=1)),
+            channel=NoopChannel(), db_path=tmp_path / "sessions.db", channel_id="cli",
+            session_key=MAIN_SESSION_KEY, workspace=tmp_path / "workspace",
+        )
+        loop._ensure_db()
+        retired = []
+        for timestamp in ["2026-10-20T02:00:00+00:00", "2026-10-20T01:00:00+00:00"]:
+            retired.append(loop._session_id)
+            loop._store.append_message(loop._session_id, "user", timestamp)
+            with patch.object(loop._store, "_now", return_value=timestamp):
+                loop.clear_history()
+            loop._new_session()
+        now = datetime(2026, 10, 20, 3, tzinfo=timezone.utc)
+        with (
+            patch("faffmonkey.runtime.loop.datetime", wraps=datetime) as clock,
+            patch("faffmonkey.runtime.compaction.daily_note", side_effect=[failure, True, True]) as capture,
+        ):
+            clock.now.return_value = now
+            loop.handle_message("current conversation")
+        assert [call.args[1] for call in capture.call_args_list] == [
+            retired[1], retired[0], loop._session_id,
+        ]
 
     def test_note_is_requested_after_every_turns(self, tmp_path):
         from faffmonkey.config import DailyNoteConfig

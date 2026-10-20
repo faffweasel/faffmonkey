@@ -89,8 +89,9 @@ serialised by the same lock.
 ### Slash commands
 
 Handled directly by the runtime on every channel and in `faff chat`.
-`/new` may call a model to save memory, `/compact` may call models to
-save and summarise context, and `/goal` starts model-driven execution.
+`/new` may call a model to note the conversation in today's log,
+`/compact` may call models to save and summarise context, and `/goal`
+starts model-driven execution.
 Telegram registers them as the bot's command menu at startup.
 In `faff chat`, `/new` and `/clear` start a new main session, so Telegram
 and Discord move to it too.
@@ -99,7 +100,7 @@ and Discord move to it too.
 |---|---|
 | `/help` | List these |
 | `/status` | Routing, the conversation model's context window and compaction threshold, session id and message count, token usage this process, cron health (runs in the last 24h, failures) |
-| `/new` | Save memory, then start a new session; keep the current session if saving fails |
+| `/new` | Note this conversation in today's log, then start a new session |
 | `/clear` | New session without the memory flush |
 | `/model` | Show slots and routing, or change a slot's model or provider; changes are saved. See [Model switching](configuration.md#switching-models-at-runtime) for syntax and requirements |
 | `/compact` | Compact the context now |
@@ -107,11 +108,11 @@ and Discord move to it too.
 | `/cron` | List cron jobs with status and next fire time; `/cron history <job-id>` shows recent runs. No model call, so it works even when the model is what you are debugging |
 | `/goal <text>` | Start an autonomous goal; `/goal status` checks, `/goal stop` ends it |
 
-If `/new` cannot save memory, it keeps the current session and suggests
-trying `/new` again or using `/clear` to start fresh without saving.
+`/new` always starts a new session; if the note fails, the old
+conversation stays in sessions.db and the next capture notes it once
+a model answers.
 `/clear` skips the save, retaining the old session history in SQLite and
-leaving existing memory files intact. A failed `/new` does not schedule
-an automatic retry or cancel a pending scheduled rotation.
+leaving existing memory files intact.
 
 ### Sending files to the agent
 

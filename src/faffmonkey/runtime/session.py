@@ -296,6 +296,15 @@ class SessionStore:
             self._conn.commit()
         logger.info("deactivated session %s", session_id)
 
+    def retired_session_ids(self, channel_id: str, since: str) -> list[str]:
+        """Inactive sessions for a key retired at or after a UTC timestamp, oldest first."""
+        rows = self._conn.execute(
+            "SELECT id FROM sessions WHERE channel_id = ? AND active = 0 "
+            "AND updated_at >= ? ORDER BY updated_at ASC",
+            (channel_id, since),
+        ).fetchall()
+        return [row["id"] for row in rows]
+
     def daily_note_at(self, session_id: str) -> str | None:
         """Timestamp of the last message covered by a daily note, or None
         when nothing in this session has been noted yet."""

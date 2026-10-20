@@ -12,7 +12,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import nullcontext
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -23,7 +23,6 @@ from faffmonkey.config import (
     read_json_object,
     write_json_object,
 )
-from faffmonkey.runtime.compaction import FLUSH_FAILED, FLUSH_NOTHING, FLUSH_SAVED
 from faffmonkey.runtime.goal import (
     GoalState,
     check_goal_done,
@@ -73,7 +72,7 @@ EMPTY_RESPONSE_NUDGE = "(Please continue -- that last turn had no visible respon
 SLASH_COMMANDS = {
     "/help": "list available slash commands",
     "/status": "show runtime status",
-    "/new": "save memory, then start new session",
+    "/new": "note this conversation in today's log, then start a new session",
     "/clear": "start new session (no memory flush)",
     "/model": "show model config, or /model <slot> [provider] <model> to switch",
     "/compact": "force compaction now",
@@ -420,7 +419,7 @@ def handle_slash_command(
     new_session: Callable[[], None] | None = None,
     workspace: Path | None = None,
     compact_fn: Callable[[], dict] | None = None,
-    memory_flush_fn: Callable[[], str] | None = None,
+    capture_fn: Callable[[], bool] | None = None,
     status_fn: Callable[[], str] | None = None,
     state_dir: Path | None = None,
 ) -> str | None:
@@ -437,23 +436,22 @@ def handle_slash_command(
     if cmd == "/status":
         return _handle_status(status_fn)
     if cmd == "/new":
-        outcome = FLUSH_FAILED
-        if memory_flush_fn is not None:
+        captured = True
+        if capture_fn is not None:
             try:
-                outcome = memory_flush_fn()
+                captured = capture_fn()
             except Exception:
-                logger.warning("memory flush failed during /new; keeping current session")
-        if outcome not in (FLUSH_SAVED, FLUSH_NOTHING):
-            return (
-                "Memory could not be saved. Session kept. Try /new again, or use "
-                "/clear to start fresh without saving."
-            )
+                captured = False
+                logger.exception("daily capture failed during /new; starting a new session")
         clear_history()
         if new_session is not None:
             new_session()
-        if outcome == FLUSH_SAVED:
-            return "Session saved and reset."
-        return "Session reset (nothing new to save)."
+        if captured:
+            return "Started a new session."
+        return (
+            "Started a new session. This conversation couldn't be noted in "
+            "today's log yet; it's kept, and I'll note it once the provider is back."
+        )
     if cmd == "/clear":
         clear_history()
         if new_session is not None:
@@ -725,6 +723,25 @@ class AgentLoop:
         if not (self._store and self._session_id and self._workspace):
             return
         from faffmonkey.runtime.compaction import daily_note, daily_note_due
+
+        try:
+            midnight = datetime.now(self.config.timezone).replace(
+                hour=0, minute=0, second=0, microsecond=0,
+            )
+            retired = self._store.retired_session_ids(
+                MAIN_SESSION_KEY, midnight.astimezone(timezone.utc).isoformat(),
+            )
+        except Exception:
+            logger.exception("daily note catch-up lookup failed; continuing with the turn")
+            retired = []
+        for session_id in retired:
+            try:
+                daily_note(
+                    self._store, session_id, self._workspace,
+                    self.resolve_provider, self.config,
+                )
+            except Exception:
+                logger.exception("daily note catch-up failed for session %s", session_id)
 
         try:
             if daily_note_due(self._store, self._session_id, self.config.daily_note):
@@ -1029,12 +1046,12 @@ class AgentLoop:
             if tool_call_count > MAX_TOOL_CALLS_PER_TURN:
                 return response_text or "Tool call limit exceeded."
 
-    def _do_memory_flush(self) -> str:
+    def _do_daily_note(self) -> bool:
         if not (self._store and self._session_id and self._workspace):
-            return FLUSH_FAILED
-        from faffmonkey.runtime.compaction import memory_flush
+            return False
+        from faffmonkey.runtime.compaction import daily_note
 
-        return memory_flush(
+        return daily_note(
             self._store, self._session_id, self._workspace,
             self.resolve_provider, self.config,
         )
@@ -1149,16 +1166,17 @@ class AgentLoop:
             if (self._store and self._session_id)
             else None
         )
-        memory_flush_fn = (
-            self._do_memory_flush
-            if (self._store and self._session_id and self._workspace)
+        capture_fn = (
+            self._do_daily_note
+            if (self._active_key == MAIN_SESSION_KEY
+                and self._store and self._session_id and self._workspace)
             else None
         )
         slash_result = handle_slash_command(
             text, self.config, self.clear_history, self._new_session,
             workspace=self._workspace,
             compact_fn=compact_fn,
-            memory_flush_fn=memory_flush_fn,
+            capture_fn=capture_fn,
             status_fn=self._do_status,
             state_dir=None if self._config_readonly else self._state_dir,
         )

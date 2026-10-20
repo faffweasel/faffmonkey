@@ -254,7 +254,15 @@ is reloaded.
 
 Recording the day is the loop's job, not the model's. Capture runs only
 in the main session; group and guild sessions never feed the daily log.
-After each reply in the main session,
+Capture also runs once at `/new`, before retiring the session, without
+checking the thresholds. `/new` always starts a new session, even when
+capture fails; the old messages stay in sessions.db.
+After each reply in the main session, capture first catches up inactive
+main sessions retired on the current local date in the configured
+timezone, oldest first, whether or not the current session is due.
+Sessions retired before local midnight are excluded. A failed capture
+does not stop the remaining sessions or the current session's capture.
+Sessions with nothing past their marker make no model call. Then
 `daily_note_due` checks the user turns since the last note (the cursor
 is `sessions.daily_note_at`, the timestamp of the last message noted,
 so it survives restarts and is shared by every loop on the session).
@@ -638,7 +646,7 @@ files are corrected, they do not arbitrate.
 
 ### Memory flush
 
-Memory flushing runs on `/new` and during session rotation. It sends
+Memory flushing runs during session rotation. It sends
 history not yet saved to a model with one append-only `file_write` tool.
 Images are replaced with omission counts so text-only models can process
 the history. `NOTHING_TO_SAVE` explicitly records that no write is
@@ -646,7 +654,7 @@ needed.
 
 Invalid responses receive one correction before falling back to the
 compaction route. The outcome is saved, nothing to save, or failed. A
-failed flush keeps `/new` and scheduled rotation from replacing the
+failed flush keeps scheduled rotation from replacing the
 current session. A successful flush confirms the requested writes
 completed, not that every useful fact was captured.
 

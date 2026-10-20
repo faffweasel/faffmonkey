@@ -320,6 +320,27 @@ class TestMessagePersistence:
         assert store.get_history(s2.id)[0].content == "telegram msg"
 
 
+class TestRetiredSessions:
+    def test_retired_session_ids_filter_key_cutoff_and_order(self, store):
+        """Catch-up returns only retired sessions for the key, oldest first, including midnight."""
+        ids = []
+        for timestamp in [
+            "2026-10-20T02:00:00+00:00",
+            "2026-10-19T23:59:59+00:00",
+            "2026-10-20T00:00:00+00:00",
+        ]:
+            session = store.get_or_create_main_session("main")
+            ids.append(session.id)
+            with patch.object(store, "_now", return_value=timestamp):
+                store.deactivate_session(session.id)
+        other = store.get_or_create_main_session("telegram:group")
+        store.deactivate_session(other.id)
+        store.get_or_create_main_session("main")
+        assert store.retired_session_ids("main", "2026-10-20T00:00:00+00:00") == [
+            ids[2], ids[0],
+        ]
+
+
 class TestSessionResume:
     def test_resume_after_reopen(self, db_path):
         s1 = SessionStore(db_path)
