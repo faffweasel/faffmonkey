@@ -2,7 +2,7 @@ import json
 import threading
 import time
 from datetime import datetime, timedelta
-from unittest.mock import MagicMock, patch
+from unittest.mock import DEFAULT, MagicMock, patch
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -24,6 +24,7 @@ from faffmonkey.seams.channel_noop import NoopChannel
 from faffmonkey.types import (
     CompletionRequest,
     CompletionResponse,
+    ContextLengthError,
     InboundMessage,
     Message,
     OutboundMessage,
@@ -32,6 +33,9 @@ from faffmonkey.types import (
     ToolCall,
     ToolResult,
 )
+
+from tests.fakes import FakeChannel
+from tests.faux_provider import FauxProvider, faux_response
 
 
 def _make_config(**overrides) -> Config:
@@ -520,6 +524,91 @@ class TestAgentLoop:
         provider.complete.assert_not_called()
         assert len(sent_messages) == 1
         assert "/help" in sent_messages[0].text
+
+
+class TestCompactionWithoutWorkspace:
+    def test_compact_command_needs_only_a_session_store(self, tmp_path):
+        """Manual compaction needs a session store and no workspace."""
+        summary = "## Goal\nKeep the conversation concise."
+        provider = FauxProvider([faux_response(text=summary)])
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider,
+            config=_make_config(
+                compaction=CompactionConfig(protect_last_n=4),
+                routing={"conversation": "main", "compaction": "main"},
+            ),
+            channel=FakeChannel(), db_path=tmp_path / "sessions.db",
+        )
+        loop._ensure_db()
+        for i in range(12):
+            role = "user" if i % 2 == 0 else "assistant"
+            loop._store.append_message(loop._session_id, role, f"message {i}")
+
+        result = loop.handle_message("/compact")
+
+        assert result.startswith("Compaction complete.")
+        assert loop._store.message_count(loop._session_id) == 5
+        assert loop.history[0].role == "system"
+        assert loop.history[0].content == summary
+        provider.assert_exhausted()
+
+    def test_compaction_after_a_turn_needs_only_a_session_store(self, tmp_path):
+        """Due compaction after a turn needs a session store and no workspace."""
+        summary = "## Goal\nKeep the conversation concise."
+        provider = FauxProvider([
+            faux_response(text="reply"), faux_response(text=summary),
+        ])
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider,
+            config=_make_config(
+                compaction=CompactionConfig(protect_last_n=4, hard_message_limit=10),
+                routing={"conversation": "main", "compaction": "main"},
+            ),
+            channel=FakeChannel(), db_path=tmp_path / "sessions.db",
+        )
+        loop._ensure_db()
+        for i in range(8):
+            role = "user" if i % 2 == 0 else "assistant"
+            loop._store.append_message(loop._session_id, role, f"message {i}")
+
+        assert loop.handle_message("question") == "reply"
+
+        assert loop._store.message_count(loop._session_id) == 5
+        assert loop.history[0].role == "system"
+        assert loop.history[0].content == summary
+        assert loop.history[-1].content == "reply"
+        provider.assert_exhausted()
+
+    def test_context_length_recovery_needs_only_a_session_store(self, tmp_path):
+        """Emergency compaction and retry need a session store and no workspace."""
+        summary = "## Goal\nKeep the conversation concise."
+        provider = FauxProvider([
+            faux_response(text=summary), faux_response(text="recovered reply"),
+        ])
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider,
+            config=_make_config(
+                compaction=CompactionConfig(protect_last_n=4),
+                routing={"conversation": "main", "compaction": "main"},
+            ),
+            channel=FakeChannel(), db_path=tmp_path / "sessions.db",
+        )
+        loop._ensure_db()
+        for i in range(12):
+            role = "user" if i % 2 == 0 else "assistant"
+            loop._store.append_message(loop._session_id, role, f"message {i}")
+
+        with patch.object(
+            provider, "complete", wraps=provider.complete,
+            side_effect=[ContextLengthError("context window exceeded"), DEFAULT, DEFAULT],
+        ):
+            assert loop.handle_message("question") == "recovered reply"
+
+        assert loop._store.message_count(loop._session_id) == 6
+        assert provider.calls[-1].messages[0].role == "system"
+        assert provider.calls[-1].messages[0].content == summary
+        assert loop.history[-1].content == "recovered reply"
+        provider.assert_exhausted()
 
 
 class TestSessionSlashCommands:

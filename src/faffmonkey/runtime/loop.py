@@ -711,7 +711,7 @@ class AgentLoop:
         away is a problem now, and on the goal path it would also cancel
         the active goal.
         """
-        if not (self._store and self._session_id and self._workspace):
+        if not (self._store and self._session_id):
             return
         from faffmonkey.runtime.compaction import should_compact
         from faffmonkey.runtime.tokens import count_tokens
@@ -937,7 +937,7 @@ class AgentLoop:
             except ContextLengthError:
                 if compacted_this_turn:
                     raise
-                if not (self._store and self._session_id and self._workspace):
+                if not (self._store and self._session_id):
                     raise
                 logger.warning("context length exceeded, triggering emergency compaction")
                 stats = self._do_compact()
@@ -1187,7 +1187,7 @@ class AgentLoop:
 
         compact_fn = (
             self._do_compact
-            if (self._store and self._session_id and self._workspace)
+            if (self._store and self._session_id)
             else None
         )
         memory_flush_fn = (
