@@ -21,6 +21,7 @@ traceback. `faff doctor` validates the whole file.
   "heartbeat": { "enabled": true, "active_hours": [9, 22], "ack_max_chars": 300 },
   "compaction": { "threshold": 0.5, "target_ratio": 0.2, "protect_last_n": 20, "hard_message_limit": 400 },
   "daily_note": { "every_turns": 10, "every_minutes": 60 },
+  "memory": { "rollover_at": "04:00", "retain_days": 7 },
   "channels": { "telegram": { "enabled": true, "allowed_users": ["123456"] } },
   "tools": { "file_read": "always", "file_list": "always", "file_write": "always", "file_edit": "always",
              "file_search": "always", "file_copy": "always", "file_move": "always", "file_delete": "always",
@@ -130,6 +131,13 @@ capture, elapsed time is measured from the first pending user message.
 At least one new user message is required; idle sessions make no calls.
 See [Daily note](architecture.md#daily-note) for model selection and
 persistence.
+
+### memory
+
+| Field | Default | Description |
+|---|---|---|
+| `rollover_at` | `"04:00"` | When the nightly rollover runs: local time in `timezone`, zero-padded 24-hour `HH:MM` |
+| `retain_days` | `7` | Days to keep retired sessions, compacted messages and memory backups; `0` never deletes them |
 
 ### channels
 

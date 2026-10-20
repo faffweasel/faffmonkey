@@ -1239,3 +1239,49 @@ class TestDailyNoteConfig:
         from faffmonkey.config import ConfigError, load_config
         with pytest.raises(ConfigError):
             load_config(_write_config(tmp_path, daily_note={"every_turns": bad}))
+
+
+class TestMemoryConfig:
+    def test_defaults_when_absent(self, tmp_path):
+        """Omitting memory keeps the default rollover time and retention days."""
+        config = load_config(_write_config(tmp_path))
+        assert (config.memory.rollover_at, config.memory.retain_days) == ("04:00", 7)
+
+    @pytest.mark.parametrize("memory, expected", [
+        ({"rollover_at": "05:30"}, ("05:30", 7)),
+        ({"retain_days": 14}, ("04:00", 14)),
+    ])
+    def test_partial_section_keeps_other_default(self, tmp_path, memory, expected):
+        """Each memory field can be set without changing the other default."""
+        config = load_config(_write_config(tmp_path, memory=memory))
+        assert (config.memory.rollover_at, config.memory.retain_days) == expected
+
+    def test_zero_retention_accepted(self, tmp_path):
+        """Zero retention days is accepted: it means never delete."""
+        config = load_config(_write_config(tmp_path, memory={"retain_days": 0}))
+        assert config.memory.retain_days == 0
+
+    @pytest.mark.parametrize("bad", [-1, True, "7", 7.0])
+    def test_rejects_invalid_retention(self, tmp_path, bad):
+        """Retention days must be a non-negative integer, excluding booleans."""
+        with pytest.raises(ConfigError, match="memory retain_days"):
+            load_config(_write_config(tmp_path, memory={"retain_days": bad}))
+
+    @pytest.mark.parametrize("bad", ["4:00", "24:00", "04:60", "04:00:00", 400])
+    def test_rejects_invalid_rollover_time(self, tmp_path, bad):
+        """Rollover time must be a zero-padded 24-hour HH:MM string."""
+        with pytest.raises(ConfigError, match="memory rollover_at.*HH:MM"):
+            load_config(_write_config(tmp_path, memory={"rollover_at": bad}))
+
+    def test_rejects_non_object_section(self, tmp_path):
+        """A memory section must be a JSON object rather than an array."""
+        with pytest.raises(ConfigError, match="'memory' must be a JSON object"):
+            load_config(_write_config(tmp_path, memory=[]))
+
+    def test_memory_is_known_key(self):
+        """A memory object is a recognised top-level config section."""
+        assert validate_config_schema({"memory": {}}) == []
+
+    def test_schema_warning_for_non_object_memory(self):
+        """Schema validation reports a memory section with the wrong type."""
+        assert "'memory' must be a JSON object" in validate_config_schema({"memory": []})

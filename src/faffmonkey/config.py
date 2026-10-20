@@ -55,6 +55,7 @@ _API_KEY_ENV_RE = re.compile(r"^[A-Z][A-Z0-9_]*_(API_KEY|TOKEN|SECRET)$")
 # fails on every turn.
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "host.docker.internal"})
 _TZ_RE = re.compile(r"^[A-Za-z0-9_+/\-]+$")
+_HHMM_RE = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 
 
 def read_json_object(path: Path, label: str) -> dict:
@@ -180,6 +181,17 @@ class DailyNoteConfig:
 
 
 @dataclass
+class MemoryConfig:
+    """rollover_at is the nightly rollover's local time in config timezone.
+
+    retain_days keeps retired sessions, compacted messages and memory
+    backups for this many days; 0 never deletes them.
+    """
+    rollover_at: str = "04:00"
+    retain_days: int = 7
+
+
+@dataclass
 class ChannelConfig:
     enabled: bool
     module: str = ""
@@ -221,6 +233,7 @@ class Config:
     tool_permissions: dict[str, str]
     shell_preapproved: list[str] = field(default_factory=list)
     daily_note: DailyNoteConfig = field(default_factory=DailyNoteConfig)
+    memory: MemoryConfig = field(default_factory=MemoryConfig)
     search: SearchConfig = field(default_factory=SearchConfig)
     voice: VoiceConfig = field(default_factory=VoiceConfig)
 
@@ -340,6 +353,21 @@ def _parse_daily_note(raw: dict | None) -> DailyNoteConfig:
     return result
 
 
+def _parse_memory(raw: dict | None) -> MemoryConfig:
+    if raw is None:
+        return MemoryConfig()
+    if not isinstance(raw, dict):
+        raise ConfigError("'memory' must be a JSON object")
+    defaults = MemoryConfig()
+    rollover_at = raw.get("rollover_at", defaults.rollover_at)
+    if not isinstance(rollover_at, str) or not _HHMM_RE.fullmatch(rollover_at):
+        raise ConfigError("memory rollover_at must be a time in HH:MM form")
+    retain_days = raw.get("retain_days", defaults.retain_days)
+    if not isinstance(retain_days, int) or isinstance(retain_days, bool) or retain_days < 0:
+        raise ConfigError("memory retain_days must be a non-negative integer")
+    return MemoryConfig(rollover_at=rollover_at, retain_days=retain_days)
+
+
 def _parse_compaction(raw: dict | None) -> CompactionConfig:
     if raw is None:
         return CompactionConfig()
@@ -443,7 +471,7 @@ def _parse_channels(raw: dict | None) -> dict[str, ChannelConfig]:
 _KNOWN_CONFIG_KEYS = frozenset({
     "models", "routing", "fallback_models", "timezone",
     "heartbeat", "compaction", "channels", "tools", "search", "voice",
-    "daily_note",
+    "daily_note", "memory",
 })
 
 _HARD_ERROR_UNKNOWN_KEYS = frozenset({
@@ -468,6 +496,8 @@ def validate_config_schema(raw: dict) -> list[str]:
         warnings.append("'heartbeat' must be a JSON object")
     if "compaction" in raw and not isinstance(raw["compaction"], dict):
         warnings.append("'compaction' must be a JSON object")
+    if "memory" in raw and not isinstance(raw["memory"], dict):
+        warnings.append("'memory' must be a JSON object")
     if "channels" in raw and not isinstance(raw["channels"], dict):
         warnings.append("'channels' must be a JSON object")
     if "tools" in raw and not isinstance(raw["tools"], dict):
@@ -589,4 +619,5 @@ def load_config(path: Path) -> Config:
         search=search,
         voice=voice,
         daily_note=_parse_daily_note(raw.get("daily_note")),
+        memory=_parse_memory(raw.get("memory")),
     )
