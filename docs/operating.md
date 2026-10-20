@@ -4,10 +4,14 @@ Day-to-day use once the install in [installation.md](installation.md)
 is done: running it, talking to it, cron and heartbeat, upgrading,
 backups, and what is yours versus the repo's.
 
-Commands shown as `docker compose run --rm faffmonkey faff ...` run in
-the container. The ones shown as `./bin/faff ...` must run on the host,
-because they write to `extensions/`, which the container mounts
-read-only.
+While the agent is up, use `docker compose exec faffmonkey faff <command>`
+inside its container; use `docker compose run --rm faffmonkey faff <command>`
+only when it is not running, for the first `faff init` and `faff setup provider`
+before `docker compose up -d`, or after `docker compose stop`.
+Commands shown as `./bin/faff ...` run on the host because `extensions/`
+is read-only in the container.
+Host commands that touch `sessions.db` or replace the data root require
+the agent to be stopped.
 
 ## Running
 
@@ -29,7 +33,9 @@ scheduler where the user last spoke.
 
 `faff run` exits when no channel is configured or a channel fails to
 start, and compose restarts it forever. `docker compose logs --tail=30
-faffmonkey` shows the one-line reason.
+faffmonkey` shows the reason. For more, run `docker compose stop faffmonkey`,
+then `docker compose run --rm faffmonkey faff doctor`, fix the problem,
+and run `docker compose up -d`.
 
 ## Command reference
 
@@ -312,6 +318,7 @@ until the image is rebuilt:
 
 ```bash
 git pull
+docker compose stop
 ./bin/faff update
 docker compose build
 ./bin/faff update-extension telegram      # for each extension update reports as stale
@@ -323,9 +330,9 @@ Run the extension and skill refreshes from the host, as shown. Inside
 the container they copy from the image's snapshot of `contrib/`, which
 is only as new as the last build.
 
-`faff update` also works via `docker compose run` for routine updates;
-the one-time data-root migration and the build-mirror refresh need the
-host, so `./bin/faff update` is the canonical form.
+`faff update` runs on the host, with the agent stopped, because it
+snapshots and checks the database and the data-root migration and
+build-mirror refresh need the host.
 
 `faff update`, in order: move a pre-release in-checkout install to the
 data root (one time, with confirmation, container stopped); snapshot
@@ -353,8 +360,18 @@ automatically, ignored by git) rather than editing
 ## Backup and restore
 
 ```bash
-./bin/faff backup
+docker compose exec faffmonkey faff backup
+```
+
+SQLite's backup API safely copies the live database from inside the
+agent's container; compose mounts `backups/` read-write for this.
+
+To restore, stop the agent and run the restore on the host:
+
+```bash
+docker compose stop
 ./bin/faff restore <name>.tar.gz
+docker compose up -d
 ```
 
 `faff backup` writes `$FAFF_HOME/backups/<timestamp>.tar.gz` (0600)
@@ -365,7 +382,8 @@ sits outside everything it protects, and on-disk is still one disk:
 copy snapshots off the machine.
 
 `faff restore` replaces the data root's contents (except `backups/`)
-with the tarball's. The current data is snapshotted first unless you
+with the tarball's, including `extensions/`, which the container mounts
+read-only. The current data is snapshotted first unless you
 pass `--force`. Old state-only tarballs from before the data root
 existed restore into `state/`. A name that does not exist lists the available snapshots. Run
 `faff doctor` afterwards.

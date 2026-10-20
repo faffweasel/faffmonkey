@@ -104,7 +104,7 @@ def run_backup(base: Path) -> int:
 
     tar_path = snapshot_data(base, backups_dir)
     print(f"\n  Backup: {tar_path}")
-    print(f"  Restore with: faff restore {tar_path.name}")
+    print(f"  With the agent stopped, restore with: ./bin/faff restore {tar_path.name}")
     print("  Copy it off this machine; an on-disk backup dies with the disk.")
     return 0
 

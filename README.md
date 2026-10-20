@@ -34,7 +34,7 @@ docker compose run --rm faffmonkey faff setup provider
 ./bin/faff setup telegram   # or discord; runs on the host
 docker compose build        # the image installs the channel's dependency
 docker compose up -d
-docker compose run --rm faffmonkey faff doctor
+docker compose exec faffmonkey faff doctor
 ```
 
 The checkout is only code. `faff init` creates `workspace/` (the
@@ -65,7 +65,7 @@ checkout freely; the agent's data never lives inside it.
 - **Cron jobs not firing**: `faff cron list`, `faff cron history <id>`, then `faff doctor`
 - **Heartbeat never messages you**: see "Heartbeat" in [docs/operating.md](docs/operating.md)
 - **"preflight failed"**: the LLM provider endpoint is unreachable
-- **Container keeps restarting**: `faff run` exits when no channel is configured or a channel fails to start, and compose restarts it. `docker compose logs --tail=30 faffmonkey` shows the one-line reason; `docker compose run --rm faffmonkey faff doctor` works while it loops
+- **Container keeps restarting**: `faff run` exits when no channel is configured or a channel fails to start, and compose restarts it. `docker compose logs --tail=30 faffmonkey` shows the reason. For more, run `docker compose stop faffmonkey`, then `docker compose run --rm faffmonkey faff doctor`, fix the problem, and run `docker compose up -d`
 
 ## License
 

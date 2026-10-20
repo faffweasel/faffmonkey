@@ -34,8 +34,8 @@ there ([configuration.md](configuration.md)).
 
 ## The wizards
 
-All four run on the host as `./bin/faff setup <name>`, not via `docker
-compose run`: they write to `$FAFF_HOME/extensions/`, which the
+All four run on the host as `./bin/faff setup <name>`, not in the
+container: they write to `$FAFF_HOME/extensions/`, which the
 container mounts read-only, and to `$FAFF_HOME/requirements.extra.txt`,
 mirrored into the checkout for `docker compose build`. Run inside the
 container they detect the read-only mount and refuse with that

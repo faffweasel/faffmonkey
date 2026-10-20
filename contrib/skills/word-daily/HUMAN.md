@@ -5,8 +5,9 @@ by your 0-5 replies. Works for any language pair.
 
 ## After installation
 
-- Choose your learning language and translation language, and prepare the
-  wordlist. The bundled example is Vietnamese with Chinese translations.
+- On first use, the agent asks for your learning language and translation language
+  and generates a wordlist for your pair, for example Japanese from English
+  or Vietnamese from Chinese.
 - Required for automatic daily delivery: a `word-daily` cron job with an
   agent session, a delivery channel and your preferred time.
 - Ask your agent: "Set up word-daily for my language pair and preferred
@@ -15,14 +16,15 @@ by your 0-5 replies. Works for any language pair.
 
 ## Setup
 
-1. Install the skill. On first run the example wordlist (Vietnamese with
-   Chinese translations, 310 words) is copied to
-   `skills-data/word-daily/words.json`.
+1. Install the skill. On first use, the agent generates about 300 practical
+   words for your language pair and writes them to
+   `skills-data/word-daily/words.json`. Existing lists are kept.
 
-2. **Set your language pair** by replacing that wordlist. The easiest way is
+2. **Set your language pair** when the agent asks. You can also prepare a
+   wordlist yourself or ask for a different pair. The easiest way is
    to ask the agent: "Generate a words.json for word-daily: 300 practical
-   [Spanish] words with [English] translations, following the existing file's
-   schema." Schema:
+   [Spanish] words with [English] translations, following the schema in
+   SKILL.md." Schema:
 
    ```json
    {

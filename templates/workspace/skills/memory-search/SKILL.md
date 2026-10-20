@@ -49,7 +49,7 @@ Results show source file, line range, and heading path:
 ```
 --- Result 1 (score: 0.0323) ---
 Source: memory/daily/2026-05-08.md (lines 12-18) > ## Morning
-Sam mentioned the visa appointment is on May 16...
+The user mentioned the visa appointment is on May 16...
 ```
 
 ## Interpreting results

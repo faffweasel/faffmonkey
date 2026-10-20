@@ -132,7 +132,7 @@ the agent with the updated configuration and API key. No rebuild is needed.
 
 ```bash
 docker compose up -d
-docker compose run --rm faffmonkey faff doctor
+docker compose exec faffmonkey faff doctor
 ```
 
 `faff doctor` checks: directory structure, config validity, provider
@@ -150,8 +150,10 @@ interrupted first run.
 
 If the container keeps restarting, `faff run` is exiting because no
 channel is configured or a channel failed to start; `docker compose
-logs --tail=30 faffmonkey` shows the one-line reason, and `faff doctor`
-works while it loops.
+logs --tail=30 faffmonkey` shows the reason. For more, run
+`docker compose stop faffmonkey`, then
+`docker compose run --rm faffmonkey faff doctor`, fix the problem,
+and run `docker compose up -d`.
 
 Send the bot a message. From here, [operating.md](operating.md).
 

@@ -232,8 +232,12 @@ changes.
 ## Provider setup
 
 ```bash
-docker compose run --rm faffmonkey faff setup provider
+docker compose exec faffmonkey faff setup provider
 ```
+
+The first setup, before the agent has ever started, uses
+`docker compose run --rm faffmonkey faff setup provider` as shown in
+[installation.md](installation.md).
 
 1. Lists the presets in `contrib/providers/openai-compatible/` plus
    "Custom OpenAI-compatible".

@@ -8,7 +8,7 @@ actions: list, add, update, remove, disable, enable, history
 
 Use when the user expresses scheduling intent: "every morning", "remind me on Tuesday", "check X daily", "run this weekly". Also use to list, change, disable, re-enable, or remove existing jobs, and `history` when the user asks whether a job fired, why nothing arrived, or what went wrong.
 
-Do not use for running jobs manually; that is `faff cron run <jobId>` on the host.
+Do not use for running jobs manually; the user runs `docker compose exec faffmonkey faff cron run <jobId>`.
 
 **Cron vs heartbeat:** tasks at a fixed time ("7am briefing", "Friday wrap-up", "remind me at 4") are cron jobs. Watches ("tell me if the AQI goes above 180", "warn me before it rains") are sensor jobs: a `session: "none"` job on a skill with a `run` script that records readings and drops a trigger for the heartbeat when its rule fires; the heartbeat then wakes you with the reading to decide what to say. Set the sensor's threshold in its own config (its SKILL.md says where) and add the job (see the sensor example below). How to weigh things and when to stay quiet go in HEARTBEAT.md, not here.
 

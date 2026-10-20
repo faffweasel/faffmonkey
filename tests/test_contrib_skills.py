@@ -1331,17 +1331,14 @@ class TestWordDaily:
             {"WORKSPACE": str(tmp_path), "SKILL_DATA": str(tmp_path / "sd")},
         )
 
-    def test_seeds_and_picks_word(self, tmp_path):
+    def test_missing_word_list_asks_for_both_languages(self, tmp_path):
         result = self._run_pick(tmp_path)
-        assert result.returncode == 0, result.stderr
+        assert result.returncode == 1
         out = json.loads(result.stdout)
-        assert out["word"]
-        assert out["translation"]
-        assert out["reason"] == "new"
-        assert out["languages"]["learning"] == "Vietnamese"
-        assert out["languages"]["bridge"] == "Chinese"
-        assert out["total_sent"] == 1
-        assert (tmp_path / "sd" / "words.json").is_file()
+        assert "which language they are learning" in out["error"]
+        assert "which language they learn from" in out["error"]
+        assert "skills-data/word-daily/words.json" in out["error"]
+        assert not (tmp_path / "sd" / "words.json").exists()
 
     def _state_path(self, tmp_path):
         return tmp_path / "sd" / "word-state.json"
@@ -1379,9 +1376,24 @@ class TestWordDaily:
     def _feedback(self, tmp_path, word_id, score):
         return json.loads(self._run_pick(tmp_path, ["--feedback", word_id, str(score)]).stdout)
 
+    @pytest.mark.parametrize("missing_field", ["word", "translation"])
+    def test_incomplete_entry_does_not_prevent_picking_a_complete_word(self, tmp_path, missing_field):
+        """Incomplete entries are skipped so complete words can still be picked."""
+        self._write_words(tmp_path, ["incomplete", "complete"])
+        path = tmp_path / "sd" / "words.json"
+        data = json.loads(path.read_text())
+        del data["words"][0][missing_field]
+        path.write_text(json.dumps(data))
+
+        result = self._run_pick(tmp_path)
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)["id"] == "complete"
+        assert "incomplete" in result.stderr
+
     def test_second_pick_same_day_returns_the_same_word(self, tmp_path):
         """One word per day: asking again the same day must not send another
         word, or a score reply lands on the wrong one."""
+        self._write_words(tmp_path, ["one", "two"])
         first = json.loads(self._run_pick(tmp_path).stdout)
         second = json.loads(self._run_pick(tmp_path).stdout)
         assert second["id"] == first["id"]
@@ -1389,6 +1401,7 @@ class TestWordDaily:
         assert second["total_sent"] == 1
 
     def test_next_day_brings_a_new_word(self, tmp_path):
+        self._write_words(tmp_path, ["one", "two"])
         first = json.loads(self._run_pick(tmp_path).stdout)
         self._feedback(tmp_path, first["id"], 5)
         self._pass_days(tmp_path, 1)
@@ -1397,6 +1410,7 @@ class TestWordDaily:
         assert second["reason"] == "new"
 
     def test_feedback_sets_interval(self, tmp_path):
+        self._write_words(tmp_path, ["one"])
         picked = json.loads(self._run_pick(tmp_path).stdout)
         out = self._feedback(tmp_path, picked["id"], 2)
         assert out["status"] == "learning"
@@ -1404,6 +1418,7 @@ class TestWordDaily:
         assert state["words"][picked["id"]]["last_score"] == 2
 
     def test_hard_word_returns_next_day(self, tmp_path):
+        self._write_words(tmp_path, ["one"])
         picked = json.loads(self._run_pick(tmp_path).stdout)
         self._feedback(tmp_path, picked["id"], 1)
         self._pass_days(tmp_path, 1)
@@ -1437,6 +1452,7 @@ class TestWordDaily:
     def test_late_score_counts_from_the_send_date(self, tmp_path):
         """A score of 1 means back the day after the word was sent, not the
         day after the reply."""
+        self._write_words(tmp_path, ["one"])
         picked = json.loads(self._run_pick(tmp_path).stdout)
         self._pass_days(tmp_path, 2)
         state = json.loads(self._state_path(tmp_path).read_text())
@@ -1448,6 +1464,7 @@ class TestWordDaily:
     def test_intervals_follow_sm2(self, tmp_path):
         """SM-2: passes give 1, 6, then previous x ease (2.5 is unchanged by
         quality 4), and a fail resets the interval to 1 day."""
+        self._write_words(tmp_path, ["one"])
         picked = json.loads(self._run_pick(tmp_path).stdout)
         intervals = [self._feedback(tmp_path, picked["id"], 3)["interval_days"] for _ in range(3)]
         assert intervals == [1, 6, 15]
@@ -1455,12 +1472,14 @@ class TestWordDaily:
         assert self._feedback(tmp_path, picked["id"], 3)["interval_days"] == 1
 
     def test_hard_pass_lowers_ease(self, tmp_path):
+        self._write_words(tmp_path, ["one"])
         picked = json.loads(self._run_pick(tmp_path).stdout)
         self._feedback(tmp_path, picked["id"], 2)
         state = json.loads(self._state_path(tmp_path).read_text())
         assert state["words"][picked["id"]]["ease"] < 2.5
 
     def test_already_known_goes_at_least_a_month(self, tmp_path):
+        self._write_words(tmp_path, ["one"])
         picked = json.loads(self._run_pick(tmp_path).stdout)
         assert self._feedback(tmp_path, picked["id"], 5)["interval_days"] >= 30
 
@@ -1468,6 +1487,7 @@ class TestWordDaily:
         """The score reply arrives in a different session from the cron that
         sent the word, and --history lists only scored words, so 'last' has
         to mean the last sent."""
+        self._write_words(tmp_path, ["one", "two"])
         first = json.loads(self._run_pick(tmp_path).stdout)
         self._run_pick(tmp_path, ["--feedback", first["id"], "5"])
         self._pass_days(tmp_path, 1)
@@ -1477,18 +1497,21 @@ class TestWordDaily:
         assert out["word_id"] != first["id"]
 
     def test_feedback_last_before_any_word_sent(self, tmp_path):
+        self._write_words(tmp_path, ["one"])
         out = json.loads(self._run_pick(tmp_path, ["--feedback", "last", "1"]).stdout)
         assert "error" in out
 
     def test_invalid_feedback_rejected(self, tmp_path):
+        self._write_words(tmp_path, ["g01"])
         self._run_pick(tmp_path)
         result = self._run_pick(tmp_path, ["--feedback", "g01", "9"])
         assert "error" in json.loads(result.stdout)
 
     def test_stats_shape(self, tmp_path):
+        self._write_words(tmp_path, ["one", "two"])
         self._run_pick(tmp_path)
         out = json.loads(self._run_pick(tmp_path, ["--stats"]).stdout)
-        assert out["total_words"] > 300
+        assert out["total_words"] == 2
         assert out["total_sent"] == 1
 
     def test_custom_language_pair(self, tmp_path):
@@ -1499,9 +1522,11 @@ class TestWordDaily:
             "words": [{"id": "w1", "word": "hola", "translation": "hello",
                        "level": "beginner"}],
         }))
+        original_words = (sd / "words.json").read_bytes()
         out = json.loads(self._run_pick(tmp_path).stdout)
         assert out["word"] == "hola"
         assert out["languages"] == {"learning": "Spanish", "bridge": "English"}
+        assert (sd / "words.json").read_bytes() == original_words
 
 
 class TestWeeklyStateOfMe:

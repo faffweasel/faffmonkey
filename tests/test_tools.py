@@ -1275,10 +1275,10 @@ class TestCaseOnlyPathDifference:
         people.mkdir(parents=True)
         (people / "Sam.md").write_text("# Sam\n")
         reg = _registry(ws, {"file_write": "always"}, wrap=False)
-        result = self._write(reg, "memory/people/sam.md", "- likes tea\n", mode="append")
+        result = self._write(reg, "memory/people/sam.md", "- note\n", mode="append")
         assert not result.is_error
         assert sorted(p.name for p in people.iterdir()) == ["Sam.md"]
-        assert (people / "Sam.md").read_text() == "# Sam\n- likes tea\n"
+        assert (people / "Sam.md").read_text() == "# Sam\n- note\n"
         assert "memory/people/Sam.md" in result.content
         assert "case differs" in result.content
 

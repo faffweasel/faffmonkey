@@ -17,15 +17,14 @@ Usage:
   pick_word.py --categories       — categories and counts
   pick_word.py --reset --confirm  — reset all progress
 
-Words: skills-data/word-daily/words.json (seeded from the skill's seed/ on
-first run). State: skills-data/word-daily/word-state.json.
+Words: skills-data/word-daily/words.json.
+State: skills-data/word-daily/word-state.json.
 """
 from __future__ import annotations
 
 import json
 import os
 import random
-import shutil
 import sys
 from datetime import datetime, timedelta
 
@@ -41,7 +40,6 @@ SKILL_DATA = os.environ.get(
 
 WORDS_PATH = os.path.join(SKILL_DATA, "words.json")
 STATE_PATH = os.path.join(SKILL_DATA, "word-state.json")
-SEED_WORDS = os.path.join(SKILL_DIR, "seed", "words.json")
 
 # User scores: 0=skip, 1=no idea, 2=hard, 3=ok, 4=easy, 5=already know.
 # 1 is an SM-2 fail; 2-5 are passes at this SM-2 quality (0-5 scale).
@@ -57,27 +55,18 @@ LEVEL_ORDER = ["beginner", "elementary", "intermediate"]
 TODAY = datetime.now().strftime("%Y-%m-%d")
 
 
-def _seed_words() -> None:
-    if os.path.isfile(WORDS_PATH) or not os.path.isfile(SEED_WORDS):
-        return
-    os.makedirs(os.path.dirname(WORDS_PATH), exist_ok=True)
-    shutil.copy2(SEED_WORDS, WORDS_PATH)
-    print(f"seeded {WORDS_PATH}", file=sys.stderr)
-
-
-def _normalise(w: dict) -> dict:
-    """Accept both neutral (word/translation) and legacy field names."""
-    out = dict(w)
-    out["word"] = w.get("word") or w.get("vietnamese") or ""
-    out["translation"] = w.get("translation") or w.get("chinese") or ""
-    return out
-
-
 def load_words() -> tuple[dict, dict]:
-    _seed_words()
     try:
         with open(WORDS_PATH, encoding="utf-8") as f:
             data = json.load(f)
+    except FileNotFoundError:
+        print(json.dumps({
+            "error": "No word list yet. Ask the user which language they are learning "
+                     "and which language they learn from, then generate about 300 "
+                     "practical words for that pair and write them to "
+                     "skills-data/word-daily/words.json using the schema in SKILL.md.",
+        }))
+        sys.exit(1)
     except (OSError, json.JSONDecodeError) as e:
         print(json.dumps({"error": f"cannot read words.json: {e}"}))
         sys.exit(1)
@@ -89,14 +78,17 @@ def load_words() -> tuple[dict, dict]:
         "learning": meta.get("learning_language", "the learning language"),
         "bridge": meta.get("bridge_language", "English"),
     }
-    # words.json is hand-maintained, so an entry can be missing its id;
-    # skip it by name rather than fail the whole file.
+    # Generated or hand-maintained lists can contain incomplete entries;
+    # skip them rather than fail the whole file.
     words = {}
     for entry in data.get("words", []):
         if not isinstance(entry, dict) or not entry.get("id"):
             print(f"skipping word entry with no id: {entry!r}", file=sys.stderr)
             continue
-        words[entry["id"]] = _normalise(entry)
+        if not entry.get("word") or not entry.get("translation"):
+            print(f"skipping word entry with no word or translation: {entry!r}", file=sys.stderr)
+            continue
+        words[entry["id"]] = entry
     return words, languages
 
 

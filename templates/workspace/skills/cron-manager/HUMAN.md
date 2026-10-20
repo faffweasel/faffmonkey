@@ -6,9 +6,9 @@ and the scheduler picks up changes automatically.
 
 ## Managing jobs from the host
 
-- `faff cron list`: all jobs with next fire times
-- `faff cron run <jobId>`: run a job immediately
-- `faff cron history <jobId>`: recent runs with outcomes
+- `docker compose exec faffmonkey faff cron list`: all jobs with next fire times
+- `docker compose exec faffmonkey faff cron run <jobId>`: run a job immediately
+- `docker compose exec faffmonkey faff cron history <jobId>`: recent runs with outcomes
 
 You can also edit `workspace/config/jobs.json` directly; `faff doctor`
 validates it.

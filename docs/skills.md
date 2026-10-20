@@ -68,8 +68,8 @@ from `workspace/skills/` and run `faff update`. This discards your local edits.
 Optional skills live in `contrib/skills/`. None are installed by default; install the ones you want, one at a time, from the host's terminal:
 
 ```bash
-docker compose run --rm faffmonkey faff skill list             # installed and available
-docker compose run --rm faffmonkey faff skill install weather
+docker compose exec faffmonkey faff skill list             # installed and available
+docker compose exec faffmonkey faff skill install weather
 ```
 
 | Skill | What it does | Needs |
@@ -99,7 +99,7 @@ The copy comes from wherever `faff` is running. Inside the container that is `/a
 ```bash
 docker compose build
 docker compose up -d
-docker compose run --rm faffmonkey faff skill install word-daily
+docker compose exec faffmonkey faff skill install word-daily
 # or, without a rebuild:
 ./bin/faff skill install word-daily
 ```

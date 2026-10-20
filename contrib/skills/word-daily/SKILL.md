@@ -5,6 +5,28 @@ metadata: '{"faffmonkey":{"requires":{"bins":["python3"]}}}'
 actions: pick_word
 ---
 
+## No word list yet
+
+If `pick_word` reports a missing list, ask the user which language they are
+learning and which language they learn from. Generate about 300 practical
+words for their pair and write `skills-data/word-daily/words.json` using
+this schema. Keep an existing list.
+
+```json
+{
+  "_meta": {
+    "learning_language": "Spanish",
+    "bridge_language": "English",
+    "levels": ["beginner", "elementary", "intermediate"]
+  },
+  "words": [
+    {"id": "g01", "word": "hola", "translation": "hello",
+     "pronunciation": "OH-la", "category": "greetings",
+     "level": "beginner", "notes": "optional usage note"}
+  ]
+}
+```
+
 ## Daily word
 
 1. `pick_word` returns JSON: the word, translation, pronunciation, notes, a `languages` object naming the learning and bridge languages, `total_sent`, and the selection `reason`: new, review, review_hard (a word the user could not recall), or already_sent (today's word was already sent; show the same word again, never a different one).
