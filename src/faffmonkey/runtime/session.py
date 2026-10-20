@@ -109,22 +109,9 @@ class SessionStore:
             logger.info("initialised session database at schema v%d", SCHEMA_VERSION)
             return
 
-        # Expand step for image support: additive, nullable, and invisible
-        # to older readers, so the schema version does not move.
-        columns = {
-            row[1] for row in cursor.execute("PRAGMA table_info(messages)").fetchall()
-        }
-        if "messages" in tables and "images" not in columns:
-            cursor.execute("ALTER TABLE messages ADD COLUMN images TEXT")
-            self._conn.commit()
-            logger.info("added messages.images column")
         session_columns = {
             row[1] for row in cursor.execute("PRAGMA table_info(sessions)").fetchall()
         }
-        if "sessions" in tables and "daily_note_at" not in session_columns:
-            cursor.execute("ALTER TABLE sessions ADD COLUMN daily_note_at TEXT")
-            self._conn.commit()
-            logger.info("added sessions.daily_note_at column")
         if "sessions" in tables and "memory_flush" not in session_columns:
             self.begin()
             try:
