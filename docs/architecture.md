@@ -54,9 +54,9 @@ is a second checkout with its own .env and data root.
   skills/, skills-data/, shared/ (file exchange, with inbox/ for
   inbound media), config/ (jobs.json, location.json), documents/.
 - **state/** holds config.json, .env (secrets), commands.json,
-  sessions.db, trusted.json, cron-state.json, logs/, backups/. File
-  tools cannot reach it; shell can, because the container, not the path
-  check, is the security perimeter.
+  sessions.db, main-session.lock, trusted.json, cron-state.json, logs/,
+  backups/. File tools cannot reach it; shell can, because the container,
+  not the path check, is the security perimeter.
 - **contrib/** supplies seam implementations and optional skills. Setup
   wizards copy seam modules into extensions/; `faff skill install <name>`
   copies skills into workspace/skills/. Both record provenance in
@@ -130,10 +130,12 @@ note and starts no agent turn.
 - **Main**: the one continuous conversation, persisted in sessions.db
   (WAL), resumed on restart. Under `faff run` every channel loop keys
   it on `MAIN_SESSION_KEY`, so Telegram and Discord share the same
-  history. Turns are serialised across loops by the shared
-  session lock (an RLock held for the whole turn), every persist sets
-  the other loops' "history dirty" event, and each loop re-syncs at the
-  start of its next turn and never mid-turn, because a mid-turn reload
+  history. Turns are serialised by a shared reentrant session lock held
+  for the whole turn. It also holds an flock on `state/main-session.lock`,
+  excluding other processes using the same data root, including
+  `faff cron run`. Every persist sets the other loops' "history dirty"
+  event, and each loop re-syncs at the start of its next turn and never
+  mid-turn, because a mid-turn reload
   replaces the session the current message was just persisted to. A
   group or guild message (`InboundMessage.group_id`, set by the channel)
   switches the loop to a `<channel>:<group>` session for that turn, so

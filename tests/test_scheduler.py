@@ -1,7 +1,10 @@
 import json
 import json
+import subprocess
+import sys
 import threading
 import time
+from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import ANY, MagicMock, patch
@@ -35,6 +38,7 @@ from faffmonkey.runtime.scheduler import (
     _run_none,
     _stagger_offset,
     load_jobs,
+    main_session_lock,
     next_fire_time,
     next_one_shot_time,
     parse_cron,
@@ -1253,8 +1257,6 @@ class TestRotateSession:
 
     def test_busy_rotation_retains_retry(self, tmp_path):
         """An active conversation turn defers a pending save without blocking."""
-        from faffmonkey.runtime.scheduler import _main_session_lock
-
         scheduler, provider = self._make_scheduler(tmp_path)
         job = CronJob(id="evening", prompt="Review today", session="main",
                       deliver_mode="none", rotate_session=True)
@@ -1267,7 +1269,7 @@ class TestRotateSession:
         release = threading.Event()
 
         def hold():
-            with _main_session_lock:
+            with main_session_lock(scheduler.state_dir):
                 held.set()
                 release.wait(5)
 
@@ -2039,13 +2041,12 @@ class TestDeliverToLastChannel:
     def test_rotation_is_skipped_while_a_turn_holds_the_lock(self, tmp_path):
         """A loop holds the session lock for its whole turn; rotating the
         session underneath it would orphan the turn in a dead session."""
-        from faffmonkey.runtime.scheduler import _main_session_lock, _rotate_main_session
         scheduler = self._scheduler(tmp_path, {})
         held = threading.Event()
         release = threading.Event()
 
         def hold():
-            with _main_session_lock:
+            with main_session_lock(scheduler.state_dir):
                 held.set()
                 release.wait(2)
 
@@ -2062,6 +2063,168 @@ class TestDeliverToLastChannel:
         finally:
             release.set()
             t.join()
+
+
+@pytest.fixture
+def locked_main_session_file(tmp_path: Path) -> Iterator[tuple[Path, subprocess.Popen[str]]]:
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    script = """
+import fcntl
+import sys
+from pathlib import Path
+
+with Path(sys.argv[1]).open("a+") as lock_file:
+    fcntl.flock(lock_file, fcntl.LOCK_EX)
+    print("locked", flush=True)
+    sys.stdin.readline()
+"""
+    with subprocess.Popen(
+        [sys.executable, "-c", script, str(state_dir / "main-session.lock")],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    ) as child:
+        try:
+            assert child.stdout is not None
+            assert child.stdout.readline() == "locked\n"
+            yield state_dir, child
+        finally:
+            if child.poll() is None:
+                try:
+                    child.communicate("\n", timeout=5)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.communicate()
+            assert child.returncode == 0
+
+
+def _main_session_file_is_locked(state_dir: Path) -> bool:
+    script = """
+import fcntl
+import sys
+from pathlib import Path
+
+with Path(sys.argv[1]).open("a+") as lock_file:
+    try:
+        fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit(1)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(state_dir / "main-session.lock")],
+        capture_output=True, text=True, timeout=5,
+    )
+    assert result.returncode in (0, 1), result.stderr
+    assert not result.stderr
+    return result.returncode == 1
+
+
+def _try_main_session_lock_from_thread(state_dir: Path) -> bool:
+    results = []
+
+    def acquire() -> None:
+        lock = main_session_lock(state_dir)
+        acquired = lock.acquire(blocking=False)
+        results.append(acquired)
+        if acquired:
+            lock.release()
+
+    thread = threading.Thread(target=acquire, daemon=True)
+    thread.start()
+    thread.join(timeout=5)
+    assert not thread.is_alive()
+    return results[0]
+
+
+class TestMainSessionLock:
+    def test_nonblocking_acquire_refused_by_another_process(self, locked_main_session_file):
+        """A refused flock leaves the lock available for a later caller."""
+        state_dir, child = locked_main_session_file
+        assert main_session_lock(state_dir).acquire(blocking=False) is False
+        child.communicate("\n", timeout=5)
+        assert _try_main_session_lock_from_thread(state_dir) is True
+
+    def test_blocking_acquire_waits_for_another_process(self, locked_main_session_file):
+        """A blocking caller enters only after the process holding the file exits."""
+        state_dir, child = locked_main_session_file
+        started = threading.Event()
+        acquired = threading.Event()
+
+        def acquire() -> None:
+            started.set()
+            with main_session_lock(state_dir):
+                acquired.set()
+
+        thread = threading.Thread(target=acquire, daemon=True)
+        thread.start()
+        try:
+            assert started.wait(5)
+            assert not acquired.wait(0.1)
+        finally:
+            child.communicate("\n", timeout=5)
+            thread.join(timeout=5)
+        assert not thread.is_alive()
+        assert acquired.is_set()
+
+    def test_reentrant_acquires_hold_file_until_outermost_release(self, tmp_path):
+        """Nested callers share one flock until the outermost caller releases it."""
+        lock = main_session_lock(tmp_path)
+        with lock:
+            lock_path = tmp_path / "main-session.lock"
+            inode = lock_path.stat().st_ino
+            assert lock_path.stat().st_mode & 0o777 == 0o600
+            assert lock.acquire(blocking=False) is True
+            try:
+                assert _main_session_file_is_locked(tmp_path)
+            finally:
+                lock.release()
+            assert _main_session_file_is_locked(tmp_path)
+        assert lock_path.stat().st_ino == inode
+        assert not _main_session_file_is_locked(tmp_path)
+
+    def test_other_thread_is_excluded(self, tmp_path):
+        """A held lock excludes another thread and becomes available on release."""
+        with main_session_lock(tmp_path):
+            assert _try_main_session_lock_from_thread(tmp_path) is False
+        assert _try_main_session_lock_from_thread(tmp_path) is True
+
+    def test_different_data_roots_do_not_exclude_each_other(self, tmp_path):
+        """Holding one data root does not block a thread using another root."""
+        first = tmp_path / "first"
+        second = tmp_path / "second"
+        first.mkdir()
+        second.mkdir()
+        with main_session_lock(first):
+            assert _try_main_session_lock_from_thread(second) is True
+
+    def test_same_directory_returns_same_instance(self, tmp_path):
+        """Aliases of a directory share the instance needed for reentrancy."""
+        (tmp_path / "child").mkdir()
+        alias = tmp_path / "alias"
+        alias.symlink_to(tmp_path, target_is_directory=True)
+        lock = main_session_lock(tmp_path)
+        assert main_session_lock(tmp_path) is lock
+        assert main_session_lock(tmp_path / "child" / "..") is lock
+        assert main_session_lock(alias) is lock
+
+    def test_open_failure_raises_and_allows_retry(self, tmp_path):
+        """A lock file that cannot be opened never permits an unlocked turn."""
+        state_dir = tmp_path / "missing"
+        lock = main_session_lock(state_dir)
+        with pytest.raises(FileNotFoundError):
+            lock.acquire(blocking=False)
+        state_dir.mkdir()
+        assert _try_main_session_lock_from_thread(state_dir) is True
+
+    def test_rotation_is_busy_while_another_process_holds_lock(self, locked_main_session_file):
+        """A held file lock defers rotation without flushing the active session."""
+        state_dir, _child = locked_main_session_file
+        with patch("faffmonkey.runtime.compaction.memory_flush") as flush:
+            result = _rotate_main_session(
+                _make_config(), MagicMock(), state_dir.parent / "workspace",
+                state_dir, MAIN_SESSION_KEY,
+            )
+        assert result == "busy"
+        flush.assert_not_called()
 
 
 # -- session lock prevents split messages --

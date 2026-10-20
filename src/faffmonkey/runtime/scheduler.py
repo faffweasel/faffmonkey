@@ -894,7 +894,7 @@ def _run_main(
     # so a main job runs there regardless of where its output is sent.
     channel_id = MAIN_SESSION_KEY
 
-    with _main_session_lock:
+    with main_session_lock(state_dir):
         session_store = None
         try:
             session_store = SessionStore(state_dir / "sessions.db")
@@ -986,7 +986,7 @@ def _record_delivery(
     """
     from faffmonkey.runtime.session import SessionStore
 
-    with _main_session_lock:
+    with main_session_lock(state_dir):
         store = SessionStore(state_dir / "sessions.db")
         try:
             session = store.get_or_create_main_session(channel_id)
@@ -1154,9 +1154,75 @@ def _describe_answer(text: str) -> str:
     return f"{len(text)} chars"
 
 
-# RLock: a channel loop holds it for a whole turn and the persist calls
-# inside that turn take it again.
-_main_session_lock = threading.RLock()
+class MainSessionLock:
+    """Use main_session_lock() so reentrant callers share one instance."""
+
+    def __init__(self, state_dir: Path) -> None:
+        self._lock = threading.RLock()
+        self._path = state_dir / "main-session.lock"
+        self._depth = 0
+        self._fd: int | None = None
+
+    def acquire(self, blocking: bool = True) -> bool:
+        if not self._lock.acquire(blocking=blocking):
+            return False
+        try:
+            if self._depth == 0:
+                fd = os.open(self._path, os.O_CREAT | os.O_RDWR, 0o600)
+                try:
+                    flags = fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB)
+                    fcntl.flock(fd, flags)
+                except BlockingIOError:
+                    os.close(fd)
+                    if blocking:
+                        raise
+                    self._lock.release()
+                    return False
+                except BaseException:
+                    os.close(fd)
+                    raise
+                self._fd = fd
+            self._depth += 1
+            return True
+        except BaseException:
+            self._lock.release()
+            raise
+
+    def release(self) -> None:
+        self._depth -= 1
+        try:
+            if self._depth == 0:
+                fd = self._fd
+                self._fd = None
+                assert fd is not None
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                finally:
+                    os.close(fd)
+        finally:
+            self._lock.release()
+
+    def __enter__(self) -> MainSessionLock:
+        self.acquire()
+        return self
+
+    def __exit__(self, exc_type: object, exc_value: object, traceback: object) -> None:
+        self.release()
+
+
+_main_session_locks: dict[Path, MainSessionLock] = {}
+_main_session_locks_guard = threading.Lock()
+
+
+def main_session_lock(state_dir: Path) -> MainSessionLock:
+    """Share one reentrant file lock per resolved state directory."""
+    state_dir = state_dir.resolve()
+    with _main_session_locks_guard:
+        lock = _main_session_locks.get(state_dir)
+        if lock is None:
+            lock = MainSessionLock(state_dir)
+            _main_session_locks[state_dir] = lock
+        return lock
 
 
 def _rotate_main_session(
@@ -1172,7 +1238,8 @@ def _rotate_main_session(
     from faffmonkey.runtime.compaction import FLUSH_NOTHING, FLUSH_SAVED, memory_flush
     from faffmonkey.runtime.session import SessionStore
 
-    if not _main_session_lock.acquire(blocking=False):
+    lock = main_session_lock(state_dir)
+    if not lock.acquire(blocking=False):
         logger.warning("skipping rotation for %s: main session in active use", channel_id)
         return "busy"
 
@@ -1204,7 +1271,7 @@ def _rotate_main_session(
         finally:
             session_store.close()
     finally:
-        _main_session_lock.release()
+        lock.release()
 
 
 def _run_agent(
@@ -1656,7 +1723,7 @@ class Scheduler:
                     self.workspace, self.state_dir,
                 )
             elif job.session == "main":
-                with _main_session_lock:
+                with main_session_lock(self.state_dir):
                     text, usage = _run_main(
                         job, self.config, self.resolve_provider,
                         self.workspace, self.state_dir,

@@ -228,7 +228,7 @@ def cmd_run(args: argparse.Namespace) -> None:
         sys.exit(1)
 
     import threading
-    from faffmonkey.runtime.scheduler import Scheduler, _main_session_lock, load_jobs
+    from faffmonkey.runtime.scheduler import Scheduler, load_jobs, main_session_lock
     from faffmonkey.runtime.session import MAIN_SESSION_KEY
 
     channel_events: dict[str, threading.Event] = {
@@ -304,7 +304,7 @@ def cmd_run(args: argparse.Namespace) -> None:
             workspace=workspace_dir,
             allow_overflow=args.allow_overflow,
             bootstrap_file_tokens=bootstrap.file_tokens,
-            session_lock=_main_session_lock,
+            session_lock=main_session_lock(state_dir),
             session_rotated=channel_events[name],
             history_dirty=dirty_events[name],
             history_dirty_peers=[e for n, e in dirty_events.items() if n != name],

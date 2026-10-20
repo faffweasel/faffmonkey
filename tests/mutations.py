@@ -45,8 +45,8 @@ MUTATIONS: list[Mutation] = [
     Mutation(
         name="cron-delivery-not-recorded",
         path="src/faffmonkey/runtime/scheduler.py",
-        old='    from faffmonkey.runtime.session import SessionStore\n\n    with _main_session_lock:\n        store = SessionStore(state_dir / "sessions.db")',
-        new='    from faffmonkey.runtime.session import SessionStore\n\n    return\n    with _main_session_lock:\n        store = SessionStore(state_dir / "sessions.db")',
+        old='    from faffmonkey.runtime.session import SessionStore\n\n    with main_session_lock(state_dir):\n        store = SessionStore(state_dir / "sessions.db")',
+        new='    from faffmonkey.runtime.session import SessionStore\n\n    return\n    with main_session_lock(state_dir):\n        store = SessionStore(state_dir / "sessions.db")',
         why="C8: the agent has no record of the briefing it just sent you.",
     ),
     # -- seam contracts --
