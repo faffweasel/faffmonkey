@@ -283,6 +283,7 @@ self-review's `add` action to record corrections and failures in
 Group conversations still receive private memory in their system prompt.
 `AGENTS.md` tells the agent not to disclose it, but the code does not
 withhold it. See the [group-chat limitation](extensions.md#discord).
+Group conversations are not captured into the daily log.
 
 After each reply, the loop checks the [daily-note thresholds](configuration.md#daily_note)
 (defaults: ten user turns or sixty minutes). When a note is due, it asks

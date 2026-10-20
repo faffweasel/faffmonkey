@@ -252,7 +252,9 @@ is reloaded.
 
 ### Daily note
 
-Recording the day is the loop's job, not the model's. After each reply,
+Recording the day is the loop's job, not the model's. Capture runs only
+in the main session; group and guild sessions never feed the daily log.
+After each reply in the main session,
 `daily_note_due` checks the user turns since the last note (the cursor
 is `sessions.daily_note_at`, the timestamp of the last message noted,
 so it survives restarts and is shared by every loop on the session).

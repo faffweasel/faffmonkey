@@ -34,7 +34,7 @@ from faffmonkey.runtime.ingest import flag_response, scan_patterns, strip_invisi
 from faffmonkey.runtime.redaction import redact
 from faffmonkey.runtime.retry import retry_with_fallback, run_with_timeout
 from faffmonkey.runtime.scheduler import parse_timestamp, recent_cron_runs
-from faffmonkey.runtime.session import SessionStore
+from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 from faffmonkey.runtime.skills import invoke as skill_invoke, load_full as skill_load_full, scan_skills
 from faffmonkey.runtime.tools import ToolRegistry
 from faffmonkey.seams.channel import Channel
@@ -720,6 +720,8 @@ class AgentLoop:
         the whole day. Runs after the reply for the same reason compaction
         does.
         """
+        if self._active_key != MAIN_SESSION_KEY:
+            return
         if not (self._store and self._session_id and self._workspace):
             return
         from faffmonkey.runtime.compaction import daily_note, daily_note_due

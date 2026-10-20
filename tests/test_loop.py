@@ -19,6 +19,7 @@ from faffmonkey.runtime.loop import (
     _provider_complete_with_timeout,
     handle_slash_command,
 )
+from faffmonkey.runtime.session import MAIN_SESSION_KEY
 from faffmonkey.runtime.tools import ToolRegistry
 from faffmonkey.seams.channel_noop import NoopChannel
 from faffmonkey.types import (
@@ -2904,6 +2905,7 @@ class TestDailyNoteFromTheLoop:
             channel=NoopChannel(),
             db_path=tmp_path / "state" / "sessions.db",
             channel_id="cli",
+            session_key=MAIN_SESSION_KEY,
             workspace=tmp_path / "workspace",
         )
         (tmp_path / "workspace").mkdir()
@@ -2922,3 +2924,46 @@ class TestDailyNoteFromTheLoop:
             "one", "two", "three",
         ]
         assert loop._store.daily_note_at(loop._session_id) is not None
+
+    @pytest.mark.parametrize("channel_id", ["telegram", "discord"])
+    def test_group_turn_is_never_captured(self, tmp_path, channel_id):
+        """Group and guild turns never request or write a daily note."""
+        from faffmonkey.config import DailyNoteConfig
+        from tests.fakes import inbound
+
+        provider = _make_provider()
+        provider.complete.side_effect = [
+            CompletionResponse(text="reply", model="llama3"),
+            CompletionResponse(
+                text="", model="llama3",
+                tool_calls=[ToolCall(
+                    id="note", name="daily_note",
+                    arguments={"content": "Someone else's words from the group."},
+                )],
+            ),
+        ]
+        channel = FakeChannel(allowed_users=["me"])
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider,
+            config=_make_config(daily_note=DailyNoteConfig(every_turns=1)),
+            channel=channel,
+            db_path=tmp_path / "state" / "sessions.db",
+            channel_id=channel_id,
+            session_key=MAIN_SESSION_KEY,
+            workspace=workspace,
+        )
+
+        loop._turn(inbound(
+            "@bot hello everyone", sender_id="me",
+            channel_id=channel_id, group_id="group-42",
+        ))
+
+        assert [message.text for message in channel.sent] == ["reply"]
+        assert not any(
+            tool["function"]["name"] == "daily_note"
+            for call in provider.complete.call_args_list
+            for tool in (call.args[0].tools or [])
+        )
+        assert not list((workspace / "memory" / "daily").rglob("*"))
