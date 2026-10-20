@@ -263,12 +263,19 @@ since the last capture, whichever first, `daily_note` sends the user and
 assistant text since the cursor with a single tool, `daily_note(content)`.
 A capture requires at least one new user message; before the first
 capture, elapsed time is measured from the first pending user message.
-It tries the compaction route first, then the conversation route if the
-first route is unavailable or its provider call fails.
+The prompt names the current date and `memory/daily/<date>.md`, using
+the configured timezone; the tool description names the same file.
+The date is fixed before the request, so a response crossing midnight
+still goes to the named file. It tries the compaction route first,
+then the conversation route.
 The runtime appends the content, prefixed with the local time, to
-`memory/daily/<today>.md` in the configured timezone; the model never
-chooses the path and nothing is ever overwritten. No tool call means
-nothing worth keeping; the cursor still advances. Nothing else changes:
+the named file; the model never chooses the path and nothing is ever
+overwritten. The marker advances after a saved note or an explicit
+`NOTHING_TO_SAVE`. Any other answer is corrected once, then the next
+route is tried. A model that answers wrongly twice is not asked again
+under another route; a model whose call raises can be retried there.
+If no route gives an accepted answer, the marker stays and the next
+due turn retries the same messages. Nothing else changes:
 no compaction, no new session,
 history untouched. Idle sessions make no calls. The evening job's full
 flush remains the detailed write-up; the note is what survives when it

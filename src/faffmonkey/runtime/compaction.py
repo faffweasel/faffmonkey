@@ -271,42 +271,44 @@ def refresh_memory_index(workspace: Path, tz: str) -> None:
         logger.info("memory index: %s", output.strip())
 
 
-def _flush_attempt(
+def _save_attempt(
     provider: Provider,
     messages: list[Message],
     model_config: ModelConfig,
+    tool_schema: dict,
 ) -> list[ToolCall] | None:
-    """One model's go at a flush batch: the request and one nudge.
+    """One model's go at a save batch: the request and one nudge.
 
-    The reply must be file_write calls or the nothing-to-save marker.
+    The reply must call the offered tool or give the nothing-to-save marker.
     Anything else (prose, or a tool the history shows but this step does
     not offer) is corrected once, naming what the model did instead,
     because the model is choosing from the tools it saw in the history
     rather than the one it was given. None means failure; an empty batch
     means the model explicitly had nothing to save.
     """
+    name = tool_schema["function"]["name"]
     request = CompletionRequest(
-        messages=messages, model=model_config.model, tools=[_FLUSH_TOOL_SCHEMA],
+        messages=messages, model=model_config.model, tools=[tool_schema],
     )
     response = provider.complete(request)
     for nudged in (False, True):
         tool_calls = response.tool_calls or []
-        if any(tc.name == "file_write" for tc in tool_calls):
-            return [tc for tc in tool_calls if tc.name == "file_write"]
+        if any(tc.name == name for tc in tool_calls):
+            return [tc for tc in tool_calls if tc.name == name]
         if not tool_calls and _is_nothing_to_save(response.text):
             return []
         if nudged:
             return None
         if tool_calls:
             names = ", ".join(sorted({tc.name for tc in tool_calls}))
-            logger.warning("memory_flush: %s called %s instead of file_write", model_config.model, names)
+            logger.warning("%s: %s called %s instead of %s", name, model_config.model, names, name)
             did = f"You called {names}, which does not exist in this step."
         else:
-            logger.warning("memory_flush: %s answered in prose: %.200s", model_config.model, response.text)
+            logger.warning("%s: %s answered in prose: %.200s", name, model_config.model, response.text)
             did = "You answered in prose."
         nudge = (
-            f"{did} file_write is the only tool here and the only way to "
-            "save. Call it now for each memory file worth updating, or "
+            f"{did} {name} is the only tool here and the only way to "
+            "save. Call it now, or "
             f"reply with exactly {_NOTHING_TO_SAVE}."
         )
         request = CompletionRequest(
@@ -316,7 +318,7 @@ def _flush_attempt(
                 Message(role="user", content=nudge),
             ],
             model=model_config.model,
-            tools=[_FLUSH_TOOL_SCHEMA],
+            tools=[tool_schema],
         )
         response = provider.complete(request)
     return None
@@ -385,7 +387,9 @@ def memory_flush(
         if key in answered_wrongly:
             continue
         try:
-            calls = _flush_attempt(provider_fn(model_config), messages, model_config)
+            calls = _save_attempt(
+                provider_fn(model_config), messages, model_config, _FLUSH_TOOL_SCHEMA,
+            )
         except Exception as e:
             logger.warning("memory_flush failed with %s model: %s", task, e)
             continue
@@ -407,33 +411,17 @@ def memory_flush(
 
 MAX_DAILY_NOTE_CHARS = 2000
 
-_DAILY_NOTE_PROMPT = (
-    "These are the latest messages of a conversation between the user and "
-    "their assistant. If anything in them belongs in today's daily log (a "
-    "decision, a fact about the user, a task done or promised, a "
-    "preference, something that happened), call daily_note with one or "
-    "two short lines saying what. Write in the third person about the "
-    "user and the assistant. If nothing is worth keeping, do not call the "
-    "tool."
-)
 
-_DAILY_NOTE_TOOL_SCHEMA = {
-    "type": "function",
-    "function": {
-        "name": "daily_note",
-        "description": "Append a short note to today's daily log.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "content": {
-                    "type": "string",
-                    "description": "One or two short lines worth keeping.",
-                },
-            },
-            "required": ["content"],
-        },
-    },
-}
+def _daily_note_prompt(date: str) -> str:
+    return (
+        f"The current date is {date}. Below are the latest messages "
+        "between the user and their assistant. Note what the assistant's "
+        f"background jobs need to know for the rest of {date}: plans, "
+        "commitments, decisions and changes. Call daily_note with short "
+        "lines in the third person; the runtime adds them to "
+        f"memory/daily/{date}.md. If nothing qualifies, reply with "
+        f"exactly {_NOTHING_TO_SAVE}."
+    )
 
 
 def _pending_since_note(
@@ -506,45 +494,63 @@ def daily_note(
     holds anything for today's daily log, and append it if so.
 
     Storage only: history is untouched, no compaction, no new session.
-    The cursor advances on any answer, including "nothing to keep", so
-    a quiet stretch is not re-read every turn. A provider failure leaves
-    the cursor where it was and the next due turn tries again.
+    The cursor advances after a note or an explicit NOTHING_TO_SAVE.
+    Unconfirmed capture leaves the cursor where it was so the next
+    due turn tries again.
     """
     pending = _pending_since_note(session_store, session_id)
     if not pending:
         return True
     latest = max(m.timestamp for m in pending if m.timestamp is not None)
+    now = datetime.now(config.timezone)
+    date = now.date().isoformat()
     messages = [
-        Message(role="system", content=_DAILY_NOTE_PROMPT),
+        Message(role="system", content=_daily_note_prompt(date)),
         *[Message(role=m.role, content=m.content) for m in pending],
     ]
-    # The cheap slot first; the conversation model if the config has no
-    # compaction routing, the same fall-through memory_flush uses.
-    response = None
+    tool_schema = {
+        "type": "function",
+        "function": {
+            "name": "daily_note",
+            "description": f"Add short notes to memory/daily/{date}.md.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "content": {
+                        "type": "string",
+                        "description": "One or two short lines worth keeping.",
+                    },
+                },
+                "required": ["content"],
+            },
+        },
+    }
+    # The cheap slot first, then the conversation model.
+    calls = None
+    answered_wrongly: set[tuple[str, str]] = set()
     for task in ("compaction", "conversation"):
         try:
             model_config = config.resolve_model(task)
         except ConfigError:
             continue
+        key = (model_config.provider, model_config.model)
+        if key in answered_wrongly:
+            continue
         try:
-            provider = provider_fn(model_config)
-            response = provider.complete(CompletionRequest(
-                messages=messages,
-                model=model_config.model,
-                tools=[_DAILY_NOTE_TOOL_SCHEMA],
-            ))
-            break
+            calls = _save_attempt(
+                provider_fn(model_config), messages, model_config, tool_schema,
+            )
         except Exception as e:
             logger.warning("daily_note: %s model failed: %s", task, e)
-    if response is None:
+            continue
+        if calls is not None:
+            break
+        answered_wrongly.add(key)
+    if calls is None:
         return False
 
-    now = datetime.now(config.timezone)
     appended = False
-    for tc in response.tool_calls or []:
-        if tc.name != "daily_note":
-            logger.warning("daily_note: ignoring tool call %r", tc.name)
-            continue
+    for tc in calls:
         content = tc.arguments.get("content", "")
         if not isinstance(content, str) or not content.strip():
             continue

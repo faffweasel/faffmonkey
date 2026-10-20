@@ -1830,6 +1830,35 @@ class TestDailyNote:
         assert "- 00:20 Deadline moved to Friday." in text
         assert provider.calls[0].model == "faux-cheap"
 
+    def test_prompt_and_tool_name_the_file_date_before_midnight_passes(self, tmp_path):
+        """The prompt, tool and saved file share the request's local date across midnight."""
+        from faffmonkey.runtime.compaction import daily_note
+        workspace, store, session, config = self._session(tmp_path)
+        store.append_message(session.id, "user", "the deadline moved to Friday")
+        # 17:20 UTC on the 24th is 00:20 on the 25th in Bangkok.
+        fixed = datetime(2026, 8, 25, 0, 20, tzinfo=ZoneInfo("Asia/Bangkok"))
+        provider = MagicMock()
+        with patch("faffmonkey.runtime.compaction.datetime") as dt:
+            dt.now.return_value = fixed
+            dt.fromisoformat = datetime.fromisoformat
+
+            def respond(request):
+                dt.now.return_value = fixed + timedelta(days=1)
+                return self._note_response("The user's deadline moved to Friday.")
+
+            provider.complete.side_effect = respond
+            assert daily_note(store, session.id, workspace, lambda mc: provider, config)
+            request = provider.complete.call_args.args[0]
+            for text in (
+                request.messages[0].content, request.tools[0]["function"]["description"],
+            ):
+                assert "memory/daily/2026-08-25.md" in text
+                assert "2026-08-26" not in text
+
+        daily = workspace / "memory" / "daily"
+        assert sorted(p.name for p in daily.iterdir()) == ["2026-08-25.md"]
+        assert "The user's deadline moved to Friday." in (daily / "2026-08-25.md").read_text()
+
     def test_model_never_chooses_the_path(self, tmp_path):
         from faffmonkey.runtime.compaction import daily_note
         workspace, store, session, config = self._session(tmp_path)
@@ -1869,13 +1898,60 @@ class TestDailyNote:
         for i in range(3):
             store.append_message(session.id, "user", f"small talk {i}")
         assert daily_note_due(store, session.id, config.daily_note)
-        provider = FauxProvider([faux_response(text="nothing to keep")])
+        provider = FauxProvider([faux_response(text="NOTHING_TO_SAVE")])
 
         assert daily_note(store, session.id, workspace, lambda mc: provider, config)
 
         assert not (workspace / "memory").exists()
         assert store.daily_note_at(session.id) is not None
         assert not daily_note_due(store, session.id, config.daily_note)
+
+    @pytest.mark.parametrize("same_model", [False, True])
+    def test_prose_on_every_route_leaves_the_cursor_for_a_retry(self, tmp_path, same_model):
+        """Unconfirmed capture keeps pending messages, and each model gets one correction."""
+        from faffmonkey.runtime.compaction import daily_note, daily_note_due
+        workspace, store, session, config = self._session(tmp_path)
+        store.append_message(session.id, "user", "already captured")
+        cursor = store.get_history(session.id)[-1].timestamp
+        store.set_daily_note_at(session.id, cursor)
+        for i in range(3):
+            store.append_message(session.id, "user", f"new plan {i}")
+        if same_model:
+            config.routing["conversation"] = "cheap"
+        provider = MagicMock()
+        provider.complete.return_value = faux_response(text="The user has new plans.")
+
+        assert daily_note(store, session.id, workspace, lambda mc: provider, config) is False
+
+        assert store.daily_note_at(session.id) == cursor
+        assert not (workspace / "memory").exists()
+        assert daily_note_due(store, session.id, config.daily_note)
+        assert [call.args[0].model for call in provider.complete.call_args_list] == (
+            ["faux-cheap"] * 2 if same_model else ["faux-cheap"] * 2 + ["faux-main"] * 2
+        )
+
+    @pytest.mark.parametrize("wrong_tool", [False, True])
+    def test_correction_saves_the_note_and_advances_the_cursor(self, tmp_path, wrong_tool):
+        """A valid note after one correction saves the pending conversation."""
+        from faffmonkey.runtime.compaction import daily_note
+        workspace, store, session, config = self._session(tmp_path)
+        store.append_message(session.id, "user", "the deadline moved to Friday")
+        first = faux_response(tool_calls=[{"name": "file_write", "arguments": {}}]) if wrong_tool else (
+            faux_response(text="The user's deadline moved to Friday.")
+        )
+        provider = FauxProvider([
+            first, self._note_response("The user's deadline moved to Friday."),
+        ])
+
+        assert daily_note(store, session.id, workspace, lambda mc: provider, config)
+        provider.assert_exhausted()
+
+        assert store.daily_note_at(session.id) == store.get_history(session.id)[-1].timestamp
+        notes = list((workspace / "memory" / "daily").glob("*.md"))
+        assert len(notes) == 1 and "The user's deadline moved to Friday." in notes[0].read_text()
+        correction = provider.calls[1].messages[-1].content
+        assert "daily_note" in correction
+        assert "file_write is the only tool" not in correction
 
     def test_provider_failure_leaves_the_cursor_for_a_retry(self, tmp_path):
         from faffmonkey.runtime.compaction import daily_note
@@ -1918,7 +1994,7 @@ class TestDailyNote:
         workspace, store, session, config = self._session(tmp_path)
         store.append_message(session.id, "user", "first hour")
         provider = FauxProvider([
-            faux_response(text="nothing"), faux_response(text="nothing"),
+            faux_response(text="NOTHING_TO_SAVE"), faux_response(text="NOTHING_TO_SAVE"),
         ])
         daily_note(store, session.id, workspace, lambda mc: provider, config)
         store.append_message(session.id, "user", "second hour")
@@ -1992,7 +2068,7 @@ class TestMemoryIndexRefresh:
         from faffmonkey.runtime.compaction import daily_note
         workspace, store, session = self._workspace(tmp_path)
         store.append_message(session.id, "user", "small talk")
-        provider = FauxProvider([faux_response(text="nothing to keep")])
+        provider = FauxProvider([faux_response(text="NOTHING_TO_SAVE")])
 
         assert daily_note(store, session.id, workspace, lambda mc: provider, _make_config())
 

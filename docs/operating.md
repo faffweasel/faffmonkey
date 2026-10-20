@@ -291,6 +291,10 @@ a model to review the messages since the last note. See
 [Daily note](architecture.md#daily-note) for model selection and persistence.
 The runtime appends a timestamped entry if the model returns something
 to keep, choosing today's file itself. Idle sessions make no calls.
+The prompt names the date and file; the capture marker moves only after
+a saved note or `NOTHING_TO_SAVE`, with other answers corrected once
+before trying the next route, and if none succeeds the next due turn
+retries the same messages.
 
 The `evening` job reviews the day, then attempts a memory flush before
 rotating the session; see [Cron](#cron) for save failures and retries.

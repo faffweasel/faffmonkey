@@ -2899,6 +2899,12 @@ class TestDailyNoteFromTheLoop:
     def test_note_is_requested_after_every_turns(self, tmp_path):
         from faffmonkey.config import DailyNoteConfig
         provider = _make_provider("reply")
+        provider.complete.side_effect = [
+            CompletionResponse(text="reply", model="llama3"),
+            CompletionResponse(text="reply", model="llama3"),
+            CompletionResponse(text="reply", model="llama3"),
+            CompletionResponse(text="NOTHING_TO_SAVE", model="llama3"),
+        ]
         loop = AgentLoop(
             resolve_provider=lambda m: provider,
             config=_make_config(daily_note=DailyNoteConfig(every_turns=3, every_minutes=60)),
