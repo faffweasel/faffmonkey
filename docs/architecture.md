@@ -133,11 +133,12 @@ note and starts no agent turn.
   history. Turns are serialised by a shared reentrant session lock held
   for the whole turn. It also holds an flock on `state/main-session.lock`,
   excluding other processes using the same data root, including
-  `faff cron run`. Every persist sets the other loops' "history dirty"
-  event, and each loop re-syncs at the start of its next turn and never
-  mid-turn, because a mid-turn reload
-  replaces the session the current message was just persisted to. A
-  group or guild message (`InboundMessage.group_id`, set by the channel)
+  `faff cron run`. Each loop reloads its history from the store at the
+  start of every turn, under the session lock, so writes from another
+  loop or another process reach the next turn. It never reloads mid-turn,
+  because a mid-turn reload replaces the session the current message
+  was just persisted to. A group or guild message
+  (`InboundMessage.group_id`, set by the channel)
   switches the loop to a `<channel>:<group>` session for that turn, so
   a reply the whole room reads never draws on the direct conversation.
   The reply carries the same `group_id` (`OutboundMessage.group_id`)
@@ -147,8 +148,7 @@ note and starts no agent turn.
   isolates history only: the system prompt is the full bootstrap,
   memory files included, and AGENTS.md rather than code keeps it out
   of the room.
-  `faff chat` keeps its own `cli` session: it is a separate process with
-  no way to hear the signals.
+  `faff chat` keeps its own `cli` session.
 - **Isolated**: fresh context for completion-only cron runs, ephemeral.
 - **Agent** (cron only): one ephemeral tool-capable AgentLoop turn.
   Its history stays in memory. Standard loop budgets apply, and `ask`
@@ -453,19 +453,16 @@ run rather than delivering the loop's "empty response" message as the
 job's answer.
 
 Delivered output is appended to the main session as an assistant
-message tagged with the job id, and every channel loop is signalled to
-reload. Without both halves the agent has no record of the message it
-just sent you, so replying to a morning briefing lands in a history
-with no briefing in it. `session: "main"` has already written the
-exchange, so it takes the signal only; it writes the exchange only
-once the reply is non-empty, after the same empty-reply retries as
+message tagged with the job id, and the next turn of any loop reads it
+from the store, so replying to a morning briefing includes the briefing
+in its history. `session: "main"` has already written the exchange;
+it writes the exchange only once the reply is non-empty, after the
+same empty-reply retries as
 `isolated`, since every row in the shared session is replayed on every
-later turn. The signal is the "history dirty" event, distinct from
-session rotation because the session id does not change. Both events
-reach only loops in the same process, so the store is the authority on
-which session is active: each loop checks it at every turn boundary,
-which is how a rotation done by `faff cron run` in another process is
-followed. `deliver.channel` may be `"last"`: the channel the
+later turn. The store is the authority on which session is active:
+each loop checks it at every turn boundary, which is how a rotation
+done by `faff cron run` in another process is followed.
+`deliver.channel` may be `"last"`: the channel the
 user most recently sent a direct message on, remembered by the
 scheduler in `cron-state.json`, falling back to the first running
 channel. The wizard-created jobs use it, so nothing is tied to

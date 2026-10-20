@@ -502,9 +502,6 @@ class AgentLoop:
         allow_overflow: bool = False,
         bootstrap_file_tokens: dict[str, int] | None = None,
         session_lock: threading.RLock | None = None,
-        session_rotated: threading.Event | None = None,
-        history_dirty: threading.Event | None = None,
-        history_dirty_peers: list[threading.Event] | None = None,
         session_key: str | None = None,
         on_activity: Callable[[str], None] | None = None,
         transcriber: Transcriber | None = None,
@@ -543,11 +540,6 @@ class AgentLoop:
         self._turn_attachments: list[Path] = []
         self._goal: GoalState | None = None
         self._session_lock = session_lock
-        self._session_rotated = session_rotated or threading.Event()
-        self._history_dirty = history_dirty or threading.Event()
-        # The other loops on the same session. Set after every write so
-        # they reload at their next turn boundary.
-        self._history_dirty_peers = list(history_dirty_peers or [])
         self._on_activity = on_activity
         self._abandoned_threads: int = 0
         self._transcriber: Transcriber = transcriber or NoopTranscriber()
@@ -604,15 +596,10 @@ class AgentLoop:
             self._session_id = session.id
             self.history = self._store.get_history(session.id)
 
-    def _notify_peers(self) -> None:
-        for event in self._history_dirty_peers:
-            event.set()
-
     def clear_history(self) -> None:
         if self._store is not None and self._session_id is not None:
             self._store.deactivate_session(self._session_id)
             self._session_id = None
-            self._notify_peers()
         self.history = []
         # /status calls this "Tokens this session", so a session reset has
         # to reset it.
@@ -622,7 +609,6 @@ class AgentLoop:
         if self._store is not None:
             session = self._store.get_or_create_main_session(self._active_key)
             self._session_id = session.id
-            self._notify_peers()
 
     def _mark_activity(self) -> None:
         self._last_activity = time.monotonic()
@@ -864,41 +850,6 @@ class AgentLoop:
                 self._session_id, role, content, tool_calls, tool_call_id,
                 images=images,
             )
-            self._notify_peers()
-
-    def _check_session_rotated(self) -> None:
-        """Adopt the store's active session if this loop's is no longer it.
-
-        The store is the authority, not the rotated event: the event only
-        reaches loops in this process, and a rotation can come from another
-        one (`faff cron run` of a rotate_session job). The event is cleared
-        for whoever set it.
-        """
-        self._session_rotated.clear()
-        if self._store is None:
-            return
-        session = self._store.get_or_create_main_session(self._active_key)
-        if session.id == self._session_id:
-            return
-        self._session_id = session.id
-        self.history = self._store.get_history(session.id)
-        # Same reason as clear_history: /status reports this per session,
-        # and the nightly rotation is how most sessions end.
-        self.usage_total = TokenUsage()
-
-    def _check_history_dirty(self) -> None:
-        """Reload a session another thread has written to.
-
-        Distinct from rotation: the session id does not change. This is how
-        a cron delivery becomes visible to a conversation that is already
-        running, so replying to a morning briefing lands in a history that
-        contains the briefing.
-        """
-        if not self._history_dirty.is_set():
-            return
-        self._history_dirty.clear()
-        if self._store is not None and self._session_id is not None:
-            self.history = self._store.get_history(self._session_id)
 
     def _refresh_history(self) -> None:
         """Sync in-memory history with the store, at a turn boundary only.
@@ -907,8 +858,14 @@ class AgentLoop:
         replacing self.history after the user's message has been persisted
         to the old session drops that message.
         """
-        self._check_session_rotated()
-        self._check_history_dirty()
+        if self._store is None:
+            return
+        session = self._store.get_or_create_main_session(self._active_key)
+        if session.id != self._session_id:
+            self._session_id = session.id
+            # /status reports usage per session, including after rotation.
+            self.usage_total = TokenUsage()
+        self.history = self._store.get_history(session.id)
 
     def _complete(self, model_config: ModelConfig) -> str:
         self._turn_start = time.monotonic()

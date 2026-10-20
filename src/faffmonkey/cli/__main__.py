@@ -231,13 +231,6 @@ def cmd_run(args: argparse.Namespace) -> None:
     from faffmonkey.runtime.scheduler import Scheduler, load_jobs, main_session_lock
     from faffmonkey.runtime.session import MAIN_SESSION_KEY
 
-    channel_events: dict[str, threading.Event] = {
-        name: threading.Event() for name, _ch in channels
-    }
-    dirty_events: dict[str, threading.Event] = {
-        name: threading.Event() for name, _ch in channels
-    }
-
     channel_senders = {name: ch for name, ch in channels}
     scheduler = Scheduler(
         config=runtime.config,
@@ -246,8 +239,6 @@ def cmd_run(args: argparse.Namespace) -> None:
         resolve_provider=runtime.resolve_provider,
         channels=channel_senders,
         search_provider=runtime.search_provider,
-        session_rotated_events=list(channel_events.values()),
-        history_dirty_events=dirty_events,
     )
 
     jobs = load_jobs(workspace_dir)
@@ -297,17 +288,13 @@ def cmd_run(args: argparse.Namespace) -> None:
             state_dir=state_dir,
             channel_id=name,
             # One conversation, however many channels: every loop shares
-            # the main session, hears about every other loop's writes,
-            # and tells the scheduler where the user last spoke.
+            # the main session and tells the scheduler where the user last spoke.
             session_key=MAIN_SESSION_KEY,
             tool_registry=channel_tool_registry,
             workspace=workspace_dir,
             allow_overflow=args.allow_overflow,
             bootstrap_file_tokens=bootstrap.file_tokens,
             session_lock=main_session_lock(state_dir),
-            session_rotated=channel_events[name],
-            history_dirty=dirty_events[name],
-            history_dirty_peers=[e for n, e in dirty_events.items() if n != name],
             on_activity=scheduler.note_activity,
             transcriber=runtime.transcriber,
             synthesiser=runtime.synthesiser,

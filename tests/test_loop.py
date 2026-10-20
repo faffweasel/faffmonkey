@@ -699,7 +699,6 @@ class TestSessionSlashCommands:
         )
         loop.handle_message("hello")
         original_id = loop._session_id
-        history = list(loop.history)
         stored = loop._store.get_history(original_id)
         usage = loop.usage_total
         with patch("faffmonkey.runtime.compaction.memory_flush", return_value=FLUSH_FAILED) as flush:
@@ -708,7 +707,7 @@ class TestSessionSlashCommands:
             result = loop.handle_message("/new")
             assert "Session kept" in result and "/clear" in result
             assert loop._session_id == original_id
-            assert loop.history == history
+            assert loop.history == stored
             assert loop._store.get_history(original_id) == stored
             assert loop._store.get_or_create_main_session("cli").id == original_id
             assert loop.usage_total is usage
@@ -1581,68 +1580,6 @@ class TestInactivityTimeout:
         assert result == "done"
 
 
-class TestSessionRotationEvent:
-    def test_event_triggers_session_reread(self, tmp_path):
-        config = _make_config()
-        db_path = tmp_path / "sessions.db"
-        provider = _make_provider("response")
-
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-            db_path=db_path,
-            channel_id="cli",
-        )
-        loop._ensure_db()
-
-        original_session_id = loop._session_id
-        assert original_session_id is not None
-
-        loop._store.deactivate_session(original_session_id)
-        new_session = loop._store.get_or_create_main_session("cli")
-        loop._store.append_message(new_session.id, "user", "pre-existing")
-
-        loop._session_rotated.set()
-
-        loop.handle_message("hello after rotation")
-
-        assert loop._session_id == new_session.id
-        assert not loop._session_rotated.is_set()
-
-    def test_no_event_keeps_session(self, tmp_path):
-        config = _make_config()
-        db_path = tmp_path / "sessions.db"
-        provider = _make_provider("response")
-
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-            db_path=db_path,
-            channel_id="cli",
-        )
-        loop._ensure_db()
-
-        original_session_id = loop._session_id
-        loop.handle_message("hello")
-        assert loop._session_id == original_session_id
-        assert not loop._session_rotated.is_set()
-
-    def test_event_cleared_after_handling(self):
-        config = _make_config()
-        provider = _make_provider("response")
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-        )
-
-        loop._session_rotated.set()
-        loop.handle_message("hello")
-        assert not loop._session_rotated.is_set()
-
-
 class TestRotationDoesNotDropTheNextMessage:
     def _loop(self, tmp_path, provider):
         return AgentLoop(
@@ -1661,7 +1598,6 @@ class TestRotationDoesNotDropTheNextMessage:
         old_session_id = loop._session_id
         loop._store.deactivate_session(old_session_id)
         new_session = loop._store.get_or_create_main_session("cli")
-        loop._session_rotated.set()
 
         loop.handle_message("first message after rotation")
 
@@ -1678,9 +1614,8 @@ class TestRotationDoesNotDropTheNextMessage:
         ]
         assert loop._store.get_history(old_session_id) == []
 
-    def test_rotation_by_another_process_is_followed_without_an_event(self, tmp_path):
-        # The store decides which session is active; the rotated event is
-        # only a hint, and a rotation from another process sets none.
+    def test_rotation_by_another_process_is_followed(self, tmp_path):
+        """The next turn follows the active session in the shared store."""
         from faffmonkey.runtime.session import SessionStore
 
         provider = _make_provider("response")
@@ -1692,7 +1627,6 @@ class TestRotationDoesNotDropTheNextMessage:
         other.deactivate_session(old_session_id)
         new_session = other.get_or_create_main_session("cli")
         other.close()
-        assert not loop._session_rotated.is_set()
 
         loop.handle_message("after an external rotation")
 
@@ -1706,12 +1640,19 @@ class TestRotationDoesNotDropTheNextMessage:
         assert loop._store.get_history(old_session_id) == []
 
     def test_rotation_mid_turn_does_not_replace_history(self, tmp_path):
+        from faffmonkey.runtime.session import SessionStore
+
         provider = MagicMock()
         loop = self._loop(tmp_path, provider)
         loop._ensure_db()
 
         def rotate_then_respond(request):
-            loop._session_rotated.set()
+            other = SessionStore(tmp_path / "sessions.db")
+            try:
+                other.deactivate_session(loop._session_id)
+                other.get_or_create_main_session("cli")
+            finally:
+                other.close()
             return CompletionResponse(text="response", model="llama3")
 
         provider.complete.side_effect = rotate_then_respond
@@ -1722,7 +1663,7 @@ class TestRotationDoesNotDropTheNextMessage:
         assert loop.history[0].content == "hello"
 
 
-class TestHistoryDirty:
+class TestTurnBoundaryHistory:
     def _loop(self, tmp_path, provider):
         return AgentLoop(
             resolve_provider=lambda m: provider,
@@ -1743,7 +1684,6 @@ class TestHistoryDirty:
         writer = SessionStore(tmp_path / "sessions.db")
         writer.append_message(session_id, "assistant", "morning briefing: 1. a 2. b")
         writer.close()
-        loop._history_dirty.set()
 
         loop.handle_message("tell me more about the second one")
 
@@ -1753,9 +1693,8 @@ class TestHistoryDirty:
             "tell me more about the second one",
         ]
         assert loop._session_id == session_id
-        assert not loop._history_dirty.is_set()
 
-    def test_unset_event_leaves_history_alone(self, tmp_path):
+    def test_external_write_is_in_the_next_turn_request(self, tmp_path):
         from faffmonkey.runtime.session import SessionStore
 
         provider = _make_provider("response")
@@ -1763,52 +1702,53 @@ class TestHistoryDirty:
         loop._ensure_db()
 
         writer = SessionStore(tmp_path / "sessions.db")
-        writer.append_message(loop._session_id, "assistant", "unseen")
+        writer.append_message(loop._session_id, "assistant", "external message")
         writer.close()
 
         loop.handle_message("hello")
 
         request = provider.complete.call_args[0][0]
-        assert "unseen" not in [m.content for m in request.messages]
+        assert [m.content for m in request.messages] == ["external message", "hello"]
 
+    def test_external_write_mid_turn_waits_until_the_next_turn(self, tmp_path):
+        """An external row enters history only at the next turn boundary."""
+        from faffmonkey.runtime.session import SessionStore
 
-class TestPerChannelSessionRotation:
-    def test_clearing_one_channel_event_does_not_affect_other(self, tmp_path):
-        import threading
+        provider = MagicMock()
+        registry = MagicMock(spec=ToolRegistry)
+        registry.dispatch.return_value = ToolResult(id="tc1", content="tool result")
+        loop = self._loop(tmp_path, provider)
+        loop._tools = registry
+        requests = []
 
-        config = _make_config()
-        db_path = tmp_path / "sessions.db"
-        provider = _make_provider("response")
+        def complete(request):
+            requests.append([m.content for m in request.messages])
+            if len(requests) == 1:
+                writer = SessionStore(tmp_path / "sessions.db")
+                try:
+                    writer.append_message(loop._session_id, "assistant", "external row")
+                finally:
+                    writer.close()
+                assert "external row" not in [m.content for m in loop.history]
+                return CompletionResponse(
+                    text="checking", model="llama3",
+                    tool_calls=[ToolCall(id="tc1", name="file_read", arguments={})],
+                )
+            if len(requests) == 2:
+                assert "external row" not in [m.content for m in loop.history]
+            return CompletionResponse(text="done", model="llama3")
 
-        event_a = threading.Event()
-        event_b = threading.Event()
+        provider.complete.side_effect = complete
+        loop.handle_message("first turn")
 
-        loop_a = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-            db_path=db_path,
-            channel_id="telegram",
-            session_rotated=event_a,
-        )
-        loop_b = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-            db_path=db_path,
-            channel_id="discord",
-            session_rotated=event_b,
-        )
-        loop_a._ensure_db()
-        loop_b._ensure_db()
+        assert len(requests) == 2
+        assert all("external row" not in messages for messages in requests)
+        assert "external row" not in [m.content for m in loop.history]
 
-        event_a.set()
-        event_b.set()
+        loop.handle_message("next turn")
 
-        loop_a._check_session_rotated()
-
-        assert not event_a.is_set()
-        assert event_b.is_set()
+        assert "external row" in requests[2]
+        assert "external row" in [m.content for m in loop.history]
 
 
 class TestAbandonedThreadCircuitBreaker:
@@ -2740,21 +2680,17 @@ class TestOneConversationAcrossChannels:
     def test_a_message_on_one_channel_is_in_the_other_channels_next_turn(self, tmp_path):
         from tests.fakes import FakeChannel, inbound
         provider = _make_provider("ok")
-        telegram_dirty, discord_dirty = threading.Event(), threading.Event()
         telegram = self._loop(
             tmp_path, provider, "telegram", FakeChannel(allowed_users=["me"]),
-            history_dirty=telegram_dirty, history_dirty_peers=[discord_dirty],
         )
         discord = self._loop(
             tmp_path, provider, "discord", FakeChannel(allowed_users=["me"]),
-            history_dirty=discord_dirty, history_dirty_peers=[telegram_dirty],
         )
         telegram._ensure_db()
         discord._ensure_db()
         assert telegram._session_id == discord._session_id
 
         telegram._turn(inbound("my cat is called Bramble", sender_id="me", channel_id="telegram"))
-        assert discord_dirty.is_set()
 
         discord._turn(inbound("what is my cat called?", sender_id="me", channel_id="discord"))
         request = provider.complete.call_args[0][0]

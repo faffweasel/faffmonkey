@@ -1231,7 +1231,6 @@ def _rotate_main_session(
     workspace: Path,
     state_dir: Path,
     channel_id: str,
-    session_rotated_events: list[threading.Event] | None = None,
     expected_session_id: str | None = None,
 ) -> Literal["rotated", "busy", "superseded"]:
     """Return rotated, busy or superseded; raise if persistence fails."""
@@ -1264,9 +1263,6 @@ def _rotate_main_session(
             except Exception:
                 session_store.rollback()
                 raise
-            if session_rotated_events is not None:
-                for event in session_rotated_events:
-                    event.set()
             return "rotated"
         finally:
             session_store.close()
@@ -1455,8 +1451,6 @@ class Scheduler:
     # recorded as a failed delivery to a channel that only exists in
     # `faff run`.
     deliver_output: bool = True
-    session_rotated_events: list[threading.Event] = field(default_factory=list)
-    history_dirty_events: dict[str, threading.Event] = field(default_factory=dict)
     _backoff: dict[str, BackoffState] = field(default_factory=dict)
     _last_fire: dict[str, datetime] = field(default_factory=dict)
     _pending_rotations: dict[str, PendingRotation] = field(default_factory=dict)
@@ -1592,12 +1586,11 @@ class Scheduler:
             except Exception:
                 logger.exception("failed to notify channel of jobs.json change")
 
-    def _record_and_signal(self, job: CronJob, delivered: str) -> None:
-        """Persist a delivered message, then wake the loop that owns it.
+    def _record_in_conversation(self, job: CronJob, delivered: str) -> None:
+        """Persist a delivered message for the next conversation turn.
 
-        session=main has already written the exchange to the store, so it
-        only needs the signal; every other mode needs both. The signal is
-        what makes either visible to a conversation that is already running.
+        session=main has already written the exchange to the store;
+        every other mode records the delivered message here.
         """
         if job.session != "main":
             try:
@@ -1609,10 +1602,6 @@ class Scheduler:
                     "job %s delivered but could not be recorded in the"
                     " conversation, so a reply will have no context", job.id,
                 )
-                return
-        # Every channel loop shares the session, so every one reloads.
-        for event in self.history_dirty_events.values():
-            event.set()
 
     def _remember_delivery(self, job_id: str, text: str) -> None:
         entries = self._recent.setdefault(job_id, [])
@@ -1728,8 +1717,6 @@ class Scheduler:
                         job, self.config, self.resolve_provider,
                         self.workspace, self.state_dir,
                     )
-                    if text.strip():
-                        self._record_and_signal(job, text)
                     if job.rotate_session and text.strip():
                         from faffmonkey.runtime.redaction import redact
                         from faffmonkey.runtime.session import SessionStore
@@ -1796,7 +1783,6 @@ class Scheduler:
                 rotation = _rotate_main_session(
                     self.config, self.resolve_provider,
                     self.workspace, self.state_dir, MAIN_SESSION_KEY,
-                    session_rotated_events=self.session_rotated_events,
                     expected_session_id=pending.session_id if pending else None,
                 )
                 if rotation == "busy":
@@ -1869,7 +1855,7 @@ class Scheduler:
                 logger.exception("job %s failed to deliver to %s", job.id, target)
                 send_error = f"delivery to {target!r} failed: {e}"
             else:
-                self._record_and_signal(job, delivered)
+                self._record_in_conversation(job, delivered)
                 self._remember_delivery(job.id, delivered)
 
         # An announce job that produced output but could not deliver it has
