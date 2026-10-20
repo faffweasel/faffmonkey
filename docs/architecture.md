@@ -164,7 +164,7 @@ note and starts no agent turn.
 
 Three model slots by default (`main`, `cheap`, `vision`), and routing
 rules mapping tasks to slots: conversation, compaction, heartbeat,
-cron_default, image_understanding. `models` is an open map, so extra
+cron_default, image_understanding, memory. `models` is an open map, so extra
 slots can be added and named by a job's `model` override. Cron jobs can
 override per job. On rate-limit, timeout, or connection errors the
 provider layer retries with exponential backoff (honouring retry_after)

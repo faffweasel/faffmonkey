@@ -120,6 +120,7 @@ DEFAULT_ROUTING: dict[str, str] = {
     "heartbeat": "cheap",
     "cron_default": "main",
     "image_understanding": "vision",
+    "memory": "main",
 }
 
 DEFAULT_TOOL_PERMISSIONS: dict[str, str] = {

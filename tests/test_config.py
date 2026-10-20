@@ -282,6 +282,7 @@ def test_invalid_timezone(tmp_path):
 
 
 def test_default_routing_applied(tmp_path):
+    """Missing routes use defaults, with memory resolving to the main slot."""
     path = _write_config(tmp_path)
     config = load_config(path)
     assert config.routing["conversation"] == "main"
@@ -289,6 +290,17 @@ def test_default_routing_applied(tmp_path):
     assert config.routing["heartbeat"] == "cheap"
     assert config.routing["cron_default"] == "main"
     assert config.routing["image_understanding"] == "vision"
+    assert config.routing["memory"] == "main"
+    assert config.resolve_model("memory") is config.models["main"]
+
+
+def test_memory_routing_override(tmp_path, valid_config_data):
+    """A configured memory route overrides the default main slot."""
+    valid_config_data["routing"]["memory"] = "vision"
+    path = _write_config(tmp_path, **valid_config_data)
+    config = load_config(path)
+    assert config.routing["memory"] == "vision"
+    assert config.resolve_model("memory") is config.models["vision"]
 
 
 def test_missing_base_url_raises(tmp_path):

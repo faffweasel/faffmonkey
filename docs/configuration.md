@@ -16,7 +16,7 @@ traceback. `faff doctor` validates the whole file.
   "timezone": "Asia/Ho_Chi_Minh",
   "models": { "main": {...}, "cheap": {...}, "vision": {...} },
   "routing": { "conversation": "main", "compaction": "cheap", "heartbeat": "cheap",
-               "cron_default": "main", "image_understanding": "vision" },
+               "cron_default": "main", "image_understanding": "vision", "memory": "main" },
   "fallback_models": [],
   "heartbeat": { "enabled": true, "active_hours": [9, 22], "ack_max_chars": 300 },
   "compaction": { "threshold": 0.5, "target_ratio": 0.2, "protect_last_n": 20, "hard_message_limit": 400 },
@@ -73,6 +73,7 @@ tasks can share a slot.
 | `heartbeat` | Agent turns triggered by the heartbeat watchdog |
 | `cron_default` | Cron jobs without a `model` override; fallback route for heartbeat |
 | `image_understanding` | Any turn that carries an image, including a cron job's `agent` turn with its own `model` override |
+| `memory` | Rollover: settling each day's daily logs, people, projects and MEMORY.md overnight |
 
 Heartbeat model selection: the job's `model`, then `routing.heartbeat`,
 then `routing.cron_default`. The wizard sets the job's `model` to `cheap`,
