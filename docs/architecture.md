@@ -22,9 +22,7 @@ config directory, does the boring thing reliably.
 
 Deliberate non-goals: no multi-agent orchestration, no MCP, no web UI,
 no GUI config, no skill marketplace, no vector store in core, no wake
-word, no conversation undo or versioning (the user has git; the
-compaction checkpoints in `state/backups/` are crash recovery, not
-history).
+word, no conversation undo or versioning (the user has git).
 
 ## Directory layout and ownership
 
@@ -37,7 +35,6 @@ templates/          default workspace files and built-in skills
 Data root ($FAFF_HOME, default ~/.faffmonkey; never in the checkout):
 workspace/              agent workspace, bind-mounted read-write
 state/                  runtime config and secrets; outside the file-tool boundary
-state/backups/          compaction checkpoints
 extensions/             active extensions, user-controlled, mounted read-only
 backups/                faff backup and faff update snapshots
 requirements.extra.txt  extension pip deps (a build mirror stays in the checkout)
@@ -230,16 +227,14 @@ uses), each chunk folded into the running summary with the re-summary
 prompt. The compaction slot is normally `cheap`, whose window can be a
 fraction of the conversation model's; a single request holding the whole
 head is refused by exactly the pairings that need summarising most.
-Pipeline: checkpoint (SQLite backup, abort compaction if it fails),
-summarise via the compaction-routed model into structured sections,
+Pipeline: summarise via the compaction-routed model into structured sections,
 rebuild the context with the summary plus a protected tail
 (`protect_last_n`, default 20, minimum 1; tool-call/result pairs never
 split).
 
 Summarisation tries the routed compaction model, then the `cheap` model
 slot if it differs, then deterministic truncation. Model failures
-therefore do not prevent context reduction. A failed database checkpoint
-aborts compaction before this sequence begins.
+therefore do not prevent context reduction.
 
 A tool call that is still unanswered when its turn is compacted gets a
 stub error result. Its timestamp keeps it beside the assistant message

@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import os
 import shutil
 import sqlite3
-import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -19,7 +17,6 @@ from faffmonkey.runtime.compaction import (
     MAX_FLUSH_CONTENT_BYTES,
     _AGGRESSIVE_PROMPT,
     _SUMMARY_PROMPT,
-    _checkpoint,
     _determine_protected_tail,
     _deterministic_truncate,
     _execute_flush_writes,
@@ -258,53 +255,6 @@ class TestSerializeMessages:
         assert "(tool_call: file_read)" in result
 
 
-class TestCheckpoint:
-    def test_creates_backup(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "hello")
-
-        (state_dir / "config.json").write_text('{"models": {}}')
-
-        assert _checkpoint(store, state_dir)
-
-        backups = list((state_dir / "backups").glob("checkpoint_*"))
-        assert len(backups) == 1
-        assert (backups[0] / "sessions.db").exists()
-        assert (backups[0] / "config.json").exists()
-
-    def test_rotates_old_checkpoints(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        store = SessionStore(state_dir / "sessions.db")
-
-        backups_dir = state_dir / "backups"
-        backups_dir.mkdir()
-        for i in range(5):
-            cp = backups_dir / f"checkpoint_2025{i:02d}01T000000Z"
-            cp.mkdir()
-            (cp / "sessions.db").write_text("old")
-
-        assert _checkpoint(store, state_dir)
-
-        all_checkpoints = [
-            p for p in backups_dir.glob("checkpoint_*") if p.suffix != ".tmp"
-        ]
-        assert len(all_checkpoints) == 5
-        old_remaining = [p for p in all_checkpoints if p.name.startswith("checkpoint_2025")]
-        assert len(old_remaining) == 4
-
-    def test_aborts_on_backup_failure(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        store = MagicMock()
-        store.backup.side_effect = OSError("disk full")
-
-        assert not _checkpoint(store, state_dir)
-
-
 class TestMemoryFlush:
     def test_writes_files_via_tool_calls(self, tmp_path):
         state_dir = tmp_path / "state"
@@ -519,26 +469,23 @@ class TestMemoryFlush:
 
 class TestThreeTierFallback:
     def _make_config_and_store(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text("{}")
-        store = SessionStore(state_dir / "sessions.db")
+        store = SessionStore(tmp_path / "sessions.db")
         session = store.get_or_create_main_session("test")
         for i in range(30):
             role = "user" if i % 2 == 0 else "assistant"
             store.append_message(session.id, role, f"message {i}")
         config = _make_config(compaction=CompactionConfig(protect_last_n=5))
-        return store, session, config, state_dir
+        return store, session, config
 
     def test_tier1_succeeds(self, tmp_path):
-        store, session, config, state_dir = self._make_config_and_store(tmp_path)
+        store, session, config = self._make_config_and_store(tmp_path)
         provider = FauxProvider([
             faux_response(text="## Goal\ntier 1 summary"),
         ])
 
         stats = compact(
             store, session.id, config,
-            lambda mc: provider, state_dir=state_dir,
+            lambda mc: provider,
         )
         provider.assert_exhausted()
         assert not stats.get("aborted")
@@ -547,7 +494,7 @@ class TestThreeTierFallback:
         assert "tier 1 summary" in history[0].content
 
     def test_tier1_fails_tier2_succeeds(self, tmp_path):
-        store, session, config, state_dir = self._make_config_and_store(tmp_path)
+        store, session, config = self._make_config_and_store(tmp_path)
         failing = MagicMock()
         failing.complete.side_effect = RuntimeError("tier 1 down")
         provider = FauxProvider([faux_response(text="cheap fallback summary")])
@@ -559,7 +506,7 @@ class TestThreeTierFallback:
 
         stats = compact(
             store, session.id, config,
-            provider_fn, state_dir=state_dir,
+            provider_fn,
         )
         failing.complete.assert_called_once()
         provider.assert_exhausted()
@@ -568,13 +515,13 @@ class TestThreeTierFallback:
         assert "cheap fallback summary" in history[0].content
 
     def test_all_tiers_fail_uses_truncation(self, tmp_path):
-        store, session, config, state_dir = self._make_config_and_store(tmp_path)
+        store, session, config = self._make_config_and_store(tmp_path)
         failing = MagicMock()
         failing.complete.side_effect = RuntimeError("all tiers down")
 
         stats = compact(
             store, session.id, config,
-            lambda mc: failing, state_dir=state_dir,
+            lambda mc: failing,
         )
         assert [call.args[0].model for call in failing.complete.call_args_list] == [
             "faux-main", "faux-cheap",
@@ -586,11 +533,7 @@ class TestThreeTierFallback:
 
 class TestCompact:
     def test_full_pipeline(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text("{}")
-
-        store = SessionStore(state_dir / "sessions.db")
+        store = SessionStore(tmp_path / "sessions.db")
         session = store.get_or_create_main_session("test")
         for i in range(40):
             role = "user" if i % 2 == 0 else "assistant"
@@ -603,7 +546,7 @@ class TestCompact:
 
         stats = compact(
             store, session.id, config,
-            lambda mc: provider, state_dir=state_dir,
+            lambda mc: provider,
         )
         provider.assert_exhausted()
 
@@ -616,32 +559,8 @@ class TestCompact:
         assert "test goal" in history[0].content
         assert len(history) == 6
 
-    def test_aborts_on_checkpoint_failure(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        for i in range(30):
-            role = "user" if i % 2 == 0 else "assistant"
-            store.append_message(session.id, role, f"msg {i}")
-        config = _make_config(compaction=CompactionConfig(protect_last_n=5))
-
-        with patch("faffmonkey.runtime.compaction._checkpoint", return_value=None):
-            stats = compact(
-                store, session.id, config,
-                lambda mc: MagicMock(), state_dir=state_dir,
-            )
-        assert stats["aborted"]
-        assert stats["reason"] == "checkpoint_failed"
-        assert store.message_count(session.id) == 30
-
     def test_tool_pairs_preserved_in_output(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text("{}")
-
-        store = SessionStore(state_dir / "sessions.db")
+        store = SessionStore(tmp_path / "sessions.db")
         session = store.get_or_create_main_session("test")
 
         for i in range(20):
@@ -661,7 +580,7 @@ class TestCompact:
 
         compact(
             store, session.id, config,
-            lambda mc: provider, state_dir=state_dir,
+            lambda mc: provider,
         )
         provider.assert_exhausted()
 
@@ -672,11 +591,7 @@ class TestCompact:
                 assert history[i - 1].role == "assistant"
 
     def test_empty_head_is_noop(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text("{}")
-
-        store = SessionStore(state_dir / "sessions.db")
+        store = SessionStore(tmp_path / "sessions.db")
         session = store.get_or_create_main_session("test")
         for i in range(3):
             store.append_message(session.id, "user", f"msg {i}")
@@ -684,7 +599,7 @@ class TestCompact:
         config = _make_config(compaction=CompactionConfig(protect_last_n=20))
         stats = compact(
             store, session.id, config,
-            lambda mc: MagicMock(), state_dir=state_dir,
+            lambda mc: MagicMock(),
         )
 
         assert stats["before_messages"] == 3
@@ -692,11 +607,7 @@ class TestCompact:
         assert stats.get("skipped") is True
 
     def test_protected_tail_exceeds_threshold_skips(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text("{}")
-
-        store = SessionStore(state_dir / "sessions.db")
+        store = SessionStore(tmp_path / "sessions.db")
         session = store.get_or_create_main_session("test")
         for i in range(10):
             store.append_message(session.id, "user", f"msg {i}")
@@ -704,7 +615,7 @@ class TestCompact:
         config = _make_config(compaction=CompactionConfig(protect_last_n=10))
         stats = compact(
             store, session.id, config,
-            lambda mc: MagicMock(), state_dir=state_dir,
+            lambda mc: MagicMock(),
         )
         assert stats["before_messages"] == 10
         assert stats["after_messages"] == 10
@@ -713,11 +624,7 @@ class TestCompact:
         assert len(history) == 10
 
     def test_delete_reinsert_atomic_on_crash(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text("{}")
-
-        store = SessionStore(state_dir / "sessions.db")
+        store = SessionStore(tmp_path / "sessions.db")
         session = store.get_or_create_main_session("test")
         for i in range(30):
             role = "user" if i % 2 == 0 else "assistant"
@@ -742,7 +649,7 @@ class TestCompact:
             with pytest.raises(RuntimeError, match="simulated crash"):
                 compact(
                     store, session.id, config,
-                    lambda mc: provider, state_dir=state_dir,
+                    lambda mc: provider,
                 )
         provider.assert_exhausted()
 
@@ -750,11 +657,7 @@ class TestCompact:
         assert len(history) == 30
 
     def test_resummarisation_uses_previous_summary(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text("{}")
-
-        store = SessionStore(state_dir / "sessions.db")
+        store = SessionStore(tmp_path / "sessions.db")
         session = store.get_or_create_main_session("test")
         store.append_message(session.id, "system", "## Goal\nold summary content")
         for i in range(30):
@@ -779,7 +682,7 @@ class TestCompact:
 
         compact(
             store, session.id, config,
-            capturing_provider_fn, state_dir=state_dir,
+            capturing_provider_fn,
         )
 
         summary_req = captured_requests[-1]
@@ -805,24 +708,6 @@ class TestSessionStoreExtensions:
         assert store.message_count(session.id) == 10
         store.delete_all_messages(session.id)
         assert store.message_count(session.id) == 0
-
-    def test_backup(self, tmp_path):
-        store = _make_store(tmp_path)
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "hello")
-
-        backup_path = tmp_path / "backup" / "sessions.db"
-        store.backup(backup_path)
-        assert backup_path.exists()
-
-        backup_store = SessionStore(backup_path)
-        assert backup_store.message_count(session.id) == 1
-        backup_store.close()
-
-    def test_db_path_property(self, tmp_path):
-        db = tmp_path / "sessions.db"
-        store = SessionStore(db)
-        assert store.db_path == db
 
 
 class TestWorkspaceEscape:
@@ -859,84 +744,6 @@ class TestWorkspaceEscape:
         ]
         _execute_flush_writes(tool_calls, workspace)
         assert outside_file.read_text() == "original"
-
-
-class TestCheckpointAtomic:
-    def test_uses_tmp_then_rename(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "hello")
-
-        assert _checkpoint(store, state_dir)
-
-        backups_dir = state_dir / "backups"
-        checkpoints = list(backups_dir.glob("checkpoint_*"))
-        assert len(checkpoints) == 1
-        assert (checkpoints[0] / "sessions.db").exists()
-        tmp_dirs = list(backups_dir.glob("*.tmp"))
-        assert len(tmp_dirs) == 0
-
-    def test_failure_leaves_no_partial_checkpoint(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        store = MagicMock()
-        store.backup.side_effect = OSError("disk full")
-
-        assert not _checkpoint(store, state_dir)
-
-        backups_dir = state_dir / "backups"
-        checkpoints = list(backups_dir.glob("checkpoint_*"))
-        assert len(checkpoints) == 0
-        tmp_dirs = list(backups_dir.glob("*.tmp"))
-        assert len(tmp_dirs) == 0
-
-    def test_rotation_happens_after_create(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        store = SessionStore(state_dir / "sessions.db")
-
-        backups_dir = state_dir / "backups"
-        backups_dir.mkdir()
-        for i in range(5):
-            cp = backups_dir / f"checkpoint_2025{i:02d}01T000000Z"
-            cp.mkdir()
-            (cp / "sessions.db").write_text("old")
-
-        assert _checkpoint(store, state_dir)
-
-        all_checkpoints = [
-            p for p in backups_dir.glob("checkpoint_*") if p.suffix != ".tmp"
-        ]
-        assert len(all_checkpoints) == 5
-        new_ones = [p for p in all_checkpoints if not p.name.startswith("checkpoint_2025")]
-        assert len(new_ones) == 1
-        assert (new_ones[0] / "sessions.db").exists()
-        assert (new_ones[0] / "sessions.db").stat().st_size > 0
-
-
-class TestEmptyHeadSkipsBeforeCheckpoint:
-    def test_checkpoint_not_called_when_head_empty(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        for i in range(3):
-            store.append_message(session.id, "user", f"msg {i}")
-
-        config = _make_config(compaction=CompactionConfig(protect_last_n=20))
-
-        with patch("faffmonkey.runtime.compaction._checkpoint") as mock_cp:
-            stats = compact(
-                store, session.id, config,
-                lambda mc: MagicMock(), state_dir=state_dir,
-            )
-
-        mock_cp.assert_not_called()
-        assert stats.get("skipped") is True
-        assert store.message_count(session.id) == 3
 
 
 class TestMemoryFlushEmptyToolCalls:
@@ -1323,11 +1130,7 @@ class TestConcurrentWriteDuringSummarisation:
     def test_concurrent_write_not_blocked(self, tmp_path):
         import threading
 
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text("{}")
-
-        store = SessionStore(state_dir / "sessions.db")
+        store = SessionStore(tmp_path / "sessions.db")
         session = store.get_or_create_main_session("test")
         for i in range(30):
             role = "user" if i % 2 == 0 else "assistant"
@@ -1347,7 +1150,7 @@ class TestConcurrentWriteDuringSummarisation:
 
         def concurrent_writer():
             summarise_entered.wait(timeout=2.0)
-            writer_store = SessionStore(state_dir / "sessions.db")
+            writer_store = SessionStore(tmp_path / "sessions.db")
             writer_store.append_message(session.id, "user", "concurrent msg")
             writer_store.close()
             write_completed.set()
@@ -1360,7 +1163,6 @@ class TestConcurrentWriteDuringSummarisation:
             stats = compact(
                 store, session.id, config,
                 lambda mc: provider,
-                state_dir=state_dir,
             )
         provider.assert_exhausted()
 
@@ -1526,95 +1328,9 @@ class TestSummaryFitsTheCompactionModel:
         assert "".join(chunks) == "a" * 10000
 
 
-class TestCheckpointNoCollision:
-    def test_two_rapid_checkpoints_have_distinct_names(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "hello")
-
-        path_a = _checkpoint(store, state_dir)
-        path_b = _checkpoint(store, state_dir)
-
-        assert path_a is not None
-        assert path_b is not None
-        assert path_a.name != path_b.name
-        assert (path_a / "sessions.db").exists()
-        assert (path_b / "sessions.db").exists()
-
-
-class TestCorruptCheckpointNotPromoted:
-    def test_empty_db_in_tmp_is_rejected(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-
-        store = MagicMock()
-
-        def write_empty_db(dest_path):
-            dest_path.parent.mkdir(parents=True, exist_ok=True)
-            dest_path.write_bytes(b"")
-
-        store.backup.side_effect = write_empty_db
-
-        result = _checkpoint(store, state_dir)
-        assert result is None
-
-        backups_dir = state_dir / "backups"
-        checkpoints = [
-            p for p in backups_dir.glob("checkpoint_*") if p.suffix != ".tmp"
-        ]
-        assert len(checkpoints) == 0
-        tmp_dirs = list(backups_dir.glob("*.tmp"))
-        assert len(tmp_dirs) == 0
-
-
-class TestStaleTmpPruned:
-    def test_old_tmp_dirs_removed_on_next_checkpoint(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "hello")
-
-        backups_dir = state_dir / "backups"
-        backups_dir.mkdir()
-        stale_tmp = backups_dir / "checkpoint_20250101T000000Z-aaaaaa.tmp"
-        stale_tmp.mkdir()
-        (stale_tmp / "sessions.db").write_text("stale")
-
-        old_time = time.time() - 600
-        os.utime(str(stale_tmp), (old_time, old_time))
-
-        result = _checkpoint(store, state_dir)
-        assert result is not None
-        assert not stale_tmp.exists()
-
-    def test_recent_tmp_dirs_not_removed(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "hello")
-
-        backups_dir = state_dir / "backups"
-        backups_dir.mkdir()
-        fresh_tmp = backups_dir / "checkpoint_20250101T000000Z-bbbbbb.tmp"
-        fresh_tmp.mkdir()
-        (fresh_tmp / "sessions.db").write_text("in progress")
-
-        result = _checkpoint(store, state_dir)
-        assert result is not None
-        assert fresh_tmp.exists()
-
-
 class TestTimestampPreservation:
     def test_reappended_messages_keep_original_timestamps(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text("{}")
-
-        store = SessionStore(state_dir / "sessions.db")
+        store = SessionStore(tmp_path / "sessions.db")
         session = store.get_or_create_main_session("test")
         for i in range(30):
             role = "user" if i % 2 == 0 else "assistant"
@@ -1631,7 +1347,7 @@ class TestTimestampPreservation:
 
         compact(
             store, session.id, config,
-            lambda mc: provider, state_dir=state_dir,
+            lambda mc: provider,
         )
         provider.assert_exhausted()
 
@@ -1825,11 +1541,7 @@ class TestOrphanedToolCalls:
         assert "lost" in tc1_results[0].content
 
     def test_orphaned_tool_call_in_compact_produces_valid_session(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text("{}")
-
-        store = SessionStore(state_dir / "sessions.db")
+        store = SessionStore(tmp_path / "sessions.db")
         session = store.get_or_create_main_session("test")
         for i in range(20):
             store.append_message(session.id, "user", f"padding {i}")
@@ -1847,7 +1559,7 @@ class TestOrphanedToolCalls:
 
         compact(
             store, session.id, config,
-            lambda mc: provider, state_dir=state_dir,
+            lambda mc: provider,
         )
         provider.assert_exhausted()
 

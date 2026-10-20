@@ -80,7 +80,6 @@ class SessionStore:
     # Invariant: SessionStore is created per-thread. Do not share across threads.
     # See scheduler.py:_run_main which creates its own instance.
     def __init__(self, db_path: Path) -> None:
-        self._db_path = db_path
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(db_path))
         self._conn.row_factory = sqlite3.Row
@@ -346,10 +345,6 @@ class SessionStore:
         if not self._in_transaction:
             self._conn.commit()
 
-    @property
-    def db_path(self) -> Path:
-        return self._db_path
-
     def message_count(self, session_id: str) -> int:
         row = self._conn.execute(
             "SELECT COUNT(*) FROM messages WHERE session_id = ?",
@@ -388,14 +383,6 @@ class SessionStore:
             self._conn.execute("ROLLBACK")
         finally:
             self._in_transaction = False
-
-    def backup(self, dest_path: Path) -> None:
-        dest_path.parent.mkdir(parents=True, exist_ok=True)
-        dest = sqlite3.connect(str(dest_path))
-        try:
-            self._conn.backup(dest)
-        finally:
-            dest.close()
 
     def close(self) -> None:
         self._conn.close()

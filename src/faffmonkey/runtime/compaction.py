@@ -3,10 +3,6 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import logging
-import os
-import shutil
-import time
-import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -21,7 +17,6 @@ from faffmonkey.types import CompletionRequest, Message, ToolCall
 logger = logging.getLogger(__name__)
 
 MAX_TOOL_RESULT_CHARS = 2000
-MAX_CHECKPOINTS = 5
 MAX_FLUSH_CONTENT_BYTES = 256 * 1024
 
 # memory_flush outcomes. Saved and nothing-to-save both mean nothing was
@@ -584,70 +579,6 @@ def should_compact(
     return tokens >= int(context_window * config.threshold)
 
 
-def _prune_stale_tmp(backups_dir: Path) -> None:
-    if not backups_dir.is_dir():
-        return
-    for entry in backups_dir.iterdir():
-        if entry.is_dir() and entry.name.endswith(".tmp"):
-            age = time.time() - entry.stat().st_mtime
-            if age > 300:
-                shutil.rmtree(entry, ignore_errors=True)
-                logger.info("pruned stale checkpoint tmp: %s", entry.name)
-
-
-def _checkpoint(session_store: SessionStore, state_dir: Path) -> Path | None:
-    backups_dir = state_dir / "backups"
-    backups_dir.mkdir(parents=True, exist_ok=True)
-
-    _prune_stale_tmp(backups_dir)
-
-    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    cp_dir = backups_dir / f"checkpoint_{ts}-{uuid.uuid4().hex[:6]}"
-    tmp_dir = cp_dir.with_suffix(".tmp")
-
-    if tmp_dir.exists():
-        shutil.rmtree(tmp_dir)
-    tmp_dir.mkdir()
-
-    try:
-        session_store.backup(tmp_dir / "sessions.db")
-    except Exception as e:
-        logger.error("checkpoint: database backup failed: %s", e)
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-        return None
-
-    config_src = state_dir / "config.json"
-    if config_src.exists():
-        try:
-            shutil.copy2(str(config_src), str(tmp_dir / "config.json"))
-        except OSError as e:
-            logger.warning("checkpoint: config snapshot failed: %s", e)
-
-    db_in_tmp = tmp_dir / "sessions.db"
-    if not db_in_tmp.exists() or db_in_tmp.stat().st_size == 0:
-        logger.error("checkpoint: verification failed, db missing or empty in tmp")
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-        return None
-
-    os.rename(str(tmp_dir), str(cp_dir))
-
-    existing = sorted(backups_dir.glob("checkpoint_*"), key=lambda p: p.name)
-    existing = [p for p in existing if p.suffix != ".tmp"]
-    to_prune = len(existing) - MAX_CHECKPOINTS
-    pruned = 0
-    for cp in list(existing):
-        if pruned >= to_prune:
-            break
-        if cp.is_dir():
-            shutil.rmtree(cp)
-        else:
-            cp.unlink()
-        pruned += 1
-
-    logger.info("checkpoint: %s", cp_dir.name)
-    return cp_dir
-
-
 def _determine_protected_tail(
     messages: list[Message],
     protect_last_n: int,
@@ -866,11 +797,7 @@ def compact(
     config: Config,
     provider_fn: Callable[[ModelConfig], Provider],
     context_window: int = 128000,
-    state_dir: Path | None = None,
 ) -> dict:
-    if state_dir is None:
-        state_dir = session_store.db_path.parent
-
     history = session_store.get_history(session_id)
     before_count = len(history)
     before_tokens = count_tokens(_serialize_messages(history))
@@ -891,11 +818,6 @@ def compact(
             "after_tokens": before_tokens,
             "skipped": True,
         }
-
-    checkpoint_path = _checkpoint(session_store, state_dir)
-    if checkpoint_path is None:
-        logger.error("compaction aborted: checkpoint failed")
-        return {"aborted": True, "reason": "checkpoint_failed"}
 
     protected = _strip_orphaned_tool_messages(protected)
 

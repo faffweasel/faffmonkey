@@ -54,10 +54,9 @@ def snapshot_data(root: Path, backups_dir: Path) -> Path:
         print("  backed up: state/sessions.db")
 
     # state/backups is skipped: on the legacy layout it holds older
-    # snapshots (a snapshot must not contain its predecessors) and on both
-    # layouts it holds compaction checkpoints. sessions.db* is skipped
-    # because the safe copy above supersedes it (along with its -wal and
-    # -shm, which are meaningless on their own).
+    # snapshots (a snapshot must not contain its predecessors). sessions.db*
+    # is skipped because the safe copy above supersedes it (along with its
+    # -wal and -shm, which are meaningless on their own).
     skip_names = {"backups", "sessions.db", "sessions.db-wal", "sessions.db-shm"}
     for item in sorted(state_dir.iterdir()):
         if item.name in skip_names or item.is_symlink():
@@ -167,8 +166,8 @@ def run_restore(base: Path, name: str, force: bool = False) -> int:
         # Only once the archive is known good. Clear first: extracting over
         # the existing tree is a merge, so anything absent from the tarball
         # (cron-state.json, say) would survive. backups/ is never cleared:
-        # the safety snapshot is in it, and on the legacy layout
-        # state/backups also holds compaction checkpoints.
+        # it holds snapshots, including older ones under state/ on the
+        # legacy layout.
         def _clear_state_contents(d: Path) -> None:
             for entry in d.iterdir():
                 if entry.name == "backups":

@@ -409,8 +409,7 @@ def _migrate_data_root(legacy: Path, root: Path) -> bool:
 
     Data inside the checkout is deleted by whatever replaces the checkout
     on deploy, backups included. Operator snapshots move to root/backups on
-    the way; compaction checkpoints stay in state/backups, which the
-    container mounts.
+    the way.
     """
     print(f"Data found in {legacy}, and {root} has none.")
     print("faffmonkey now keeps its data outside the checkout.")

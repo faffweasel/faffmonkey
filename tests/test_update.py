@@ -788,7 +788,7 @@ class TestDataRootMigration:
         (legacy / "state" / "backups").mkdir(parents=True)
         (legacy / "state" / "config.json").write_text("{}")
         (legacy / "state" / "backups" / "old.tar.gz").write_text("snap")
-        (legacy / "state" / "backups" / "checkpoint_x").mkdir()
+        (legacy / "state" / "backups" / "not_a_snapshot").mkdir()
         (legacy / "workspace" / "memory").mkdir(parents=True)
         (legacy / "workspace" / "memory" / "note.md").write_text("hi")
         (legacy / "extensions").mkdir()
@@ -806,11 +806,11 @@ class TestDataRootMigration:
         assert (root / "state" / "config.json").is_file()
         assert (root / "workspace" / "memory" / "note.md").read_text() == "hi"
         assert (root / "requirements.extra.txt").read_text() == "dep==1\n"
-        # operator snapshots move out of state/; compaction checkpoints
-        # stay where the container mounts them
+        # Only *.tar.gz snapshots move to root/backups; everything else
+        # in state/backups stays with state/.
         assert (root / "backups" / "old.tar.gz").is_file()
         assert not (root / "state" / "backups" / "old.tar.gz").exists()
-        assert (root / "state" / "backups" / "checkpoint_x").is_dir()
+        assert (root / "state" / "backups" / "not_a_snapshot").is_dir()
         # the checkout keeps only the disposable build mirror
         assert not (legacy / "state").exists()
         assert not (legacy / "workspace").exists()

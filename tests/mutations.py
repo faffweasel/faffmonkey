@@ -202,13 +202,6 @@ MUTATIONS: list[Mutation] = [
         why="Compaction summarises the turn the user is mid-way through.",
     ),
     Mutation(
-        name="checkpoint-failure-does-not-abort",
-        path="src/faffmonkey/runtime/compaction.py",
-        old='    checkpoint_path = _checkpoint(session_store, state_dir)\n    if checkpoint_path is None:\n        logger.error("compaction aborted: checkpoint failed")\n        return {"aborted": True, "reason": "checkpoint_failed"}',
-        new="    checkpoint_path = _checkpoint(session_store, state_dir)",
-        why="History is destroyed with no backup when the checkpoint fails.",
-    ),
-    Mutation(
         name="stub-timestamp-not-adjacent",
         path="src/faffmonkey/runtime/compaction.py",
         old="                        timestamp=_just_after(m.timestamp),",
