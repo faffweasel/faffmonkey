@@ -1,15 +1,20 @@
-"""Tests for CLI data-root resolution (FAFF_HOME)."""
+"""Tests for CLI data-root resolution (FAFF_HOME) and chat wiring."""
 
 import argparse
+import json
 from pathlib import Path
+from unittest.mock import patch
 
 from faffmonkey.cli.__main__ import (
     _base_dir_arg,
     _state_dir_arg,
     _workspace_dir_arg,
     build_parser,
+    cmd_chat,
 )
 from faffmonkey.config import apply_compose_env, data_root
+from faffmonkey.runtime.scheduler import main_session_lock
+from faffmonkey.runtime.session import MAIN_SESSION_KEY
 
 
 class TestDataRoot:
@@ -99,3 +104,30 @@ class TestArgResolution:
         assert args.base_dir is None
         args = parser.parse_args(["init"])
         assert args.path is None
+
+
+def test_chat_joins_main_session_under_main_session_lock(tmp_path: Path) -> None:
+    """Terminal chat shares the main conversation and its session lock."""
+    state_dir = tmp_path / "state"
+    workspace_dir = tmp_path / "workspace"
+    state_dir.mkdir()
+    workspace_dir.mkdir()
+    (state_dir / "config.json").write_text(json.dumps({
+        "models": {"main": {
+            "provider": "ollama-local",
+            "model": "llama3",
+            "base_url": "http://localhost:11434/v1",
+        }},
+    }))
+    args = argparse.Namespace(
+        state_dir=str(state_dir), workspace_dir=str(workspace_dir),
+        debug=False, allow_overflow=False,
+    )
+
+    with patch("faffmonkey.runtime.loop.AgentLoop") as agent_loop:
+        cmd_chat(args)
+
+    agent_loop.assert_called_once()
+    kwargs = agent_loop.call_args.kwargs
+    assert kwargs["session_key"] == MAIN_SESSION_KEY
+    assert kwargs["session_lock"] is main_session_lock(state_dir)

@@ -148,7 +148,11 @@ note and starts no agent turn.
   isolates history only: the system prompt is the full bootstrap,
   memory files included, and AGENTS.md rather than code keeps it out
   of the room.
-  `faff chat` keeps its own `cli` session.
+  `faff chat` joins the main session and takes the same lock. Cron
+  deliveries recorded in the main session are in its history from its
+  next turn but are not printed to the terminal. `deliver.channel: "last"`
+  still means the last Telegram or Discord channel: `faff chat` cannot
+  tell `faff run`'s scheduler where the user last spoke.
 - **Isolated**: fresh context for completion-only cron runs, ephemeral.
 - **Agent** (cron only): one ephemeral tool-capable AgentLoop turn.
   Its history stays in memory. Standard loop budgets apply, and `ask`

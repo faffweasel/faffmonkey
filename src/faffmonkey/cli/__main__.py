@@ -142,6 +142,8 @@ def cmd_chat(args: argparse.Namespace) -> None:
 
     from faffmonkey.runtime.bootstrap import load_bootstrap
     from faffmonkey.runtime.loop import AgentLoop
+    from faffmonkey.runtime.scheduler import main_session_lock
+    from faffmonkey.runtime.session import MAIN_SESSION_KEY
     from faffmonkey.runtime.tools import ToolRegistry
     from faffmonkey.runtime.trust import load_trust_store
     from faffmonkey.seams.channel_cli import CLIChannel
@@ -179,6 +181,8 @@ def cmd_chat(args: argparse.Namespace) -> None:
         ).text,
         db_path=state_dir / "sessions.db",
         state_dir=state_dir,
+        session_key=MAIN_SESSION_KEY,
+        session_lock=main_session_lock(state_dir),
         tool_registry=tool_registry,
         workspace=workspace_dir,
         debug=args.debug,

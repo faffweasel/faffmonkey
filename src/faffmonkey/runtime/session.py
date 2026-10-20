@@ -155,8 +155,8 @@ class SessionStore:
         """Return the active main session for a session key, creating it if needed.
 
         The channel_id column stores a session key. Direct conversations
-        under `faff run` share MAIN_SESSION_KEY across channels. Group and
-        guild rooms use `<channel>:<group_id>`; `faff chat` uses `cli`.
+        under `faff run` and `faff chat` share MAIN_SESSION_KEY across
+        channels. Group and guild rooms use `<channel>:<group_id>`.
         """
         # The lookup and the insert are one transaction: two processes opening
         # the same channel concurrently would otherwise both see no row and

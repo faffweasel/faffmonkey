@@ -20,11 +20,12 @@ docker compose down                       # stop
 ```
 
 `faff run` (what the container runs) starts every enabled channel and
-the cron scheduler in one process. `faff chat` is a separate,
-terminal-only session: it shares the workspace and memory, but cron and
-heartbeat deliveries only ever reach the channels `faff run` started.
-If you talk to the agent in `faff chat`, nothing scheduled will show up
-there.
+the cron scheduler in one process. `faff chat` joins the same conversation
+and takes the same session lock. Cron and heartbeat deliveries recorded
+in the main session are in `faff chat`'s history from its next turn but
+are not printed to the terminal. `deliver.channel: "last"` still means
+the last Telegram or Discord channel: `faff chat` cannot tell `faff run`'s
+scheduler where the user last spoke.
 
 `faff run` exits when no channel is configured or a channel fails to
 start, and compose restarts it forever. `docker compose logs --tail=30
@@ -76,7 +77,8 @@ Telegram and Discord are two doors into one conversation: ask on one,
 continue on the other. One turn runs at a time across both. Messages
 in a Telegram group or a Discord guild channel are the exception: each
 room gets its own conversation, because everyone in the room reads the
-reply. `faff chat` is separate from all of it.
+reply. `faff chat` is another door into the same conversation, with turns
+serialised by the same lock.
 
 ### Slash commands
 
@@ -84,6 +86,8 @@ Handled directly by the runtime on every channel and in `faff chat`.
 `/new` may call a model to save memory, `/compact` may call models to
 save and summarise context, and `/goal` starts model-driven execution.
 Telegram registers them as the bot's command menu at startup.
+In `faff chat`, `/new` and `/clear` start a new main session, so Telegram
+and Discord move to it too.
 
 | Command | Effect |
 |---|---|
