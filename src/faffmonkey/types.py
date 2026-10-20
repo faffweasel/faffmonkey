@@ -92,6 +92,7 @@ class Message:
     name: str | None = None
     timestamp: str | None = None
     images: list[str] = field(default_factory=list)
+    id: str | None = field(default=None, compare=False)
 
 
 @dataclass

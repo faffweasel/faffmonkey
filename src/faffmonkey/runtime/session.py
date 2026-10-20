@@ -252,10 +252,13 @@ class SessionStore:
             self._conn.commit()
         return msg_id
 
-    def get_history(self, session_id: str) -> list[Message]:
+    def get_history(
+        self, session_id: str, *, include_compacted: bool = False,
+    ) -> list[Message]:
+        compacted_filter = "" if include_compacted else " AND compacted = 0"
         rows = self._conn.execute(
-            "SELECT role, content, tool_calls, tool_call_id, timestamp, images FROM messages "
-            "WHERE session_id = ? ORDER BY timestamp ASC",
+            "SELECT id, role, content, tool_calls, tool_call_id, timestamp, images FROM messages "
+            f"WHERE session_id = ?{compacted_filter} ORDER BY timestamp ASC",
             (session_id,),
         ).fetchall()
 
@@ -277,6 +280,7 @@ class SessionStore:
             if msg is None:
                 continue
             msg.timestamp = row["timestamp"]
+            msg.id = row["id"]
             result.append(msg)
         return result
 
@@ -345,21 +349,22 @@ class SessionStore:
         if not self._in_transaction:
             self._conn.commit()
 
-    def message_count(self, session_id: str) -> int:
+    def message_count(self, session_id: str, *, include_compacted: bool = False) -> int:
+        compacted_filter = "" if include_compacted else " AND compacted = 0"
         row = self._conn.execute(
-            "SELECT COUNT(*) FROM messages WHERE session_id = ?",
+            f"SELECT COUNT(*) FROM messages WHERE session_id = ?{compacted_filter}",
             (session_id,),
         ).fetchone()
         return row[0]
 
-    def delete_all_messages(self, session_id: str) -> None:
+    def mark_compacted(self, session_id: str, message_ids: list[str]) -> None:
         own_transaction = not self._in_transaction
         if own_transaction:
             self.begin()
         try:
-            self._conn.execute(
-                "DELETE FROM messages WHERE session_id = ?",
-                (session_id,),
+            self._conn.executemany(
+                "UPDATE messages SET compacted = 1 WHERE session_id = ? AND id = ?",
+                ((session_id, message_id) for message_id in message_ids),
             )
             if own_transaction:
                 self.commit()

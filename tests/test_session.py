@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from faffmonkey.runtime.session import SCHEMA_VERSION, SessionStore
-from faffmonkey.types import Message, ToolCall
+from faffmonkey.types import Message, ToolCall, message_to_dict
 
 
 @pytest.fixture
@@ -219,6 +219,52 @@ class TestSessionCRUD:
 
 
 class TestMessagePersistence:
+    def test_stored_id_does_not_change_equality_or_provider_payload(self, store):
+        """Row identity is local metadata, not message content or provider input."""
+        session = store.get_or_create_main_session("cli")
+        message_id = store.append_message(session.id, "user", "hello")
+        message = store.get_history(session.id)[0]
+        unstored = Message(role="user", content="hello", timestamp=message.timestamp)
+        assert message.id == message_id
+        assert unstored.id is None
+        assert message == unstored
+        assert message_to_dict(message) == {"role": "user", "content": "hello"}
+
+    @pytest.mark.parametrize("include_compacted", [False, True])
+    def test_count_and_history_agree_for_each_view(self, store, include_compacted):
+        """Counts and history describe the same session and compaction view."""
+        session = store.get_or_create_main_session("cli")
+        other = store.get_or_create_main_session("telegram")
+        first = store.append_message(session.id, "user", "summarised")
+        second = store.append_message(session.id, "assistant", "recent")
+        foreign = store.append_message(other.id, "user", "another session")
+        store.mark_compacted(session.id, [first, foreign])
+
+        history = store.get_history(session.id, include_compacted=include_compacted)
+        assert store.message_count(
+            session.id, include_compacted=include_compacted,
+        ) == len(history)
+        assert [m.id for m in history] == ([first, second] if include_compacted else [second])
+        assert [m.id for m in store.get_history(session.id)] == [second]
+        assert store.message_count(session.id) == 1
+        assert [m.id for m in store.get_history(other.id)] == [foreign]
+
+    def test_marking_is_not_limited_by_batch_size(self, store, tmp_path):
+        """A head larger than SQLite's parameter limit is marked and committed in full."""
+        session = store.get_or_create_main_session("cli")
+        ids = [store.append_message(session.id, "user", f"message {i}") for i in range(10)]
+        limit = store._conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 3)
+        try:
+            store.mark_compacted(session.id, ids)
+        finally:
+            store._conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limit)
+        assert store.get_history(session.id) == []
+        with sqlite3.connect(tmp_path / "test.db") as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) FROM messages WHERE session_id = ? AND compacted = 1",
+                (session.id,),
+            ).fetchone()[0] == len(ids)
+
     def test_append_and_retrieve(self, store):
         session = store.get_or_create_main_session("cli")
         store.append_message(session.id, "user", "hello")
@@ -322,56 +368,35 @@ class TestDeactivation:
         assert len(store.get_history(s1.id)) == 1
 
 
-class TestDeleteAllMessagesTransaction:
-    def test_delete_is_atomic(self, store):
-        session = store.get_or_create_main_session("cli")
-        for i in range(5):
-            store.append_message(session.id, "user", f"msg {i}")
-        assert store.message_count(session.id) == 5
-        store.delete_all_messages(session.id)
-        assert store.message_count(session.id) == 0
-
-    def test_delete_maintains_in_transaction_flag(self, store):
-        session = store.get_or_create_main_session("cli")
-        store.append_message(session.id, "user", "msg")
-        assert store._in_transaction is False
-        store.delete_all_messages(session.id)
-        assert store._in_transaction is False
-
-    def test_delete_within_caller_transaction_preserves_flag(self, store):
-        session = store.get_or_create_main_session("cli")
-        store.append_message(session.id, "user", "msg")
-        store.begin()
-        assert store._in_transaction is True
-        store.delete_all_messages(session.id)
-        assert store._in_transaction is True
-        store.commit()
-        assert store._in_transaction is False
-
-
 class TestCallerManagedTransaction:
     def test_begin_commit_groups_operations(self, store):
         session = store.get_or_create_main_session("cli")
-        store.append_message(session.id, "user", "before")
+        message_id = store.append_message(session.id, "user", "before")
         store.begin()
-        store.delete_all_messages(session.id)
+        store.mark_compacted(session.id, [message_id])
+        assert store._in_transaction is True
         store.append_message(session.id, "system", "summary")
         store.append_message(session.id, "user", "recent")
         store.commit()
         history = store.get_history(session.id)
         assert len(history) == 2
         assert history[0].content == "summary"
+        assert [m.content for m in store.get_history(session.id, include_compacted=True)] == [
+            "before", "summary", "recent",
+        ]
 
     def test_rollback_reverts_all(self, store):
         session = store.get_or_create_main_session("cli")
-        store.append_message(session.id, "user", "keeper")
+        message_id = store.append_message(session.id, "user", "keeper")
         store.begin()
-        store.delete_all_messages(session.id)
+        store.mark_compacted(session.id, [message_id])
+        assert store._in_transaction is True
         store.append_message(session.id, "system", "should vanish")
         store.rollback()
         history = store.get_history(session.id)
         assert len(history) == 1
         assert history[0].content == "keeper"
+        assert store.get_history(session.id, include_compacted=True) == history
 
 
 class _FailingConn:

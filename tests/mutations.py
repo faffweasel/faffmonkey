@@ -202,6 +202,22 @@ MUTATIONS: list[Mutation] = [
         why="Compaction summarises the turn the user is mid-way through.",
     ),
     Mutation(
+        name="hard-limit-counts-compacted",
+        path="src/faffmonkey/runtime/compaction.py",
+        old="    count = session_store.message_count(session_id)",
+        new="    count = session_store.message_count(session_id, include_compacted=True)",
+        why="Preserved compacted rows keep the hard limit firing after compaction.",
+        tests="tests/test_compaction.py",
+    ),
+    Mutation(
+        name="history-default-includes-compacted",
+        path="src/faffmonkey/runtime/session.py",
+        old="    def get_history(\n        self, session_id: str, *, include_compacted: bool = False,",
+        new="    def get_history(\n        self, session_id: str, *, include_compacted: bool = True,",
+        why="Summarised messages return to the prompt alongside their summary.",
+        tests="tests/test_session.py",
+    ),
+    Mutation(
         name="stub-timestamp-not-adjacent",
         path="src/faffmonkey/runtime/compaction.py",
         old="                        timestamp=_just_after(m.timestamp),",

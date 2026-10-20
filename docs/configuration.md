@@ -116,7 +116,7 @@ an agent turn and calls a model.
 | `threshold` | `0.5` | Fraction of `context_window` the whole request (system prompt plus history) may reach before compaction. An existing config that sets it keeps its value |
 | `target_ratio` | `0.2` | Target size after compaction, as a fraction |
 | `protect_last_n` | `20` | Most recent messages kept verbatim (minimum 1) |
-| `hard_message_limit` | `400` | Message count that triggers compaction regardless of tokens |
+| `hard_message_limit` | `400` | Uncompacted message count that triggers compaction regardless of tokens |
 
 ### daily_note
 

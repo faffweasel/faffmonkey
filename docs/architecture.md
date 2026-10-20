@@ -213,7 +213,7 @@ own reads; bootstrap does not depend on the agent invoking it.
 ### Compaction
 
 When the request (system prompt plus history) crosses the threshold
-(default 0.5 of the context window), the message count exceeds the
+(default 0.5 of the context window), the uncompacted message count reaches the
 hard limit (400), the user runs `/compact`, or the provider returns a
 context-length error. The system prompt counts because it can be 60%
 of the window on its own, and tool results count whole, as the
@@ -228,9 +228,12 @@ prompt. The compaction slot is normally `cheap`, whose window can be a
 fraction of the conversation model's; a single request holding the whole
 head is refused by exactly the pairings that need summarising most.
 Pipeline: summarise via the compaction-routed model into structured sections,
-rebuild the context with the summary plus a protected tail
+then mark the summarised rows compacted and add the summary, so the prompt
+holds the summary plus a protected tail
 (`protect_last_n`, default 20, minimum 1; tool-call/result pairs never
 split).
+Compacted rows stay in sessions.db, out of the prompt; daily capture still
+reads them. An orphaned tool result in the tail is marked compacted.
 
 Summarisation tries the routed compaction model, then the `cheap` model
 slot if it differs, then deterministic truncation. Model failures

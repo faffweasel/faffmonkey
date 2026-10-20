@@ -443,7 +443,7 @@ def _pending_since_note(
     only. Tool traffic is noise for a note and may start mid-exchange."""
     cursor = session_store.daily_note_at(session_id)
     return [
-        m for m in session_store.get_history(session_id)
+        m for m in session_store.get_history(session_id, include_compacted=True)
         if m.role in ("user", "assistant")
         and m.content
         and m.timestamp is not None
@@ -602,7 +602,7 @@ def _just_after(timestamp: str | None) -> str | None:
     """One microsecond after a stored timestamp.
 
     get_history orders by timestamp, so a stub result with no timestamp
-    would take the current wall clock on re-insert and land at the end of
+    would take the current wall clock on insert and land at the end of
     the conversation, detached from the call it answers; strict providers
     reject that sequence on every subsequent turn.
     """
@@ -819,7 +819,10 @@ def compact(
             "skipped": True,
         }
 
-    protected = _strip_orphaned_tool_messages(protected)
+    original_tail = protected
+    protected = _strip_orphaned_tool_messages(original_tail)
+    protected_ids = {msg.id for msg in protected if msg.id is not None}
+    orphaned = [msg for msg in original_tail if msg.id not in protected_ids]
 
     # Summarise OUTSIDE any transaction -- this makes a network call.
     summary_text = _summarise(head, provider_fn, config)
@@ -841,12 +844,16 @@ def compact(
             )
             return {"aborted": True, "reason": "concurrent_modification"}
 
-        session_store.delete_all_messages(session_id)
+        session_store.mark_compacted(
+            session_id, [msg.id for msg in head + orphaned if msg.id is not None],
+        )
         summary_ts = head[0].timestamp if head and head[0].timestamp else None
         session_store.append_message(
             session_id, "system", summary_text, timestamp=summary_ts,
         )
         for msg in protected:
+            if msg.id is not None:
+                continue
             session_store.append_message(
                 session_id,
                 msg.role,

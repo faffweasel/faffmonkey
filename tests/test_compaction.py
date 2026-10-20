@@ -84,6 +84,34 @@ def _populate_session(store: SessionStore, session_id: str, count: int) -> None:
 
 
 class TestShouldCompact:
+    def test_hard_limit_counts_only_uncompacted_rows(self, tmp_path):
+        """Compaction takes a session below the hard limit despite preserving its rows."""
+        store = _make_store(tmp_path)
+        session = store.get_or_create_main_session("test")
+        _populate_session(store, session.id, 12)
+        config = _make_config(compaction=CompactionConfig(
+            protect_last_n=3, hard_message_limit=10,
+        ))
+        assert should_compact(store, session.id, config.compaction, 128000, system_tokens=0)
+        provider = FauxProvider([faux_response(text="## Goal\nsummary")])
+        compact(store, session.id, config, lambda mc: provider)
+        provider.assert_exhausted()
+        assert store.message_count(session.id, include_compacted=True) > 10
+        assert not should_compact(store, session.id, config.compaction, 128000, system_tokens=0)
+
+    def test_token_threshold_counts_only_uncompacted_rows(self, tmp_path):
+        """Summarised text no longer consumes the prompt's token budget."""
+        store = _make_store(tmp_path)
+        session = store.get_or_create_main_session("test")
+        store.append_message(session.id, "user", "x" * 10000)
+        store.append_message(session.id, "assistant", "recent")
+        config = _make_config(compaction=CompactionConfig(protect_last_n=1))
+        assert should_compact(store, session.id, config.compaction, 1000, system_tokens=0)
+        provider = FauxProvider([faux_response(text="## Goal\nsummary")])
+        compact(store, session.id, config, lambda mc: provider)
+        provider.assert_exhausted()
+        assert not should_compact(store, session.id, config.compaction, 1000, system_tokens=0)
+
     def test_below_threshold_returns_false(self, tmp_path):
         store = _make_store(tmp_path)
         session = store.get_or_create_main_session("test")
@@ -532,6 +560,59 @@ class TestThreeTierFallback:
 
 
 class TestCompact:
+    def test_every_original_row_survives_compaction(self, tmp_path):
+        """Compaction preserves every stored row while the prompt holds summary and tail."""
+        store = _make_store(tmp_path)
+        session = store.get_or_create_main_session("test")
+        _populate_session(store, session.id, 30)
+        original = store.get_history(session.id)
+        config = _make_config(compaction=CompactionConfig(protect_last_n=5))
+        summary = "## Goal\nsummary"
+        provider = FauxProvider([faux_response(text=summary)])
+
+        stats = compact(store, session.id, config, lambda mc: provider)
+        provider.assert_exhausted()
+
+        prompt = store.get_history(session.id)
+        assert [m.content for m in prompt] == [summary, *[m.content for m in original[-5:]]]
+        assert [m.id for m in prompt[1:]] == [m.id for m in original[-5:]]
+        assert stats["after_messages"] == len(prompt)
+        stored = store.get_history(session.id, include_compacted=True)
+        assert len(stored) == len(original) + 1
+        by_id = {m.id: m for m in stored}
+        for message in original:
+            assert by_id[message.id] == message
+
+    def test_recompaction_replaces_only_the_prompt_summary(self, tmp_path):
+        """Only the newest summary reaches the prompt; earlier summaries remain stored."""
+        store = _make_store(tmp_path)
+        session = store.get_or_create_main_session("test")
+        _populate_session(store, session.id, 10)
+        original = store.get_history(session.id)
+        config = _make_config(compaction=CompactionConfig(protect_last_n=3))
+        provider = FauxProvider([
+            faux_response(text="## Goal\nfirst summary"),
+            faux_response(text="## Goal\nnewest summary"),
+        ])
+        compact(store, session.id, config, lambda mc: provider)
+        first_summary = store.get_history(session.id)[0]
+        for i in range(5):
+            store.append_message(session.id, "user", f"new message {i}")
+        tail = store.get_history(session.id)[-3:]
+
+        stats = compact(store, session.id, config, lambda mc: provider)
+        provider.assert_exhausted()
+
+        prompt = store.get_history(session.id)
+        assert [m.content for m in prompt] == ["## Goal\nnewest summary", *[m.content for m in tail]]
+        assert [m.role for m in prompt].count("system") == 1
+        assert [m.id for m in prompt[1:]] == [m.id for m in tail]
+        assert stats["after_messages"] == len(prompt)
+        stored = {m.id: m for m in store.get_history(session.id, include_compacted=True)}
+        assert stored[first_summary.id] == first_summary
+        for message in original:
+            assert stored[message.id] == message
+
     def test_full_pipeline(self, tmp_path):
         store = SessionStore(tmp_path / "sessions.db")
         session = store.get_or_create_main_session("test")
@@ -623,7 +704,8 @@ class TestCompact:
         history = store.get_history(session.id)
         assert len(history) == 10
 
-    def test_delete_reinsert_atomic_on_crash(self, tmp_path):
+    def test_failed_summary_append_leaves_every_row_uncompacted(self, tmp_path):
+        """A failed summary write rolls back all marks and preserves the original prompt."""
         store = SessionStore(tmp_path / "sessions.db")
         session = store.get_or_create_main_session("test")
         for i in range(30):
@@ -632,14 +714,12 @@ class TestCompact:
 
         config = _make_config(compaction=CompactionConfig(protect_last_n=5))
 
-        original_append = store.append_message
-        append_count = [0]
+        original = store.get_history(session.id)
 
         def crashing_append(*args, **kwargs):
-            append_count[0] += 1
-            if append_count[0] == 3:
-                raise RuntimeError("simulated crash mid-reinsert")
-            return original_append(*args, **kwargs)
+            assert store.message_count(session.id) == 5
+            assert store.message_count(session.id, include_compacted=True) == 30
+            raise RuntimeError("simulated crash writing summary")
 
         provider = FauxProvider([
             faux_response(text="## Goal\nsummary"),
@@ -655,6 +735,13 @@ class TestCompact:
 
         history = store.get_history(session.id)
         assert len(history) == 30
+        assert history == original
+        assert [m.id for m in history] == [m.id for m in original]
+        assert store.get_history(session.id, include_compacted=True) == original
+        assert store._conn.execute(
+            "SELECT COUNT(*) FROM messages WHERE session_id = ? AND compacted != 0",
+            (session.id,),
+        ).fetchone()[0] == 0
 
     def test_resummarisation_uses_previous_summary(self, tmp_path):
         store = SessionStore(tmp_path / "sessions.db")
@@ -700,14 +787,6 @@ class TestSessionStoreExtensions:
         assert store.message_count(session.id) == 1
         store.append_message(session.id, "assistant", "hi")
         assert store.message_count(session.id) == 2
-
-    def test_delete_all_messages(self, tmp_path):
-        store = _make_store(tmp_path)
-        session = store.get_or_create_main_session("test")
-        _populate_session(store, session.id, 10)
-        assert store.message_count(session.id) == 10
-        store.delete_all_messages(session.id)
-        assert store.message_count(session.id) == 0
 
 
 class TestWorkspaceEscape:
@@ -1329,7 +1408,7 @@ class TestSummaryFitsTheCompactionModel:
 
 
 class TestTimestampPreservation:
-    def test_reappended_messages_keep_original_timestamps(self, tmp_path):
+    def test_tail_keeps_its_original_timestamps(self, tmp_path):
         store = SessionStore(tmp_path / "sessions.db")
         session = store.get_or_create_main_session("test")
         for i in range(30):
@@ -1359,6 +1438,30 @@ class TestTimestampPreservation:
 
 
 class TestOrphanedToolMessages:
+    def test_orphaned_tail_result_is_hidden_but_preserved(self, tmp_path):
+        """An unmatched result is excluded from the prompt without losing its stored row."""
+        store = _make_store(tmp_path)
+        session = store.get_or_create_main_session("test")
+        _populate_session(store, session.id, 10)
+        store.append_message(session.id, "user", "query")
+        orphan_id = store.append_message(
+            session.id, "tool", "orphan result", tool_call_id="tc_orphan",
+        )
+        store.append_message(session.id, "assistant", "answer")
+        store.append_message(session.id, "user", "thanks")
+        config = _make_config(compaction=CompactionConfig(protect_last_n=4))
+        provider = FauxProvider([faux_response(text="## Goal\nsummary")])
+
+        stats = compact(store, session.id, config, lambda mc: provider)
+        provider.assert_exhausted()
+
+        prompt = store.get_history(session.id)
+        assert [m.content for m in prompt] == ["## Goal\nsummary", "query", "answer", "thanks"]
+        assert orphan_id not in {m.id for m in prompt}
+        assert stats["after_messages"] == len(prompt)
+        stored = store.get_history(session.id, include_compacted=True)
+        assert [m.content for m in stored if m.id == orphan_id] == ["orphan result"]
+
     def test_orphaned_tool_messages_stripped(self):
         tail = [
             Message(role="user", content="query"),
@@ -1588,15 +1691,13 @@ class TestOrphanStubOrdering:
         store.append_message(session.id, "assistant", "not sure")
         store.append_message(session.id, "user", "try again")
 
-        tail = _strip_orphaned_tool_messages(store.get_history(session.id))
-        store.delete_all_messages(session.id)
-        for msg in tail:
-            store.append_message(
-                session.id, msg.role, msg.content or None,
-                msg.tool_calls, msg.tool_call_id, timestamp=msg.timestamp,
-            )
+        config = _make_config(compaction=CompactionConfig(protect_last_n=4))
+        provider = FauxProvider([faux_response(text="## Goal\nsummary")])
+        stats = compact(store, session.id, config, lambda mc: provider)
+        provider.assert_exhausted()
 
         history = store.get_history(session.id)
+        assert stats["after_messages"] == len(history)
         stub_index = next(
             i for i, m in enumerate(history) if m.tool_call_id == "tc_crash"
         )
@@ -1677,6 +1778,36 @@ class TestDailyNote:
         return faux_response(tool_calls=[{
             "name": "daily_note", "arguments": {"content": content},
         }])
+
+    def test_capture_sees_conversation_compacted_before_the_note(self, tmp_path):
+        """Compaction before capture preserves all pending conversation text for the note."""
+        from faffmonkey.runtime.compaction import daily_note, daily_note_due
+        workspace, store, session, config = self._session(tmp_path)
+        _populate_session(store, session.id, 6)
+        store.append_message(
+            session.id, "assistant", "running",
+            [ToolCall(id="tc_crash", name="shell_exec", arguments={})],
+        )
+        store.append_message(session.id, "user", "what happened?")
+        store.append_message(session.id, "assistant", "not sure")
+        original = store.get_history(session.id)
+        config.compaction = CompactionConfig(protect_last_n=3)
+        summariser = FauxProvider([faux_response(text="## Goal\nsummary")])
+        compact(store, session.id, config, lambda mc: summariser)
+        summariser.assert_exhausted()
+        assert len([m for m in store.get_history(session.id) if m.role == "user"]) == 1
+        assert daily_note_due(store, session.id, config.daily_note)
+        provider = FauxProvider([self._note_response("Kept the conversation.")])
+
+        assert daily_note(store, session.id, workspace, lambda mc: provider, config)
+        provider.assert_exhausted()
+
+        assert [(m.role, m.content) for m in provider.calls[0].messages[1:]] == [
+            (m.role, m.content) for m in original
+        ]
+        assert store.daily_note_at(session.id) == original[-1].timestamp
+        notes = list((workspace / "memory" / "daily").glob("*.md"))
+        assert len(notes) == 1 and "Kept the conversation." in notes[0].read_text()
 
     def test_appends_to_today_in_the_configured_timezone(self, tmp_path):
         from faffmonkey.runtime.compaction import daily_note
