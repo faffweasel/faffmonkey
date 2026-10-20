@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from faffmonkey.runtime.session import SCHEMA_VERSION, SessionStore
-from faffmonkey.types import ToolCall
+from faffmonkey.types import Message, ToolCall
 
 
 @pytest.fixture
@@ -92,6 +92,103 @@ class TestSchemaVersioning:
             store = SessionStore(db_path)
             try:
                 assert store.memory_flush_progress(session.id) is None
+            finally:
+                store.close()
+
+        with patch.object(SessionStore, "begin", new=concurrent_begin):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [pool.submit(open_store) for _ in range(2)]
+                for future in futures:
+                    future.result(timeout=10)
+
+    def test_compacted_upgrade_preserves_existing_history(self, db_path):
+        """Adding compaction state preserves conversations and defaults messages to zero."""
+        conn = sqlite3.connect(str(db_path))
+        conn.executescript("""\
+            CREATE TABLE schema_version (version INTEGER NOT NULL);
+            INSERT INTO schema_version (version) VALUES (1);
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                type TEXT NOT NULL CHECK(type IN ('main', 'isolated')),
+                channel_id TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                daily_note_at TEXT
+            );
+            CREATE INDEX idx_sessions_active ON sessions(channel_id, active, type);
+            CREATE TABLE messages (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES sessions(id),
+                role TEXT NOT NULL,
+                content TEXT,
+                tool_calls TEXT,
+                tool_call_id TEXT,
+                timestamp TEXT NOT NULL,
+                images TEXT
+            );
+            CREATE INDEX idx_messages_session ON messages(session_id, timestamp);
+        """)
+        timestamp = "2026-08-25T12:00:00+00:00"
+        conn.execute(
+            "INSERT INTO sessions (id, type, channel_id, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("session", "main", "main", timestamp, timestamp),
+        )
+        conn.execute(
+            "INSERT INTO messages (id, session_id, role, content, timestamp, images) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            ("message", "session", "user", "Keep this history.", timestamp,
+             '["shared/inbox/photo.png"]'),
+        )
+        conn.commit()
+        conn.close()
+
+        store = SessionStore(db_path)
+        try:
+            assert store.get_or_create_main_session("main").id == "session"
+            assert store.get_history("session") == [Message(
+                role="user", content="Keep this history.", timestamp=timestamp,
+                images=["shared/inbox/photo.png"],
+            )]
+            row = store._conn.execute(
+                "SELECT compacted FROM messages WHERE id = ?", ("message",),
+            ).fetchone()
+            assert row[0] == 0
+        finally:
+            store.close()
+
+    def test_fresh_messages_default_to_uncompacted(self, store):
+        """Messages have a required integer compaction flag that defaults to zero."""
+        columns = store._conn.execute("PRAGMA table_info(messages)").fetchall()
+        assert tuple(columns[-1])[1:] == ("compacted", "INTEGER", 1, "0", 0)
+        session = store.get_or_create_main_session("main")
+        message_id = store.append_message(session.id, "user", "Keep this history.")
+        row = store._conn.execute(
+            "SELECT compacted FROM messages WHERE id = ?", (message_id,),
+        ).fetchone()
+        assert row[0] == 0
+
+    def test_concurrent_openers_can_upgrade_compacted(self, db_path):
+        """Channel and scheduler startup can add compaction state to the same database."""
+        store = SessionStore(db_path)
+        store.close()
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("ALTER TABLE messages DROP COLUMN compacted")
+        conn.commit()
+        conn.close()
+        ready = threading.Barrier(2)
+        begin = SessionStore.begin
+
+        def concurrent_begin(store):
+            ready.wait(timeout=5)
+            begin(store)
+
+        def open_store():
+            store = SessionStore(db_path)
+            try:
+                columns = store._conn.execute("PRAGMA table_info(messages)").fetchall()
+                assert "compacted" in {row[1] for row in columns}
             finally:
                 store.close()
 

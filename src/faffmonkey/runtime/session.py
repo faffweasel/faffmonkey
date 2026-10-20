@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS messages (
     tool_calls TEXT,
     tool_call_id TEXT,
     timestamp TEXT NOT NULL,
-    images TEXT
+    images TEXT,
+    compacted INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_messages_session
@@ -120,6 +121,23 @@ class SessionStore:
                 if "memory_flush" not in columns:
                     cursor.execute("ALTER TABLE sessions ADD COLUMN memory_flush TEXT")
                     logger.info("added sessions.memory_flush column")
+                self.commit()
+            except Exception:
+                self.rollback()
+                raise
+
+        message_columns = {
+            row[1] for row in cursor.execute("PRAGMA table_info(messages)").fetchall()
+        }
+        if "messages" in tables and "compacted" not in message_columns:
+            self.begin()
+            try:
+                columns = {row[1] for row in cursor.execute("PRAGMA table_info(messages)")}
+                if "compacted" not in columns:
+                    cursor.execute(
+                        "ALTER TABLE messages ADD COLUMN compacted INTEGER NOT NULL DEFAULT 0"
+                    )
+                    logger.info("added messages.compacted column")
                 self.commit()
             except Exception:
                 self.rollback()
