@@ -101,7 +101,7 @@ and Discord move to it too.
 | `/help` | List these |
 | `/status` | Routing, the conversation model's context window and compaction threshold, session id and message count, token usage this process, cron health (runs in the last 24h, failures) |
 | `/new` | Note this conversation in today's log, then start a new session |
-| `/clear` | New session without the memory flush |
+| `/clear` | Delete this conversation and its notes in the daily log |
 | `/model` | Show slots and routing, or change a slot's model or provider; changes are saved. See [Model switching](configuration.md#switching-models-at-runtime) for syntax and requirements |
 | `/compact` | Compact the context now |
 | `/skill <name> [action] [args]` | Read a SKILL.md, or run an action directly |
@@ -111,8 +111,9 @@ and Discord move to it too.
 `/new` always starts a new session; if the note fails, the old
 conversation stays in sessions.db and the next capture notes it once
 a model answers.
-`/clear` skips the save, retaining the old session history in SQLite and
-leaving existing memory files intact.
+`/clear` deletes the conversation and its notes in the daily log at
+once; anything saved to a person, project or MEMORY.md at the user's
+request stays until they ask the agent to forget it.
 
 ### Sending files to the agent
 

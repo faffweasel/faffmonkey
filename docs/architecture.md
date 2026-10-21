@@ -271,11 +271,11 @@ since the last capture, whichever first, `daily_note` sends the user and
 assistant text since the cursor with a single tool, `daily_note(content)`.
 A capture requires at least one new user message; before the first
 capture, elapsed time is measured from the first pending user message.
-The prompt names the current date and `memory/daily/<date>.md`, using
-the configured timezone; the tool description names the same file.
-The date is fixed before the request, so a response crossing midnight
-still goes to the named file. It tries the compaction route first,
-then the conversation route.
+Entries carry the time of the latest message they cover, converted to
+the configured timezone. The prompt, tool description and
+`memory/daily/<date>.md` file use that message's local date, fixed before
+the request so a response crossing midnight still goes to the named file.
+It tries the compaction route first, then the conversation route.
 The runtime appends the content, prefixed with the local time, to
 the named file; the model never chooses the path and nothing is ever
 overwritten. The marker advances after a saved note or an explicit
@@ -288,6 +288,14 @@ no compaction, no new session,
 history untouched. Idle sessions make no calls. The evening job's full
 flush remains the detailed write-up; the note is what survives when it
 fails.
+
+`/clear` removes capture entries in the cleared main conversation's
+local time window, from its earliest message (including compacted rows)
+through the current minute, and refreshes the memory index when notes
+changed. It then deletes the session and its messages and starts a new
+session. A log-removal failure leaves the session available for retry.
+Group conversations are deleted without touching the daily log. Anything
+saved to a person, project or MEMORY.md at the user's request stays.
 
 ### Goal loop
 

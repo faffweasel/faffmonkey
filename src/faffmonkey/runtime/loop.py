@@ -73,7 +73,7 @@ SLASH_COMMANDS = {
     "/help": "list available slash commands",
     "/status": "show runtime status",
     "/new": "note this conversation in today's log, then start a new session",
-    "/clear": "start new session (no memory flush)",
+    "/clear": "delete this conversation and its notes in the daily log",
     "/model": "show model config, or /model <slot> [provider] <model> to switch",
     "/compact": "force compaction now",
     "/skill": "invoke a skill: /skill <name>",
@@ -422,6 +422,7 @@ def handle_slash_command(
     capture_fn: Callable[[], bool] | None = None,
     status_fn: Callable[[], str] | None = None,
     state_dir: Path | None = None,
+    delete_fn: Callable[[], None] | None = None,
 ) -> str | None:
     text = text.strip()
     if not text.startswith("/"):
@@ -453,10 +454,16 @@ def handle_slash_command(
             "today's log yet; it's kept, and I'll note it once the provider is back."
         )
     if cmd == "/clear":
-        clear_history()
+        if delete_fn is not None:
+            delete_fn()
+        else:
+            clear_history()
         if new_session is not None:
             new_session()
-        return "Session reset."
+        return (
+            "Deleted this conversation and its notes in the daily log. "
+            "Anything I saved to a person, project or MEMORY.md stays; ask me to forget it."
+        )
     if cmd == "/model":
         return _handle_model(args, config, state_dir)
     if cmd == "/compact":
@@ -602,6 +609,21 @@ class AgentLoop:
         # /status calls this "Tokens this session", so a session reset has
         # to reset it.
         self.usage_total = TokenUsage()
+
+    def _delete_conversation(self) -> None:
+        if self._store is not None and self._session_id is not None:
+            if self._active_key == MAIN_SESSION_KEY and self._workspace is not None:
+                from faffmonkey.runtime.compaction import remove_daily_notes, refresh_memory_index
+
+                messages = self._store.get_history(self._session_id, include_compacted=True)
+                if messages:
+                    start = datetime.fromisoformat(messages[0].timestamp).astimezone(self.config.timezone)
+                    end = datetime.now(self.config.timezone)
+                    if remove_daily_notes(self._workspace, start, end):
+                        refresh_memory_index(self._workspace, str(self.config.timezone))
+            self._store.delete_session(self._session_id)
+            self._session_id = None
+        self.clear_history()
 
     def _new_session(self) -> None:
         if self._store is not None:
@@ -1179,6 +1201,7 @@ class AgentLoop:
             capture_fn=capture_fn,
             status_fn=self._do_status,
             state_dir=None if self._config_readonly else self._state_dir,
+            delete_fn=self._delete_conversation,
         )
         if slash_result is not None:
             return slash_result

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
@@ -1809,19 +1809,19 @@ class TestDailyNote:
         notes = list((workspace / "memory" / "daily").glob("*.md"))
         assert len(notes) == 1 and "Kept the conversation." in notes[0].read_text()
 
-    def test_appends_to_today_in_the_configured_timezone(self, tmp_path):
+    def test_appends_to_the_latest_message_date_in_the_configured_timezone(self, tmp_path):
         from faffmonkey.runtime.compaction import daily_note
         workspace, store, session, config = self._session(tmp_path)
-        store.append_message(session.id, "user", "the deadline moved to Friday")
-        store.append_message(session.id, "assistant", "noted")
+        store.append_message(
+            session.id, "user", "the deadline moved to Friday",
+            timestamp="2026-08-24T17:19:00+00:00",
+        )
+        store.append_message(
+            session.id, "assistant", "noted", timestamp="2026-08-24T17:20:00+00:00",
+        )
         provider = FauxProvider([self._note_response("Deadline moved to Friday.")])
 
-        # 17:20 UTC on the 24th is 00:20 on the 25th in Bangkok.
-        fixed = datetime(2026, 8, 25, 0, 20, tzinfo=ZoneInfo("Asia/Bangkok"))
-        with patch("faffmonkey.runtime.compaction.datetime") as dt:
-            dt.now.return_value = fixed
-            dt.fromisoformat = datetime.fromisoformat
-            assert daily_note(store, session.id, workspace, lambda mc: provider, config)
+        assert daily_note(store, session.id, workspace, lambda mc: provider, config)
 
         daily = workspace / "memory" / "daily"
         assert sorted(p.name for p in daily.iterdir()) == ["2026-08-25.md"]
@@ -1834,30 +1834,30 @@ class TestDailyNote:
         """The prompt, tool and saved file share the request's local date across midnight."""
         from faffmonkey.runtime.compaction import daily_note
         workspace, store, session, config = self._session(tmp_path)
-        store.append_message(session.id, "user", "the deadline moved to Friday")
-        # 17:20 UTC on the 24th is 00:20 on the 25th in Bangkok.
-        fixed = datetime(2026, 8, 25, 0, 20, tzinfo=ZoneInfo("Asia/Bangkok"))
+        store.append_message(
+            session.id, "user", "the deadline moved to Friday",
+            timestamp="2026-08-24T16:59:00+00:00",
+        )
         provider = MagicMock()
-        with patch("faffmonkey.runtime.compaction.datetime") as dt:
-            dt.now.return_value = fixed
-            dt.fromisoformat = datetime.fromisoformat
 
-            def respond(request):
-                dt.now.return_value = fixed + timedelta(days=1)
-                return self._note_response("The user's deadline moved to Friday.")
+        def respond(request):
+            store.append_message(
+                session.id, "assistant", "noted", timestamp="2026-08-24T17:00:00+00:00",
+            )
+            return self._note_response("The user's deadline moved to Friday.")
 
-            provider.complete.side_effect = respond
-            assert daily_note(store, session.id, workspace, lambda mc: provider, config)
-            request = provider.complete.call_args.args[0]
-            for text in (
-                request.messages[0].content, request.tools[0]["function"]["description"],
-            ):
-                assert "memory/daily/2026-08-25.md" in text
-                assert "2026-08-26" not in text
+        provider.complete.side_effect = respond
+        assert daily_note(store, session.id, workspace, lambda mc: provider, config)
+        request = provider.complete.call_args.args[0]
+        for text in (
+            request.messages[0].content, request.tools[0]["function"]["description"],
+        ):
+            assert "memory/daily/2026-08-24.md" in text
+            assert "2026-08-25" not in text
 
         daily = workspace / "memory" / "daily"
-        assert sorted(p.name for p in daily.iterdir()) == ["2026-08-25.md"]
-        assert "The user's deadline moved to Friday." in (daily / "2026-08-25.md").read_text()
+        assert sorted(p.name for p in daily.iterdir()) == ["2026-08-24.md"]
+        assert "- 23:59 The user's deadline moved to Friday." in (daily / "2026-08-24.md").read_text()
 
     def test_model_never_chooses_the_path(self, tmp_path):
         from faffmonkey.runtime.compaction import daily_note
@@ -2100,3 +2100,43 @@ class TestMemoryIndexRefresh:
         assert result == FLUSH_SAVED
         assert (workspace / "MEMORY.md").read_text() == "flushed"
         assert "index blew up" in caplog.text
+
+
+class TestRemoveDailyNotes:
+    def test_only_capture_entries_in_the_inclusive_minute_window_are_removed(self, tmp_path):
+        """Removal preserves every byte outside matching capture entries."""
+        from faffmonkey.runtime.compaction import remove_daily_notes
+
+        daily = tmp_path / "memory" / "daily"
+        daily.mkdir(parents=True)
+        path = daily / "2026-08-25.md"
+        before = b"# 2026-08-25\r\n\r\n- 09:59 Earlier\r\n"
+        removed = b"\n- 10:00 First\n\n- 10:30 Second\n  continuation\n"
+        after = b"Handwritten line  \n\n- 07:00 Morning\n\n- 10:31 Later\n"
+        path.write_bytes(before + removed + after)
+        start = datetime(2026, 8, 25, 10, 0, 59, tzinfo=ZoneInfo("Asia/Bangkok"))
+        end = start.replace(minute=30, second=0)
+
+        assert remove_daily_notes(tmp_path, start, end)
+        assert path.read_bytes() == before + after
+        assert not remove_daily_notes(tmp_path, start, end)
+
+    def test_window_across_midnight_removes_both_dates(self, tmp_path):
+        """Each date uses its own inclusive portion of a multi-day window."""
+        from faffmonkey.runtime.compaction import remove_daily_notes
+
+        daily = tmp_path / "memory" / "daily"
+        daily.mkdir(parents=True)
+        first = daily / "2026-08-25.md"
+        second = daily / "2026-08-26.md"
+        kept = b"# 2026-08-25\n\n- 23:58 Earlier\n"
+        first.write_bytes(kept + b"\n- 23:59 Before midnight\n")
+        second.write_bytes(b"# 2026-08-26\n\n- 00:00 After midnight\n\n- 00:02 Later\n")
+
+        assert remove_daily_notes(
+            tmp_path,
+            datetime(2026, 8, 25, 23, 59, tzinfo=timezone.utc),
+            datetime(2026, 8, 26, 0, 1, tzinfo=timezone.utc),
+        )
+        assert first.read_bytes() == kept
+        assert second.read_bytes() == b"# 2026-08-26\n\n- 00:02 Later\n"

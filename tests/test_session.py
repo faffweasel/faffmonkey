@@ -558,3 +558,48 @@ class TestDailyNoteCursor:
         b = store.get_or_create_main_session("cli")
         assert b.id != a.id
         assert store.daily_note_at(b.id) is None
+
+
+class TestDeleteSession:
+    def test_deletes_session_and_all_messages_persistently(self, store, tmp_path):
+        """Deletion removes compacted and live rows without affecting another session."""
+        session = store.get_or_create_main_session("cli")
+        old = store.append_message(session.id, "user", "old")
+        store.mark_compacted(session.id, [old])
+        store.append_message(session.id, "assistant", "recent")
+        other = store.get_or_create_main_session("telegram:group")
+        store.append_message(other.id, "user", "keep")
+
+        store.delete_session(session.id)
+        with sqlite3.connect(tmp_path / "test.db") as conn:
+            assert conn.execute("SELECT id FROM sessions WHERE id = ?", (session.id,)).fetchone() is None
+            assert conn.execute("SELECT id FROM messages WHERE session_id = ?", (session.id,)).fetchall() == []
+        assert [m.content for m in store.get_history(other.id)] == ["keep"]
+
+    def test_delete_defers_to_the_callers_transaction(self, store):
+        """Rolling back a caller's transaction restores the session and its messages."""
+        session = store.get_or_create_main_session("cli")
+        store.append_message(session.id, "user", "keep")
+        history = store.get_history(session.id)
+        store.begin()
+        store.delete_session(session.id)
+        store.append_message(store.get_or_create_main_session("other").id, "user", "discard")
+        store.rollback()
+
+        assert store.get_or_create_main_session("cli").id == session.id
+        assert store.get_history(session.id) == history
+        assert store._conn.execute("SELECT id FROM sessions WHERE channel_id = 'other'").fetchall() == []
+
+    def test_failure_deleting_session_rolls_back_message_deletion(self, store):
+        """A failed session deletion cannot leave its messages missing."""
+        session = store.get_or_create_main_session("cli")
+        store.append_message(session.id, "user", "keep")
+        history = store.get_history(session.id)
+        store._conn.execute(
+            "CREATE TRIGGER reject_delete BEFORE DELETE ON sessions "
+            "BEGIN SELECT RAISE(ABORT, 'cannot delete session'); END"
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="cannot delete session"):
+            store.delete_session(session.id)
+        assert store.get_history(session.id) == history
+        assert store.get_or_create_main_session("cli").id == session.id

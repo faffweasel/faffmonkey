@@ -296,6 +296,21 @@ class SessionStore:
             self._conn.commit()
         logger.info("deactivated session %s", session_id)
 
+    def delete_session(self, session_id: str) -> None:
+        """Delete a session and its messages together, within the caller's transaction if any."""
+        own_transaction = not self._in_transaction
+        if own_transaction:
+            self.begin()
+        try:
+            self._conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+            self._conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+            if own_transaction:
+                self.commit()
+        except Exception:
+            if own_transaction:
+                self.rollback()
+            raise
+
     def retired_session_ids(self, channel_id: str, since: str) -> list[str]:
         """Inactive sessions for a key retired at or after a UTC timestamp, oldest first."""
         rows = self._conn.execute(

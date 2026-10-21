@@ -3,6 +3,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import logging
+import re
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -469,9 +470,8 @@ def daily_note_due(
 
 
 def _append_daily_note(workspace: Path, content: str, now: datetime) -> Path:
-    """The runtime picks the file (today, in the user's timezone) and only
-    ever appends. Left to choose, the model favours whichever log already
-    has content, which may be yesterday's."""
+    """The runtime fixes the file and time from the covered messages.
+    Left to choose, the model favours whichever log already has content."""
     path = workspace / "memory" / "daily" / f"{now.date().isoformat()}.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = content.strip().splitlines()
@@ -483,6 +483,36 @@ def _append_daily_note(workspace: Path, content: str, now: datetime) -> Path:
     return path
 
 
+def remove_daily_notes(workspace: Path, start: datetime, end: datetime) -> bool:
+    """Remove capture entries in an inclusive local minute window.
+
+    Work in bytes so unrelated text and line endings remain untouched.
+    """
+    entry = re.compile(
+        rb"^(?:\r?\n)?- ((?:[01][0-9]|2[0-3]):[0-5][0-9]) [^\r\n]*(?:\r?\n|$)"
+        rb"(?:  [^\r\n]*(?:\r?\n|$))*",
+        re.MULTILINE,
+    )
+    changed = False
+    for day in range((end.date() - start.date()).days + 1):
+        date = start.date() + timedelta(days=day)
+        path = workspace / "memory" / "daily" / f"{date.isoformat()}.md"
+        lower = start.strftime("%H:%M").encode() if date == start.date() else b"00:00"
+        upper = end.strftime("%H:%M").encode() if date == end.date() else b"23:59"
+        try:
+            original = path.read_bytes()
+        except FileNotFoundError:
+            continue
+        remaining = entry.sub(
+            lambda match: b"" if lower <= match[1] <= upper else match[0],
+            original,
+        )
+        if remaining != original:
+            path.write_bytes(remaining)
+            changed = True
+    return changed
+
+
 def daily_note(
     session_store: SessionStore,
     session_id: str,
@@ -491,7 +521,8 @@ def daily_note(
     config: Config,
 ) -> bool:
     """Ask the cheap model whether the conversation since the last note
-    holds anything for today's daily log, and append it if so.
+    holds anything for the daily log of its latest message's local date,
+    and append it if so.
 
     Storage only: history is untouched, no compaction, no new session.
     The cursor advances after a note or an explicit NOTHING_TO_SAVE.
@@ -502,7 +533,7 @@ def daily_note(
     if not pending:
         return True
     latest = max(m.timestamp for m in pending if m.timestamp is not None)
-    now = datetime.now(config.timezone)
+    now = datetime.fromisoformat(latest).astimezone(config.timezone)
     date = now.date().isoformat()
     messages = [
         Message(role="system", content=_daily_note_prompt(date)),

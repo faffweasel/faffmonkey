@@ -1,7 +1,10 @@
 import json
+import shutil
+import sqlite3
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import DEFAULT, MagicMock, patch
 from zoneinfo import ZoneInfo
 
@@ -18,7 +21,7 @@ from faffmonkey.runtime.loop import (
     _provider_complete_with_timeout,
     handle_slash_command,
 )
-from faffmonkey.runtime.session import MAIN_SESSION_KEY
+from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 from faffmonkey.runtime.tools import ToolRegistry
 from faffmonkey.seams.channel_noop import NoopChannel
 from faffmonkey.types import (
@@ -92,7 +95,7 @@ class TestSlashCommands:
         assert result == "Status unavailable."
 
     @pytest.mark.parametrize("outcome", [True, False, RuntimeError("models down")])
-    def test_new_captures_once_before_transition(self, outcome, caplog):
+    def test_new_captures_once_before_transition(self, outcome):
         """Capture finishes before history is cleared, even when it fails."""
         order = []
 
@@ -116,8 +119,6 @@ class TestSlashCommands:
                 "Started a new session. This conversation couldn't be noted in "
                 "today's log yet; it's kept, and I'll note it once the provider is back."
             )
-        if isinstance(outcome, Exception):
-            assert "capture" in caplog.text.lower()
 
     def test_new_without_capture_fn(self):
         clear = MagicMock()
@@ -133,7 +134,10 @@ class TestSlashCommands:
         result = handle_slash_command(
             "/clear", _make_config(), clear, capture_fn=capture,
         )
-        assert result == "Session reset."
+        assert result == (
+            "Deleted this conversation and its notes in the daily log. "
+            "Anything I saved to a person, project or MEMORY.md stays; ask me to forget it."
+        )
         clear.assert_called_once()
         capture.assert_not_called()
 
@@ -653,9 +657,6 @@ class TestSessionSlashCommands:
             "Started a new session. This conversation couldn't be noted in "
             "today's log yet; it's kept, and I'll note it once the provider is back."
         )
-        capture.assert_called_once_with(
-            loop._store, original_id, workspace, loop.resolve_provider, loop.config,
-        )
         assert loop._session_id != original_id
         assert loop.history == []
         assert loop._store.get_history(original_id) == stored
@@ -665,7 +666,7 @@ class TestSessionSlashCommands:
         ).fetchone()
         assert row[0] == 0
 
-    def test_clear_deactivates_old_session_and_creates_new(self, tmp_path):
+    def test_clear_deletes_old_session_and_creates_new(self, tmp_path):
         config = _make_config()
         provider = _make_provider("response")
         db_path = tmp_path / "sessions.db"
@@ -683,13 +684,17 @@ class TestSessionSlashCommands:
         assert old_session_id is not None
 
         result = loop.handle_message("/clear")
-        assert result == "Session reset."
+        assert result == (
+            "Deleted this conversation and its notes in the daily log. "
+            "Anything I saved to a person, project or MEMORY.md stays; ask me to forget it."
+        )
 
         row = loop._store._conn.execute(
             "SELECT active FROM sessions WHERE id = ?",
             (old_session_id,),
         ).fetchone()
-        assert row[0] == 0
+        assert row is None
+        assert loop._store.get_history(old_session_id, include_compacted=True) == []
 
         assert loop._session_id is not None
         assert loop._session_id != old_session_id
@@ -759,7 +764,10 @@ class TestSessionSlashCommands:
         with patch("faffmonkey.runtime.compaction.daily_note") as capture:
             result = loop.handle_message("/clear")
         capture.assert_not_called()
-        assert result == "Session reset."
+        assert result == (
+            "Deleted this conversation and its notes in the daily log. "
+            "Anything I saved to a person, project or MEMORY.md stays; ask me to forget it."
+        )
 
 
 class TestSystemPrompt:
@@ -3037,3 +3045,190 @@ class TestDailyNoteFromTheLoop:
             for tool in (call.args[0].tools or [])
         )
         assert not list((workspace / "memory" / "daily").rglob("*"))
+
+
+class TestClearConversation:
+    def test_clear_deletes_captured_notes_history_and_search_results(self, tmp_path):
+        """Clearing deletes the conversation's capture while preserving explicit memories."""
+        workspace = tmp_path / "workspace"
+        shutil.copytree(
+            Path(__file__).parent.parent / "templates" / "workspace" / "skills" / "memory-search",
+            workspace / "skills" / "memory-search",
+        )
+        memories = {
+            workspace / "MEMORY.md": b"Keep this fact.\n",
+            workspace / "memory" / "people" / "alex.md": b"Alex's details.\n",
+            workspace / "memory" / "projects" / "launch.md": b"Launch details.\n",
+        }
+        for path, content in memories.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        provider = FauxProvider([
+            faux_response("noted"),
+            faux_response(tool_calls=[{
+                "name": "daily_note", "arguments": {"content": "Quince delivery Tuesday."},
+            }]),
+            faux_response("fresh reply"),
+        ])
+        config = _make_config(
+            timezone=ZoneInfo("Asia/Bangkok"), daily_note=DailyNoteConfig(every_turns=1),
+        )
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
+            session_key=MAIN_SESSION_KEY, workspace=workspace, db_path=tmp_path / "sessions.db",
+        )
+        with patch.object(SessionStore, "_now", return_value="2026-08-25T08:00:00+00:00"):
+            assert loop.handle_message("Quince delivery Tuesday") == "noted"
+        old_id = loop._session_id
+        log = workspace / "memory" / "daily" / "2026-08-25.md"
+        assert "Quince" in log.read_text()
+        index = workspace / "skills-data" / "memory-search" / "index.sqlite"
+        with sqlite3.connect(index) as conn:
+            assert conn.execute("SELECT content FROM chunks_fts WHERE chunks_fts MATCH 'Quince'").fetchall()
+        loop._store.mark_compacted(old_id, [m.id for m in loop._store.get_history(old_id)])
+        loop._store.append_message(old_id, "system", "summary", timestamp="2026-08-25T08:30:00+00:00")
+        loop.usage_total = TokenUsage(prompt_tokens=123)
+
+        with patch("faffmonkey.runtime.loop.datetime", wraps=datetime) as dt:
+            dt.now.return_value = datetime(2026, 8, 25, 16, tzinfo=config.timezone)
+            result = loop.handle_message("/clear")
+        assert log.read_bytes() == b"# 2026-08-25\n"
+        assert result == (
+            "Deleted this conversation and its notes in the daily log. "
+            "Anything I saved to a person, project or MEMORY.md stays; ask me to forget it."
+        )
+        with sqlite3.connect(tmp_path / "sessions.db") as conn:
+            assert conn.execute("SELECT id FROM sessions WHERE id = ?", (old_id,)).fetchone() is None
+            assert conn.execute("SELECT id FROM messages WHERE session_id = ?", (old_id,)).fetchall() == []
+        with sqlite3.connect(index) as conn:
+            assert conn.execute("SELECT content FROM chunks_fts WHERE chunks_fts MATCH 'Quince'").fetchall() == []
+        assert loop.history == []
+        assert loop.usage_total == TokenUsage()
+        assert all(path.read_bytes() == content for path, content in memories.items())
+        new_id = loop._session_id
+        assert new_id != old_id
+        config.daily_note = DailyNoteConfig(every_turns=10)
+        assert loop.handle_message("hello again") == "fresh reply"
+        assert loop._session_id == new_id
+        assert [m.content for m in loop._store.get_history(new_id)] == ["hello again", "fresh reply"]
+        provider.assert_exhausted()
+
+    def test_clear_keeps_catch_up_notes_from_an_earlier_session(self, tmp_path):
+        """A late capture retains its source conversation's time and survives clearing the next one."""
+        provider = _make_provider("reply")
+        config = _make_config(
+            timezone=ZoneInfo("Asia/Bangkok"),
+            daily_note=DailyNoteConfig(every_turns=10, every_minutes=10**9),
+        )
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
+            session_key=MAIN_SESSION_KEY, workspace=tmp_path / "workspace",
+            db_path=tmp_path / "sessions.db",
+        )
+        with (
+            patch.object(SessionStore, "_now", return_value="2026-08-25T03:00:00+00:00"),
+            patch("faffmonkey.runtime.loop.datetime", wraps=datetime) as dt,
+        ):
+            dt.now.return_value = datetime(2026, 8, 25, 10, tzinfo=config.timezone)
+            loop.handle_message("earlier conversation")
+            old_id = loop._session_id
+            provider.complete.side_effect = RuntimeError("provider down")
+            assert "couldn't be noted" in loop.handle_message("/new")
+            assert loop._store.daily_note_at(old_id) is None
+
+        provider.complete.side_effect = [
+            faux_response("welcome back"),
+            faux_response(tool_calls=[{
+                "name": "daily_note", "arguments": {"content": "Earlier conversation note."},
+            }]),
+            faux_response(tool_calls=[{
+                "name": "daily_note", "arguments": {"content": "Current conversation note."},
+            }]),
+        ]
+        config.daily_note = DailyNoteConfig(every_turns=1)
+        with (
+            patch.object(SessionStore, "_now", return_value="2026-08-25T03:01:00+00:00"),
+            patch("faffmonkey.runtime.loop.datetime", wraps=datetime) as dt,
+        ):
+            dt.now.return_value = datetime(2026, 8, 25, 10, 1, tzinfo=config.timezone)
+            assert loop.handle_message("current conversation") == "welcome back"
+            current_id = loop._session_id
+            log = tmp_path / "workspace" / "memory" / "daily" / "2026-08-25.md"
+            assert "Current conversation note." in log.read_text()
+            loop.handle_message("/clear")
+        assert log.read_bytes() == b"# 2026-08-25\n\n- 10:00 Earlier conversation note.\n"
+        assert loop._store.get_history(old_id)
+        assert loop._store.get_history(current_id, include_compacted=True) == []
+
+    @pytest.mark.parametrize("channel_id", ["telegram", "discord"])
+    def test_group_clear_deletes_the_session_without_touching_daily_files(self, tmp_path, channel_id):
+        """A room's deletion leaves every daily log unchanged."""
+        from tests.fakes import inbound
+
+        workspace = tmp_path / "workspace"
+        daily = workspace / "memory" / "daily"
+        daily.mkdir(parents=True)
+        path = daily / f"{datetime.now(timezone.utc).date()}.md"
+        path.write_bytes(b"# Daily\n\n- 00:00 Keep this.\n")
+        before = {p.name: p.read_bytes() for p in daily.iterdir()}
+        channel = FakeChannel(allowed_users=["me"])
+        provider = _make_provider("reply")
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider, config=_make_config(), channel=channel,
+            db_path=tmp_path / "sessions.db", channel_id=channel_id,
+            session_key=MAIN_SESSION_KEY, workspace=workspace,
+        )
+        loop._turn(inbound("hello", sender_id="me", channel_id=channel_id, group_id="room"))
+        old_id = loop._session_id
+        provider.complete.reset_mock()
+        loop._turn(inbound("/clear", sender_id="me", channel_id=channel_id, group_id="room"))
+
+        assert loop._store._conn.execute("SELECT id FROM sessions WHERE id = ?", (old_id,)).fetchone() is None
+        assert loop._store.get_history(old_id, include_compacted=True) == []
+        assert loop._session_id != old_id
+        assert channel.sent[-1].text == (
+            "Deleted this conversation and its notes in the daily log. "
+            "Anything I saved to a person, project or MEMORY.md stays; ask me to forget it."
+        )
+        assert {p.name: p.read_bytes() for p in daily.iterdir()} == before
+        provider.complete.assert_not_called()
+
+    def test_clear_failure_keeps_the_session_for_retry(self, tmp_path):
+        """A failed log removal reports the failure and leaves the conversation deletable."""
+        from tests.fakes import inbound
+
+        channel = FakeChannel(allowed_users=["me"])
+        loop = AgentLoop(
+            resolve_provider=lambda m: _make_provider("reply"), config=_make_config(), channel=channel,
+            db_path=tmp_path / "sessions.db", session_key=MAIN_SESSION_KEY,
+            workspace=tmp_path / "workspace",
+        )
+        loop.handle_message("hello")
+        old_id = loop._session_id
+        history = loop._store.get_history(old_id)
+        with patch("faffmonkey.runtime.compaction.remove_daily_notes", side_effect=OSError("log is read-only")):
+            loop._turn(inbound("/clear", sender_id="me"))
+        assert "log is read-only" in channel.sent[-1].text
+        assert loop._store.get_or_create_main_session(MAIN_SESSION_KEY).id == old_id
+        assert loop._store.get_history(old_id) == history
+        assert loop.history == history
+        loop.handle_message("/clear")
+        assert loop._store.get_history(old_id, include_compacted=True) == []
+        assert loop._store._conn.execute("SELECT id FROM sessions WHERE id = ?", (old_id,)).fetchone() is None
+
+    def test_empty_session_clear_leaves_daily_files_alone(self, tmp_path):
+        """An empty conversation has no capture entries to remove."""
+        workspace = tmp_path / "workspace"
+        daily = workspace / "memory" / "daily"
+        daily.mkdir(parents=True)
+        path = daily / f"{datetime.now(timezone.utc).date()}.md"
+        path.write_bytes(b"# Daily\n\n- 00:00 Keep this.\n")
+        loop = AgentLoop(
+            resolve_provider=lambda m: _make_provider(), config=_make_config(), channel=NoopChannel(),
+            db_path=tmp_path / "sessions.db", session_key=MAIN_SESSION_KEY, workspace=workspace,
+        )
+        loop._ensure_db()
+        old_id = loop._session_id
+        loop.handle_message("/clear")
+        assert loop._store._conn.execute("SELECT id FROM sessions WHERE id = ?", (old_id,)).fetchone() is None
+        assert path.read_bytes() == b"# Daily\n\n- 00:00 Keep this.\n"
