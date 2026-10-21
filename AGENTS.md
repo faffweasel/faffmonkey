@@ -71,6 +71,7 @@ src/faffmonkey/
 │   ├── scheduler.py   ← in-process cron (TZ-aware)
 │   ├── compaction.py  ← context summarisation pipeline
 │   ├── goal.py        ← goal loop (GOAL_DONE token, turn budget)
+│   ├── rollover.py    ← nightly rollover: chunks, memory edits, retirement
 │   ├── blocklist.py   ← hardline command blocklist
 │   ├── redaction.py   ← outbound secret stripping
 │   ├── ingest.py      ← nonce-wrapped untrusted content, injection scanning

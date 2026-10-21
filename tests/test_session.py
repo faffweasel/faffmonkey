@@ -321,6 +321,60 @@ class TestMessagePersistence:
 
 
 class TestRetiredSessions:
+    def test_messages_since_span_sessions_and_preserve_all_rows(self, store):
+        """A key's unsettled history includes retired and compacted rows in time order."""
+        since = "2026-10-19T10:00:00+00:00"
+        deleted = store.get_or_create_main_session("main")
+        store.append_message(deleted.id, "user", "cleared", timestamp="2026-10-19T16:00:00+00:00")
+        store.delete_session(deleted.id)
+
+        retired = store.get_or_create_main_session("main")
+        compacted = store.append_message(
+            retired.id, "user", "compacted", timestamp="2026-10-19T12:00:00+00:00",
+        )
+        store.mark_compacted(retired.id, [compacted])
+        store.append_message(retired.id, "user", "at cutoff", timestamp=since)
+        store.append_message(
+            retired.id, "user", "before cutoff", timestamp="2026-10-19T09:00:00+00:00",
+        )
+        summary = store.append_message(
+            retired.id, "system", "summary", timestamp="2026-10-19T14:00:00+00:00",
+        )
+        store.deactivate_session(retired.id)
+
+        another = store.get_or_create_main_session("main")
+        calls = [ToolCall(id="call", name="file_read", arguments={"path": "note.md"})]
+        assistant = store.append_message(
+            another.id, "assistant", tool_calls=calls, timestamp="2026-10-19T13:00:00+00:00",
+        )
+        store.deactivate_session(another.id)
+        live = store.get_or_create_main_session("main")
+        tool = store.append_message(
+            live.id, "tool", "note", tool_call_id="call", timestamp="2026-10-19T15:00:00+00:00",
+        )
+        user = store.append_message(
+            live.id, "user", "live", images=["shared/inbox/photo.png"],
+            timestamp="2026-10-19T11:00:00+00:00",
+        )
+        group = store.get_or_create_main_session("telegram:group")
+        store.append_message(group.id, "user", "private group", timestamp="2026-10-19T12:30:00+00:00")
+
+        messages = store.get_messages_since("main", since)
+        assert [m.id for m in messages] == [user, compacted, assistant, summary, tool]
+        assert messages == [
+            Message(role="user", content="live", timestamp="2026-10-19T11:00:00+00:00",
+                    images=["shared/inbox/photo.png"]),
+            Message(role="user", content="compacted", timestamp="2026-10-19T12:00:00+00:00"),
+            Message(role="assistant", tool_calls=calls, timestamp="2026-10-19T13:00:00+00:00"),
+            Message(role="system", content="summary", timestamp="2026-10-19T14:00:00+00:00"),
+            Message(role="tool", content="note", tool_call_id="call",
+                    timestamp="2026-10-19T15:00:00+00:00"),
+        ]
+        assert [m.content for m in store.get_messages_since("telegram:group", since)] == [
+            "private group",
+        ]
+        assert store.get_messages_since("missing", since) == []
+
     def test_retired_session_ids_filter_key_cutoff_and_order(self, store):
         """Catch-up returns only retired sessions for the key, oldest first, including midnight."""
         ids = []

@@ -261,7 +261,23 @@ class SessionStore:
             f"WHERE session_id = ?{compacted_filter} ORDER BY timestamp ASC",
             (session_id,),
         ).fetchall()
+        return self._messages_from_rows(rows)
 
+    def get_messages_since(self, channel_id: str, since: str) -> list[Message]:
+        """All messages for a session key strictly after a UTC timestamp, oldest first.
+
+        Includes compacted messages and inactive sessions.
+        """
+        rows = self._conn.execute(
+            "SELECT messages.* FROM messages "
+            "JOIN sessions ON sessions.id = messages.session_id "
+            "WHERE sessions.channel_id = ? AND messages.timestamp > ? "
+            "ORDER BY messages.timestamp ASC, messages.rowid ASC",
+            (channel_id, since),
+        ).fetchall()
+        return self._messages_from_rows(rows)
+
+    def _messages_from_rows(self, rows: list[sqlite3.Row]) -> list[Message]:
         result: list[Message] = []
         for row in rows:
             d: dict = {"role": row["role"]}
