@@ -135,7 +135,10 @@ def _system_prompt(date: str) -> str:
         f"person and project files. Make the log a correct, useful record of {date}: "
         "merge, dedupe and fix the notes already there and add what the messages show, "
         "staying under 10 KB. Then update each person and project file the messages touch. "
-        "Read it first. Keep `## Current` to what is true now. When a change is worth "
+        "Read it first. A person or project file without `## Current` "
+        "must be converted with convert_file before editing: give only what "
+        "is true now; the runtime keeps the old text under `## History`. "
+        "Keep `## Current` to what is true now. When a change is worth "
         f"keeping, add `- {date}: what changed and why` under `## History`. "
         "Never remove a History line. The latest statement in the messages wins. "
         "If the user asked to forget something, leave it out everywhere and do not "
@@ -189,6 +192,15 @@ def _history_lines(lines: list[str]) -> list[str]:
     return history
 
 
+def _conversion_history(text: str) -> str:
+    lines = text.splitlines(keepends=True)
+    if lines and lines[0].startswith("# "):
+        lines = lines[1:]
+    while lines and not lines[0].strip():
+        lines = lines[1:]
+    return "".join("##" + line if line.startswith("#") else line for line in lines)
+
+
 def _log_body_size(text: str) -> int:
     first, _, rest = text.partition("\n")
     return len((rest if first.startswith("# ") else text).strip().encode("utf-8"))
@@ -204,8 +216,15 @@ def _check_memory_files(
         backup = backup_dir / path
         if not backup.is_file():
             continue
-        before = [line.rstrip() for line in backup.read_text(encoding="utf-8").splitlines()]
-        if "## Current" not in before or "## History" not in before:
+        original = backup.read_bytes().decode("utf-8")
+        before = [line.rstrip() for line in original.splitlines()]
+        if "## Current" not in before:
+            required_history = [
+                line.rstrip() for line in _conversion_history(original).splitlines() if line.strip()
+            ]
+        elif "## History" in before:
+            required_history = _history_lines(before)
+        else:
             continue
         target = workspace / path
         current = (
@@ -218,7 +237,7 @@ def _check_memory_files(
                 "layout", path, "must have ## Current before ## History heading lines",
             ))
         history = _history_lines(current)
-        missing = [line for line in _history_lines(before) if line not in history]
+        missing = [line for line in required_history if line not in history]
         if missing:
             failures.append(_CheckFailure(
                 "history", path, "missing lines under ## History: " + "; ".join(missing),
@@ -271,25 +290,56 @@ def _run_tool(
     if call.name == "write_log":
         tool = "file_write"
         args = {"path": log_path, "content": call.arguments.get("content"), "mode": "overwrite"}
+    elif call.name == "convert_file":
+        tool = "file_write"
+        args = {"path": call.arguments.get("path"), "mode": "overwrite"}
     elif call.name in ("read_file", "edit_file"):
         tool = "file_read" if call.name == "read_file" else "file_edit"
         args = call.arguments
     else:
         return ToolResult(call.id, "unknown rollover tool", is_error=True), None
     path = args.get("path")
-    if not _allowed_path(path, edit=tool == "file_edit"):
+    edit_scope = call.name in ("edit_file", "convert_file")
+    if (not _allowed_path(path, edit=edit_scope)
+            or (call.name == "convert_file" and path == "MEMORY.md")):
         return ToolResult(call.id, "path is outside this rollover tool's scope", is_error=True), None
     resolved = validate_workspace_path(workspace, path)
     if resolved is None:
         return ToolResult(call.id, "path rejected", is_error=True), None
     relative = resolved.relative_to(workspace.resolve()).as_posix()
-    if (not _allowed_path(relative, edit=tool == "file_edit")
-            or (tool == "file_write" and relative != log_path)):
+    if (not _allowed_path(relative, edit=edit_scope)
+            or (call.name == "write_log" and relative != log_path)
+            or (call.name == "convert_file" and relative == "MEMORY.md")):
         return ToolResult(call.id, "resolved path is outside this rollover tool's scope", is_error=True), None
+    try:
+        before = resolved.read_bytes() if tool != "file_read" and resolved.is_file() else None
+        if call.name == "convert_file" and before is None:
+            return ToolResult(call.id, "convert_file requires an existing file", is_error=True), None
+        if edit_scope and relative != "MEMORY.md" and before is not None:
+            original = before.decode("utf-8")
+            converted = any(line.rstrip() == "## Current" for line in original.splitlines())
+            if call.name == "convert_file":
+                if converted:
+                    return ToolResult(call.id, "file already has a ## Current section", is_error=True), None
+                current = call.arguments.get("current")
+                if (not isinstance(current, str) or not current.strip()
+                        or any(line.startswith(("# ", "## ")) for line in current.splitlines())):
+                    return ToolResult(call.id, "current must be non-empty text without # or ## headings", is_error=True), None
+                title = original.splitlines()[0] if original.startswith("# ") else f"# {resolved.stem}"
+                args["content"] = (
+                    f"{title}\n\n## Current\n{current.strip()}\n\n## History\n"
+                    + _conversion_history(original)
+                )
+            elif not converted:
+                return ToolResult(
+                    call.id, "file has no ## Current section; must be converted with convert_file first",
+                    is_error=True,
+                ), None
+    except (OSError, UnicodeError) as error:
+        return ToolResult(call.id, f"file error: {error}", is_error=True), None
     if tool == "file_write" or (tool == "file_edit" and resolved.is_file()):
         backup_memory_file(backup_dir, workspace, relative)
     try:
-        before = resolved.read_bytes() if tool != "file_read" and resolved.is_file() else None
         result = registry.dispatch(ToolCall(call.id, tool, args))
         if not result.is_error and tool != "file_read" and resolved.read_bytes() != before:
             return result, relative
@@ -327,6 +377,17 @@ def settle_chunk(
         else:
             continue
         schemas.append({"type": "function", "function": function})
+    schemas.append({"type": "function", "function": {
+        "name": "convert_file", "description": (
+            "Convert an existing person or project file without `## Current` before editing: "
+            "give only what is true now; the runtime keeps the old text under `## History`."
+        ),
+        "parameters": {
+            "type": "object", "properties": {
+                "path": {"type": "string"}, "current": {"type": "string"},
+            }, "required": ["path", "current"],
+        },
+    }})
     schemas.append({"type": "function", "function": {
         "name": "write_log", "description": f"Replace memory/daily/{chunk.date}.md.",
         "parameters": {

@@ -325,12 +325,13 @@ Messages stay whole; an oversized message is a chunk by itself.
 Each chunk is settled in order through the `memory` route. The model
 receives the chunk, its dated daily log, person and project filenames,
 fixed rules and always-trusted standing instructions from `ROLLOVER.md`
-when present. Only the operator writes this protected file. Three
+when present. Only the operator writes this protected file. Four
 tools are available: `read_file` reads MEMORY.md or memory/;
 `edit_file` edits existing MEMORY.md or direct Markdown files in
-memory/people/ and memory/projects/ by exact match; `write_log` replaces
-only the chunk's dated daily log. The fixed rules require merging,
-deduplicating and correcting that log under 10 KB, reading person and
+memory/people/ and memory/projects/ by exact match; `convert_file`
+converts an existing person or project file without `## Current`;
+`write_log` replaces only the chunk's dated daily log. The fixed rules
+require merging, deduplicating and correcting that log under 10 KB, reading person and
 project files before updating them, keeping `## Current` accurate and
 appending dated changes to `## History` without removing History lines.
 The latest user statement wins; forgotten information is omitted
@@ -338,6 +339,31 @@ without recording the request to forget it. Completion requires
 `ROLLOVER_DONE`, with one correction for an unfinished prose answer and
 at most 25 model rounds. Partial writes remain if settlement fails,
 and the backup holds each file as it was before the fire.
+
+An unconverted file is a `.md` file directly in memory/people/ or
+memory/projects/ with no line exactly `## Current`, ignoring trailing
+whitespace. `edit_file` refuses it before making a backup; MEMORY.md
+edits are unaffected. `convert_file(path, current)` is the only way to
+change it. The model supplies non-empty Current text with no `# ` or
+`## ` heading lines. The runtime builds this shape:
+
+```markdown
+# Original first-line title, or the file stem
+
+## Current
+Current text, stripped
+
+## History
+Original text, excluding a first-line # title and leading blank lines
+```
+
+Every old line starting with `#` gets a `##` prefix, so `## Contact`
+becomes `#### Contact` and cannot end History. All other History text,
+including its line endings, is preserved. Conversion rejects converted,
+missing, nested and out-of-scope files. It uses the same backup and
+registry file-write path validation and symlink refusal as `write_log`,
+overwrites the converted file, and counts it as changed for checks and
+index refresh.
 
 Memory backups live in `state/backups/memory-<UTC time>/`, for example
 `memory-20261021T040012Z`. Before a run starts, the scheduler saves the
@@ -363,7 +389,14 @@ For person and project files whose backup has both `## Current` and
 `## History` heading lines, both headings must remain, Current first.
 Every non-blank backup History line, through the next `## ` heading or
 end of file, must remain under History; trailing whitespace is ignored.
-Files without a backup or without the converted layout are exempt.
+When a changed file's backup has no `## Current` line, it was converted
+during this fire. It must now have both headings, Current first. Every
+non-blank line of the History text built from that backup by the same
+conversion function must remain under History, ignoring trailing
+whitespace. Later edits in the same fire therefore cannot drop old
+text. These use the same layout and history failures, retry and restore;
+restoration returns the unconverted original. Files without a backup,
+or whose backup has Current but no History, are exempt.
 
 The log must exist and have a non-empty body. Its body is the stripped
 text below the first line if that line starts with `# `, otherwise all
@@ -764,6 +797,9 @@ saw them.
 - **Person and project files** (`memory/people/`, `memory/projects/`):
   created as needed, found via memory-search, not auto-loaded. The memory
   flush appends to existing ones; rollover edits them to settle changes.
+  Their layout is a title, `## Current` for what is true now, then
+  `## History` for preserved text and dated changes. Rollover converts
+  an old file to this layout the first time it edits it.
 - **Memory index** (`skills-data/memory-search/index.sqlite`): the
   memory-search skill's FTS5 index over `memory/`, `MEMORY.md` and
   `LEARNINGS.md`. The skill refreshes it before every search. The loop

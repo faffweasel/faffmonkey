@@ -4173,7 +4173,8 @@ class TestNightlyRollover:
         scheduler, provider, store = self._make(tmp_path, responses)
         person = scheduler.workspace / person_path
         person.parent.mkdir(parents=True)
-        person.write_bytes(b"original\r\n")
+        original = b"## Current\r\noriginal\r\n## History\r\n"
+        person.write_bytes(original)
         try:
             live = store.get_or_create_main_session(MAIN_SESSION_KEY)
             store.append_message(live.id, "user", "Change Ana", timestamp="2026-10-19T20:00:00+00:00")
@@ -4183,8 +4184,8 @@ class TestNightlyRollover:
                 name = self._entry(scheduler)["backup"]
                 assert name == "memory-20261019T210512Z"
                 backup = scheduler.state_dir / "backups" / name
-                assert (backup / person_path).read_bytes() == b"original\r\n"
-                assert person.read_text().strip() == "partial"
+                assert (backup / person_path).read_bytes() == original
+                assert person.read_text() == "## Current\npartial\n## History\n"
                 assert (scheduler.workspace / log_path).read_text() == "partial"
 
                 restarted = Scheduler(scheduler.config, scheduler.workspace, scheduler.state_dir, scheduler.resolve_provider, {})
@@ -4193,11 +4194,11 @@ class TestNightlyRollover:
                 restarted._get_backoff("rollover").next_retry_after = 0
                 clock.now.return_value = datetime(2026, 10, 20, 21, 5, 12, tzinfo=timezone.utc)
                 assert restarted.tick(self._time(day=21))[0].status == "success"
-                assert (backup / person_path).read_bytes() == b"original\r\n"
+                assert (backup / person_path).read_bytes() == original
                 assert (backup / "created.txt").read_text() == f"{log_path}\n"
                 assert not (backup / log_path).exists()
                 assert list((scheduler.state_dir / "backups").iterdir()) == [backup]
-                assert person.read_text().strip() == "finished"
+                assert person.read_text() == "## Current\nfinished\n## History\n"
                 assert (scheduler.workspace / log_path).read_text() == "finished"
                 assert "backup" not in self._entry(restarted)
 
@@ -4206,7 +4207,7 @@ class TestNightlyRollover:
                 clock.now.return_value = datetime(2026, 10, 21, 21, 5, 12, tzinfo=timezone.utc)
                 assert restarted.tick(self._time(day=22))[0].status == "success"
             next_backup = scheduler.state_dir / "backups/memory-20261021T210512Z"
-            assert (next_backup / person_path).read_text().strip() == "finished"
+            assert (next_backup / person_path).read_text() == "## Current\nfinished\n## History\n"
             assert {p.name for p in next_backup.parent.iterdir()} == {name, next_backup.name}
             assert "backup" not in self._entry(restarted)
             provider.assert_exhausted()
@@ -4279,7 +4280,8 @@ class TestNightlyRollover:
         ])
         target = scheduler.workspace / path
         target.parent.mkdir(parents=True)
-        target.write_bytes(b"original\r\n")
+        original = b"## Current\r\noriginal\r\n## History\r\n" if tool == "edit_file" else b"original\r\n"
+        target.write_bytes(original)
         try:
             live = store.get_or_create_main_session(MAIN_SESSION_KEY)
             store.append_message(live.id, "user", "Change memory", timestamp="2026-10-19T20:00:00+00:00")
@@ -4287,7 +4289,7 @@ class TestNightlyRollover:
                 result = scheduler.tick(self._time())[0]
             assert (result.status, result.error) == ("error", "backup disk full")
             assert copy.call_count == 1
-            assert target.read_bytes() == b"original\r\n"
+            assert target.read_bytes() == original
             assert len(provider.calls) == 1
             assert self._entry(scheduler)["pending"] is True
             assert "backup" in self._entry(scheduler)
