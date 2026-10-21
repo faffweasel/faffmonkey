@@ -192,10 +192,13 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 # they are the agent's own. AGENTS.md carries the rule about asking before
 # rewriting SOUL.md or IDENTITY.md, and chmod 444 is the opt-in for a file
 # the operator wants frozen.
+# ROLLOVER.md steers the nightly writer that can change every memory file.
+# Injected content can steer the agent, so only the operator edits it by hand.
 _PROTECTED_PATHS = frozenset({
     "state/.env".casefold(),
     "state/config.json".casefold(),
     "config/jobs.json".casefold(),
+    "ROLLOVER.md".casefold(),
 })
 
 _OPERATOR_PREFIXES = ("extensions/".casefold(),)

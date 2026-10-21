@@ -1,10 +1,28 @@
+import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from faffmonkey.config import Config, ModelConfig
+from faffmonkey.runtime.compaction import refresh_memory_index
+from faffmonkey.runtime.loop import _provider_complete_with_timeout
+from faffmonkey.runtime.retry import retry_with_fallback
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 from faffmonkey.runtime.tokens import count_tokens
-from faffmonkey.types import Message
+from faffmonkey.runtime.tools import ToolRegistry, validate_workspace_path
+from faffmonkey.runtime.trust import read_and_check_trust
+from faffmonkey.seams.provider import Provider
+from faffmonkey.types import CompletionRequest, CompletionResponse, Message, ToolCall, ToolResult
+
+logger = logging.getLogger(__name__)
+
+MAX_ROLLOVER_ROUNDS = 25
+_CORRECTION = (
+    "You answered without finishing. Use read_file, edit_file and write_log as needed, "
+    "then reply with exactly ROLLOVER_DONE."
+)
 
 
 @dataclass
@@ -52,3 +70,162 @@ def main_session_chunks(
     return build_chunks(
         store.get_messages_since(MAIN_SESSION_KEY, since), timezone, max_tokens,
     )
+
+
+def _system_prompt(date: str) -> str:
+    return (
+        f"Below are messages between the user and their assistant from {date}, "
+        f"the current content of memory/daily/{date}.md, and the names of the "
+        f"person and project files. Make the log a correct, useful record of {date}: "
+        "merge, dedupe and fix the notes already there and add what the messages show, "
+        "staying under 10 KB. Then update each person and project file the messages touch. "
+        "Read it first. Keep `## Current` to what is true now. When a change is worth "
+        f"keeping, add `- {date}: what changed and why` under `## History`. "
+        "Never remove a History line. The latest statement in the messages wins. "
+        "If the user asked to forget something, leave it out everywhere and do not "
+        "note that it was forgotten. When finished, reply with exactly ROLLOVER_DONE."
+    )
+
+
+def _allowed_path(path: object, edit: bool) -> bool:
+    if not isinstance(path, str) or not path:
+        return False
+    parts = Path(path).parts
+    if Path(path).is_absolute() or ".." in parts:
+        return False
+    if path == "MEMORY.md":
+        return True
+    if not edit:
+        return len(parts) > 1 and parts[0] == "memory"
+    return (
+        len(parts) == 3 and parts[0] == "memory"
+        and parts[1] in ("people", "projects") and Path(path).suffix == ".md"
+    )
+
+
+def _run_tool(
+    call: ToolCall, registry: ToolRegistry, workspace: Path, log_path: str,
+) -> tuple[ToolResult, str | None]:
+    if not isinstance(call.arguments, dict):
+        return ToolResult(call.id, "arguments must be a JSON object", is_error=True), None
+    if call.name == "write_log":
+        tool = "file_write"
+        args = {"path": log_path, "content": call.arguments.get("content"), "mode": "overwrite"}
+    elif call.name in ("read_file", "edit_file"):
+        tool = "file_read" if call.name == "read_file" else "file_edit"
+        args = call.arguments
+    else:
+        return ToolResult(call.id, "unknown rollover tool", is_error=True), None
+    path = args.get("path")
+    if not _allowed_path(path, edit=tool == "file_edit"):
+        return ToolResult(call.id, "path is outside this rollover tool's scope", is_error=True), None
+    resolved = validate_workspace_path(workspace, path)
+    if resolved is None:
+        return ToolResult(call.id, "path rejected", is_error=True), None
+    relative = resolved.relative_to(workspace.resolve()).as_posix()
+    if (not _allowed_path(relative, edit=tool == "file_edit")
+            or (tool == "file_write" and relative != log_path)):
+        return ToolResult(call.id, "resolved path is outside this rollover tool's scope", is_error=True), None
+    try:
+        before = resolved.read_bytes() if tool != "file_read" and resolved.is_file() else None
+        result = registry.dispatch(ToolCall(call.id, tool, args))
+        if not result.is_error and tool != "file_read" and resolved.read_bytes() != before:
+            return result, relative
+    except OSError as error:
+        return ToolResult(call.id, f"file error: {error}", is_error=True), None
+    return result, None
+
+
+def settle_chunk(
+    chunk: Chunk, workspace: Path, resolve_provider: Callable[[ModelConfig], Provider],
+    config: Config,
+) -> set[str] | None:
+    """Settle one dated chunk, retaining partial writes if it cannot finish."""
+    registry = ToolRegistry(
+        workspace, {"file_read": "always", "file_edit": "always", "file_write": "always"},
+        shell_preapproved=[], tz=str(config.timezone),
+    )
+    schemas: list[dict] = []
+    for schema in registry.schemas():
+        function = schema["function"]
+        if function["name"] == "file_read":
+            function = function | {
+                "name": "read_file", "description": "Read MEMORY.md or a file under memory/.",
+                "parameters": {
+                    "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"],
+                },
+            }
+        elif function["name"] == "file_edit":
+            function = function | {
+                "name": "edit_file", "description": (
+                    "Edit an existing MEMORY.md or .md file directly in memory/people/ or "
+                    "memory/projects/. Each old_text must match exactly once. Read it first."
+                ),
+            }
+        else:
+            continue
+        schemas.append({"type": "function", "function": function})
+    schemas.append({"type": "function", "function": {
+        "name": "write_log", "description": f"Replace memory/daily/{chunk.date}.md.",
+        "parameters": {
+            "type": "object", "properties": {"content": {"type": "string"}}, "required": ["content"],
+        },
+    }})
+    system = _system_prompt(chunk.date)
+    standing = read_and_check_trust("ROLLOVER.md", workspace, {})
+    if standing is not None and standing.trusted:
+        system += f"\n\nStanding instructions (ROLLOVER.md):\n{standing.content.strip()}"
+    log_path = f"memory/daily/{chunk.date}.md"
+    log, _ = _run_tool(ToolCall("log", "read_file", {"path": log_path}), registry, workspace, log_path)
+    if not (workspace / log_path).exists():
+        log = ToolResult("log", f"{log_path} does not exist yet.")
+    files = sorted(
+        path.relative_to(workspace).as_posix()
+        for directory in ("people", "projects")
+        for path in (workspace / "memory" / directory).glob("*.md") if path.is_file()
+    )
+    messages = [
+        Message(role="system", content=system),
+        Message(role="user", content=(
+            f"Messages:\n{chunk.text}\n\nCurrent log ({log_path}):\n{log.content}\n\n"
+            "Person and project files:\n" + "\n".join(files)
+        )),
+    ]
+    model = config.resolve_model("memory")
+
+    def complete(model: ModelConfig) -> CompletionResponse:
+        request = CompletionRequest(messages=list(messages), model=model.model, tools=schemas)
+        return _provider_complete_with_timeout(resolve_provider(model), request, float(model.timeout))
+
+    changed: set[str] = set()
+    corrected = False
+    for _ in range(MAX_ROLLOVER_ROUNDS):
+        try:
+            response = retry_with_fallback(
+                lambda: complete(model),
+                [lambda fallback=fallback: complete(fallback) for fallback in config.fallback_models],
+                label="rollover",
+            )
+        except Exception:
+            logger.exception("rollover provider failed for %s", chunk.date)
+            return None
+        messages.append(Message(role="assistant", content=response.text, tool_calls=response.tool_calls))
+        if response.tool_calls:
+            for call in response.tool_calls:
+                result, path = _run_tool(call, registry, workspace, log_path)
+                if path is not None:
+                    changed.add(path)
+                messages.append(Message(
+                    role="tool", tool_call_id=call.id,
+                    content=f"Error: {result.content}" if result.is_error else result.content,
+                ))
+            continue
+        if "ROLLOVER_DONE" in response.text:
+            if changed:
+                refresh_memory_index(workspace, str(config.timezone))
+            return changed
+        if corrected:
+            return None
+        messages.append(Message(role="user", content=_CORRECTION))
+        corrected = True
+    return None

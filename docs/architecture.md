@@ -698,11 +698,14 @@ Defence in depth, from the outside in:
    verification of referenced files. A hardline blocklist is checked
    before pre-approval and approval, with no override. Commands are
    decomposed across pipes, chains, and substitutions before matching.
-5. **Protected paths**: writes to `state/.env`, `state/config.json`
-   and `config/jobs.json` are refused by the file tools, with a result
-   naming the route instead: the cron-manager skill for jobs.json, the
-   operator by hand for `state/`. The result states that there is no
-   file-tool approval override. The identity files (SOUL.md,
+5. **Protected paths**: writes to `state/.env`, `state/config.json`,
+   `config/jobs.json` and `ROLLOVER.md` are refused by the file tools,
+   with a result naming the route instead: the cron-manager skill for jobs.json, the
+   operator by hand for `state/` and `ROLLOVER.md`. ROLLOVER.md steers
+   the nightly writer that can change every memory file. Injected
+   content can steer the agent, so only the operator edits it by hand.
+   The result states that there is no file-tool approval override.
+   The identity files (SOUL.md,
    IDENTITY.md, USER.md, AGENTS.md, HEARTBEAT.md) and `skills/` are the
    agent's own and are writable: it creates skills with skill-writer
    and fills in what the scaffold leaves, and customises installed
