@@ -334,6 +334,9 @@ converts an existing person or project file without `## Current`;
 require merging, deduplicating and correcting that log under 10 KB, reading person and
 project files before updating them, keeping `## Current` accurate and
 appending dated changes to `## History` without removing History lines.
+When changing a person or project file that MEMORY.md does not list
+under `## Active projects` or `## Key people`, the model must add one
+line there with its path.
 The latest user statement wins; forgotten information is omitted
 without recording the request to forget it. Completion requires
 `ROLLOVER_DONE`, with one correction for an unfinished prose answer and
@@ -383,8 +386,8 @@ retries, so the backup always represents the file before the fire.
 A backup failure fails the run before that write. Restoring a file
 means copying it from the backup to its original workspace path.
 
-On each `ROLLOVER_DONE`, runtime checks cover the chunk's changed files
-and its daily log, even when unchanged. MEMORY.md is not checked.
+On each `ROLLOVER_DONE`, runtime checks cover the chunk's changed person
+and project files and its daily log, even when the log is unchanged.
 For person and project files whose backup has both `## Current` and
 `## History` heading lines, both headings must remain, Current first.
 Every non-blank backup History line, through the next `## ` heading or
@@ -441,8 +444,35 @@ including sessions retired by `/new` after midnight. An unfinished or
 raising chunk, or shutdown between chunks, fails the run without
 retiring main; retries start after the last finished chunk.
 
-When all chunks finish, a live main session containing any messages is
-retired and replaced in one transaction, without a memory flush. A
+After all chunks finish and before retirement, every successful run
+cleans MEMORY.md's `## Active projects` and `## Key people` lists,
+including runs with no chunks. A failed chunk prevents cleanup. Each
+list starts below its exact heading line, ignoring trailing whitespace,
+and ends at the next `## ` heading or end of file. Other sections,
+including Key facts and Lessons, are untouched.
+
+A list line names a file when it contains a workspace-relative path
+`memory/people/<name>.md` or `memory/projects/<name>.md`. The name cannot
+contain `/`, whitespace, `<`, `>`, brackets, parentheses, quotes or
+backticks; paths containing `..` are ignored. Template comments using
+`<slug>` or `<Name>` therefore name no file. A line is removed only when
+every file it names is missing or has an mtime more than 30 days old.
+Lines naming no file stay, as do lines naming at least one current file.
+Only when removing a line does rollover back up MEMORY.md with
+`backup_memory_file` in the fire's existing backup directory, write the
+remaining lines with every other byte and line ending preserved, and
+refresh the memory index. An absent MEMORY.md or nothing to remove
+means no write and no backup. An OSError fails the run before retirement;
+settled chunks stay settled, so a retry can have no chunks and still
+perform cleanup.
+
+After cleanup, `count_tokens` checks MEMORY.md against a fixed 2,000-token
+budget. Excess writes a `memory-budget.json` alert through the same
+trigger mechanism, naming the count and limit and saying `left as it is`.
+The budget check does not trim content or ask the model to retry.
+
+Once cleanup and the budget check finish, a live main session containing
+any messages is retired and replaced in one transaction, without a memory flush. A
 successful run with no settled-through timestamp sets it to the current
 UTC time in the same ISO format as stored messages, while still holding
 the lock. This establishes a baseline even when the first live session
@@ -787,9 +817,10 @@ saw them.
 
 ## Memory
 
-- **MEMORY.md**: condensed index, target ~50 lines, agent-written
+- **MEMORY.md**: condensed index with a 2,000-token budget, agent-written
   into the template's skeleton (key facts, active projects, key
-  people, lessons). Not the source of truth.
+  people, lessons). Rollover keeps the active projects and key people
+  lists current and flags excess tokens. Not the source of truth.
 - **Daily logs** (`memory/daily/YYYY-MM-DD.md`): the detailed record; today
   and yesterday auto-load into context. Written by the loop's daily
   note (see [Daily note](#daily-note)), nightly rollover and the memory
@@ -804,7 +835,7 @@ saw them.
   memory-search skill's FTS5 index over `memory/`, `MEMORY.md` and
   `LEARNINGS.md`. The skill refreshes it before every search. The loop
   refreshes it after saved memory flushes, appended daily notes and
-  rollover chunks that changed files,
+  rollover chunks that changed files and rollover list cleanup,
   invoking the skill's `index` action through `skills.invoke`.
   Refreshes are incremental and hash-based; failures are logged without
   failing the memory write. Absent when the skill is not installed.

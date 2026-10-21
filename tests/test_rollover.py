@@ -1,13 +1,16 @@
 import json
+import os
 import shutil
 from datetime import datetime, timezone
+from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from faffmonkey.config import CompactionConfig, Config, HeartbeatConfig, ModelConfig
-from faffmonkey.runtime.rollover import Chunk, build_chunks, main_session_chunks, settle_chunk
+from faffmonkey.runtime.rollover import Chunk, build_chunks, main_session_chunks, run_rollover, settle_chunk
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 from faffmonkey.runtime.tokens import count_tokens
 from faffmonkey.types import Message, ProviderUnavailableError, ToolCall
@@ -345,7 +348,10 @@ def test_settle_request_uses_chunk_date_and_trusted_instructions(
         "is true now; the runtime keeps the old text under `## History`. "
         "Keep `## Current` to what is true now. When a change is worth "
         f"keeping, add `- {chunk.date}: what changed and why` under `## History`. "
-        "Never remove a History line. The latest statement in the messages wins. "
+        "Never remove a History line. "
+        "When you change a person or project file that MEMORY.md does not "
+        "list under `## Active projects` or `## Key people`, add one line for "
+        "it there with its path. The latest statement in the messages wins. "
         "If the user asked to forget something, leave it out everywhere and do not "
         "note that it was forgotten. When finished, reply with exactly ROLLOVER_DONE."
     )
@@ -964,4 +970,241 @@ def test_restore_error_fails_chunk(chunk, tmp_path, rollover_config, checked_mem
     with patch("faffmonkey.runtime.rollover.shutil.copy2", side_effect=copy):
         with pytest.raises(OSError, match="restore failed"):
             settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup")
+    provider.assert_exhausted()
+
+
+@pytest.fixture
+def rollover_workspace(tmp_path):
+    workspace, state = tmp_path / "workspace", tmp_path / "state"
+    workspace.mkdir()
+    state.mkdir()
+    store = SessionStore(state / "sessions.db")
+    try:
+        yield workspace, state, store, store.get_or_create_main_session(MAIN_SESSION_KEY)
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("conversation", [True, False])
+def test_rollover_cleans_only_current_lists_before_retirement(
+    rollover_workspace, rollover_config, conversation,
+):
+    """Successful fires prune stale references only, preserving all other bytes and a pre-fire backup."""
+    workspace, state, store, live = rollover_workspace
+    now = datetime.now(timezone.utc).timestamp()
+    for directory in ("projects", "people"):
+        for name, days in (("stale", 31), ("fresh", 29), ("boundary", 30)):
+            target = workspace / f"memory/{directory}/{name}.md"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("Current detail.")
+            stamp = now - days * 86400
+            os.utime(target, (stamp, stamp))
+    sections = []
+    removed = []
+    for heading, directory in (("Active projects", "projects"), ("Key people", "people")):
+        stale = f"- Stale: `memory/{directory}/stale.md`\r\n"
+        missing = f"- Missing: [detail](memory/{directory}/missing.md)\n"
+        removed.extend((stale, missing))
+        sections.append(
+            f"## {heading} \t\r\n" + stale + missing
+            + f"- Fresh: memory/{directory}/fresh.md\r\n"
+            + f"- Boundary: memory/{directory}/boundary.md\n"
+            + "- A line naming no file.  \r\n"
+            + f"<!-- One line pointing at memory/{directory}/<slug>.md -->\r\n"
+            + f"- Mixed: memory/{directory}/stale.md and memory/{directory}/fresh.md\r\n"
+        )
+    original = (
+        "# MEMORY.md\r\nCafé.  \n## Key facts\r\n- memory/people/stale.md\r\n"
+        + sections[0] + "## Lessons\r\n- memory/projects/stale.md\r\n"
+        + "## Active projects extra\n- memory/projects/stale.md\n" + sections[1]
+        + "### Notes\r\nKeep this final line without a newline."
+    ).encode()
+    expected = original
+    for line in removed:
+        expected = expected.replace(line.encode(), b"")
+    index = workspace / "MEMORY.md"
+    index.write_bytes(original)
+    if conversation:
+        store.append_message(live.id, "user", "Nothing new", timestamp="2026-10-19T09:00:00+00:00")
+        _seed_log(workspace, "2026-10-19")
+    provider = FauxProvider([faux_response(text="ROLLOVER_DONE")] if conversation else [])
+    backup = state / "backups/memory-test"
+    progress = []
+
+    def retire(*args):
+        assert index.read_bytes() == expected
+        return original_retire(*args)
+
+    from faffmonkey.runtime.rollover import _retire_main_session as original_retire
+
+    with patch("faffmonkey.runtime.rollover.datetime", wraps=datetime) as clock, patch(
+        "faffmonkey.runtime.rollover.refresh_memory_index",
+    ) as refresh, patch("faffmonkey.runtime.rollover._retire_main_session", side_effect=retire):
+        clock.now.return_value = datetime.fromtimestamp(now, timezone.utc)
+        run_rollover(rollover_config, lambda _: provider, workspace, state, None, progress.append, Event(), backup)
+    provider.assert_exhausted()
+    assert index.read_bytes() == expected
+    assert (backup / "MEMORY.md").read_bytes() == original
+    refresh.assert_called_once_with(workspace, "Asia/Bangkok")
+    assert len(progress) == 1
+    assert (store.get_or_create_main_session(MAIN_SESSION_KEY).id != live.id) == conversation
+
+
+def test_rollover_leaves_absent_or_current_memory_untouched(rollover_workspace, rollover_config):
+    """Absent or current indexes cause no writes, backups or refreshes; missing references do."""
+    workspace, state, _, _ = rollover_workspace
+    provider = FauxProvider([])
+    backup = state / "backups/memory-test"
+    index = workspace / "MEMORY.md"
+    target = workspace / "memory/projects/live.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("Current.")
+    with patch("faffmonkey.runtime.rollover.refresh_memory_index") as refresh:
+        run_rollover(rollover_config, lambda _: provider, workspace, state, None, lambda _: None, Event(), backup)
+        assert not index.exists() and not backup.exists()
+        original = b"## Active projects\r\n- memory/projects/live.md\r\n"
+        index.write_bytes(original)
+        os.utime(index, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+        before = index.stat().st_mtime_ns
+        run_rollover(rollover_config, lambda _: provider, workspace, state, None, lambda _: None, Event(), backup)
+        assert index.read_bytes() == original and index.stat().st_mtime_ns == before
+        assert not backup.exists()
+        refresh.assert_not_called()
+        target.unlink()
+        run_rollover(rollover_config, lambda _: provider, workspace, state, None, lambda _: None, Event(), backup)
+        assert index.read_bytes() == b"## Active projects\r\n"
+        assert (backup / "MEMORY.md").read_bytes() == original
+        refresh.assert_called_once_with(workspace, "Asia/Bangkok")
+    provider.assert_exhausted()
+
+
+def test_rollover_ignores_invalid_paths_without_stating_them(rollover_workspace, rollover_config):
+    """Only complete workspace-relative person/project paths can select files for expiry."""
+    workspace, state, _, _ = rollover_workspace
+    paths = [
+        "memory/people/../../outside.md", "../memory/people/invalid.md",
+        "memory/projects/a..b.md", "memory/people/nested/name.md",
+        "/memory/people/invalid.md", "other/memory/people/invalid.md",
+        "memory/people/space name.md", "memory/people/<slug>.md",
+        "memory/people/[name].md", "memory/people/(name).md",
+        'memory/people/na"me.md', "memory/people/na'me.md", "memory/people/na`me.md",
+        "memory/people/invalid.md/../outside.md",
+    ]
+    original = "## Key people\n" + "\n".join(f"- {path}" for path in paths) + "\n"
+    index = workspace / "MEMORY.md"
+    index.write_text(original + "- memory/people/missing.md\n")
+    stat = Path.stat
+    inspected = []
+
+    def record(path, *args, **kwargs):
+        inspected.append(path)
+        return stat(path, *args, **kwargs)
+
+    provider = FauxProvider([])
+    with patch.object(Path, "stat", record):
+        run_rollover(rollover_config, lambda _: provider, workspace, state, None, lambda _: None,
+                     Event(), state / "backups/memory-test")
+    assert index.read_text() == original
+    assert workspace / "memory/people/missing.md" in inspected
+    assert all(workspace / path not in inspected for path in paths)
+    assert workspace / "memory/people/invalid.md" not in inspected
+    provider.assert_exhausted()
+
+
+def test_rollover_failed_chunk_defers_all_cleanup_until_retry(rollover_workspace, rollover_config):
+    """Cleanup waits for every chunk, and retries resume after chunks already settled."""
+    workspace, state, store, live = rollover_workspace
+    stamps = ["2026-10-19T09:00:00+00:00", "2026-10-20T09:00:00+00:00"]
+    for stamp in stamps:
+        store.append_message(live.id, "user", "Nothing new", timestamp=stamp)
+        _seed_log(workspace, stamp[:10])
+    index = workspace / "MEMORY.md"
+    original = b"## Active projects\r\n- memory/projects/missing.md\r\n"
+    index.write_bytes(original)
+    provider = FauxProvider([
+        faux_response(text="ROLLOVER_DONE"), faux_response(text="Unfinished."),
+        faux_response(text="Still unfinished."), faux_response(text="ROLLOVER_DONE"),
+    ])
+    progress = []
+    backup = state / "backups/memory-test"
+    with pytest.raises(RuntimeError, match="did not settle"):
+        run_rollover(rollover_config, lambda _: provider, workspace, state, None, progress.append, Event(), backup)
+    assert progress == stamps[:1]
+    assert index.read_bytes() == original and not backup.exists()
+    assert store.get_or_create_main_session(MAIN_SESSION_KEY).id == live.id
+    run_rollover(rollover_config, lambda _: provider, workspace, state, progress[-1], progress.append, Event(), backup)
+    assert index.read_bytes() == b"## Active projects\r\n"
+    assert progress == stamps and len(provider.calls) == 4
+    assert "2026-10-20" in provider.calls[-1].messages[0].content
+    provider.assert_exhausted()
+
+
+@pytest.mark.parametrize("operation", ["stat", "backup", "write", "refresh"])
+def test_rollover_cleanup_io_failure_preserves_settlement_for_retry(
+    rollover_workspace, rollover_config, operation,
+):
+    """Cleanup I/O errors prevent retirement while settled chunks need no second model call."""
+    workspace, state, store, live = rollover_workspace
+    stamp = "2026-10-19T09:00:00+00:00"
+    store.append_message(live.id, "user", "Nothing new", timestamp=stamp)
+    _seed_log(workspace, stamp[:10])
+    index = workspace / "MEMORY.md"
+    original = b"## Active projects\r\n- memory/projects/missing.md\r\n"
+    index.write_bytes(original)
+    provider = FauxProvider([faux_response(text="ROLLOVER_DONE")])
+    backup = state / "backups/memory-test"
+    progress = []
+    if operation == "stat":
+        stat = Path.stat
+
+        def fail_stat(path, *args, **kwargs):
+            if path == workspace / "memory/projects/missing.md":
+                raise PermissionError("cleanup failed")
+            return stat(path, *args, **kwargs)
+
+        failure = patch.object(Path, "stat", fail_stat)
+    elif operation == "write":
+        failure = patch.object(Path, "write_bytes", side_effect=OSError("cleanup failed"))
+    else:
+        name = "backup_memory_file" if operation == "backup" else "refresh_memory_index"
+        failure = patch(f"faffmonkey.runtime.rollover.{name}", side_effect=OSError("cleanup failed"))
+    with failure, pytest.raises(OSError, match="cleanup failed"):
+        run_rollover(rollover_config, lambda _: provider, workspace, state, None, progress.append, Event(), backup)
+    assert progress == [stamp]
+    assert store.get_or_create_main_session(MAIN_SESSION_KEY).id == live.id
+    if operation != "refresh":
+        assert index.read_bytes() == original
+    run_rollover(rollover_config, lambda _: provider, workspace, state, progress[-1], progress.append, Event(), backup)
+    assert index.read_bytes() == b"## Active projects\r\n"
+    assert progress == [stamp]
+    assert store.get_or_create_main_session(MAIN_SESSION_KEY).id != live.id
+    assert (backup / "MEMORY.md").read_bytes() == original
+    provider.assert_exhausted()
+
+
+def test_rollover_flags_budget_only_after_cleanup(rollover_workspace, rollover_config):
+    """Cleanup can bring an index within 2,000 tokens; remaining excess is flagged without trimming."""
+    workspace, state, _, _ = rollover_workspace
+    index = workspace / "MEMORY.md"
+    within = "## Key facts\n" + "é" * 1480 + "\n## Key people\n"
+    original = within + "- memory/people/missing.md " + "x" * 3000 + "\n"
+    assert count_tokens(within) < 2000 < count_tokens(original)
+    index.write_text(original)
+    provider = FauxProvider([])
+    backup = state / "backups/memory-test"
+    run_rollover(rollover_config, lambda _: provider, workspace, state, None, lambda _: None, Event(), backup)
+    assert index.read_text() == within
+    assert not (workspace / "skills-data/heartbeat/triggers.d/memory-budget.json").exists()
+    boundary = "## Key facts\n" + "x" * (5000 - len("## Key facts\n"))
+    assert count_tokens(boundary) == 2000
+    index.write_text(boundary)
+    run_rollover(rollover_config, lambda _: provider, workspace, state, None, lambda _: None, Event(), backup)
+    assert not (workspace / "skills-data/heartbeat/triggers.d/memory-budget.json").exists()
+    over = boundary + "x" * 500
+    index.write_text(over)
+    before = index.stat().st_mtime_ns
+    run_rollover(rollover_config, lambda _: provider, workspace, state, None, lambda _: None, Event(), backup)
+    assert index.read_text() == over and index.stat().st_mtime_ns == before
+    text = _flag(workspace, "budget")
+    assert all(part in text for part in ("MEMORY.md", str(count_tokens(over)), "2000", "left as it is"))
     provider.assert_exhausted()

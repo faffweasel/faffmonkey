@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -25,6 +26,11 @@ logger = logging.getLogger(__name__)
 MAX_ROLLOVER_ROUNDS = 25
 MIN_LOG_BODY_RATIO = 0.4
 MAX_LOG_BYTES = 10_240
+MAX_MEMORY_TOKENS = 2_000
+MEMORY_LIST_MAX_AGE_DAYS = 30
+_MEMORY_PATH = re.compile(
+    r"(?<![\w./])memory/(?:people|projects)/[^\s/<>\[\]()'\"`]+\.md(?![\w./])"
+)
 _CORRECTION = (
     "You answered without finishing. Use read_file, edit_file and write_log as needed, "
     "then reply with exactly ROLLOVER_DONE."
@@ -118,6 +124,7 @@ def run_rollover(
                 settled_through = chunk.through
             if stop_event.is_set():
                 raise RuntimeError("shutdown requested; rollover deferred")
+            _maintain_memory_lists(workspace, backup_dir, str(config.timezone))
             if store.message_count(live.id, include_compacted=True):
                 _retire_main_session(store, MAIN_SESSION_KEY, live.id)
             if settled_through is None:
@@ -140,7 +147,10 @@ def _system_prompt(date: str) -> str:
         "is true now; the runtime keeps the old text under `## History`. "
         "Keep `## Current` to what is true now. When a change is worth "
         f"keeping, add `- {date}: what changed and why` under `## History`. "
-        "Never remove a History line. The latest statement in the messages wins. "
+        "Never remove a History line. "
+        "When you change a person or project file that MEMORY.md does not "
+        "list under `## Active projects` or `## Key people`, add one line for "
+        "it there with its path. The latest statement in the messages wins. "
         "If the user asked to forget something, leave it out everywhere and do not "
         "note that it was forgotten. When finished, reply with exactly ROLLOVER_DONE."
     )
@@ -280,6 +290,41 @@ def _flag_memory_failure(workspace: Path, failure: _CheckFailure, action: str) -
         "at": datetime.now(timezone.utc).isoformat(),
         "source": "memory", "kind": "alert", "text": text,
     }) + "\n", encoding="utf-8")
+
+
+def _maintain_memory_lists(workspace: Path, backup_dir: Path, tz: str) -> None:
+    path = workspace / "MEMORY.md"
+    try:
+        original = path.read_bytes().decode("utf-8")
+    except FileNotFoundError:
+        return
+    cutoff = datetime.now(timezone.utc).timestamp() - MEMORY_LIST_MAX_AGE_DAYS * 86400
+    kept: list[str] = []
+    in_list = False
+    for line in original.splitlines(keepends=True):
+        if line.startswith("## "):
+            in_list = line.rstrip() in ("## Active projects", "## Key people")
+        paths = [p for p in _MEMORY_PATH.findall(line) if ".." not in p] if in_list else []
+        stale = bool(paths)
+        for relative in paths:
+            try:
+                if (workspace / relative).stat().st_mtime >= cutoff:
+                    stale = False
+                    break
+            except FileNotFoundError:
+                continue
+        if not stale:
+            kept.append(line)
+    content = "".join(kept)
+    if content != original:
+        backup_memory_file(backup_dir, workspace, "MEMORY.md")
+        path.write_bytes(content.encode("utf-8"))
+        refresh_memory_index(workspace, tz)
+    tokens = count_tokens(content)
+    if tokens > MAX_MEMORY_TOKENS:
+        _flag_memory_failure(workspace, _CheckFailure(
+            "budget", "MEMORY.md", f"{tokens} tokens, over {MAX_MEMORY_TOKENS} tokens",
+        ), "left as it is")
 
 
 def _run_tool(
