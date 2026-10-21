@@ -4145,6 +4145,149 @@ class TestNightlyRollover:
     def _entry(self, scheduler):
         return json.loads((scheduler.state_dir / "cron-state.json").read_text())["jobs"]["rollover"]
 
+    def test_backup_survives_failure_restart_and_next_night(self, tmp_path):
+        """A pending fire keeps original files and new-log markers until success."""
+        person_path = "memory/people/Ana.md"
+        log_path = "memory/daily/2026-10-20.md"
+        responses = []
+        for old, new, finished in [
+            ("original", "partial", False), ("partial", "finished", True),
+            ("finished", "next night", True),
+        ]:
+            responses.append(faux_response(tool_calls=[
+                {"name": "edit_file", "arguments": {"path": person_path, "edits": [
+                    {"old_text": old, "new_text": new},
+                ]}},
+                {"name": "write_log", "arguments": {"content": new}},
+            ]))
+            responses.append(faux_response(text="ROLLOVER_DONE" if finished else "Still working."))
+            if not finished:
+                responses.append(faux_response(text="Not finished."))
+        scheduler, provider, store = self._make(tmp_path, responses)
+        person = scheduler.workspace / person_path
+        person.parent.mkdir(parents=True)
+        person.write_bytes(b"original\r\n")
+        try:
+            live = store.get_or_create_main_session(MAIN_SESSION_KEY)
+            store.append_message(live.id, "user", "Change Ana", timestamp="2026-10-19T20:00:00+00:00")
+            with patch("faffmonkey.runtime.scheduler.datetime", wraps=datetime) as clock:
+                clock.now.return_value = datetime(2026, 10, 19, 21, 5, 12, tzinfo=timezone.utc)
+                assert scheduler.tick(self._time())[0].status == "error"
+                name = self._entry(scheduler)["backup"]
+                assert name == "memory-20261019T210512Z"
+                backup = scheduler.state_dir / "backups" / name
+                assert (backup / person_path).read_bytes() == b"original\r\n"
+                assert person.read_text().strip() == "partial"
+                assert (scheduler.workspace / log_path).read_text() == "partial"
+
+                restarted = Scheduler(scheduler.config, scheduler.workspace, scheduler.state_dir, scheduler.resolve_provider, {})
+                restarted.load_state()
+                assert restarted._rollover_backup == name
+                restarted._get_backoff("rollover").next_retry_after = 0
+                clock.now.return_value = datetime(2026, 10, 20, 21, 5, 12, tzinfo=timezone.utc)
+                assert restarted.tick(self._time(day=21))[0].status == "success"
+                assert (backup / person_path).read_bytes() == b"original\r\n"
+                assert (backup / "created.txt").read_text() == f"{log_path}\n"
+                assert not (backup / log_path).exists()
+                assert list((scheduler.state_dir / "backups").iterdir()) == [backup]
+                assert person.read_text().strip() == "finished"
+                assert (scheduler.workspace / log_path).read_text() == "finished"
+                assert "backup" not in self._entry(restarted)
+
+                live = store.get_or_create_main_session(MAIN_SESSION_KEY)
+                store.append_message(live.id, "user", "Change Ana again", timestamp="2026-10-21T20:00:00+00:00")
+                clock.now.return_value = datetime(2026, 10, 21, 21, 5, 12, tzinfo=timezone.utc)
+                assert restarted.tick(self._time(day=22))[0].status == "success"
+            next_backup = scheduler.state_dir / "backups/memory-20261021T210512Z"
+            assert (next_backup / person_path).read_text().strip() == "finished"
+            assert {p.name for p in next_backup.parent.iterdir()} == {name, next_backup.name}
+            assert "backup" not in self._entry(restarted)
+            provider.assert_exhausted()
+        finally:
+            store.close()
+
+    @pytest.mark.parametrize("conversation", [False, True])
+    def test_unchanged_night_saves_name_before_run_without_creating_directory(self, tmp_path, conversation):
+        """A backup name is durable before work begins, with no directory until a write."""
+        from faffmonkey.runtime.rollover import run_rollover
+
+        scheduler, provider, store = self._make(tmp_path, [
+            faux_response(tool_calls=[{"name": "read_file", "arguments": {"path": "MEMORY.md"}}]),
+            faux_response(text="ROLLOVER_DONE"),
+        ] if conversation else [])
+        (scheduler.workspace / "MEMORY.md").write_text("Read only.")
+
+        def run(*args):
+            assert self._entry(scheduler)["backup"] == "memory-20261019T210512Z"
+            assert not (scheduler.state_dir / "backups").exists()
+            return run_rollover(*args)
+
+        try:
+            if conversation:
+                live = store.get_or_create_main_session(MAIN_SESSION_KEY)
+                store.append_message(live.id, "user", "Nothing new", timestamp="2026-10-19T20:00:00+00:00")
+            with patch("faffmonkey.runtime.scheduler.datetime", wraps=datetime) as clock, patch(
+                "faffmonkey.runtime.rollover.run_rollover", side_effect=run,
+            ):
+                clock.now.return_value = datetime(2026, 10, 19, 21, 5, 12, tzinfo=timezone.utc)
+                result = scheduler.tick(self._time())[0]
+            assert (result.status, result.error) == ("success", None)
+            assert not (scheduler.state_dir / "backups").exists()
+            assert "backup" not in self._entry(scheduler)
+            provider.assert_exhausted()
+        finally:
+            store.close()
+
+    @pytest.mark.parametrize("name", [
+        "memory-20261021T040012Z", "../x", "/memory-20261021T040012Z",
+        "memory-20261021T040012Z/child", "memory-20261021T040012Z\n",
+        "memory-20261021T040012", "memory-２０２６１０２１T040012Z", 17, None,
+    ])
+    def test_load_state_accepts_only_backup_directory_names(self, tmp_path, name):
+        """Persisted backup names cannot redirect writes to another path."""
+        scheduler, _, store = self._make(tmp_path)
+        try:
+            (scheduler.state_dir / "cron-state.json").write_text(json.dumps({
+                "jobs": {"rollover": {"pending": True, "backup": name}},
+            }))
+            scheduler.load_state()
+            expected = name if name == "memory-20261021T040012Z" else None
+            assert scheduler._rollover_backup == expected
+            assert not (scheduler.state_dir / "backups").exists()
+        finally:
+            store.close()
+
+    @pytest.mark.parametrize("tool,path", [
+        ("edit_file", "memory/people/Ana.md"), ("write_log", "memory/daily/2026-10-20.md"),
+    ])
+    def test_backup_copy_failure_fails_run_before_writing(self, tmp_path, tool, path):
+        """A backup I/O failure stops settlement before the corresponding file changes."""
+        arguments = {"path": path, "edits": [{"old_text": "original", "new_text": "changed"}]}
+        if tool == "write_log":
+            arguments = {"content": "changed"}
+        scheduler, provider, store = self._make(tmp_path, [
+            faux_response(tool_calls=[{"name": tool, "arguments": arguments}]),
+            faux_response(text="ROLLOVER_DONE"),
+        ])
+        target = scheduler.workspace / path
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"original\r\n")
+        try:
+            live = store.get_or_create_main_session(MAIN_SESSION_KEY)
+            store.append_message(live.id, "user", "Change memory", timestamp="2026-10-19T20:00:00+00:00")
+            with patch("shutil.copy2", side_effect=OSError("backup disk full")) as copy:
+                result = scheduler.tick(self._time())[0]
+            assert (result.status, result.error) == ("error", "backup disk full")
+            assert copy.call_count == 1
+            assert target.read_bytes() == b"original\r\n"
+            assert len(provider.calls) == 1
+            assert self._entry(scheduler)["pending"] is True
+            assert "backup" in self._entry(scheduler)
+            assert "settled_through" not in self._entry(scheduler)
+            assert store.get_or_create_main_session(MAIN_SESSION_KEY).id == live.id
+        finally:
+            store.close()
+
     @pytest.mark.parametrize("rollover_at", ["04:00", "04:17"])
     def test_local_schedule_stagger_and_one_run_per_night(self, tmp_path, rollover_at):
         """Rollover uses local time, honours minute-zero stagger and fires once per night."""
@@ -4384,12 +4527,17 @@ class TestNightlyRollover:
             preflight.assert_called_once_with("http://memory.invalid")
             assert self._entry(scheduler)["pending"] is True
             assert "settled_through" not in self._entry(scheduler)
+            backup = self._entry(scheduler)["backup"]
+            assert not (scheduler.state_dir / "backups").exists()
             restarted = Scheduler(scheduler.config, scheduler.workspace, scheduler.state_dir, scheduler.resolve_provider, {})
             restarted.load_state()
+            assert restarted._rollover_backup == backup
             assert restarted.tick(self._time(hour=12)) == []
             restarted._get_backoff("rollover").next_retry_after = 0
             preflight.return_value = True
             assert restarted.tick(self._time(hour=12))[0].status == "success"
+            assert "backup" not in self._entry(restarted)
+            assert not (scheduler.state_dir / "backups").exists()
             assert provider.calls == []
             assert sorted((r.job_id, r.status) for r in recent_cron_runs(scheduler.state_dir)) == [
                 ("rollover", "skipped"), ("rollover", "success"),

@@ -1467,6 +1467,7 @@ class Scheduler:
     _pending_rotations: dict[str, PendingRotation] = field(default_factory=dict)
     _rollover_pending: bool = False
     _rollover_settled_through: str | None = None
+    _rollover_backup: str | None = None
     # Per job, the last few delivered messages: what a heartbeat wake is
     # told it already said.
     _recent: dict[str, list[dict]] = field(default_factory=dict)
@@ -1512,6 +1513,9 @@ class Scheduler:
                 through = entry.get("settled_through")
                 if isinstance(through, str) and parse_timestamp(through, timezone.utc) is not None:
                     self._rollover_settled_through = through
+                backup = entry.get("backup")
+                if isinstance(backup, str) and re.fullmatch(r"memory-[0-9]{8}T[0-9]{6}Z", backup):
+                    self._rollover_backup = backup
             last = parse_timestamp(str(entry.get("last_fire", "")), timezone.utc)
             if last is not None:
                 self._last_fire[job_id] = last
@@ -1565,6 +1569,8 @@ class Scheduler:
             jobs.setdefault("rollover", {})["pending"] = True
         if self._rollover_settled_through is not None:
             jobs.setdefault("rollover", {})["settled_through"] = self._rollover_settled_through
+        if self._rollover_backup is not None:
+            jobs.setdefault("rollover", {})["backup"] = self._rollover_backup
         cutoff = datetime.now(timezone.utc) - timedelta(hours=RECENT_DELIVERIES_HOURS)
         for job_id, entries in self._recent.items():
             kept = [
@@ -1919,6 +1925,9 @@ class Scheduler:
             run = RunLog(timestamp=utc_now_iso(), job_id="rollover", status="success")
             backoff = self._get_backoff("rollover")
             try:
+                if self._rollover_backup is None:
+                    self._rollover_backup = datetime.now(timezone.utc).strftime("memory-%Y%m%dT%H%M%SZ")
+                    self._save_state()
                 model = self.config.resolve_model("memory")
                 if not provider_preflight(model.base_url):
                     run.status, run.error = "skipped", "preflight failed"
@@ -1926,11 +1935,13 @@ class Scheduler:
                     run_rollover(
                         self.config, self.resolve_provider, self.workspace, self.state_dir,
                         self._rollover_settled_through, save_progress, self._stop_event,
+                        self.state_dir / "backups" / self._rollover_backup,
                     )
             except Exception as error:
                 run.status, run.error = "error", str(error)
             if run.status == "success":
                 self._rollover_pending = False
+                self._rollover_backup = None
                 backoff.record_success()
             else:
                 backoff.record_failure()

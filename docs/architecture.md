@@ -55,8 +55,8 @@ is a second checkout with its own .env and data root.
   inbound media), config/ (jobs.json, location.json), documents/.
 - **state/** holds config.json, .env (secrets), commands.json,
   sessions.db, main-session.lock, trusted.json, cron-state.json, logs/,
-  backups/. File tools cannot reach it; shell can, because the container,
-  not the path check, is the security perimeter.
+  backups/ (memory backups). File tools cannot reach it; shell can,
+  because the container, not the path check, is the security perimeter.
 - **contrib/** supplies seam implementations and optional skills. Setup
   wizards copy seam modules into extensions/; `faff skill install <name>`
   copies skills into workspace/skills/. Both record provenance in
@@ -336,7 +336,26 @@ appending dated changes to `## History` without removing History lines.
 The latest user statement wins; forgotten information is omitted
 without recording the request to forget it. Completion requires
 `ROLLOVER_DONE`, with one correction for an unfinished prose answer and
-at most 25 model rounds. Partial writes remain if settlement fails.
+at most 25 model rounds. Partial writes remain if settlement fails,
+and the backup holds each file as it was before the fire.
+
+Memory backups live in `state/backups/memory-<UTC time>/`, for example
+`memory-20261021T040012Z`. Before a run starts, the scheduler saves the
+directory name as `backup` in rollover's cron-state.json entry. One
+directory belongs to each pending fire, kept across retries, restarts
+and subsequent nights until a success clears the name. Failed and
+skipped runs keep it. A directory is created only on the first backup;
+a night that changes nothing leaves no directory.
+
+Before the fire first attempts to change a file, rollover copies it
+with its metadata at its workspace-relative path, such as
+`memory/people/Ana.md` or `MEMORY.md`. Only files it attempts to change
+are backed up; files only read are omitted. A log that does not exist
+is listed by relative path in `created.txt` instead of copied. Existing
+copies and listed logs are left alone on subsequent writes, including
+retries, so the backup always represents the file before the fire.
+A backup failure fails the run before that write. Restoring a file
+means copying it from the backup to its original workspace path.
 
 After each finished chunk, its `through` timestamp is saved immediately
 as `settled_through` in rollover's cron-state.json entry. Every main

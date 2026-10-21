@@ -400,6 +400,13 @@ pass `--force`. Old state-only tarballs from before the data root
 existed restore into `state/`. A name that does not exist lists the available snapshots. Run
 `faff doctor` afterwards.
 
+Rollover's memory backups live in `state/backups/memory-<time>/`, with
+UTC timestamps in the directory names. `faff backup` tarballs exclude
+them because `state/backups/` is skipped; `faff restore` leaves them in
+place. To undo a night's change to a file, copy its backup back to the
+same relative path in `workspace/`. A log that did not exist before the
+fire is listed in that backup's `created.txt` and has no copy to restore.
+
 ## What is yours and what is the repo's
 
 Tracked by git: `src/`, `templates/`, `contrib/`, `bin/`, `tests/`,

@@ -1,4 +1,5 @@
 import logging
+import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -77,7 +78,7 @@ def main_session_chunks(
 def run_rollover(
     config: Config, resolve_provider: Callable[[ModelConfig], Provider],
     workspace: Path, state_dir: Path, settled_through: str | None,
-    save_progress: Callable[[str], None], stop_event: Event,
+    save_progress: Callable[[str], None], stop_event: Event, backup_dir: Path,
 ) -> None:
     """Settle pending conversation in order and retire main only after completion."""
     lock = main_session_lock(state_dir)
@@ -98,7 +99,7 @@ def run_rollover(
             for chunk in chunks:
                 if stop_event.is_set():
                     raise RuntimeError("shutdown requested; rollover deferred")
-                if settle_chunk(chunk, workspace, resolve_provider, config) is None:
+                if settle_chunk(chunk, workspace, resolve_provider, config, backup_dir) is None:
                     raise RuntimeError(f"rollover chunk through {chunk.through} did not settle")
                 save_progress(chunk.through)
                 store.advance_daily_note_at(
@@ -148,8 +149,26 @@ def _allowed_path(path: object, edit: bool) -> bool:
     )
 
 
+def backup_memory_file(backup_dir: Path, workspace: Path, relative_path: str) -> None:
+    """Preserve a validated workspace path once per fire, before attempting a write."""
+    destination = backup_dir / relative_path
+    created = backup_dir / "created.txt"
+    if destination.exists():
+        return
+    if created.exists() and relative_path in created.read_text().splitlines():
+        return
+    source = workspace / relative_path
+    if source.exists():
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
+    else:
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        with created.open("a") as manifest:
+            manifest.write(f"{relative_path}\n")
+
+
 def _run_tool(
-    call: ToolCall, registry: ToolRegistry, workspace: Path, log_path: str,
+    call: ToolCall, registry: ToolRegistry, workspace: Path, log_path: str, backup_dir: Path,
 ) -> tuple[ToolResult, str | None]:
     if not isinstance(call.arguments, dict):
         return ToolResult(call.id, "arguments must be a JSON object", is_error=True), None
@@ -171,6 +190,8 @@ def _run_tool(
     if (not _allowed_path(relative, edit=tool == "file_edit")
             or (tool == "file_write" and relative != log_path)):
         return ToolResult(call.id, "resolved path is outside this rollover tool's scope", is_error=True), None
+    if tool == "file_write" or (tool == "file_edit" and resolved.is_file()):
+        backup_memory_file(backup_dir, workspace, relative)
     try:
         before = resolved.read_bytes() if tool != "file_read" and resolved.is_file() else None
         result = registry.dispatch(ToolCall(call.id, tool, args))
@@ -183,7 +204,7 @@ def _run_tool(
 
 def settle_chunk(
     chunk: Chunk, workspace: Path, resolve_provider: Callable[[ModelConfig], Provider],
-    config: Config,
+    config: Config, backup_dir: Path,
 ) -> set[str] | None:
     """Settle one dated chunk, retaining partial writes if it cannot finish."""
     registry = ToolRegistry(
@@ -221,7 +242,9 @@ def settle_chunk(
     if standing is not None and standing.trusted:
         system += f"\n\nStanding instructions (ROLLOVER.md):\n{standing.content.strip()}"
     log_path = f"memory/daily/{chunk.date}.md"
-    log, _ = _run_tool(ToolCall("log", "read_file", {"path": log_path}), registry, workspace, log_path)
+    log, _ = _run_tool(
+        ToolCall("log", "read_file", {"path": log_path}), registry, workspace, log_path, backup_dir,
+    )
     if not (workspace / log_path).exists():
         log = ToolResult("log", f"{log_path} does not exist yet.")
     files = sorted(
@@ -257,7 +280,7 @@ def settle_chunk(
         messages.append(Message(role="assistant", content=response.text, tool_calls=response.tool_calls))
         if response.tool_calls:
             for call in response.tool_calls:
-                result, path = _run_tool(call, registry, workspace, log_path)
+                result, path = _run_tool(call, registry, workspace, log_path, backup_dir)
                 if path is not None:
                     changed.add(path)
                 messages.append(Message(

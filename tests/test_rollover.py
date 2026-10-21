@@ -167,6 +167,89 @@ def rollover_config():
     )
 
 
+def test_memory_backups_capture_only_written_files(chunk, tmp_path, rollover_config):
+    """Backups preserve old bytes, record new logs and omit files only read."""
+    person_path = "memory/people/Ana.md"
+    person = tmp_path / person_path
+    person.parent.mkdir(parents=True)
+    original = "Lives in London.\r\nLikes café.\r\n".encode()
+    person.write_bytes(original)
+    read_path = "memory/people/Ben.md"
+    (tmp_path / read_path).write_text("Read only.")
+    log_path = f"memory/daily/{chunk.date}.md"
+    provider = FauxProvider([
+        faux_response(tool_calls=[
+            {"name": "read_file", "arguments": {"path": read_path}},
+            {"name": "edit_file", "arguments": {"path": person_path, "edits": [
+                {"old_text": "London", "new_text": "Hanoi"},
+            ]}},
+            {"name": "write_log", "arguments": {"content": "Ana moved to Hanoi."}},
+        ]),
+        faux_response(text="ROLLOVER_DONE"),
+    ])
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == {person_path, log_path}
+    backup = tmp_path / "backup"
+    assert (backup / person_path).read_bytes() == original
+    assert (backup / "created.txt").read_text() == f"{log_path}\n"
+    assert not (backup / log_path).exists()
+    assert not (backup / read_path).exists()
+    assert "Hanoi" in person.read_text()
+    assert (tmp_path / log_path).read_text() == "Ana moved to Hanoi."
+    provider.assert_exhausted()
+
+
+@pytest.mark.parametrize("path", ["memory/people/Ana.md", "MEMORY.md"])
+def test_memory_backup_is_shared_by_edits_and_chunks(chunk, tmp_path, rollover_config, path):
+    """Repeated edits across chunks preserve the file from before the first edit."""
+    target = tmp_path / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"original\r\n")
+    provider = FauxProvider([
+        faux_response(tool_calls=[
+            {"name": "edit_file", "arguments": {"path": path, "edits": [
+                {"old_text": old, "new_text": new},
+            ]}} for old, new in [("original", "first"), ("first", "second")]
+        ]),
+        faux_response(text="ROLLOVER_DONE"),
+        faux_response(tool_calls=[{"name": "edit_file", "arguments": {
+            "path": path, "edits": [{"old_text": "second", "new_text": "third"}],
+        }}]),
+        faux_response(text="ROLLOVER_DONE"),
+    ])
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == {path}
+    second = Chunk("2026-10-20", "A later change.", "next cursor")
+    assert settle_chunk(second, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == {path}
+    assert target.read_text().strip() == "third"
+    assert (tmp_path / "backup" / path).read_bytes() == b"original\r\n"
+    provider.assert_exhausted()
+
+
+def test_failed_edits_copy_existing_files_only(chunk, tmp_path, rollover_config):
+    """A failed match can leave a backup, while editing a missing file cannot create one."""
+    path = "memory/people/Ana.md"
+    target = tmp_path / path
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"original")
+    provider = FauxProvider([
+        faux_response(tool_calls=[{"name": "edit_file", "arguments": {
+            "path": path, "edits": [{"old_text": "absent", "new_text": "changed"}],
+        }}, {"name": "edit_file", "arguments": {
+            "path": "memory/people/missing.md",
+            "edits": [{"old_text": "absent", "new_text": "changed"}],
+        }}]),
+        faux_response(text="ROLLOVER_DONE"),
+    ])
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == set()
+    assert target.read_bytes() == b"original"
+    backup = tmp_path / "backup"
+    assert (backup / path).read_bytes() == b"original"
+    assert not (backup / "created.txt").exists()
+    assert not (backup / "memory/people/missing.md").exists()
+    results = [m.content for m in provider.calls[-1].messages if m.role == "tool"]
+    assert len(results) == 2 and all(r.startswith("Error:") for r in results)
+    provider.assert_exhausted()
+
+
 def test_settle_reads_edits_and_replaces_log(chunk, tmp_path, rollover_config):
     """A completed tool conversation saves both records and refreshes their index."""
     person = tmp_path / "memory/people/alex.md"
@@ -191,12 +274,16 @@ def test_settle_reads_edits_and_replaces_log(chunk, tmp_path, rollover_config):
         faux_response(text="ROLLOVER_DONE"),
     ])
     with patch("faffmonkey.runtime.rollover.refresh_memory_index") as refresh:
-        changed = settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config)
+        changed = settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup")
     assert changed == {"memory/people/alex.md", f"memory/daily/{chunk.date}.md"}
     assert person.read_text() == (
         "## Current\nLives in Hanoi.\n## History\n- 2025-01-01: Met Alex.\n"
     )
     assert log.read_text() == "Alex moved to Hanoi."
+    assert (tmp_path / "backup/memory/people/alex.md").read_text() == (
+        "## Current\nLives in London.\n## History\n- 2025-01-01: Met Alex.\n"
+    )
+    assert (tmp_path / "backup" / f"memory/daily/{chunk.date}.md").read_text() == "Duplicate notes."
     refresh.assert_called_once_with(tmp_path, "Asia/Bangkok")
     provider.assert_exhausted()
     assert [m.tool_call_id for m in provider.calls[-1].messages if m.role == "tool"] == [
@@ -229,7 +316,7 @@ def test_settle_request_uses_chunk_date_and_trusted_instructions(
         (tmp_path / "instructions.md").write_text(instructions)
         (tmp_path / "ROLLOVER.md").symlink_to(tmp_path / "instructions.md")
     provider = FauxProvider([faux_response(text="ROLLOVER_DONE")])
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config) == set()
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == set()
     provider.assert_exhausted()
     request = provider.calls[0]
     system = request.messages[0].content
@@ -285,7 +372,7 @@ def test_settle_rejects_paths_outside_tool_scope(
         }}]),
         faux_response(text="ROLLOVER_DONE"),
     ])
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config) == set()
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == set()
     provider.assert_exhausted()
     result = next(m for m in provider.calls[-1].messages if m.role == "tool")
     assert result.tool_call_id == "bad" and "error" in result.content.lower()
@@ -305,7 +392,7 @@ def test_settle_write_log_owns_only_chunk_date(chunk, tmp_path, rollover_config)
         }}]),
         faux_response(text="ROLLOVER_DONE"),
     ])
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config) == {f"memory/daily/{chunk.date}.md"}
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == {f"memory/daily/{chunk.date}.md"}
     assert log.read_text() == "settled" and other.read_text() == "other date"
     provider.assert_exhausted()
 
@@ -318,7 +405,7 @@ def test_settle_corrects_prose_once(chunk, tmp_path, rollover_config, finished):
         faux_response(text="ROLLOVER_DONE" if finished else "All looks fine."),
     ])
     with patch("faffmonkey.runtime.rollover.refresh_memory_index") as refresh:
-        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config) == (set() if finished else None)
+        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == (set() if finished else None)
     refresh.assert_not_called()
     provider.assert_exhausted()
     assert "does not exist yet" in provider.calls[0].messages[1].content
@@ -336,7 +423,7 @@ def test_settle_caps_rounds_and_preserves_partial_writes(chunk, tmp_path, rollov
         }]) for _ in range(25)
     ])
     with patch("faffmonkey.runtime.rollover.refresh_memory_index") as refresh:
-        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config) is None
+        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") is None
     provider.assert_exhausted()
     assert len(provider.calls) == 25
     assert (tmp_path / f"memory/daily/{chunk.date}.md").read_text() == "partial record"
@@ -360,7 +447,7 @@ def test_settle_uses_fallback_with_its_model_and_timeout(
                 raise ProviderUnavailableError("also offline")
             return provider.complete(request)
         complete.side_effect = answer
-        assert settle_chunk(chunk, tmp_path, lambda model: providers[model.model], rollover_config) == (
+        assert settle_chunk(chunk, tmp_path, lambda model: providers[model.model], rollover_config, tmp_path / "backup") == (
             set() if fallback_works else None
         )
     assert [(call.args[1].model, call.args[2]) for call in complete.call_args_list] == [
