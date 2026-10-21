@@ -174,7 +174,7 @@ provider layer retries with exponential backoff (honouring retry_after)
 then walks `fallback_models`; auth errors skip retry and fall through
 immediately.
 
-Before cron and heartbeat runs, local provider endpoints receive a
+Before cron, heartbeat and rollover runs, local provider endpoints receive a
 preflight probe without credentials. Reachable results are cached for
 five minutes and failures for one minute. Any HTTP status counts as
 reachable; a transport failure skips the run with `preflight failed`.
@@ -296,6 +296,71 @@ changed. It then deletes the session and its messages and starts a new
 session. A log-removal failure leaves the session available for retry.
 Group conversations are deleted without touching the daily log. Anything
 saved to a person, project or MEMORY.md at the user's request stays.
+
+### Rollover
+
+The scheduler runs the built-in `rollover` nightly at
+`memory.rollover_at` in `config.timezone`. It uses the same due-fire
+window and minute-zero stagger as cron jobs. The id is reserved and
+rejected in jobs.json. A missed fire outside the window waits until the
+next night; that run reads everything since the last settled chunk.
+Once a fire is pending, failure leaves it pending in cron-state.json
+and retries on later ticks after exponential backoff, including after
+a restart. The memory model's endpoint receives the same preflight as
+cron jobs; an unreachable endpoint records a skipped run with backoff
+and keeps the fire pending. Shutdown prevents new runs and stops work
+between chunks.
+
+`runtime/rollover.py` takes `main_session_lock(state_dir)` without
+blocking and holds it through reading, settlement and retirement. If
+busy, it reads nothing and fails with
+`main session in active use; rollover deferred`, leaving the fire pending.
+On the first run, with no settled-through timestamp, it reads only the
+live main session. Later runs read messages strictly after that UTC
+timestamp across live and retired main sessions, including compacted
+rows. Only timestamped user and assistant text enters chunks, split at
+local date boundaries and at 40% of the memory model's context window.
+Messages stay whole; an oversized message is a chunk by itself.
+
+Each chunk is settled in order through the `memory` route. The model
+receives the chunk, its dated daily log, person and project filenames,
+fixed rules and always-trusted standing instructions from `ROLLOVER.md`
+when present. Only the operator writes this protected file. Three
+tools are available: `read_file` reads MEMORY.md or memory/;
+`edit_file` edits existing MEMORY.md or direct Markdown files in
+memory/people/ and memory/projects/ by exact match; `write_log` replaces
+only the chunk's dated daily log. The fixed rules require merging,
+deduplicating and correcting that log under 10 KB, reading person and
+project files before updating them, keeping `## Current` accurate and
+appending dated changes to `## History` without removing History lines.
+The latest user statement wins; forgotten information is omitted
+without recording the request to forget it. Completion requires
+`ROLLOVER_DONE`, with one correction for an unfinished prose answer and
+at most 25 model rounds. Partial writes remain if settlement fails.
+
+After each finished chunk, its `through` timestamp is saved immediately
+as `settled_through` in rollover's cron-state.json entry. Every main
+session contributing text to that chunk has its `daily_note_at` capture
+marker advanced to the same timestamp, without moving a marker
+backwards. This keeps daily capture from noting settled messages again
+when it catches up sessions retired on the current local date,
+including sessions retired by `/new` after midnight. An unfinished or
+raising chunk, or shutdown between chunks, fails the run without
+retiring main; retries start after the last finished chunk.
+
+When all chunks finish, a live main session containing any messages is
+retired and replaced in one transaction, without a memory flush. A
+successful run with no settled-through timestamp sets it to the current
+UTC time in the same ISO format as stored messages, while still holding
+the lock. This establishes a baseline even when the first live session
+has no conversation text, so later runs include sessions retired after
+that baseline. A failed run leaves an unset timestamp unset. An empty
+live session stays active; a run with no chunks preserves an existing
+settled-through timestamp. Existing `rotate_session` jobs still flush
+and rotate independently. Every rollover attempt writes a `RunLog`
+under job id `rollover`, visible in `faff cron history rollover` and
+`faff status`. Log pruning preserves it even though it is absent from
+jobs.json. `faff cron run` runs configured jobs and cannot run rollover.
 
 ### Goal loop
 
@@ -632,15 +697,16 @@ saw them.
   people, lessons). Not the source of truth.
 - **Daily logs** (`memory/daily/YYYY-MM-DD.md`): the detailed record; today
   and yesterday auto-load into context. Written by the loop's daily
-  note (see [Daily note](#daily-note)) and the memory flush; the agent
-  writes to them directly only when asked.
+  note (see [Daily note](#daily-note)), nightly rollover and the memory
+  flush; the agent writes to them directly only when asked.
 - **Person and project files** (`memory/people/`, `memory/projects/`):
   created as needed, found via memory-search, not auto-loaded. The memory
-  flush appends to existing ones.
+  flush appends to existing ones; rollover edits them to settle changes.
 - **Memory index** (`skills-data/memory-search/index.sqlite`): the
   memory-search skill's FTS5 index over `memory/`, `MEMORY.md` and
   `LEARNINGS.md`. The skill refreshes it before every search. The loop
-  refreshes it after saved memory flushes and appended daily notes,
+  refreshes it after saved memory flushes, appended daily notes and
+  rollover chunks that changed files,
   invoking the skill's `index` action through `skills.invoke`.
   Refreshes are incremental and hash-based; failures are logged without
   failing the memory write. Absent when the skill is not installed.
@@ -719,11 +785,11 @@ Defence in depth, from the outside in:
    from `skills/`, `config/` and `extensions/`.
 6. **Trust system**: workspace files loaded into context are verified
    against SHA-256 hashes in `state/trusted.json` (`faff trust`).
-   Identity files are always-trusted and loaded verbatim; everything
-   else is untrusted by default and wrapped (item 7) until the
-   operator trusts it. Since the agent can write the identity files,
-   always-trusted means "the agent and the operator are the only
-   authors", which AGENTS.md is what enforces.
+   Identity files and `ROLLOVER.md` are always-trusted and loaded
+   verbatim; everything else is untrusted by default and wrapped
+   (item 7) until the operator trusts it. The agent and operator can
+   write identity files under AGENTS.md's rules. `ROLLOVER.md` is
+   protected (item 5), so only the operator writes it.
 7. **Injection pipeline** (`runtime/ingest.py`): untrusted content is
    stripped of invisible characters, homoglyph-normalised, scanned for
    injection patterns (blocked with a reason on match), and wrapped in

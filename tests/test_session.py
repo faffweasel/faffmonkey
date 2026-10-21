@@ -657,3 +657,28 @@ class TestDeleteSession:
             store.delete_session(session.id)
         assert store.get_history(session.id) == history
         assert store.get_or_create_main_session("cli").id == session.id
+
+
+@pytest.mark.parametrize("live_only", [False, True])
+def test_rollover_capture_markers_cover_only_chunk_sessions_without_regression(store, live_only):
+    """Settling advances participating main sessions, preserving newer capture markers."""
+    before, through, after = [f"2026-10-19T{hour}:00:00+00:00" for hour in ("17", "18", "19")]
+    retired = store.get_or_create_main_session("main")
+    store.append_message(retired.id, "user", "Retired", timestamp=through)
+    store.deactivate_session(retired.id)
+    live = store.get_or_create_main_session("main")
+    store.append_message(live.id, "assistant", "Live", timestamp=through)
+    store.set_daily_note_at(live.id, after)
+    group = store.get_or_create_main_session("telegram:group")
+    store.append_message(group.id, "user", "Group", timestamp=through)
+    store.deactivate_session(live.id)
+    outside = store.get_or_create_main_session("main")
+    store.append_message(outside.id, "user", "Outside", timestamp=before)
+    store.append_message(outside.id, "user", "Outside", timestamp=after)
+
+    store.advance_daily_note_at("main", before, through, session_id=live.id if live_only else None)
+
+    assert store.daily_note_at(live.id) == after
+    assert store.daily_note_at(retired.id) == (None if live_only else through)
+    assert store.daily_note_at(group.id) is None
+    assert store.daily_note_at(outside.id) is None

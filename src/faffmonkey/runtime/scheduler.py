@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 from faffmonkey.config import Config, ConfigError, ModelConfig
 from faffmonkey.runtime.ingest import scan_patterns, strip_invisible
 from faffmonkey.runtime.retry import run_with_timeout
-from faffmonkey.runtime.session import MAIN_SESSION_KEY
+from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 from faffmonkey.runtime.trust import load_trust_store, read_and_check_trust
 from faffmonkey.seams.channel import Channel
 from faffmonkey.seams.search_provider import SearchProvider
@@ -200,6 +200,9 @@ def load_jobs(workspace: Path) -> list[CronJob]:
                 continue
             if not _SAFE_NAME_RE.match(job_id):
                 logger.error("skipping job with invalid id: %r", job_id)
+                continue
+            if job_id == "rollover":
+                logger.error("skipping job %r: id is reserved for nightly rollover", job_id)
                 continue
             session = entry.get("session", "agent")
             if session not in _VALID_SESSIONS:
@@ -404,7 +407,8 @@ def prune_cron_logs(state_dir: Path, live_job_ids: set[str]) -> list[str]:
         return []
     removed: list[str] = []
     for log_file in sorted(log_dir.iterdir()):
-        if log_file.suffix != ".jsonl" or log_file.stem in live_job_ids:
+        if (log_file.suffix != ".jsonl" or log_file.stem in live_job_ids
+                or log_file.stem == "rollover"):
             continue
         try:
             log_file.unlink()
@@ -1225,6 +1229,25 @@ def main_session_lock(state_dir: Path) -> MainSessionLock:
         return lock
 
 
+def _retire_main_session(
+    store: SessionStore, channel_id: str, expected_session_id: str,
+) -> Literal["rotated", "superseded"]:
+    """Replace the expected active session atomically, under the main-session lock."""
+    store.begin()
+    try:
+        active = store.get_or_create_main_session(channel_id)
+        if active.id != expected_session_id:
+            store.rollback()
+            return "superseded"
+        store.deactivate_session(active.id)
+        store.get_or_create_main_session(channel_id)
+        store.commit()
+    except Exception:
+        store.rollback()
+        raise
+    return "rotated"
+
+
 def _rotate_main_session(
     config: Config,
     resolve_provider: Callable[[ModelConfig], object],
@@ -1251,19 +1274,7 @@ def _rotate_main_session(
             outcome = memory_flush(session_store, session.id, workspace, resolve_provider, config)
             if outcome not in (FLUSH_SAVED, FLUSH_NOTHING):
                 raise RuntimeError("memory flush failed; active session retained")
-            session_store.begin()
-            try:
-                active = session_store.get_or_create_main_session(channel_id)
-                if active.id != session.id:
-                    session_store.rollback()
-                    return "superseded"
-                session_store.deactivate_session(session.id)
-                session_store.get_or_create_main_session(channel_id)
-                session_store.commit()
-            except Exception:
-                session_store.rollback()
-                raise
-            return "rotated"
+            return _retire_main_session(session_store, channel_id, session.id)
         finally:
             session_store.close()
     finally:
@@ -1454,6 +1465,8 @@ class Scheduler:
     _backoff: dict[str, BackoffState] = field(default_factory=dict)
     _last_fire: dict[str, datetime] = field(default_factory=dict)
     _pending_rotations: dict[str, PendingRotation] = field(default_factory=dict)
+    _rollover_pending: bool = False
+    _rollover_settled_through: str | None = None
     # Per job, the last few delivered messages: what a heartbeat wake is
     # told it already said.
     _recent: dict[str, list[dict]] = field(default_factory=dict)
@@ -1494,6 +1507,11 @@ class Scheduler:
         for job_id, entry in (raw.get("jobs") or {}).items():
             if not isinstance(entry, dict):
                 continue
+            if job_id == "rollover":
+                self._rollover_pending = entry.get("pending") is True
+                through = entry.get("settled_through")
+                if isinstance(through, str) and parse_timestamp(through, timezone.utc) is not None:
+                    self._rollover_settled_through = through
             last = parse_timestamp(str(entry.get("last_fire", "")), timezone.utc)
             if last is not None:
                 self._last_fire[job_id] = last
@@ -1543,6 +1561,10 @@ class Scheduler:
                 )
         for job_id, pending in self._pending_rotations.items():
             jobs.setdefault(job_id, {})["pending_rotation"] = dataclasses.asdict(pending)
+        if self._rollover_pending:
+            jobs.setdefault("rollover", {})["pending"] = True
+        if self._rollover_settled_through is not None:
+            jobs.setdefault("rollover", {})["settled_through"] = self._rollover_settled_through
         cutoff = datetime.now(timezone.utc) - timedelta(hours=RECENT_DELIVERIES_HOURS)
         for job_id, entries in self._recent.items():
             kept = [
@@ -1885,6 +1907,38 @@ class Scheduler:
         _log_run(self.state_dir, run_log)
         return run_log
 
+    def _run_rollover(self) -> RunLog:
+        from faffmonkey.runtime.rollover import run_rollover
+
+        def save_progress(through: str) -> None:
+            self._rollover_settled_through = through
+            self._save_state()
+
+        with self._run_lock:
+            start = time.monotonic()
+            run = RunLog(timestamp=utc_now_iso(), job_id="rollover", status="success")
+            backoff = self._get_backoff("rollover")
+            try:
+                model = self.config.resolve_model("memory")
+                if not provider_preflight(model.base_url):
+                    run.status, run.error = "skipped", "preflight failed"
+                else:
+                    run_rollover(
+                        self.config, self.resolve_provider, self.workspace, self.state_dir,
+                        self._rollover_settled_through, save_progress, self._stop_event,
+                    )
+            except Exception as error:
+                run.status, run.error = "error", str(error)
+            if run.status == "success":
+                self._rollover_pending = False
+                backoff.record_success()
+            else:
+                backoff.record_failure()
+            self._save_state()
+            run.duration_ms = int((time.monotonic() - start) * 1000)
+            _log_run(self.state_dir, run)
+            return run
+
     def tick(self, now: datetime | None = None) -> list[RunLog]:
         if now is None:
             now = datetime.now(self.config.timezone)
@@ -1956,6 +2010,19 @@ class Scheduler:
             self._last_fire[job.id] = due
             self._save_state()
             results.append(self.run_job(job))
+
+        if not self._stop_event.is_set() and not self._get_backoff("rollover").is_backed_off():
+            hour, minute = map(int, self.config.memory.rollover_at.split(":"))
+            due = due_fire_time(
+                "rollover", parse_cron(f"{minute} {hour} * * *"), now,
+                self.config.timezone, self._last_fire.get("rollover"),
+            )
+            if due is not None:
+                self._last_fire["rollover"] = due
+                self._rollover_pending = True
+                self._save_state()
+            if self._rollover_pending:
+                results.append(self._run_rollover())
 
         return results
 

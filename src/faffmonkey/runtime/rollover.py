@@ -1,14 +1,16 @@
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
+from threading import Event
 from zoneinfo import ZoneInfo
 
 from faffmonkey.config import Config, ModelConfig
 from faffmonkey.runtime.compaction import refresh_memory_index
 from faffmonkey.runtime.loop import _provider_complete_with_timeout
 from faffmonkey.runtime.retry import retry_with_fallback
+from faffmonkey.runtime.scheduler import _retire_main_session, main_session_lock
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 from faffmonkey.runtime.tokens import count_tokens
 from faffmonkey.runtime.tools import ToolRegistry, validate_workspace_path
@@ -70,6 +72,49 @@ def main_session_chunks(
     return build_chunks(
         store.get_messages_since(MAIN_SESSION_KEY, since), timezone, max_tokens,
     )
+
+
+def run_rollover(
+    config: Config, resolve_provider: Callable[[ModelConfig], Provider],
+    workspace: Path, state_dir: Path, settled_through: str | None,
+    save_progress: Callable[[str], None], stop_event: Event,
+) -> None:
+    """Settle pending conversation in order and retire main only after completion."""
+    lock = main_session_lock(state_dir)
+    if not lock.acquire(blocking=False):
+        raise RuntimeError("main session in active use; rollover deferred")
+    try:
+        store = SessionStore(state_dir / "sessions.db")
+        try:
+            live = store.get_or_create_main_session(MAIN_SESSION_KEY)
+            budget = int(config.resolve_model("memory").context_window * 0.4)
+            initial_session = live.id if settled_through is None else None
+            if settled_through is None:
+                chunks = build_chunks(
+                    store.get_history(live.id, include_compacted=True), config.timezone, budget,
+                )
+            else:
+                chunks = main_session_chunks(store, settled_through, config.timezone, budget)
+            for chunk in chunks:
+                if stop_event.is_set():
+                    raise RuntimeError("shutdown requested; rollover deferred")
+                if settle_chunk(chunk, workspace, resolve_provider, config) is None:
+                    raise RuntimeError(f"rollover chunk through {chunk.through} did not settle")
+                save_progress(chunk.through)
+                store.advance_daily_note_at(
+                    MAIN_SESSION_KEY, settled_through, chunk.through, session_id=initial_session,
+                )
+                settled_through = chunk.through
+            if stop_event.is_set():
+                raise RuntimeError("shutdown requested; rollover deferred")
+            if store.message_count(live.id, include_compacted=True):
+                _retire_main_session(store, MAIN_SESSION_KEY, live.id)
+            if settled_through is None:
+                save_progress(datetime.now(timezone.utc).isoformat())
+        finally:
+            store.close()
+    finally:
+        lock.release()
 
 
 def _system_prompt(date: str) -> str:

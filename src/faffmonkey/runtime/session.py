@@ -352,6 +352,24 @@ class SessionStore:
         if not self._in_transaction:
             self._conn.commit()
 
+    def advance_daily_note_at(
+        self, channel_id: str, since: str | None, through: str,
+        *, session_id: str | None = None,
+    ) -> None:
+        """Mark a settled interval captured in its main sessions, without moving backwards."""
+        self._conn.execute(
+            "UPDATE sessions SET daily_note_at = ? "
+            "WHERE type = 'main' AND channel_id = ? "
+            "AND (? IS NULL OR id = ?) "
+            "AND (daily_note_at IS NULL OR daily_note_at < ?) "
+            "AND id IN (SELECT session_id FROM messages "
+            "WHERE (? IS NULL OR timestamp > ?) AND timestamp <= ? "
+            "AND role IN ('user', 'assistant') AND content IS NOT NULL AND content != '')",
+            (through, channel_id, session_id, session_id, through, since, since, through),
+        )
+        if not self._in_transaction:
+            self._conn.commit()
+
     def memory_flush_progress(self, session_id: str) -> MemoryFlushProgress | None:
         row = self._conn.execute(
             "SELECT memory_flush FROM sessions WHERE id = ?", (session_id,),

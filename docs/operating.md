@@ -50,7 +50,7 @@ and run `docker compose up -d`.
 | `faff doctor` | Check everything; exits non-zero on a red |
 | `faff cron list` | Jobs with next fire time |
 | `faff cron run <id>` | Run a job now and print its output. Never delivers to a channel |
-| `faff cron history <id>` | Last runs of a job with status and duration; the log keeps 14 days |
+| `faff cron history <id>` | Last runs with status and duration; use `rollover` for nightly rollover; the log keeps 14 days |
 | `faff trust status` | Which workspace files are trusted, untrusted, or always trusted |
 | `faff trust <path>` / `faff untrust <path>` | Trust or untrust a workspace file or directory |
 | `faff skill install <name>` / `faff skill list` | Optional skills from `contrib/skills/` (weather, reminders, calendar, ...; list in [skills.md](skills.md)) |
@@ -179,6 +179,9 @@ Behaviour worth knowing:
 - A restart replays at most the last eleven minutes of missed fires.
 - `faff cron run` runs the job and prints the result; it says which
   channel the scheduler would have delivered to and sends nothing.
+  It cannot run the built-in rollover. Nightly rollover's runs appear
+  under `faff cron history rollover` and in `faff status`; its schedule
+  comes from `memory.rollover_at`, not jobs.json.
 - A job can only deliver to a channel that `faff run` started. An
   `announce` job pointing at a channel that is not running logs an
   error and its output goes nowhere.
@@ -309,7 +312,9 @@ Memory files are loaded as untrusted data unless you vouch for them:
 `faff trust MEMORY.md` (paths are workspace-relative; a trailing `/`
 trusts a directory) records a hash, `faff trust status`
 shows the state, and a trusted file that changes goes back to
-untrusted. The identity files are always trusted and never tracked.
+untrusted. The identity files and `ROLLOVER.md` are always trusted and
+never tracked by hash. Only the operator writes `ROLLOVER.md`; file
+tools protect it because it steers the nightly memory writer.
 
 ## Configuration recovery
 
