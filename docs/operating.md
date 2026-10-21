@@ -407,6 +407,17 @@ place. To undo a night's change to a file, copy its backup back to the
 same relative path in `workspace/`. A log that did not exist before the
 fire is listed in that backup's `created.txt` and has no copy to restore.
 
+A memory flag means rollover found damaged layout, missing History lines,
+a missing or empty log, a log below 40% of its previous body size, or a log
+over 10,240 bytes. It retries layout, History and log failures once, then
+restores files with backup copies and leaves logs without copies as they
+are; size alone only flags. The alert names the file and what rollover
+did. Restoring loses all edits to that file since the fire began. Flags
+arrive through a heartbeat wake, only while heartbeat is enabled and
+within active hours. If a failed fire is retried after a forget request,
+its earlier backup can make the retry name forgotten History text and a
+restore bring it back.
+
 ## What is yours and what is the repo's
 
 Tracked by git: `src/`, `templates/`, `contrib/`, `bin/`, `tests/`,

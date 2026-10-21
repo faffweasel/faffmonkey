@@ -4145,6 +4145,13 @@ class TestNightlyRollover:
     def _entry(self, scheduler):
         return json.loads((scheduler.state_dir / "cron-state.json").read_text())["jobs"]["rollover"]
 
+    def _seed_logs(self, scheduler, *timestamps):
+        for stamp in timestamps:
+            date = datetime.fromisoformat(stamp).astimezone(scheduler.config.timezone).date()
+            log = scheduler.workspace / f"memory/daily/{date}.md"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text(f"# {date}\nConversation recorded.\n")
+
     def test_backup_survives_failure_restart_and_next_night(self, tmp_path):
         """A pending fire keeps original files and new-log markers until success."""
         person_path = "memory/people/Ana.md"
@@ -4226,6 +4233,7 @@ class TestNightlyRollover:
             if conversation:
                 live = store.get_or_create_main_session(MAIN_SESSION_KEY)
                 store.append_message(live.id, "user", "Nothing new", timestamp="2026-10-19T20:00:00+00:00")
+                self._seed_logs(scheduler, "2026-10-19T20:00:00+00:00")
             with patch("faffmonkey.runtime.scheduler.datetime", wraps=datetime) as clock, patch(
                 "faffmonkey.runtime.rollover.run_rollover", side_effect=run,
             ):
@@ -4338,6 +4346,7 @@ class TestNightlyRollover:
             store.append_message(
                 live.id, "user", "After new session", timestamp="2026-10-20T09:00:00+00:00",
             )
+            self._seed_logs(scheduler, "2026-10-20T07:00:00+00:00", "2026-10-20T09:00:00+00:00")
             restarted = Scheduler(scheduler.config, scheduler.workspace, scheduler.state_dir, scheduler.resolve_provider, {})
             restarted.load_state()
             assert restarted.tick(self._time(day=21))[0].status == "success"
@@ -4360,6 +4369,7 @@ class TestNightlyRollover:
             live = store.get_or_create_main_session(MAIN_SESSION_KEY)
             message = store.append_message(live.id, "user", "Live fact", timestamp="2026-10-19T11:00:00+00:00")
             store.mark_compacted(live.id, [message])
+            self._seed_logs(scheduler, "2026-10-19T10:00:00+00:00", "2026-10-19T11:00:00+00:00")
             assert scheduler.tick(self._time())[0].status == "success"
             provider.assert_exhausted()
             assert "Live fact" in provider.calls[0].messages[1].content
@@ -4390,6 +4400,7 @@ class TestNightlyRollover:
             live = store.get_or_create_main_session(MAIN_SESSION_KEY)
             for i, stamp in enumerate(through):
                 store.append_message(live.id, "user", f"Day {i}", timestamp=stamp)
+            self._seed_logs(scheduler, *through)
             with patch("faffmonkey.runtime.rollover.settle_chunk", side_effect=settle):
                 assert scheduler.tick(self._time())[0].status == "success"
             assert observed == [None, through[0]]
@@ -4433,6 +4444,7 @@ class TestNightlyRollover:
             live = store.get_or_create_main_session(MAIN_SESSION_KEY)
             store.append_message(live.id, "user", "Finished day", timestamp=first)
             store.append_message(live.id, "user", "Unsettled day", timestamp=second)
+            self._seed_logs(scheduler, first, second)
             with patch("faffmonkey.runtime.rollover.settle_chunk", side_effect=settle):
                 run = scheduler.tick(self._time())[0]
             assert run.status == "error"
@@ -4462,6 +4474,7 @@ class TestNightlyRollover:
         try:
             live = store.get_or_create_main_session(MAIN_SESSION_KEY)
             store.append_message(live.id, "user", "Pending", timestamp="2026-10-19T20:00:00+00:00")
+            self._seed_logs(scheduler, "2026-10-19T20:00:00+00:00")
             with patch("faffmonkey.runtime.rollover.SessionStore") as opened:
                 run = scheduler.tick(self._time())[0]
             assert run.status == "error"
@@ -4484,6 +4497,7 @@ class TestNightlyRollover:
         try:
             earlier = store.get_or_create_main_session(MAIN_SESSION_KEY)
             store.append_message(earlier.id, "user", "Baseline", timestamp="2026-10-18T20:00:00+00:00")
+            self._seed_logs(scheduler, "2026-10-18T20:00:00+00:00")
             assert scheduler.tick(self._time(day=19))[0].status == "success"
             retired = store.get_or_create_main_session(MAIN_SESSION_KEY)
             store.append_message(retired.id, "user", "After midnight", timestamp="2026-10-19T17:30:00+00:00")
@@ -4491,6 +4505,7 @@ class TestNightlyRollover:
                 store.deactivate_session(retired.id)
             live = store.get_or_create_main_session(MAIN_SESSION_KEY)
             store.append_message(live.id, "user", "Before rollover", timestamp="2026-10-19T20:00:00+00:00")
+            self._seed_logs(scheduler, "2026-10-19T17:30:00+00:00", "2026-10-19T20:00:00+00:00")
             assert scheduler.tick(self._time())[0].status == "success"
             for session in (retired, live):
                 assert store.daily_note_at(session.id) == "2026-10-19T20:00:00+00:00"
@@ -4511,6 +4526,7 @@ class TestNightlyRollover:
             live = store.get_or_create_main_session(MAIN_SESSION_KEY)
             for minute in (0, 1):
                 store.append_message(live.id, "user", "x" * 80, timestamp=f"2026-10-19T20:0{minute}:00+00:00")
+            self._seed_logs(scheduler, "2026-10-19T20:00:00+00:00", "2026-10-19T20:01:00+00:00")
             assert scheduler.tick(self._time())[0].status == "success"
             provider.assert_exhausted()
             assert len(provider.calls) == 2

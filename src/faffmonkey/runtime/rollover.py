@@ -1,3 +1,4 @@
+import json
 import logging
 import shutil
 from collections.abc import Callable
@@ -22,6 +23,8 @@ from faffmonkey.types import CompletionRequest, CompletionResponse, Message, Too
 logger = logging.getLogger(__name__)
 
 MAX_ROLLOVER_ROUNDS = 25
+MIN_LOG_BODY_RATIO = 0.4
+MAX_LOG_BYTES = 10_240
 _CORRECTION = (
     "You answered without finishing. Use read_file, edit_file and write_log as needed, "
     "then reply with exactly ROLLOVER_DONE."
@@ -33,6 +36,13 @@ class Chunk:
     date: str
     text: str
     through: str
+
+
+@dataclass
+class _CheckFailure:
+    check: str
+    path: str
+    reason: str
 
 
 def build_chunks(
@@ -167,6 +177,92 @@ def backup_memory_file(backup_dir: Path, workspace: Path, relative_path: str) ->
             manifest.write(f"{relative_path}\n")
 
 
+def _history_lines(lines: list[str]) -> list[str]:
+    if "## History" not in lines:
+        return []
+    history: list[str] = []
+    for line in lines[lines.index("## History") + 1:]:
+        if line.startswith("## "):
+            break
+        if line.strip():
+            history.append(line)
+    return history
+
+
+def _log_body_size(text: str) -> int:
+    first, _, rest = text.partition("\n")
+    return len((rest if first.startswith("# ") else text).strip().encode("utf-8"))
+
+
+def _check_memory_files(
+    workspace: Path, backup_dir: Path, changed: set[str], log_path: str,
+) -> list[_CheckFailure]:
+    failures: list[_CheckFailure] = []
+    for path in sorted(changed):
+        if not path.startswith(("memory/people/", "memory/projects/")):
+            continue
+        backup = backup_dir / path
+        if not backup.is_file():
+            continue
+        before = [line.rstrip() for line in backup.read_text(encoding="utf-8").splitlines()]
+        if "## Current" not in before or "## History" not in before:
+            continue
+        target = workspace / path
+        current = (
+            [line.rstrip() for line in target.read_text(encoding="utf-8").splitlines()]
+            if target.exists() else []
+        )
+        if ("## Current" not in current or "## History" not in current
+                or current.index("## Current") > current.index("## History")):
+            failures.append(_CheckFailure(
+                "layout", path, "must have ## Current before ## History heading lines",
+            ))
+        history = _history_lines(current)
+        missing = [line for line in _history_lines(before) if line not in history]
+        if missing:
+            failures.append(_CheckFailure(
+                "history", path, "missing lines under ## History: " + "; ".join(missing),
+            ))
+    log = workspace / log_path
+    if not log.exists():
+        failures.append(_CheckFailure("log", log_path, "log does not exist"))
+        return failures
+    size = _log_body_size(log.read_text(encoding="utf-8"))
+    backup = backup_dir / log_path
+    created = backup_dir / "created.txt"
+    if backup.is_file():
+        before_size = _log_body_size(backup.read_text(encoding="utf-8"))
+    elif created.exists() and log_path in created.read_text(encoding="utf-8").splitlines():
+        before_size = 0
+    else:
+        before_size = size
+    if size == 0:
+        failures.append(_CheckFailure("log", log_path, "log body is empty"))
+    elif before_size > 0 and size < before_size * MIN_LOG_BODY_RATIO:
+        failures.append(_CheckFailure(
+            "log", log_path,
+            f"log body is {size} UTF-8 bytes, below {MIN_LOG_BODY_RATIO:.0%} "
+            f"of {before_size} bytes before the fire",
+        ))
+    return failures
+
+
+def _flag_memory_failure(workspace: Path, failure: _CheckFailure, action: str) -> None:
+    path = workspace / "skills-data/heartbeat/triggers.d" / f"memory-{failure.check}.json"
+    text = f"{failure.path}: {failure.reason}; {action}"
+    try:
+        existing = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        existing = None
+    if isinstance(existing, dict) and isinstance(existing.get("text"), str):
+        text = f"{existing['text']}; {text}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "at": datetime.now(timezone.utc).isoformat(),
+        "source": "memory", "kind": "alert", "text": text,
+    }) + "\n", encoding="utf-8")
+
+
 def _run_tool(
     call: ToolCall, registry: ToolRegistry, workspace: Path, log_path: str, backup_dir: Path,
 ) -> tuple[ToolResult, str | None]:
@@ -267,6 +363,7 @@ def settle_chunk(
 
     changed: set[str] = set()
     corrected = False
+    retried_checks = False
     for _ in range(MAX_ROLLOVER_ROUNDS):
         try:
             response = retry_with_fallback(
@@ -289,6 +386,30 @@ def settle_chunk(
                 ))
             continue
         if "ROLLOVER_DONE" in response.text:
+            failures = _check_memory_files(workspace, backup_dir, changed, log_path)
+            if failures and not retried_checks:
+                messages.append(Message(role="user", content=(
+                    "\n".join(f"{f.check}: {f.path}: {f.reason}" for f in failures)
+                    + "\nFix these with the tools, then reply with exactly ROLLOVER_DONE."
+                )))
+                retried_checks = True
+                continue
+            restored: set[str] = set()
+            for failure in failures:
+                backup = backup_dir / failure.path
+                action = "left as it is"
+                if backup.is_file():
+                    if failure.path not in restored:
+                        shutil.copy2(backup, workspace / failure.path)
+                        restored.add(failure.path)
+                        changed.add(failure.path)
+                    action = f"restored from state/backups/{backup_dir.name}/"
+                _flag_memory_failure(workspace, failure, action)
+            log = workspace / log_path
+            if log.exists() and (size := log.stat().st_size) > MAX_LOG_BYTES:
+                _flag_memory_failure(workspace, _CheckFailure(
+                    "log-size", log_path, f"log file is {size} bytes, over {MAX_LOG_BYTES} bytes",
+                ), "left as it is")
             if changed:
                 refresh_memory_index(workspace, str(config.timezone))
             return changed

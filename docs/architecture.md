@@ -357,6 +357,47 @@ retries, so the backup always represents the file before the fire.
 A backup failure fails the run before that write. Restoring a file
 means copying it from the backup to its original workspace path.
 
+On each `ROLLOVER_DONE`, runtime checks cover the chunk's changed files
+and its daily log, even when unchanged. MEMORY.md is not checked.
+For person and project files whose backup has both `## Current` and
+`## History` heading lines, both headings must remain, Current first.
+Every non-blank backup History line, through the next `## ` heading or
+end of file, must remain under History; trailing whitespace is ignored.
+Files without a backup or without the converted layout are exempt.
+
+The log must exist and have a non-empty body. Its body is the stripped
+text below the first line if that line starts with `# `, otherwise all
+the stripped text, measured in UTF-8 bytes. It must retain at least 40%
+of its pre-fire body size. That baseline comes from its backup, is zero
+for a log in `created.txt`, and is the current body size when neither
+exists because the fire never changed it.
+
+The first layout, history or log failures get one user message naming
+each check, file and failure, asking the model to fix them with tools
+and reply `ROLLOVER_DONE`. This continues the same conversation and keeps
+edits already made. The retry is separate from the one prose correction;
+both use the same 25-round cap. On the next completion, persistent failures
+restore each failing file once with `shutil.copy2` when a backup copy
+exists; logs without a copy are left as they are. A restore returns the
+file to its state before the fire, losing any of that night's other edits
+to it too. An OSError restoring fails the chunk. Otherwise the index is
+refreshed when files changed, the chunk finishes and settled-through
+advances, even with persistent check failures.
+
+Each persistent failure writes an alert in
+`workspace/skills-data/heartbeat/triggers.d/memory-<check>.json`, where
+check is `layout`, `history` or `log`. The text names the file, failure
+and whether it was restored from `state/backups/<name>/` or left as it is.
+The JSON has a UTC ISO `at`, `source: "memory"`, `kind: "alert"` and
+`text`. Existing text in an unconsumed trigger is appended to with `; `.
+After any restores, a log file over 10,240 bytes gets a `memory-log-size.json`
+alert only, with no retry or restore for size.
+
+Accepted limitation: a failed fire retried after the user has talked
+still compares against the backup from before its first attempt. A
+History line deleted on a forget request in between reads as removed;
+the retry message names it and a restore brings it back.
+
 After each finished chunk, its `through` timestamp is saved immediately
 as `settled_through` in rollover's cron-state.json entry. Every main
 session contributing text to that chunk has its `daily_note_at` capture
@@ -671,6 +712,8 @@ crossed), `occasion` (something is due) or `new` (something appeared);
 file stem stands in for a missing `source` and an unknown `kind` reads
 as `alert`. Writing the same key again replaces the earlier file. The
 heartbeat skill's `poke` action drops an `occasion` trigger by hand.
+Rollover also drops `memory-<check>.json` alert triggers for memory
+checks, appending new text to any unconsumed flag of the same check.
 Scheduling `poke` at fixed times provides a "look around" wake even
 when no sensor has raised a trigger.
 

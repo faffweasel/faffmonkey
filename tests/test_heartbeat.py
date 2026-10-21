@@ -8,7 +8,9 @@ from zoneinfo import ZoneInfo
 
 from faffmonkey.config import CompactionConfig, Config, HeartbeatConfig, ModelConfig
 from faffmonkey.runtime.scheduler import CronJob, Scheduler, _load_triggers, _run_heartbeat
+from faffmonkey.runtime.rollover import Chunk, settle_chunk
 from faffmonkey.types import CompletionResponse
+from tests.faux_provider import FauxProvider, faux_response
 
 import importlib
 
@@ -240,6 +242,21 @@ class TestWatchdogTray:
     """Sensors talk to the heartbeat by dropping files. The watchdog turns
     them into prompt lines and names them, so the wake can remove exactly
     what it saw."""
+
+    def test_collects_rollover_memory_flag(self, tmp_path):
+        """Rollover alerts use the watchdog's wire format without translation."""
+        chunk = Chunk("2026-10-19", "A conversation to record.", "cursor")
+        provider = FauxProvider([faux_response(text="ROLLOVER_DONE")] * 2)
+        assert settle_chunk(
+            chunk, tmp_path, lambda _: provider,
+            _make_config(routing={"conversation": "main", "memory": "main"}), tmp_path / "backup",
+        ) == set()
+        provider.assert_exhausted()
+        skill_data = tmp_path / "skills-data/heartbeat"
+        flag = json.loads((skill_data / "triggers.d/memory-log.json").read_text())
+        assert watchdog.collect_triggers(skill_data) == (
+            [f"memory (alert): {flag['text']}"], ["memory-log.json"],
+        )
 
     def test_collects_triggers_and_names_their_files(self, tmp_path):
         tray = tmp_path / "triggers.d"
