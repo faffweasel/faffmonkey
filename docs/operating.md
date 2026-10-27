@@ -392,6 +392,8 @@ covering the whole data root: a safe copy of `sessions.db`, the rest of
 does not rotate; only `faff update` prunes to the last five. `backups/`
 sits outside everything it protects, and on-disk is still one disk:
 copy snapshots off the machine.
+Retention deletes from the live database only; tarballs keep what they
+held until you delete them.
 
 `faff restore` replaces the data root's contents (except `backups/`)
 with the tarball's, including `extensions/`, which the container mounts
@@ -401,7 +403,9 @@ existed restore into `state/`. A name that does not exist lists the available sn
 `faff doctor` afterwards.
 
 Rollover's memory backups live in `state/backups/memory-<time>/`, with
-UTC timestamps in the directory names. `faff backup` tarballs exclude
+UTC timestamps in the directory names. Rollover deletes them after
+`memory.retain_days` (`0` keeps them), except the current fire's own
+backup directory. `faff backup` tarballs exclude
 them because `state/backups/` is skipped; `faff restore` leaves them in
 place. To undo a night's change to a file, copy its backup back to the
 same relative path in `workspace/`. A log that did not exist before the

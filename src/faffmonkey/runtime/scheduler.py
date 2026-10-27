@@ -30,6 +30,7 @@ from faffmonkey.types import CompletionRequest, CompletionResponse, Message, Out
 logger = logging.getLogger(__name__)
 
 BACKOFF_STEPS = [30, 60, 300, 900, 3600]
+MEMORY_BACKUP_PATTERN = re.compile(r"memory-[0-9]{8}T[0-9]{6}Z")
 EMPTY_RESPONSE_RETRIES = 3
 PREFLIGHT_CACHE_SECONDS = 300
 PREFLIGHT_NEGATIVE_CACHE_SECONDS = 60
@@ -1514,7 +1515,7 @@ class Scheduler:
                 if isinstance(through, str) and parse_timestamp(through, timezone.utc) is not None:
                     self._rollover_settled_through = through
                 backup = entry.get("backup")
-                if isinstance(backup, str) and re.fullmatch(r"memory-[0-9]{8}T[0-9]{6}Z", backup):
+                if isinstance(backup, str) and MEMORY_BACKUP_PATTERN.fullmatch(backup):
                     self._rollover_backup = backup
             last = parse_timestamp(str(entry.get("last_fire", "")), timezone.utc)
             if last is not None:

@@ -4,7 +4,7 @@ import re
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Event
 from zoneinfo import ZoneInfo
@@ -13,7 +13,7 @@ from faffmonkey.config import Config, ModelConfig
 from faffmonkey.runtime.compaction import refresh_memory_index
 from faffmonkey.runtime.loop import _provider_complete_with_timeout
 from faffmonkey.runtime.retry import retry_with_fallback
-from faffmonkey.runtime.scheduler import _retire_main_session, main_session_lock
+from faffmonkey.runtime.scheduler import MEMORY_BACKUP_PATTERN, _retire_main_session, main_session_lock
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 from faffmonkey.runtime.tokens import count_tokens
 from faffmonkey.runtime.tools import ToolRegistry, validate_workspace_path
@@ -129,6 +129,22 @@ def run_rollover(
                 _retire_main_session(store, MAIN_SESSION_KEY, live.id)
             if settled_through is None:
                 save_progress(datetime.now(timezone.utc).isoformat())
+            if config.memory.retain_days:
+                cutoff = (datetime.now(timezone.utc) - timedelta(days=config.memory.retain_days)).isoformat()
+                sessions, messages = store.delete_expired(cutoff)
+                logger.info("rollover retention deleted %d sessions and %d messages", sessions, messages)
+                backups = state_dir / "backups"
+                if backups.exists():
+                    for directory in backups.iterdir():
+                        if (not MEMORY_BACKUP_PATTERN.fullmatch(directory.name)
+                                or not directory.is_dir() or directory.resolve() == backup_dir.resolve()):
+                            continue
+                        try:
+                            timestamp = datetime.strptime(directory.name, "memory-%Y%m%dT%H%M%SZ")
+                        except ValueError:
+                            continue
+                        if timestamp.replace(tzinfo=timezone.utc).isoformat() < cutoff:
+                            shutil.rmtree(directory)
         finally:
             store.close()
     finally:

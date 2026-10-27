@@ -659,6 +659,93 @@ class TestDeleteSession:
         assert store.get_or_create_main_session("cli").id == session.id
 
 
+def test_retention_uses_retirement_time_and_only_expires_compacted_messages(store):
+    """Old retirement expires a session; surviving sessions lose only old compacted rows."""
+    cutoff = "2026-10-20T04:00:00+00:00"
+    old = "2026-09-27T04:00:00+00:00"
+    recent = "2026-10-26T04:00:00+00:00"
+    retired = store.get_or_create_main_session("main")
+    store.append_message(retired.id, "user", "old retired", timestamp=old)
+    store.append_message(retired.id, "assistant", "recent but retired", timestamp=recent)
+    store.deactivate_session(retired.id)
+    recently_retired = store.get_or_create_main_session("recent-retired")
+    live = store.get_or_create_main_session("main")
+    group = store.get_or_create_main_session("telegram:group")
+    for session in (recently_retired, live, group):
+        store.append_message(session.id, "user", "old uncompacted", timestamp=old)
+        compacted = store.append_message(session.id, "assistant", "old compacted", timestamp=old)
+        store.mark_compacted(session.id, [compacted])
+    for stamp in (cutoff, recent):
+        compacted = store.append_message(live.id, "assistant", stamp, timestamp=stamp)
+        store.mark_compacted(live.id, [compacted])
+    store.deactivate_session(recently_retired.id)
+    boundary = store.get_or_create_main_session("boundary")
+    store.append_message(boundary.id, "user", "boundary retirement", timestamp=old)
+    store.deactivate_session(boundary.id)
+    store._conn.executemany("UPDATE sessions SET updated_at = ? WHERE id = ?", [
+        (old, retired.id), (recent, recently_retired.id), (cutoff, boundary.id),
+    ])
+    store._conn.commit()
+
+    assert store.delete_expired(cutoff) == (1, 5)
+    assert store._conn.execute("SELECT id FROM sessions WHERE id = ?", (retired.id,)).fetchone() is None
+    assert store.get_history(retired.id, include_compacted=True) == []
+    for session in (recently_retired, group):
+        assert [m.content for m in store.get_history(session.id, include_compacted=True)] == ["old uncompacted"]
+    assert [m.content for m in store.get_history(live.id, include_compacted=True)] == [
+        "old uncompacted", cutoff, recent,
+    ]
+    assert [m.content for m in store.get_history(boundary.id)] == ["boundary retirement"]
+    assert store.get_or_create_main_session("main").id == live.id
+    assert store.delete_expired(cutoff) == (0, 0)
+
+
+@pytest.mark.parametrize("operation", ["retention", "clear"])
+def test_deleted_message_bytes_are_erased_after_checkpoint(tmp_path, operation):
+    """Deleted content is overwritten in the live database once WAL pages are checkpointed."""
+    path = tmp_path / "sessions.db"
+    store = SessionStore(path)
+    try:
+        session = store.get_or_create_main_session("main")
+        distinctive = "private-retention-canary-7bb8f0c9" * 100
+        message = store.append_message(
+            session.id, "user", distinctive, timestamp="2026-09-27T04:00:00+00:00",
+        )
+        store.mark_compacted(session.id, [message])
+        store._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        assert distinctive.encode() in path.read_bytes()
+        if operation == "retention":
+            assert store.delete_expired("2026-10-20T04:00:00+00:00") == (0, 1)
+        else:
+            store.delete_session(session.id)
+        store._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        assert distinctive.encode() not in path.read_bytes()
+        assert store._conn.execute("PRAGMA secure_delete").fetchone()[0] == 1
+    finally:
+        store.close()
+
+
+def test_retention_failure_rolls_back_all_deletions(store):
+    """A failed retention transaction preserves sessions and every message it would delete."""
+    retired = store.get_or_create_main_session("main")
+    store.append_message(retired.id, "user", "retired")
+    store.deactivate_session(retired.id)
+    live = store.get_or_create_main_session("main")
+    message = store.append_message(live.id, "user", "compacted", timestamp="2026-09-27T04:00:00+00:00")
+    store.mark_compacted(live.id, [message])
+    store._conn.execute("UPDATE sessions SET updated_at = '2026-09-27T04:00:00+00:00' WHERE id = ?", (retired.id,))
+    store._conn.commit()
+    store._conn.execute(
+        "CREATE TRIGGER reject_retention BEFORE DELETE ON sessions "
+        "BEGIN SELECT RAISE(ABORT, 'cannot delete session'); END"
+    )
+    with pytest.raises(sqlite3.IntegrityError, match="cannot delete session"):
+        store.delete_expired("2026-10-20T04:00:00+00:00")
+    assert [m.content for m in store.get_history(retired.id)] == ["retired"]
+    assert [m.content for m in store.get_history(live.id, include_compacted=True)] == ["compacted"]
+    assert store._conn.execute("SELECT active FROM sessions WHERE id = ?", (retired.id,)).fetchone()[0] == 0
+
+
 @pytest.mark.parametrize("live_only", [False, True])
 def test_rollover_capture_markers_cover_only_chunk_sessions_without_regression(store, live_only):
     """Settling advances participating main sessions, preserving newer capture markers."""

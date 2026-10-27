@@ -4130,7 +4130,7 @@ class TestNightlyRollover:
         workspace.mkdir(exist_ok=True)
         state_dir.mkdir(exist_ok=True)
         provider = FauxProvider(list(responses))
-        config = _make_config(memory=MemoryConfig(rollover_at=rollover_at))
+        config = _make_config(memory=MemoryConfig(rollover_at=rollover_at, retain_days=0))
         config.models["memory"] = ModelConfig(
             "faux", "memory-model", "http://memory.invalid", "", context_window=context_window,
         )

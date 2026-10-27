@@ -1,6 +1,7 @@
 import json
 import os
 import shutil
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Event
@@ -983,6 +984,145 @@ def rollover_workspace(tmp_path):
         yield workspace, state, store, store.get_or_create_main_session(MAIN_SESSION_KEY)
     finally:
         store.close()
+
+
+@pytest.fixture
+def retention_workspace(rollover_workspace):
+    workspace, state, store, live = rollover_workspace
+    now = datetime(2026, 10, 27, 4, tzinfo=timezone.utc)
+    old = "2026-09-27T04:00:00+00:00"
+    recent = "2026-10-26T04:00:00+00:00"
+    retired = store.get_or_create_main_session("old-retired")
+    store.append_message(retired.id, "user", "old retired", timestamp=old)
+    store.append_message(retired.id, "assistant", "recent retired", timestamp=recent)
+    store.deactivate_session(retired.id)
+    recently_retired = store.get_or_create_main_session("recent-retired")
+    group = store.get_or_create_main_session("telegram:group")
+    for session in (live, group, recently_retired):
+        store.append_message(session.id, "user", "old uncompacted", timestamp=old)
+        compacted = store.append_message(session.id, "assistant", "old compacted", timestamp=old)
+        store.mark_compacted(session.id, [compacted])
+    compacted = store.append_message(live.id, "assistant", "recent compacted", timestamp=recent)
+    store.mark_compacted(live.id, [compacted])
+    store.deactivate_session(recently_retired.id)
+    store._conn.executemany("UPDATE sessions SET updated_at = ? WHERE id = ?", [
+        (old, retired.id), (recent, recently_retired.id),
+    ])
+    store._conn.commit()
+    for stamp in (old, recent):
+        _seed_log(workspace, stamp[:10])
+    backups = state / "backups"
+    for name in ("memory-20260901T040000Z", "memory-20260902T040000Z",
+                 "memory-20261026T040000Z", "memory-20261020T040000Z",
+                 "checkpoint_x", "memory-2026", "memory-20260901T040000Z-extra"):
+        directory = backups / name
+        directory.mkdir(parents=True)
+        (directory / "MEMORY.md").write_text("Preserved pre-fire copy.")
+    (backups / "memory-20260903T040000Z").write_text("A file, not a directory.")
+    backup = backups / "memory-20260902T040000Z"
+    return workspace, state, store, live, retired, recently_retired, group, backup, now
+
+
+def test_rollover_retention_runs_last_and_preserves_current_fire(retention_workspace, rollover_config, caplog):
+    """Successful settlement expires old data while preserving recent retirement and the pending fire's copies."""
+    workspace, state, store, live, retired, recently_retired, group, backup, now = retention_workspace
+    provider = FauxProvider([faux_response(text="ROLLOVER_DONE") for _ in range(2)])
+    progress = []
+    with patch("faffmonkey.runtime.rollover.datetime", wraps=datetime) as clock, caplog.at_level("INFO"):
+        clock.now.return_value = now
+        run_rollover(rollover_config, lambda _: provider, workspace, state, None, progress.append, Event(), backup)
+
+    assert progress == ["2026-09-27T04:00:00+00:00", "2026-10-26T04:00:00+00:00"]
+    assert store.get_history(retired.id, include_compacted=True) == []
+    assert store._conn.execute("SELECT id FROM sessions WHERE id = ?", (retired.id,)).fetchone() is None
+    assert store._conn.execute("SELECT active FROM sessions WHERE id = ?", (live.id,)).fetchone()[0] == 0
+    assert [m.content for m in store.get_history(live.id, include_compacted=True)] == [
+        "old uncompacted", "recent compacted",
+    ]
+    for session in (recently_retired, group):
+        assert [m.content for m in store.get_history(session.id, include_compacted=True)] == ["old uncompacted"]
+    assert {path.name for path in (state / "backups").iterdir()} == {
+        "memory-20260902T040000Z", "memory-20261026T040000Z", "memory-20261020T040000Z",
+        "checkpoint_x", "memory-2026", "memory-20260901T040000Z-extra", "memory-20260903T040000Z",
+    }
+    assert (backup / "MEMORY.md").read_text() == "Preserved pre-fire copy."
+    assert any("retention" in record.message and "1 sessions" in record.message
+               and "5 messages" in record.message for record in caplog.records)
+    provider.assert_exhausted()
+
+
+def test_rollover_zero_retention_keeps_everything_until_enabled(retention_workspace, rollover_config):
+    """Disabling retention preserves eligible rows and backups, and enabling it expires them."""
+    workspace, state, store, _, retired, _, _, backup, now = retention_workspace
+    provider = FauxProvider([faux_response(text="ROLLOVER_DONE") for _ in range(2)])
+    progress = []
+    before = store._conn.execute("SELECT * FROM messages ORDER BY id").fetchall()
+    backups = set((state / "backups").iterdir())
+    rollover_config.memory.retain_days = 0
+    with patch("faffmonkey.runtime.rollover.datetime", wraps=datetime) as clock:
+        clock.now.return_value = now
+        run_rollover(rollover_config, lambda _: provider, workspace, state, None, progress.append, Event(), backup)
+        assert store._conn.execute("SELECT * FROM messages ORDER BY id").fetchall() == before
+        assert store.message_count(retired.id, include_compacted=True) == 2
+        assert set((state / "backups").iterdir()) == backups
+        rollover_config.memory.retain_days = 7
+        run_rollover(rollover_config, lambda _: provider, workspace, state, progress[-1], progress.append, Event(), backup)
+    assert store.message_count(retired.id, include_compacted=True) == 0
+    assert not (state / "backups/memory-20260901T040000Z").exists()
+    provider.assert_exhausted()
+
+
+def test_rollover_chunk_failure_prevents_retention_until_retry(retention_workspace, rollover_config):
+    """A failed chunk preserves even eligible data until a retry settles every remaining chunk."""
+    workspace, state, store, live, retired, _, _, backup, now = retention_workspace
+    provider = FauxProvider([
+        faux_response(text="ROLLOVER_DONE"), faux_response(text="Unfinished."),
+        faux_response(text="Still unfinished."), faux_response(text="ROLLOVER_DONE"),
+    ])
+    progress = []
+    before = store._conn.execute("SELECT * FROM messages ORDER BY id").fetchall()
+    backups = set((state / "backups").iterdir())
+    with patch("faffmonkey.runtime.rollover.datetime", wraps=datetime) as clock:
+        clock.now.return_value = now
+        with pytest.raises(RuntimeError, match="did not settle"):
+            run_rollover(rollover_config, lambda _: provider, workspace, state, None, progress.append, Event(), backup)
+        assert progress == ["2026-09-27T04:00:00+00:00"]
+        assert store._conn.execute("SELECT * FROM messages ORDER BY id").fetchall() == before
+        assert set((state / "backups").iterdir()) == backups
+        assert store.get_or_create_main_session(MAIN_SESSION_KEY).id == live.id
+        run_rollover(rollover_config, lambda _: provider, workspace, state, progress[-1], progress.append, Event(), backup)
+    assert store.message_count(retired.id, include_compacted=True) == 0
+    assert not (state / "backups/memory-20260901T040000Z").exists()
+    provider.assert_exhausted()
+
+
+@pytest.mark.parametrize("conversation", [True, False])
+def test_rollover_retention_failure_keeps_progress_for_retry(retention_workspace, rollover_config, conversation):
+    """Retention failure follows saved settlement and retirement; retry needs no repeated model work."""
+    workspace, state, store, live, retired, _, _, backup, now = retention_workspace
+    if not conversation:
+        store.delete_session(live.id)
+        live = store.get_or_create_main_session(MAIN_SESSION_KEY)
+    provider = FauxProvider([faux_response(text="ROLLOVER_DONE") for _ in range(2)] if conversation else [])
+    progress = []
+    with patch("faffmonkey.runtime.rollover.datetime", wraps=datetime) as clock:
+        clock.now.return_value = now
+        with patch.object(SessionStore, "delete_expired", create=True,
+                          side_effect=sqlite3.OperationalError("retention failed")):
+            with pytest.raises(sqlite3.OperationalError, match="retention failed"):
+                run_rollover(rollover_config, lambda _: provider, workspace, state, None, progress.append, Event(), backup)
+        expected_progress = (["2026-09-27T04:00:00+00:00", "2026-10-26T04:00:00+00:00"]
+                             if conversation else [now.isoformat()])
+        assert progress == expected_progress
+        active = store.get_or_create_main_session(MAIN_SESSION_KEY)
+        assert (active.id != live.id) == conversation
+        assert store.message_count(retired.id, include_compacted=True) == 2
+        assert (state / "backups/memory-20260901T040000Z").exists()
+        run_rollover(rollover_config, lambda _: provider, workspace, state, progress[-1], progress.append, Event(), backup)
+    assert store.get_or_create_main_session(MAIN_SESSION_KEY).id == active.id
+    assert store.message_count(retired.id, include_compacted=True) == 0
+    assert not (state / "backups/memory-20260901T040000Z").exists()
+    provider.assert_exhausted()
 
 
 @pytest.mark.parametrize("conversation", [True, False])

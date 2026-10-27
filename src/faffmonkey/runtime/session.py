@@ -86,6 +86,7 @@ class SessionStore:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.execute("PRAGMA foreign_keys=ON")
+        self._conn.execute("PRAGMA secure_delete=ON")
         self._in_transaction = False
         self._init_schema()
 
@@ -322,6 +323,28 @@ class SessionStore:
             self._conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
             if own_transaction:
                 self.commit()
+        except Exception:
+            if own_transaction:
+                self.rollback()
+            raise
+
+    def delete_expired(self, cutoff: str) -> tuple[int, int]:
+        """Delete old retired sessions and old compacted rows; return session and message counts."""
+        own_transaction = not self._in_transaction
+        if own_transaction:
+            self.begin()
+        try:
+            messages = self._conn.execute(
+                "DELETE FROM messages WHERE (compacted = 1 AND timestamp < ?) "
+                "OR session_id IN (SELECT id FROM sessions WHERE active = 0 AND updated_at < ?)",
+                (cutoff, cutoff),
+            ).rowcount
+            sessions = self._conn.execute(
+                "DELETE FROM sessions WHERE active = 0 AND updated_at < ?", (cutoff,),
+            ).rowcount
+            if own_transaction:
+                self.commit()
+            return sessions, messages
         except Exception:
             if own_transaction:
                 self.rollback()

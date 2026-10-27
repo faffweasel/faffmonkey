@@ -163,6 +163,8 @@ note and starts no agent turn.
   actions can leave workspace changes; the scheduler separately records
   run logs and appends delivered replies to the main conversation.
 
+Rollover's retention deletes retired sessions and compacted messages after `memory.retain_days`.
+
 ### Model routing
 
 Three model slots by default (`main`, `cheap`, `vision`), and routing
@@ -312,8 +314,8 @@ and keeps the fire pending. Shutdown prevents new runs and stops work
 between chunks.
 
 `runtime/rollover.py` takes `main_session_lock(state_dir)` without
-blocking and holds it through reading, settlement and retirement. If
-busy, it reads nothing and fails with
+blocking and holds it through reading, settlement, retirement and
+retention. If busy, it reads nothing and fails with
 `main session in active use; rollover deferred`, leaving the fire pending.
 On the first run, with no settled-through timestamp, it reads only the
 live main session. Later runs read messages strictly after that UTC
@@ -477,13 +479,43 @@ successful run with no settled-through timestamp sets it to the current
 UTC time in the same ISO format as stored messages, while still holding
 the lock. This establishes a baseline even when the first live session
 has no conversation text, so later runs include sessions retired after
-that baseline. A failed run leaves an unset timestamp unset. An empty
-live session stays active; a run with no chunks preserves an existing
+that baseline. A run failing before this point leaves an unset timestamp
+unset. An empty live session stays active; a run with no chunks preserves an existing
 settled-through timestamp. Existing `rotate_session` jobs still flush
 and rotate independently. Every rollover attempt writes a `RunLog`
 under job id `rollover`, visible in `faff cron history rollover` and
 `faff status`. Log pruning preserves it even though it is absent from
 jobs.json. `faff cron run` runs configured jobs and cannot run rollover.
+
+Retention is the last part of a successful rollover, after retirement
+and saving any initial settled-through timestamp, with the main-session
+lock still held and the store open. Earlier failures apply no retention,
+so unsettled messages are never deleted. The cutoff is the current UTC
+time minus `memory.retain_days` days, in the stored ISO format, compared
+as strings. `0` keeps everything and skips retention entirely.
+
+One database transaction deletes sessions retired before the cutoff,
+using `sessions.updated_at` (the retirement time), and all their messages.
+It also deletes compacted messages timestamped before the cutoff in any
+session, including live main and group sessions. Uncompacted messages
+in surviving sessions stay regardless of age. SessionStore enables
+SQLite `secure_delete=ON` so deleted rows are overwritten, including
+when `/clear` deletes a session. A deleted row's old page can remain in
+`sessions.db` until SQLite's next checkpoint. Deleted session and
+message counts are logged together.
+
+In `state/backups`, retention removes only directories named exactly
+`memory-<8 digits>T<6 digits>Z` whose UTC time from the name is before
+the same cutoff. The fire's own backup directory always stays, even
+when a long-pending fire has an old name and holds tonight's copies.
+Other names and files are untouched; an absent backups directory needs
+no work. A retention error fails the run. Settlement and retirement
+already stand, so the retry can have no chunks or session to retire
+and runs retention again.
+
+Retention reaches only the live `sessions.db` and `state/backups`;
+`faff backup` and `faff update` tarballs hold `sessions.db` as it was
+when taken and retention never touches them.
 
 ### Goal loop
 
