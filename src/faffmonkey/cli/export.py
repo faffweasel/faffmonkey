@@ -4,6 +4,9 @@ import json
 import sqlite3
 import sys
 from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from faffmonkey.runtime.scheduler import render_timestamp
 
 
 def _find_active_main_session(conn: sqlite3.Connection) -> str | None:
@@ -50,6 +53,38 @@ def _to_openai_format(messages: list[dict]) -> list[dict]:
             entry["tool_call_id"] = msg["tool_call_id"]
         result.append(entry)
     return result
+
+
+def run_export_list(state_dir: Path, tz: ZoneInfo, retain_days: int) -> int:
+    db_path = state_dir / "sessions.db"
+    if not db_path.exists():
+        print("No sessions database found.", file=sys.stderr)
+        return 1
+
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("PRAGMA query_only=ON")
+    try:
+        sessions = conn.execute(
+            "SELECT s.id, s.channel_id, s.active, MIN(m.timestamp), MAX(m.timestamp), COUNT(m.id) "
+            "FROM sessions AS s LEFT JOIN messages AS m ON m.session_id = s.id "
+            "GROUP BY s.id ORDER BY s.created_at ASC"
+        ).fetchall()
+    finally:
+        conn.close()
+
+    for session_id, channel_id, active, first, last, count in sessions:
+        status = "active" if active else "retired"
+        first_time = render_timestamp(first, tz, "%Y-%m-%d %H:%M") if first else "-"
+        last_time = render_timestamp(last, tz, "%Y-%m-%d %H:%M") if last else "-"
+        print(f"{session_id}  {channel_id}  {status}  {first_time}  {last_time}  {count} messages")
+    if not sessions:
+        print("No sessions.")
+
+    if retain_days == 0:
+        print("Retired sessions and compacted messages are kept (retain_days is 0).")
+    else:
+        print(f"Retired sessions and compacted messages are deleted after {retain_days} days (retain_days).")
+    return 0
 
 
 def run_export(

@@ -3,42 +3,22 @@
 import json
 import sqlite3
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
+import pytest
 
+from faffmonkey.cli import export
+from faffmonkey.cli.__main__ import build_parser, cmd_export
 from faffmonkey.cli.export import run_export
+from faffmonkey.runtime.session import SessionStore
 
 
 def _init_db(db_path: Path) -> sqlite3.Connection:
+    store = SessionStore(db_path)
+    store.close()
     conn = sqlite3.connect(str(db_path))
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
-    conn.executescript("""
-        CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
-        INSERT INTO schema_version (version) VALUES (1);
-
-        CREATE TABLE IF NOT EXISTS sessions (
-            id TEXT PRIMARY KEY,
-            type TEXT NOT NULL CHECK(type IN ('main', 'isolated')),
-            channel_id TEXT NOT NULL,
-            active INTEGER NOT NULL DEFAULT 1,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        );
-
-        -- Must match SessionStore's real schema. This stand-in drifted:
-        -- it lacked images, so the export reader could silently stop
-        -- returning a column and every test here would still pass.
-        CREATE TABLE IF NOT EXISTS messages (
-            id TEXT PRIMARY KEY,
-            session_id TEXT NOT NULL REFERENCES sessions(id),
-            role TEXT NOT NULL,
-            content TEXT,
-            tool_calls TEXT,
-            tool_call_id TEXT,
-            timestamp TEXT NOT NULL,
-            images TEXT
-        );
-    """)
     return conn
 
 
@@ -49,11 +29,12 @@ def _seed_session(
     active: int = 1,
     channel_id: str = "cli",
     updated_at: str = "2026-01-01T00:00:00Z",
+    created_at: str | None = None,
 ) -> None:
     conn.execute(
         "INSERT INTO sessions (id, type, channel_id, active, created_at, updated_at) "
         "VALUES (?, ?, ?, ?, ?, ?)",
-        (session_id, session_type, channel_id, active, updated_at, updated_at),
+        (session_id, session_type, channel_id, active, created_at or updated_at, updated_at),
     )
     conn.commit()
 
@@ -61,8 +42,8 @@ def _seed_session(
 def _seed_messages(conn: sqlite3.Connection, session_id: str, messages: list[dict]) -> None:
     for i, msg in enumerate(messages):
         conn.execute(
-            "INSERT INTO messages (id, session_id, role, content, tool_calls, tool_call_id, timestamp, images) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO messages (id, session_id, role, content, tool_calls, tool_call_id, timestamp, images, compacted) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 f"msg-{session_id}-{i}",
                 session_id,
@@ -70,8 +51,9 @@ def _seed_messages(conn: sqlite3.Connection, session_id: str, messages: list[dic
                 msg.get("content"),
                 json.dumps(msg["tool_calls"]) if msg.get("tool_calls") else None,
                 msg.get("tool_call_id"),
-                f"2026-01-01T00:00:{i:02d}Z",
+                msg.get("timestamp", f"2026-01-01T00:00:{i:02d}Z"),
                 json.dumps(msg["images"]) if msg.get("images") else None,
+                msg.get("compacted", 0),
             ),
         )
     conn.commit()
@@ -335,3 +317,125 @@ class TestExportOutput:
         assert "  " in raw
         assert raw.endswith("\n")
         json.loads(raw)
+
+
+def test_list_sessions_with_config_timezone_and_retention(tmp_path, capsys):
+    """All sessions and messages appear in creation order, including compacted rows."""
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    (state_dir / "config.json").write_text(json.dumps({
+        "models": {"main": {
+            "provider": "ollama-local", "model": "llama3",
+            "base_url": "http://localhost:11434/v1",
+        }},
+        "timezone": "Asia/Bangkok",
+        "memory": {"retain_days": 7},
+    }))
+    conn = _init_db(state_dir / "sessions.db")
+    _seed_session(conn, "active-main", channel_id="main",
+                  created_at="2026-10-20T00:00:00Z", updated_at="2026-10-23T00:00:00Z")
+    _seed_session(conn, "empty", session_type="isolated", channel_id="cron:empty",
+                  created_at="2026-10-22T00:00:00Z")
+    _seed_session(conn, "retired-main", active=0, channel_id="main",
+                  created_at="2026-10-19T00:00:00Z", updated_at="2026-10-24T00:00:00Z")
+    _seed_session(conn, "group", channel_id="telegram:12345",
+                  created_at="2026-10-21T00:00:00Z")
+    _seed_messages(conn, "retired-main", [
+        {"role": "assistant", "content": "last", "timestamp": "2026-10-20T03:58:59Z"},
+        {"role": "user", "content": "first", "timestamp": "2026-10-19T20:00:43Z", "compacted": 1},
+    ])
+    _seed_messages(conn, "active-main", [
+        {"role": "user", "content": "hello", "timestamp": "2026-10-20T20:00:01Z"},
+        {"role": "assistant", "content": "hi", "timestamp": "2026-10-21T01:02:03Z"},
+    ])
+    _seed_messages(conn, "group", [
+        {"role": "user", "content": "group", "timestamp": "2026-10-21T20:00:00Z"},
+    ])
+    conn.close()
+
+    args = build_parser().parse_args(["export", "--list", "--state-dir", str(state_dir)])
+    with pytest.raises(SystemExit) as exc:
+        cmd_export(args)
+    assert exc.value.code == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out.splitlines() == [
+        "retired-main  main  retired  2026-10-20 03:00  2026-10-20 10:58  2 messages",
+        "active-main  main  active  2026-10-21 03:00  2026-10-21 08:02  2 messages",
+        "group  telegram:12345  active  2026-10-22 03:00  2026-10-22 03:00  1 messages",
+        "empty  cron:empty  active  -  -  0 messages",
+        "Retired sessions and compacted messages are deleted after 7 days (retain_days).",
+    ]
+
+
+@pytest.mark.parametrize(("retain_days", "retention_line"), [
+    (7, "Retired sessions and compacted messages are deleted after 7 days (retain_days)."),
+    (0, "Retired sessions and compacted messages are kept (retain_days is 0)."),
+])
+def test_list_empty_database(tmp_path, capsys, retain_days, retention_line):
+    """An empty database still reports the configured retention policy."""
+    conn = _init_db(tmp_path / "sessions.db")
+    conn.close()
+
+    result = export.run_export_list(tmp_path, ZoneInfo("Asia/Bangkok"), retain_days)
+
+    assert result == 0
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == ["No sessions.", retention_line]
+    assert captured.err == ""
+
+
+def test_list_missing_database(tmp_path, capsys):
+    """Listing a missing database fails without creating it."""
+    result = export.run_export_list(tmp_path, ZoneInfo("UTC"), 7)
+
+    assert result == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "No sessions database found.\n"
+    assert not (tmp_path / "sessions.db").exists()
+
+
+def test_list_and_session_are_mutually_exclusive(capsys):
+    """Listing sessions and selecting an export cannot be requested together."""
+    with pytest.raises(SystemExit) as exc:
+        build_parser().parse_args(["export", "--list", "--session", "sess-1"])
+
+    assert exc.value.code == 2
+    error = capsys.readouterr().err
+    assert "not allowed with argument" in error
+    assert "--session" in error
+    assert "--list" in error
+
+
+@pytest.mark.parametrize("fmt", ["json", "openai"])
+def test_export_includes_compacted_messages(tmp_path, capsys, fmt):
+    """Both export formats preserve compacted history from retired sessions."""
+    conn = _init_db(tmp_path / "sessions.db")
+    _seed_session(conn, active=0)
+    _seed_messages(conn, "sess-1", [
+        {"role": "user", "content": "compacted text", "compacted": 1},
+        {"role": "assistant", "content": "remaining text"},
+    ])
+    conn.close()
+
+    assert run_export(tmp_path, "sess-1", fmt, None) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert [msg["content"] for msg in data] == ["compacted text", "remaining text"]
+    assert [msg["role"] for msg in data] == ["user", "assistant"]
+
+
+def test_plain_export_needs_no_config(tmp_path, capsys):
+    """The CLI can export the active session without a config file."""
+    conn = _init_db(tmp_path / "sessions.db")
+    _seed_session(conn)
+    _seed_messages(conn, "sess-1", [{"role": "user", "content": "hello"}])
+    conn.close()
+
+    args = build_parser().parse_args(["export", "--state-dir", str(tmp_path)])
+    with pytest.raises(SystemExit) as exc:
+        cmd_export(args)
+
+    assert exc.value.code == 0
+    assert json.loads(capsys.readouterr().out) == [{"role": "user", "content": "hello"}]
+    assert not (tmp_path / "config.json").exists()

@@ -412,6 +412,12 @@ def cmd_untrust(args: argparse.Namespace) -> None:
 
 def cmd_export(args: argparse.Namespace) -> None:
     state_dir = _state_dir_arg(args.state_dir)
+    if args.list:
+        from faffmonkey.cli.export import run_export_list
+        from faffmonkey.config import load_config
+        config = load_config(state_dir / "config.json")
+        sys.exit(run_export_list(state_dir, config.timezone, config.memory.retain_days))
+
     from faffmonkey.cli.export import run_export
     sys.exit(run_export(state_dir, args.session, args.format, args.output))
 
@@ -561,7 +567,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     export_parser = sub.add_parser("export", help="export conversation history")
-    export_parser.add_argument(
+    export_selection = export_parser.add_mutually_exclusive_group()
+    export_selection.add_argument("--list", action="store_true", help="list every session")
+    export_selection.add_argument(
         "--session", default=None, help="session ID to export (default: active main session)"
     )
     export_parser.add_argument(
