@@ -11,22 +11,16 @@ import pytest
 
 from faffmonkey.config import CompactionConfig, Config, HeartbeatConfig, ModelConfig
 from faffmonkey.runtime.compaction import (
-    FLUSH_FAILED,
-    FLUSH_NOTHING,
-    FLUSH_SAVED,
-    MAX_FLUSH_CONTENT_BYTES,
     _AGGRESSIVE_PROMPT,
     _SUMMARY_PROMPT,
     _determine_protected_tail,
     _deterministic_truncate,
-    _execute_flush_writes,
     _find_existing_summary,
     _input_chunks,
     _serialize_messages,
     _strip_orphaned_tool_messages,
     _summarise,
     compact,
-    memory_flush,
     should_compact,
 )
 from faffmonkey.runtime.session import SessionStore
@@ -36,17 +30,9 @@ from faffmonkey.types import (
     CompletionResponse,
     Message,
     ToolCall,
-    message_to_dict,
 )
 
 from tests.faux_provider import FauxProvider, faux_response
-
-
-def _flush_ok_response():
-    return faux_response(tool_calls=[{
-        "name": "file_write",
-        "arguments": {"path": "MEMORY.md", "content": "flushed"},
-    }])
 
 
 def _make_config(**overrides) -> Config:
@@ -281,218 +267,6 @@ class TestSerializeMessages:
         ]
         result = _serialize_messages(messages)
         assert "(tool_call: file_read)" in result
-
-
-class TestMemoryFlush:
-    def test_writes_files_via_tool_calls(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "remember: project deadline is Friday")
-
-        provider = FauxProvider([
-            faux_response(tool_calls=[{
-                "name": "file_write",
-                "arguments": {"path": "MEMORY.md", "content": "deadline: Friday"},
-            }]),
-        ])
-        config = _make_config()
-
-        memory_flush(store, session.id, workspace, lambda mc: provider, config)
-
-        assert (workspace / "MEMORY.md").exists()
-        assert "Friday" in (workspace / "MEMORY.md").read_text()
-
-    def test_history_images_are_not_sent_to_the_summariser(self, tmp_path):
-        """No message in a flush request serialises to an image part.
-
-        The flush is routed to cheap text-only slots. A request carrying an
-        image_url part is rejected whole, so one photo anywhere in the
-        retained history discards every memory the flush would have saved.
-        """
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        photo = tmp_path / "photo.png"
-        photo.write_bytes(b"\x89PNG\r\n\x1a\n")
-
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        store.append_message(
-            session.id, "user", "here is the whiteboard", images=[str(photo)],
-        )
-
-        provider = FauxProvider([_flush_ok_response()])
-        memory_flush(store, session.id, workspace, lambda mc: provider, _make_config())
-
-        sent = provider.calls[0].messages
-        assert all(
-            isinstance(message_to_dict(m).get("content", ""), str) for m in sent
-        )
-        assert any("image(s) omitted" in (m.content or "") for m in sent)
-
-    def test_no_crash_on_empty_history(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        config = _make_config()
-
-        # An empty history is nothing to save, not a failure.
-        result = memory_flush(store, session.id, workspace, lambda mc: MagicMock(), config)
-        assert result == FLUSH_NOTHING
-
-    def test_falls_back_to_cheap_model(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "test message")
-
-        call_count = [0]
-
-        def provider_fn(mc):
-            call_count[0] += 1
-            if call_count[0] == 1:
-                failing = MagicMock()
-                failing.complete.side_effect = RuntimeError("main model down")
-                return failing
-            return FauxProvider([faux_response(text="flushed ok")])
-
-        config = _make_config()
-        memory_flush(store, session.id, workspace, provider_fn, config)
-        assert call_count[0] == 2
-
-    def test_survives_all_models_failing(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "test")
-
-        failing = MagicMock()
-        failing.complete.side_effect = RuntimeError("all down")
-        config = _make_config()
-
-        result = memory_flush(store, session.id, workspace, lambda mc: failing, config)
-        # Provider failures report FLUSH_FAILED without writing any files.
-        assert result == FLUSH_FAILED
-        assert list(workspace.iterdir()) == []
-
-    def test_rejects_traversal_path(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "test")
-
-        provider = FauxProvider([
-            faux_response(tool_calls=[{
-                "name": "file_write",
-                "arguments": {"path": "../escape.txt", "content": "bad"},
-            }]),
-        ])
-        config = _make_config()
-        memory_flush(store, session.id, workspace, lambda mc: provider, config)
-        assert not (tmp_path / "escape.txt").exists()
-
-    def _store_with_history(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "ping?")
-        store.append_message(session.id, "assistant", "pong")
-        return store, session, workspace
-
-    def test_nothing_to_save_marker_is_not_a_failure(self, tmp_path):
-        store, session, workspace = self._store_with_history(tmp_path)
-        provider = FauxProvider([faux_response(text="NOTHING_TO_SAVE")])
-
-        result = memory_flush(store, session.id, workspace, lambda mc: provider, _make_config())
-
-        assert result == FLUSH_NOTHING
-        assert list(workspace.iterdir()) == []
-
-    def test_wrong_tool_is_corrected_once_by_name(self, tmp_path):
-        # The model picks tools it saw in the history rather than the one
-        # offered; the correction must name what it did so it can stop.
-        store, session, workspace = self._store_with_history(tmp_path)
-        provider = FauxProvider([
-            faux_response(tool_calls=[{"name": "file_read", "arguments": {"path": "MEMORY.md"}}]),
-            faux_response(tool_calls=[{
-                "name": "file_write",
-                "arguments": {"path": "MEMORY.md", "content": "user says ping"},
-            }]),
-        ])
-
-        result = memory_flush(store, session.id, workspace, lambda mc: provider, _make_config())
-
-        assert result == FLUSH_SAVED
-        assert "ping" in (workspace / "MEMORY.md").read_text()
-        nudge = provider.calls[1].messages[-1]
-        assert nudge.role == "user"
-        assert "file_read" in nudge.content
-        assert "file_write" in nudge.content
-        assert provider.calls[1].tools == provider.calls[0].tools
-
-    def test_prose_then_marker_is_nothing_to_save(self, tmp_path):
-        store, session, workspace = self._store_with_history(tmp_path)
-        provider = FauxProvider([
-            faux_response(text="There is nothing here worth keeping."),
-            faux_response(text="NOTHING_TO_SAVE"),
-        ])
-
-        result = memory_flush(store, session.id, workspace, lambda mc: provider, _make_config())
-
-        assert result == FLUSH_NOTHING
-        provider.assert_exhausted()
-
-    def test_second_model_gets_a_turn_after_the_first_answers_wrongly_twice(self, tmp_path):
-        store, session, workspace = self._store_with_history(tmp_path)
-        providers = {
-            "faux-main": FauxProvider([
-                faux_response(tool_calls=[{"name": "file_edit", "arguments": {}}]),
-                faux_response(tool_calls=[{"name": "file_edit", "arguments": {}}]),
-            ]),
-            "faux-cheap": FauxProvider([_flush_ok_response()]),
-        }
-        config = _make_config(routing={"conversation": "main", "compaction": "cheap"})
-
-        result = memory_flush(
-            store, session.id, workspace, lambda mc: providers[mc.model], config,
-        )
-
-        assert result == FLUSH_SAVED
-        for provider in providers.values():
-            provider.assert_exhausted()
-
-    def test_same_model_is_not_asked_a_third_time(self, tmp_path):
-        store, session, workspace = self._store_with_history(tmp_path)
-        provider = FauxProvider([
-            faux_response(text="noted"),
-            faux_response(text="noted again"),
-        ])
-
-        result = memory_flush(store, session.id, workspace, lambda mc: provider, _make_config())
-
-        assert result == FLUSH_FAILED
-        assert len(provider.calls) == 2
 
 
 class TestThreeTierFallback:
@@ -789,373 +563,6 @@ class TestSessionStoreExtensions:
         assert store.message_count(session.id) == 2
 
 
-class TestWorkspaceEscape:
-    def test_rejects_symlink_escape_via_directory(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        secret_dir = tmp_path / "workspace-secret"
-        secret_dir.mkdir()
-
-        (workspace / "escape").symlink_to(secret_dir)
-
-        tool_calls = [
-            ToolCall(id="tc1", name="file_write", arguments={
-                "path": "escape/evil.txt",
-                "content": "bad",
-            }),
-        ]
-        _execute_flush_writes(tool_calls, workspace)
-        assert not (secret_dir / "evil.txt").exists()
-
-    def test_rejects_direct_symlink_to_outside(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        outside_file = tmp_path / "outside.txt"
-        outside_file.write_text("original")
-
-        (workspace / "linked.txt").symlink_to(outside_file)
-
-        tool_calls = [
-            ToolCall(id="tc1", name="file_write", arguments={
-                "path": "linked.txt",
-                "content": "overwritten",
-            }),
-        ]
-        _execute_flush_writes(tool_calls, workspace)
-        assert outside_file.read_text() == "original"
-
-
-class TestMemoryFlushEmptyToolCalls:
-    def test_prose_twice_is_a_failure(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "remember this")
-
-        provider = FauxProvider([
-            faux_response(text="sure, noted"),
-            faux_response(text="I have noted it."),
-        ])
-        config = _make_config()
-
-        result = memory_flush(store, session.id, workspace, lambda mc: provider, config)
-        assert result == FLUSH_FAILED
-        provider.assert_exhausted()
-
-    def test_returns_true_with_tool_calls(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "remember this")
-
-        provider = FauxProvider([_flush_ok_response()])
-        config = _make_config()
-
-        result = memory_flush(store, session.id, workspace, lambda mc: provider, config)
-        assert result == FLUSH_SAVED
-
-
-class TestFlushRetries:
-    @pytest.mark.parametrize("restart", [False, True])
-    def test_partial_flush_resumes_without_repeating_saved_writes(self, tmp_path, restart):
-        """A retry resumes its accepted batch, including after reopening the database."""
-        store = SessionStore(tmp_path / "state" / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "Keep this decision and note.")
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        daily = workspace / "memory/daily/2026-10-17.md"
-        blocked = workspace / "notes.md"
-        blocked.write_text("Existing note.")
-        response = faux_response(tool_calls=[
-            {"name": "file_write", "arguments": {
-                "path": "memory/daily/2026-10-17.md", "content": "A decision worth keeping.",
-            }},
-            {"name": "file_write", "arguments": {
-                "path": "notes.md", "content": "A note worth keeping.",
-            }},
-        ])
-        provider = MagicMock()
-        provider.complete.return_value = response
-        config = _make_config()
-
-        assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_FAILED
-        if restart:
-            store.close()
-            store = SessionStore(tmp_path / "state" / "sessions.db")
-        assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_FAILED
-        assert daily.read_text().count("A decision worth keeping.") == 1
-        assert blocked.read_text() == "Existing note."
-
-        blocked.unlink()
-        assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_SAVED
-        assert blocked.read_text() == "A note worth keeping."
-        assert daily.read_text().count("A decision worth keeping.") == 1
-        assert provider.complete.call_count == 1
-        store.close()
-
-    @pytest.mark.parametrize("path", ["memory/people/Sam.md", "memory/projects/garden.md"])
-    def test_update_to_existing_person_or_project_is_appended(self, tmp_path, path):
-        """The flush prompt asks for person and project updates, so an existing record accepts them."""
-        store = SessionStore(tmp_path / "state" / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "A new fact about an existing record.")
-        workspace = tmp_path / "workspace"
-        record = workspace / path
-        record.parent.mkdir(parents=True)
-        record.write_text("Existing record.\n")
-        provider = FauxProvider([faux_response(tool_calls=[
-            {"name": "file_write", "arguments": {"path": path, "content": "A new fact."}},
-        ])])
-        config = _make_config()
-
-        assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_SAVED
-        assert record.read_text() == "Existing record.\n\nA new fact.\n"
-        store.close()
-
-    def test_nested_file_under_people_stays_create_only(self, tmp_path):
-        """Appending is limited to records directly inside the person and project directories."""
-        store = SessionStore(tmp_path / "state" / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "A fact.")
-        workspace = tmp_path / "workspace"
-        nested = workspace / "memory/people/Sam/notes.md"
-        nested.parent.mkdir(parents=True)
-        nested.write_text("Existing.")
-        provider = FauxProvider([faux_response(tool_calls=[
-            {"name": "file_write", "arguments": {"path": "memory/people/Sam/notes.md", "content": "A fact."}},
-        ])])
-        config = _make_config()
-
-        assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_FAILED
-        assert nested.read_text() == "Existing."
-        store.close()
-
-    def test_retry_also_saves_messages_added_after_its_batch(self, tmp_path):
-        """Completing a pending batch does not acknowledge later conversation as saved."""
-        store = SessionStore(tmp_path / "state" / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "First decision.")
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        blocked = workspace / "blocked.md"
-        blocked.write_text("Existing file.")
-        provider = FauxProvider([
-            faux_response(tool_calls=[
-                {"name": "file_write", "arguments": {"path": "MEMORY.md", "content": "First decision."}},
-                {"name": "file_write", "arguments": {"path": "blocked.md", "content": "First batch."}},
-            ]),
-            faux_response(tool_calls=[
-                {"name": "file_write", "arguments": {"path": "MEMORY.md", "content": "Second decision."}},
-            ]),
-        ])
-        config = _make_config()
-
-        assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_FAILED
-        store.append_message(session.id, "user", "Second decision.")
-        blocked.unlink()
-        assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_SAVED
-        assert (workspace / "MEMORY.md").read_text().count("First decision.") == 1
-        assert "Second decision." in (workspace / "MEMORY.md").read_text()
-        assert [m.content for m in provider.calls[1].messages[1:]] == ["Second decision."]
-        assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_NOTHING
-        provider.assert_exhausted()
-        store.close()
-
-    def test_new_tool_result_keeps_its_previously_flushed_call(self, tmp_path):
-        """A flush cursor cannot leave a tool result orphaned in the provider request."""
-        store = SessionStore(tmp_path / "state" / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "Look up a fact.")
-        store.append_message(session.id, "assistant", tool_calls=[
-            ToolCall(id="lookup", name="web_search", arguments={"query": "a fact"}),
-        ])
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        provider = FauxProvider([
-            faux_response(text="NOTHING_TO_SAVE"),
-            faux_response(tool_calls=[{
-                "name": "file_write", "arguments": {"path": "MEMORY.md", "content": "The fact."},
-            }]),
-        ])
-        config = _make_config()
-        assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_NOTHING
-        store.append_message(session.id, "tool", "The fact.", tool_call_id="lookup")
-
-        assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_SAVED
-        sent = provider.calls[1].messages[1:]
-        assert [m.role for m in sent] == ["assistant", "tool"]
-        assert sent[0].tool_calls[0].id == sent[1].tool_call_id == "lookup"
-        provider.assert_exhausted()
-        store.close()
-
-    @pytest.mark.parametrize("path", ["MEMORY.md", "memory/people/Sam.md"])
-    def test_retry_recognises_write_before_database_acknowledgement(self, tmp_path, path):
-        """An interrupted acknowledgement cannot repeat an append or reject a created file."""
-        store = SessionStore(tmp_path / "state" / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "Remember a decision.")
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        if path == "MEMORY.md":
-            (workspace / path).write_text("Existing facts.")
-        provider = FauxProvider([faux_response(tool_calls=[
-            {"name": "file_write", "arguments": {"path": path, "content": "A decision."}},
-        ])])
-        config = _make_config()
-        persist = store.set_memory_flush_progress
-
-        def interrupt_acknowledgement(session_id, progress):
-            if any(write.saved for write in progress.writes):
-                raise RuntimeError("interrupted acknowledgement")
-            persist(session_id, progress)
-
-        with patch.object(store, "set_memory_flush_progress", side_effect=interrupt_acknowledgement):
-            with pytest.raises(RuntimeError, match="interrupted acknowledgement"):
-                memory_flush(store, session.id, workspace, lambda mc: provider, config)
-        store.close()
-        store = SessionStore(tmp_path / "state" / "sessions.db")
-        assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_SAVED
-        assert (workspace / path).read_text().count("A decision.") == 1
-        assert len(provider.calls) == 1
-        store.close()
-
-    @pytest.mark.parametrize("changed", ["Operator correction.", "Existing facts.\nA dec"])
-    def test_pending_write_refuses_unexpected_file_changes(self, tmp_path, changed):
-        """A retry cannot write over an operator edit or replay a partly written append."""
-        store = SessionStore(tmp_path / "state" / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "Remember a decision.")
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        memory = workspace / "MEMORY.md"
-        memory.write_text("Existing facts.")
-        provider = FauxProvider([faux_response(tool_calls=[
-            {"name": "file_write", "arguments": {"path": "MEMORY.md", "content": "A decision."}},
-        ])])
-        config = _make_config()
-        original_open = Path.open
-
-        def unavailable(target, mode="r", *args, **kwargs):
-            if target == memory and mode == "a":
-                raise OSError("disk unavailable")
-            return original_open(target, mode, *args, **kwargs)
-
-        with patch("pathlib.Path.open", new=unavailable):
-            assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_FAILED
-        memory.write_text(changed)
-        assert memory_flush(store, session.id, workspace, lambda mc: provider, config) == FLUSH_FAILED
-        assert memory.read_text() == changed
-        assert len(provider.calls) == 1
-        store.close()
-
-
-class TestFlushWriteCounts:
-    def test_all_writes_fail_oserror(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "remember this")
-
-        provider = FauxProvider([faux_response(tool_calls=[
-            {"name": "file_write", "arguments": {"path": "notes.md", "content": "data"}},
-            {"name": "file_write", "arguments": {"path": "log.md", "content": "entry"}},
-        ])])
-        config = _make_config()
-
-        with patch("pathlib.Path.write_text", side_effect=OSError("disk full")):
-            result = memory_flush(store, session.id, workspace, lambda mc: provider, config)
-
-        assert result == FLUSH_FAILED
-
-    def test_zero_file_write_in_tool_calls(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "remember this")
-
-        provider = FauxProvider([
-            faux_response(tool_calls=[
-                {"name": "web_search", "arguments": {"query": "something"}},
-            ]),
-            faux_response(text="searching now"),
-        ])
-        config = _make_config()
-
-        result = memory_flush(store, session.id, workspace, lambda mc: provider, config)
-        assert result == FLUSH_FAILED
-        provider.assert_exhausted()
-
-    def test_mix_of_success_and_failure(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "remember this")
-
-        provider = FauxProvider([faux_response(tool_calls=[
-            {"name": "file_write", "arguments": {"path": "good.md", "content": "ok"}},
-            {"name": "file_write", "arguments": {"path": "../escape.txt", "content": "bad"}},
-        ])])
-        config = _make_config()
-
-        result = memory_flush(store, session.id, workspace, lambda mc: provider, config)
-        assert result == FLUSH_FAILED
-        assert (workspace / "good.md").read_text() == "ok"
-        assert not (tmp_path / "escape.txt").exists()
-
-    def test_happy_path_returns_true(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "remember this")
-
-        provider = FauxProvider([faux_response(tool_calls=[
-            {"name": "file_write", "arguments": {"path": "MEMORY.md", "content": "noted"}},
-        ])])
-        config = _make_config()
-
-        result = memory_flush(store, session.id, workspace, lambda mc: provider, config)
-        assert result == FLUSH_SAVED
-        assert (workspace / "MEMORY.md").read_text() == "noted"
-
-    def test_execute_flush_writes_returns_counts(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        tool_calls = [
-            ToolCall(id="tc1", name="file_write", arguments={"path": "a.md", "content": "a"}),
-            ToolCall(id="tc2", name="file_write", arguments={"path": "../bad.md", "content": "b"}),
-            ToolCall(id="tc3", name="web_search", arguments={"query": "x"}),
-        ]
-        attempted, succeeded = _execute_flush_writes(tool_calls, workspace)
-        assert attempted == 2
-        assert succeeded == 1
-
-    def test_execute_flush_writes_empty_list(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        attempted, succeeded = _execute_flush_writes([], workspace)
-        assert attempted == 0
-        assert succeeded == 0
-
-
 class TestFindExistingSummaryNoneContent:
     def test_none_content_does_not_crash(self):
         messages = [
@@ -1173,36 +580,6 @@ class TestFindExistingSummaryNoneContent:
         ]
         result = _find_existing_summary(messages)
         assert result is None
-
-
-class TestExecuteFlushWritesContentCap:
-    def test_rejects_oversized_content(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-
-        big_content = "x" * (MAX_FLUSH_CONTENT_BYTES + 1)
-        tool_calls = [
-            ToolCall(id="tc1", name="file_write", arguments={
-                "path": "big.md",
-                "content": big_content,
-            }),
-        ]
-        _execute_flush_writes(tool_calls, workspace)
-        assert not (workspace / "big.md").exists()
-
-    def test_accepts_content_at_limit(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-
-        content = "x" * MAX_FLUSH_CONTENT_BYTES
-        tool_calls = [
-            ToolCall(id="tc1", name="file_write", arguments={
-                "path": "ok.md",
-                "content": content,
-            }),
-        ]
-        _execute_flush_writes(tool_calls, workspace)
-        assert (workspace / "ok.md").exists()
 
 
 class TestConcurrentWriteDuringSummarisation:
@@ -1505,84 +882,6 @@ class TestOrphanedToolMessages:
         ]
         result = _strip_orphaned_tool_messages(tail)
         assert len(result) == 2
-
-
-class TestFlushRefusesOverwrite:
-    def test_memory_file_is_appended_never_replaced(self, tmp_path):
-        """MEMORY.md must be updatable, and must not be destroyable.
-
-        Refusing the write outright would let MEMORY.md be written once and
-        never updated. Appending keeps the flush working while injected
-        content still cannot erase what is there.
-        """
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        (workspace / "MEMORY.md").write_text("original content")
-
-        tool_calls = [
-            ToolCall(id="tc1", name="file_write", arguments={
-                "path": "MEMORY.md",
-                "content": "newly learned fact",
-            }),
-        ]
-        attempted, succeeded = _execute_flush_writes(tool_calls, workspace)
-        assert attempted == 1
-        assert succeeded == 1
-        written = (workspace / "MEMORY.md").read_text()
-        assert "original content" in written
-        assert "newly learned fact" in written
-
-    def test_unlisted_existing_file_still_refused(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        (workspace / "notes.md").write_text("original content")
-
-        tool_calls = [
-            ToolCall(id="tc1", name="file_write", arguments={
-                "path": "notes.md",
-                "content": "attacker content",
-            }),
-        ]
-        attempted, succeeded = _execute_flush_writes(tool_calls, workspace)
-        assert attempted == 1
-        assert succeeded == 0
-        assert (workspace / "notes.md").read_text() == "original content"
-
-    def test_new_file_created(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-
-        tool_calls = [
-            ToolCall(id="tc1", name="file_write", arguments={
-                "path": "new_note.md",
-                "content": "fresh content",
-            }),
-        ]
-        attempted, succeeded = _execute_flush_writes(tool_calls, workspace)
-        assert attempted == 1
-        assert succeeded == 1
-        assert (workspace / "new_note.md").read_text() == "fresh content"
-
-    def test_refused_write_counted_as_failure_in_flush(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        # Not one of the flush's own files, so still create-only.
-        (workspace / "notes.md").write_text("existing")
-
-        store = SessionStore(state_dir / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "user", "remember this")
-
-        provider = FauxProvider([faux_response(tool_calls=[
-            {"name": "file_write", "arguments": {"path": "notes.md", "content": "overwrite"}},
-        ])])
-        config = _make_config()
-
-        result = memory_flush(store, session.id, workspace, lambda mc: provider, config)
-        assert result == FLUSH_FAILED
-        assert (workspace / "notes.md").read_text() == "existing"
 
 
 class TestOrphanedToolCalls:
@@ -2054,16 +1353,6 @@ class TestMemoryIndexRefresh:
         today = datetime.now(config.timezone).date().isoformat()
         assert self._indexed(workspace) == {f"memory/daily/{today}.md"}
 
-    def test_saved_flush_indexes_what_it_wrote(self, tmp_path):
-        workspace, store, session = self._workspace(tmp_path)
-        store.append_message(session.id, "user", "ping")
-        provider = FauxProvider([_flush_ok_response()])
-
-        result = memory_flush(store, session.id, workspace, lambda mc: provider, _make_config())
-
-        assert result == FLUSH_SAVED
-        assert self._indexed(workspace) == {"MEMORY.md"}
-
     def test_nothing_written_leaves_the_index_alone(self, tmp_path):
         from faffmonkey.runtime.compaction import daily_note
         workspace, store, session = self._workspace(tmp_path)
@@ -2086,19 +1375,21 @@ class TestMemoryIndexRefresh:
         assert not (workspace / "skills-data").exists()
 
     def test_index_failure_does_not_fail_the_write(self, tmp_path, caplog):
+        from faffmonkey.runtime.compaction import daily_note
         workspace, store, session = self._workspace(tmp_path, skill=False)
         skill = workspace / "skills" / "memory-search"
         (skill / "scripts").mkdir(parents=True)
         (skill / "SKILL.md").write_text("---\nname: memory-search\nactions: index, search\n---\n")
         (skill / "scripts" / "index.py").write_text("import sys\nsys.exit('index blew up')\n")
         store.append_message(session.id, "user", "ping")
-        provider = FauxProvider([_flush_ok_response()])
+        provider = FauxProvider([self._note("Remembered.")])
 
         with caplog.at_level("WARNING"):
-            result = memory_flush(store, session.id, workspace, lambda mc: provider, _make_config())
+            result = daily_note(store, session.id, workspace, lambda mc: provider, _make_config())
 
-        assert result == FLUSH_SAVED
-        assert (workspace / "MEMORY.md").read_text() == "flushed"
+        assert result
+        notes = list((workspace / "memory" / "daily").glob("*.md"))
+        assert len(notes) == 1 and "Remembered." in notes[0].read_text()
         assert "index blew up" in caplog.text
 
 

@@ -55,51 +55,90 @@ class TestSchemaVersioning:
         assert len(rows) == 1
         assert rows[0][0] == SCHEMA_VERSION
 
-    def test_flush_progress_upgrade_preserves_existing_history(self, db_path):
-        """A database without flush progress opens without changing its conversations."""
-        store = SessionStore(db_path)
-        session = store.get_or_create_main_session("main")
-        store.append_message(session.id, "user", "Keep this history.")
-        store.close()
+    def test_fresh_sessions_have_no_memory_flush_column(self, store):
+        """A fresh database has no storage for memory flush progress."""
+        columns = store._conn.execute("PRAGMA table_info(sessions)").fetchall()
+        assert "memory_flush" not in {row[1] for row in columns}
+
+    @pytest.mark.parametrize("has_memory_flush", [True, False])
+    def test_existing_database_preserves_history_and_session_lifecycle(
+        self, db_path, has_memory_flush,
+    ):
+        """Session operations preserve history with or without an unused legacy column."""
+        flush_column = "memory_flush TEXT," if has_memory_flush else ""
         conn = sqlite3.connect(str(db_path))
-        conn.execute("ALTER TABLE sessions DROP COLUMN memory_flush")
+        conn.executescript(f"""\
+            CREATE TABLE schema_version (version INTEGER NOT NULL);
+            INSERT INTO schema_version (version) VALUES (1);
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                type TEXT NOT NULL CHECK(type IN ('main', 'isolated')),
+                channel_id TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                {flush_column}
+                daily_note_at TEXT
+            );
+            CREATE TABLE messages (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES sessions(id),
+                role TEXT NOT NULL,
+                content TEXT,
+                tool_calls TEXT,
+                tool_call_id TEXT,
+                timestamp TEXT NOT NULL,
+                images TEXT,
+                compacted INTEGER NOT NULL DEFAULT 0
+            );
+        """)
+        timestamp = "2026-08-25T12:00:00+00:00"
+        conn.execute(
+            "INSERT INTO sessions (id, type, channel_id, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("session", "main", "main", timestamp, timestamp),
+        )
+        conn.execute(
+            "INSERT INTO messages (id, session_id, role, content, timestamp) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("message", "session", "user", "Keep this history.", timestamp),
+        )
+        if has_memory_flush:
+            conn.execute("UPDATE sessions SET memory_flush = ?", ("unused legacy progress",))
         conn.commit()
         conn.close()
 
         store = SessionStore(db_path)
-        assert store.get_or_create_main_session("main").id == session.id
-        assert [m.content for m in store.get_history(session.id)] == ["Keep this history."]
-        assert store.memory_flush_progress(session.id) is None
-        store.close()
-
-    def test_concurrent_openers_can_upgrade_flush_progress(self, db_path):
-        """Channel and scheduler startup can open the same database during an upgrade."""
-        store = SessionStore(db_path)
-        session = store.get_or_create_main_session("main")
-        store.close()
-        conn = sqlite3.connect(str(db_path))
-        conn.execute("ALTER TABLE sessions DROP COLUMN memory_flush")
-        conn.commit()
-        conn.close()
-        ready = threading.Barrier(2)
-        begin = SessionStore.begin
-
-        def concurrent_begin(store):
-            ready.wait(timeout=5)
-            begin(store)
-
-        def open_store():
-            store = SessionStore(db_path)
-            try:
-                assert store.memory_flush_progress(session.id) is None
-            finally:
-                store.close()
-
-        with patch.object(SessionStore, "begin", new=concurrent_begin):
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                futures = [pool.submit(open_store) for _ in range(2)]
-                for future in futures:
-                    future.result(timeout=10)
+        try:
+            columns = store._conn.execute("PRAGMA table_info(sessions)").fetchall()
+            assert ("memory_flush" in {row[1] for row in columns}) == has_memory_flush
+            assert store.get_or_create_main_session("main").id == "session"
+            assert store.get_history("session") == [Message(
+                role="user", content="Keep this history.", timestamp=timestamp,
+            )]
+            store.append_message("session", "assistant", "New reply.")
+            store.begin()
+            store.deactivate_session("session")
+            replacement = store.get_or_create_main_session("main")
+            store.commit()
+            assert replacement.id != "session"
+            assert replacement.active
+            assert store.get_history(replacement.id) == []
+            assert store._conn.execute(
+                "SELECT active FROM sessions WHERE id = ?", ("session",),
+            ).fetchone()[0] == 0
+            assert [m.content for m in store.get_history("session")] == [
+                "Keep this history.", "New reply.",
+            ]
+            if has_memory_flush:
+                assert store._conn.execute(
+                    "SELECT memory_flush FROM sessions WHERE id = ?", ("session",),
+                ).fetchone()[0] == "unused legacy progress"
+                assert store._conn.execute(
+                    "SELECT memory_flush FROM sessions WHERE id = ?", (replacement.id,),
+                ).fetchone()[0] is None
+        finally:
+            store.close()
 
     def test_compacted_upgrade_preserves_existing_history(self, db_path):
         """Adding compaction state preserves conversations and defaults messages to zero."""

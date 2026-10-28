@@ -472,7 +472,7 @@ trigger mechanism, naming the count and limit and saying `left as it is`.
 The budget check does not trim content or ask the model to retry.
 
 Once cleanup and the budget check finish, a live main session containing
-any messages is retired and replaced in one transaction, without a memory flush. A
+any messages is retired and replaced in one transaction. A
 successful run with no settled-through timestamp sets it to the current
 UTC time in the same ISO format as stored messages, while still holding
 the lock. This establishes a baseline even when the first live session
@@ -825,18 +825,18 @@ saw them.
   lists current and flags excess tokens. Not the source of truth.
 - **Daily logs** (`memory/daily/YYYY-MM-DD.md`): the detailed record; today
   and yesterday auto-load into context. Written by the loop's daily
-  note (see [Daily note](#daily-note)), nightly rollover and the memory
-  flush; the agent writes to them directly only when asked.
+  note (see [Daily note](#daily-note)) and nightly rollover; the agent
+  writes to them directly only when asked.
 - **Person and project files** (`memory/people/`, `memory/projects/`):
-  created as needed, found via memory-search, not auto-loaded. The memory
-  flush appends to existing ones; rollover edits them to settle changes.
+  created as needed, found via memory-search, not auto-loaded. Rollover
+  edits them to settle changes.
   Their layout is a title, `## Current` for what is true now, then
   `## History` for preserved text and dated changes. Rollover converts
   an old file to this layout the first time it edits it.
 - **Memory index** (`skills-data/memory-search/index.sqlite`): the
   memory-search skill's FTS5 index over `memory/`, `MEMORY.md` and
   `LEARNINGS.md`. The skill refreshes it before every search. The loop
-  refreshes it after saved memory flushes, appended daily notes and
+  refreshes it after appended daily notes and
   rollover chunks that changed files and rollover list cleanup,
   invoking the skill's `index` action through `skills.invoke`.
   Refreshes are incremental and hash-based; failures are logged without
@@ -848,32 +848,6 @@ saw them.
 
 The user's direct statement in conversation always beats memory files;
 files are corrected, they do not arbitrate.
-
-### Memory flush
-
-Memory flushing runs during session rotation. It sends
-history not yet saved to a model with one append-only `file_write` tool.
-Images are replaced with omission counts so text-only models can process
-the history. `NOTHING_TO_SAVE` explicitly records that no write is
-needed.
-
-Invalid responses receive one correction before falling back to the
-compaction route. The outcome is saved, nothing to save, or failed. A
-failed flush keeps scheduled rotation from replacing the
-current session. A successful flush confirms the requested writes
-completed, not that every useful fact was captured.
-
-**Retry guarantees.** The session's `memory_flush` record stores the
-accepted write batch, source-message timestamp and progress for each
-write. Partial failures resume the remaining batch after a restart
-without asking the model to recreate it. Newer messages form a later
-batch; leading tool results retain their assistant calls for context.
-
-Intended file hashes are recorded before writing, allowing retries to
-recognise writes completed before an interrupted acknowledgement.
-Partial writes or unexpected file changes keep the flush failed. Path
-and overwrite guards apply on every attempt. Completed batches retain
-their source timestamp so the same history is not flushed again.
 
 ## Security model
 
@@ -911,9 +885,7 @@ Defence in depth, from the outside in:
    IDENTITY.md lives in AGENTS.md, not in code. Because identity files
    and SKILL.md are loaded unfiltered (item 6), the agent writing them
    is the one path by which injected content could persist; `chmod
-   444` is the operator's opt-in if that trade is not wanted. The
-   memory flush, which has no human in the loop, is separately barred
-   from `skills/`, `config/` and `extensions/`.
+   444` is the operator's opt-in if that trade is not wanted.
 6. **Trust system**: workspace files loaded into context are verified
    against SHA-256 hashes in `state/trusted.json` (`faff trust`).
    Identity files and `ROLLOVER.md` are always-trusted and loaded

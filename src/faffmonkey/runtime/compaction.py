@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import dataclasses
-import hashlib
 import logging
 import re
 from collections.abc import Callable
@@ -9,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from faffmonkey.config import CompactionConfig, Config, ConfigError, DailyNoteConfig, ModelConfig
-from faffmonkey.runtime.session import FlushWrite, MemoryFlushProgress, SessionStore
+from faffmonkey.runtime.session import SessionStore
 from faffmonkey.runtime.skills import invoke as skill_invoke
 from faffmonkey.runtime.tokens import count_tokens
 from faffmonkey.seams.provider import Provider
@@ -18,51 +16,7 @@ from faffmonkey.types import CompletionRequest, Message, ToolCall
 logger = logging.getLogger(__name__)
 
 MAX_TOOL_RESULT_CHARS = 2000
-MAX_FLUSH_CONTENT_BYTES = 256 * 1024
-
-# memory_flush outcomes. Saved and nothing-to-save both mean nothing was
-# lost; only failed means the history held something that was not written.
-FLUSH_SAVED = "saved"
-FLUSH_NOTHING = "nothing"
-FLUSH_FAILED = "failed"
 _NOTHING_TO_SAVE = "NOTHING_TO_SAVE"
-
-_FLUSH_SYSTEM_PROMPT = (
-    "Review the conversation history and save what would be lost when "
-    "it is summarised: facts about the user, decisions, preferences, "
-    "commitments, project state. Save by calling file_write, once per "
-    "memory file (MEMORY.md, today's daily log under memory/daily/, a "
-    "person or project file); it appends to an existing file, so send "
-    "only the new lines. It is the only tool in this step: do not read "
-    f"or edit anything first. If nothing is worth keeping, reply with "
-    f"exactly {_NOTHING_TO_SAVE}."
-)
-
-_FLUSH_TOOL_SCHEMA = {
-    "type": "function",
-    "function": {
-        "name": "file_write",
-        "description": (
-            "Append to a memory file in workspace/. An existing file is "
-            "appended to, never replaced; a missing file is created. The "
-            "only tool available in this step."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "path": {
-                    "type": "string",
-                    "description": "Relative path within workspace.",
-                },
-                "content": {
-                    "type": "string",
-                    "description": "The lines to add.",
-                },
-            },
-            "required": ["path", "content"],
-        },
-    },
-}
 
 _SUMMARY_PROMPT = (
     "Summarise this conversation for context continuity.\n"
@@ -124,133 +78,11 @@ def _serialize_messages(
     return "\n".join(lines)
 
 
-def _without_images(messages: list[Message]) -> list[Message]:
-    """Represent images as text notices because capture models may not
-    support image input. Preserve other fields so tool calls remain
-    paired with their results.
-    """
-    stripped: list[Message] = []
-    for msg in messages:
-        if not msg.images:
-            stripped.append(msg)
-            continue
-        note = f"[{len(msg.images)} image(s) omitted]"
-        content = f"{msg.content}\n{note}" if msg.content else note
-        stripped.append(dataclasses.replace(msg, content=content, images=[]))
-    return stripped
-
-
 def _find_existing_summary(messages: list[Message]) -> str | None:
     for msg in messages:
         if msg.role == "system" and msg.content and "## Goal" in msg.content:
             return msg.content
     return None
-
-
-def _may_overwrite(path_str: str) -> bool:
-    """The memory files the flush owns. Everything else stays create-only.
-
-    MEMORY.md, the daily log and person and project files must be
-    updatable on every flush, or the "save my facts before you summarise"
-    contract only holds once.
-    """
-    normalised = path_str.lstrip("./")
-    if normalised in ("MEMORY.md", "LEARNINGS.md"):
-        return True
-    for prefix in ("memory/daily/", "memory/people/", "memory/projects/"):
-        if normalised.startswith(prefix) and normalised.endswith(".md"):
-            return "/" not in normalised[len(prefix):]
-    return False
-
-
-_FLUSH_BLOCKED_PREFIXES = ("skills/", "config/", "extensions/")
-
-
-def _execute_flush_writes(
-    tool_calls: list[ToolCall], workspace: Path,
-    receipt: FlushWrite | None = None,
-    prepare_write: Callable[[str, str], None] | None = None,
-) -> tuple[int, int]:
-    """Execute file_write tool calls. Returns (attempted, succeeded) counts."""
-    if not tool_calls:
-        return (0, 0)
-    attempted = 0
-    succeeded = 0
-    ws_resolved = workspace.resolve()
-    for tc in tool_calls:
-        if tc.name != "file_write":
-            continue
-        attempted += 1
-        args = tc.arguments
-        path_str = args.get("path", "")
-        content = args.get("content", "")
-        if not path_str or not isinstance(path_str, str) or not isinstance(content, str):
-            continue
-        if len(content) > MAX_FLUSH_CONTENT_BYTES:
-            logger.warning("flush: content too large (%d bytes) for %s", len(content), path_str)
-            continue
-        if ".." in path_str:
-            logger.warning("flush: rejected traversal in path %s", path_str)
-            continue
-        normalised = path_str.lstrip("./").casefold()
-        if any(normalised.startswith(p) for p in _FLUSH_BLOCKED_PREFIXES):
-            logger.warning("flush: rejected write to protected prefix: %s", path_str)
-            continue
-        target_raw = workspace / path_str
-        if target_raw.is_symlink():
-            logger.warning("flush: rejected symlink: %s", path_str)
-            continue
-        target = target_raw.resolve()
-        if not target.is_relative_to(ws_resolved):
-            logger.warning("flush: path escaped workspace: %s", path_str)
-            continue
-        digest = hashlib.sha256()
-        try:
-            exists = target.exists()
-            if exists and receipt is not None:
-                with target.open("rb") as f:
-                    digest = hashlib.file_digest(f, "sha256")
-            before_hash = digest.hexdigest() if exists else ""
-            # The file may have been written before its SQLite acknowledgement.
-            if receipt is not None and receipt.after_hash is not None:
-                if before_hash == receipt.after_hash:
-                    succeeded += 1
-                    continue
-                if before_hash != receipt.before_hash:
-                    logger.warning("flush: file changed during pending write: %s", path_str)
-                    continue
-        except OSError as e:
-            logger.warning("flush: cannot inspect %s: %s", path_str, e)
-            continue
-        append = False
-        if exists:
-            if not _may_overwrite(path_str):
-                logger.warning("flush: refused to overwrite existing file: %s", path_str)
-                continue
-            # Append, never replace. The flush is driven by the model, and
-            # the model can be steered by injected content, so replacing
-            # MEMORY.md wholesale would let untrusted text destroy the
-            # operator's memory. Appending lets the flush add what it
-            # learned and leaves everything already there intact.
-            append = True
-        try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            addition = "\n" + content.rstrip("\n") + "\n" if append else content
-            if receipt is not None and receipt.after_hash is None:
-                digest.update(addition.encode("utf-8"))
-                if prepare_write is not None:
-                    prepare_write(before_hash, digest.hexdigest())
-            if append:
-                with target.open("a", encoding="utf-8") as f:
-                    f.write(addition)
-                logger.info("flush: appended to %s", path_str)
-            else:
-                target.write_text(content, encoding="utf-8")
-                logger.info("flush: wrote %s", path_str)
-            succeeded += 1
-        except OSError as e:
-            logger.warning("flush: write failed for %s: %s", path_str, e)
-    return (attempted, succeeded)
 
 
 def _is_nothing_to_save(text: str) -> bool:
@@ -278,13 +110,11 @@ def _save_attempt(
     model_config: ModelConfig,
     tool_schema: dict,
 ) -> list[ToolCall] | None:
-    """One model's go at a save batch: the request and one nudge.
+    """One model's attempt to save a daily note: the request and one nudge.
 
     The reply must call the offered tool or give the nothing-to-save marker.
-    Anything else (prose, or a tool the history shows but this step does
-    not offer) is corrected once, naming what the model did instead,
-    because the model is choosing from the tools it saw in the history
-    rather than the one it was given. None means failure; an empty batch
+    Anything else is corrected once, naming the offered tool and any
+    unoffered tools the model called. None means failure; an empty batch
     means the model explicitly had nothing to save.
     """
     name = tool_schema["function"]["name"]
@@ -323,91 +153,6 @@ def _save_attempt(
         )
         response = provider.complete(request)
     return None
-
-
-def _resume_flush(
-    session_store: SessionStore, session_id: str, workspace: Path,
-    progress: MemoryFlushProgress,
-) -> bool:
-    for write in progress.writes:
-        if write.saved:
-            continue
-
-        def prepare_write(before_hash: str, after_hash: str) -> None:
-            write.before_hash = before_hash
-            write.after_hash = after_hash
-            session_store.set_memory_flush_progress(session_id, progress)
-
-        attempted, succeeded = _execute_flush_writes(
-            [write.call], workspace, receipt=write, prepare_write=prepare_write,
-        )
-        if succeeded != attempted:
-            return False
-        write.saved = True
-        session_store.set_memory_flush_progress(session_id, progress)
-    progress.writes = []
-    session_store.set_memory_flush_progress(session_id, progress)
-    return True
-
-
-def memory_flush(
-    session_store: SessionStore,
-    session_id: str,
-    workspace: Path,
-    provider_fn: Callable[[ModelConfig], Provider],
-    config: Config,
-) -> str:
-    """FLUSH_SAVED, FLUSH_NOTHING or FLUSH_FAILED for this session."""
-    history = session_store.get_history(session_id)
-    progress = session_store.memory_flush_progress(session_id)
-    resumed = progress is not None and bool(progress.writes)
-    if progress is not None:
-        if resumed:
-            if not _resume_flush(session_store, session_id, workspace, progress):
-                return FLUSH_FAILED
-            refresh_memory_index(workspace, str(config.timezone))
-        pending = [m for m in history if m.timestamp and m.timestamp > progress.through]
-        history = _determine_protected_tail(history, len(pending)) if pending else []
-    if not history:
-        return FLUSH_SAVED if resumed else FLUSH_NOTHING
-
-    messages = [
-        Message(role="system", content=_FLUSH_SYSTEM_PROMPT),
-        *_without_images(history),
-    ]
-
-    # A model that answered wrongly twice is not asked again under the
-    # next task's name; one that raised may have hit a transient fault.
-    answered_wrongly: set[tuple[str, str]] = set()
-    for task in ("conversation", "compaction"):
-        try:
-            model_config = config.resolve_model(task)
-        except Exception:
-            continue
-        key = (model_config.provider, model_config.model)
-        if key in answered_wrongly:
-            continue
-        try:
-            calls = _save_attempt(
-                provider_fn(model_config), messages, model_config, _FLUSH_TOOL_SCHEMA,
-            )
-        except Exception as e:
-            logger.warning("memory_flush failed with %s model: %s", task, e)
-            continue
-        if calls is not None:
-            progress = MemoryFlushProgress(
-                through=history[-1].timestamp or "", writes=[FlushWrite(call=tc) for tc in calls],
-            )
-            session_store.set_memory_flush_progress(session_id, progress)
-            if calls:
-                if not _resume_flush(session_store, session_id, workspace, progress):
-                    return FLUSH_FAILED
-                refresh_memory_index(workspace, str(config.timezone))
-            return FLUSH_SAVED if resumed or calls else FLUSH_NOTHING
-        answered_wrongly.add(key)
-
-    logger.error("memory_flush: all models failed, proceeding without flush")
-    return FLUSH_FAILED
 
 
 MAX_DAILY_NOTE_CHARS = 2000
