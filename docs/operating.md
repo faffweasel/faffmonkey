@@ -141,23 +141,22 @@ without a restart.
 | `rotate_session` | no | `main` only; start a fresh session after the run's memory flush succeeds or reports nothing to save |
 | `context` | no | `"heartbeat"` for the heartbeat job |
 
-The first channel wizard creates four jobs, the day's skeleton:
+The first channel wizard creates three jobs, the day's skeleton:
 
 | Job | When | What |
 |---|---|---|
 | `heartbeat` | every 5 min | Runs the watchdog; wakes the agent only when a sensor or health check dropped a trigger (below) |
 | `morning` | 07:05 | Runs the morning-routine skill: carry-over, preconscious buffer, overnight skill output, a greeting |
-| `evening` | 22:00 | Reviews the day inside the live conversation, then the memory flush writes `MEMORY.md`, today's daily log and person/project files, and the session starts fresh |
 | `preconscious-decay` | 06:01 | Runs the preconscious skill's decay script with no model call, so the top-of-mind buffer fades as designed; delivers nothing |
 
 Heartbeat and morning announce to `last`, the channel you most recently
-sent a direct message on. Evening and preconscious decay are silent.
+sent a direct message on. Preconscious decay is silent.
 Edit or remove these jobs like any other job. The channel wizards add
 missing defaults and leave existing jobs unchanged.
 
-If the evening memory save fails, the conversation stays active and the
+If a `rotate_session` job's memory save fails, the conversation stays active and the
 job reports an error in cron history and status. The scheduler retries
-the save after backoff, without repeating the evening review, including
+the save after backoff, without repeating the job's turn, including
 after a restart. Any announcement waits until rotation succeeds. Starting
 a new session yourself cancels the old pending rotation; it cannot close
 the replacement session. Disabling or removing the job also cancels its
@@ -191,7 +190,7 @@ Behaviour worth knowing:
 
 The heartbeat is one cron job (`id: heartbeat`, every five minutes,
 `context: "heartbeat"`) that the first channel wizard creates alongside
-`morning`, `evening` and `preconscious-decay`. It costs nothing while
+`morning` and `preconscious-decay`. It costs nothing while
 nothing is happening: a script decides whether to wake the agent, and
 the agent decides what to say.
 
@@ -302,12 +301,10 @@ a saved note or `NOTHING_TO_SAVE`, with other answers corrected once
 before trying the next route, and if none succeeds the next due turn
 retries the same messages.
 
-The `evening` job reviews the day, then attempts a memory flush before
-rotating the session; see [Cron](#cron) for save failures and retries.
 The `morning` job creates today's log if missing and reads carry-over
 and memory for the greeting.
-If a daily log is missing, check `faff cron history morning`,
-`faff cron history evening` and container logs for daily-note failures.
+If a daily log is missing, check `faff cron history morning`
+and container logs for daily-note failures.
 
 Memory files are loaded as untrusted data unless you vouch for them:
 `faff trust MEMORY.md` (paths are workspace-relative; a trailing `/`

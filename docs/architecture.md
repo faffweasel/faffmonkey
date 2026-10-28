@@ -287,9 +287,7 @@ under another route; a model whose call raises can be retried there.
 If no route gives an accepted answer, the marker stays and the next
 due turn retries the same messages. Nothing else changes:
 no compaction, no new session,
-history untouched. Idle sessions make no calls. The evening job's full
-flush remains the detailed write-up; the note is what survives when it
-fails.
+history untouched. Idle sessions make no calls.
 
 `/clear` removes capture entries in the cleared main conversation's
 local time window, from its earliest message (including compacted rows)
@@ -755,13 +753,10 @@ minutes by default) that costs nothing while nothing is happening:
 scripts decide whether to wake the model, and the model decides what to
 say. The first channel wizard (`faff setup telegram` or `discord`)
 creates it, delivering to `last`, alongside the `morning` (07:05, agent
-session, morning-routine skill) and `evening` (22:00, main session,
-`rotate_session`) jobs, plus a silent `preconscious-decay` pass (06:01,
+session, morning-routine skill) job and a silent `preconscious-decay` pass (06:01,
 `session: "none"`, the skill's daily decay script), whichever of the
-four are missing; `faff init` cannot, because there is no channel to
-deliver to yet. The evening job's own turn has no tools: it leaves a
-note of what mattered in the history, and the memory flush inside
-rotation is what writes the files. A no-tools completion (isolated,
+three are missing; `faff init` cannot, because there is no channel to
+deliver to yet. A no-tools completion (isolated,
 main) that emits tool-call syntax as text is re-prompted once and
 errors rather than delivering raw XML to the channel.
 

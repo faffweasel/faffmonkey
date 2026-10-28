@@ -699,7 +699,7 @@ class TestTmpFilePermissions:
 
 class TestEnsureDefaultJobs:
     """The wizard creates the jobs the design assumes: heartbeat, morning
-    greeting, evening memory flush, daily log. Without them heartbeat is
+    greeting, preconscious decay. Without them heartbeat is
     enabled in config with nothing to fire it, and doctor goes yellow."""
 
     def test_creates_the_daily_skeleton_the_scheduler_accepts(self, tmp_path, capsys):
@@ -713,15 +713,12 @@ class TestEnsureDefaultJobs:
         ensure_default_jobs(workspace)
 
         jobs = {j.id: j for j in load_jobs(workspace)}
-        assert set(jobs) == {"heartbeat", "morning", "evening", "preconscious-decay"}
+        assert set(jobs) == {"heartbeat", "morning", "preconscious-decay"}
         assert jobs["heartbeat"].context == "heartbeat"
         assert jobs["heartbeat"].deliver_channel == LAST_CHANNEL
         assert jobs["morning"].session == "agent"
         assert jobs["morning"].deliver_channel == LAST_CHANNEL
-        assert jobs["evening"].session == "main"
-        assert jobs["evening"].rotate_session is True
-        assert jobs["evening"].deliver_mode == "none"
-        assert "heartbeat, morning, evening, preconscious-decay" in capsys.readouterr().out
+        assert "heartbeat, morning, preconscious-decay" in capsys.readouterr().out
 
     def test_never_adds_a_second_one(self, tmp_path):
         from faffmonkey.cli.setup_provider import ensure_default_jobs
@@ -731,7 +728,7 @@ class TestEnsureDefaultJobs:
         ensure_default_jobs(workspace)
 
         jobs = json.loads((workspace / "config" / "jobs.json").read_text())
-        assert [j["id"] for j in jobs] == ["heartbeat", "morning", "evening", "preconscious-decay"]
+        assert [j["id"] for j in jobs] == ["heartbeat", "morning", "preconscious-decay"]
 
     def test_operator_jobs_are_left_alone_and_the_rest_filled_in(self, tmp_path, capsys):
         from faffmonkey.cli.setup_provider import ensure_default_jobs
@@ -741,8 +738,8 @@ class TestEnsureDefaultJobs:
         mine = [
             {"id": "my-hb", "schedule": "*/30 * * * *", "prompt": "x",
              "context": "heartbeat", "deliver": {"mode": "announce", "channel": "discord"}},
-            {"id": "evening", "schedule": "0 21 * * *", "prompt": "mine", "session": "main",
-             "deliver": {"mode": "none"}, "rotate_session": True},
+            {"id": "morning", "schedule": "0 8 * * *", "prompt": "mine", "session": "agent",
+             "deliver": {"mode": "announce", "channel": "discord"}},
         ]
         (workspace / "config" / "jobs.json").write_text(json.dumps(mine))
 
@@ -750,9 +747,38 @@ class TestEnsureDefaultJobs:
 
         jobs = json.loads((workspace / "config" / "jobs.json").read_text())
         assert jobs[:2] == mine
-        assert [j["id"] for j in jobs[2:]] == ["morning", "preconscious-decay"]
+        assert [j["id"] for j in jobs[2:]] == ["preconscious-decay"]
         out = capsys.readouterr().out
-        assert "'my-hb' already present" in out and "'evening' already present" in out
+        assert "'my-hb' already present" in out and "'morning' already present" in out
+
+    def test_existing_evening_job_is_left_unchanged(self, tmp_path):
+        """Adding missing defaults preserves an existing evening rotation job."""
+        from faffmonkey.cli.setup_provider import ensure_default_jobs
+
+        workspace = tmp_path / "workspace"
+        (workspace / "config").mkdir(parents=True)
+        evening = {
+            "id": "evening",
+            "schedule": "0 22 * * *",
+            "prompt": (
+                "End of day. List briefly what from today's conversation is worth "
+                "remembering: decisions, facts about the user, tasks done or "
+                "promised, preferences. This note is for the memory flush that "
+                "follows, not for the user."
+            ),
+            "session": "main",
+            "model": "cheap",
+            "deliver": {"mode": "none"},
+            "rotate_session": True,
+        }
+        jobs_path = workspace / "config" / "jobs.json"
+        jobs_path.write_text(json.dumps([evening]))
+
+        ensure_default_jobs(workspace)
+
+        jobs = json.loads(jobs_path.read_text())
+        assert jobs[0] == evening
+        assert [j["id"] for j in jobs[1:]] == ["heartbeat", "morning", "preconscious-decay"]
 
     def test_unreadable_jobs_file_is_not_clobbered(self, tmp_path, capsys):
         from faffmonkey.cli.setup_provider import ensure_default_jobs

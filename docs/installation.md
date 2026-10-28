@@ -223,7 +223,7 @@ extensions/             Extension modules (0700)
 | `workspace/HEARTBEAT.md` | template | What the heartbeat watches for |
 | `workspace/skills/*` | template | Built-in skills |
 | `workspace/MEMORY.md` | template | Index skeleton (key facts, projects, people, lessons); the memory question's answer goes under key facts |
-| `workspace/config/jobs.json` | generated | `[]`; the first channel wizard adds the heartbeat, morning, evening and preconscious-decay jobs |
+| `workspace/config/jobs.json` | generated | `[]`; the first channel wizard adds the heartbeat, morning and preconscious-decay jobs |
 | `state/config.json` | generated | Defaults with your timezone and active hours |
 | `state/.env` | generated | API key template (0600) |
 | `state/commands.json` | generated | `{}`, the command seam between skills |

@@ -43,7 +43,7 @@ Thresholds for the health checks live in
 ```
 
 The job, in `workspace/config/jobs.json`. `faff setup telegram` and
-`faff setup discord` write it for you alongside the morning, evening
+`faff setup discord` write it for you alongside the morning
 and preconscious-decay jobs; this is what they write:
 
 ```json

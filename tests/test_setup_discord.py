@@ -197,7 +197,7 @@ class TestSetupDiscordExtensionExists:
 
         assert existing.read_text() == "# new contrib version"
         jobs = json.loads((base_dir / "workspace" / "config" / "jobs.json").read_text())
-        assert [j["id"] for j in jobs] == ["heartbeat", "morning", "evening", "preconscious-decay"]
+        assert [j["id"] for j in jobs] == ["heartbeat", "morning", "preconscious-decay"]
         assert jobs[0]["deliver"] == {"mode": "announce", "channel": "last"}
 
 

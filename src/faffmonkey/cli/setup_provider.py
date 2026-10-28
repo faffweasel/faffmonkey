@@ -347,24 +347,6 @@ MORNING_JOB = {
     "deliver": {"mode": "announce", "channel": LAST_CHANNEL},
 }
 
-# A main-session job has no tools; the memory flush that rotate_session
-# triggers is what writes the files. This turn's job is to leave the flush
-# a clear note of what mattered, inside the history it is about to read.
-EVENING_JOB = {
-    "id": "evening",
-    "schedule": "0 22 * * *",
-    "prompt": (
-        "End of day. List briefly what from today's conversation is worth "
-        "remembering: decisions, facts about the user, tasks done or "
-        "promised, preferences. This note is for the memory flush that "
-        "follows, not for the user."
-    ),
-    "session": "main",
-    "model": "cheap",
-    "deliver": {"mode": "none"},
-    "rotate_session": True,
-}
-
 # The preconscious buffer decays only by a daily run of its decay script,
 # so this wizard creates the job. No LLM, no delivery: its product is the
 # updated buffer. 06:01 keeps the buffer fresh for the 07:05 morning
@@ -377,7 +359,7 @@ PRECONSCIOUS_DECAY_JOB = {
     "deliver": {"mode": "none"},
 }
 
-DEFAULT_JOBS = (HEARTBEAT_JOB, MORNING_JOB, EVENING_JOB, PRECONSCIOUS_DECAY_JOB)
+DEFAULT_JOBS = (HEARTBEAT_JOB, MORNING_JOB, PRECONSCIOUS_DECAY_JOB)
 
 
 def _has_job(jobs: list, default: dict) -> dict | None:
@@ -392,7 +374,7 @@ def _has_job(jobs: list, default: dict) -> dict | None:
 
 
 def ensure_default_jobs(workspace: Path) -> None:
-    """Add the daily skeleton (heartbeat, morning, evening) where missing.
+    """Add the daily skeleton (heartbeat, morning, preconscious decay) where missing.
 
     init cannot create these: they deliver to a channel and the first
     channel wizard is the first time one exists. They deliver to "last",
@@ -426,7 +408,7 @@ def ensure_default_jobs(workspace: Path) -> None:
     jobs_path.write_text(json.dumps(jobs, indent=2) + "\n")
     print(
         f"  Added to {jobs_path}: {', '.join(added)} (heartbeat every five minutes, morning "
-        f"07:05, evening 22:00, preconscious decay 06:01; announcements go "
+        f"07:05, preconscious decay 06:01; announcements go "
         f"to the channel you last used)"
     )
 

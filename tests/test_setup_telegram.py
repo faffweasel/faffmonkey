@@ -133,7 +133,7 @@ class TestSetupTelegramRun:
         run_setup_telegram(state_dir, base_dir=base_dir)
 
         jobs = json.loads((base_dir / "workspace" / "config" / "jobs.json").read_text())
-        assert [j["id"] for j in jobs] == ["heartbeat", "morning", "evening", "preconscious-decay"]
+        assert [j["id"] for j in jobs] == ["heartbeat", "morning", "preconscious-decay"]
         assert jobs[0]["context"] == "heartbeat"
         assert jobs[0]["deliver"] == {"mode": "announce", "channel": "last"}
 
