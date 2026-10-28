@@ -6,7 +6,7 @@ import os
 import sqlite3
 import stat
 import tarfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -23,7 +23,7 @@ from faffmonkey.cli.update import (
     run_update,
     run_update_extension,
 )
-from faffmonkey.runtime.session import SCHEMA_VERSION
+from faffmonkey.runtime.session import MAIN_SESSION_KEY, SCHEMA_VERSION, SessionStore
 
 
 class TestSnapshot:
@@ -174,6 +174,66 @@ class TestSnapshot:
 
 
 class TestMigrations:
+    @pytest.fixture
+    def legacy_db(self, tmp_path):
+        state_dir = tmp_path / "state"
+        state_dir.mkdir()
+        db_path = state_dir / "sessions.db"
+        conn = sqlite3.connect(db_path)
+        try:
+            conn.executescript("""
+                CREATE TABLE schema_version (version INTEGER NOT NULL);
+                CREATE TABLE sessions (
+                    id TEXT PRIMARY KEY,
+                    type TEXT NOT NULL CHECK(type IN ('main', 'isolated')),
+                    channel_id TEXT NOT NULL,
+                    active INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    daily_note_at TEXT,
+                    memory_flush INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX idx_sessions_active ON sessions(channel_id, active, type);
+                CREATE TABLE messages (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL REFERENCES sessions(id),
+                    role TEXT NOT NULL,
+                    content TEXT,
+                    tool_calls TEXT,
+                    tool_call_id TEXT,
+                    timestamp TEXT NOT NULL,
+                    images TEXT,
+                    compacted INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX idx_messages_session ON messages(session_id, timestamp);
+                INSERT INTO sessions VALUES
+                    ('chat', 'main', 'cli', 1, '2026-01-01T00:00:00+00:00',
+                     '2026-01-02T00:00:00+00:00', '2026-01-01T12:00:00+00:00', 1),
+                    ('other-chat', 'isolated', 'cli', 1, '2026-01-01T01:00:00+00:00',
+                     '2026-01-02T01:00:00+00:00', NULL, 0),
+                    ('shared', 'main', 'main', 1, '2026-01-01T02:00:00+00:00',
+                     '2026-01-02T02:00:00+00:00', '2026-01-01T14:00:00+00:00', 1),
+                    ('retired-chat', 'main', 'cli', 0, '2026-01-01T03:00:00+00:00',
+                     '2026-01-02T03:00:00+00:00', NULL, 1);
+                INSERT INTO messages VALUES
+                    ('chat-msg', 'chat', 'user', 'terminal history', NULL, NULL,
+                     '2026-01-01T10:00:00+00:00', NULL, 0),
+                    ('other-msg', 'other-chat', 'assistant', NULL,
+                     '[{"id":"call","name":"file_read","arguments":{"path":"note.md"}}]',
+                     NULL, '2026-01-01T11:00:00+00:00', NULL, 0),
+                    ('shared-user', 'shared', 'user', 'shared question', NULL, NULL,
+                     '2026-01-01T12:00:00+00:00', '["shared/inbox/photo.png"]', 0),
+                    ('shared-reply', 'shared', 'assistant', 'shared answer', NULL, NULL,
+                     '2026-01-01T13:00:00+00:00', NULL, 0),
+                    ('retired-msg', 'retired-chat', 'tool', 'saved result', NULL, 'call',
+                     '2026-01-01T14:00:00+00:00', NULL, 0);
+            """)
+            conn.execute("INSERT INTO schema_version VALUES (?)", (SCHEMA_VERSION,))
+            conn.commit()
+        finally:
+            conn.close()
+        return db_path
+
     def test_no_database(self, tmp_path, capsys):
         state_dir = tmp_path / "state"
         state_dir.mkdir()
@@ -192,6 +252,138 @@ class TestMigrations:
 
         _run_migrations(state_dir)
         assert "up to date" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("legacy_column", [True, False])
+    def test_session_migration_preserves_history_and_retention(
+        self, legacy_db, capsys, legacy_column,
+    ):
+        """Retirement preserves all history and starts retention at migration time."""
+        conn = sqlite3.connect(legacy_db)
+        conn.row_factory = sqlite3.Row
+        try:
+            if not legacy_column:
+                conn.execute("ALTER TABLE sessions DROP COLUMN memory_flush")
+            sessions_before = [dict(row) for row in conn.execute("SELECT * FROM sessions ORDER BY id")]
+            messages_before = list(conn.execute("SELECT * FROM messages ORDER BY id"))
+            started = datetime.now(timezone.utc)
+
+            _run_migrations(legacy_db.parent)
+
+            finished = datetime.now(timezone.utc)
+            output = capsys.readouterr().out
+            assert output.count("dropped sessions.memory_flush") == int(legacy_column)
+            assert output.count(
+                "retired 2 old faff chat session(s); retention deletes them after memory.retain_days"
+            ) == 1
+            assert "memory_flush" not in {
+                row[1] for row in conn.execute("PRAGMA table_info(sessions)")
+            }
+            sessions_after = [dict(row) for row in conn.execute("SELECT * FROM sessions ORDER BY id")]
+            assert len(sessions_after) == len(sessions_before)
+            for before, after in zip(sessions_before, sessions_after, strict=True):
+                before.pop("memory_flush", None)
+                if before["channel_id"] == "cli" and before["active"] == 1:
+                    retired_at = datetime.fromisoformat(after["updated_at"])
+                    assert started <= retired_at <= finished
+                    assert after["updated_at"] == retired_at.astimezone(timezone.utc).isoformat()
+                    assert started.isoformat() <= after["updated_at"] <= finished.isoformat()
+                    before.update(active=0, updated_at=after["updated_at"])
+                assert after == before
+            assert list(conn.execute("SELECT * FROM messages ORDER BY id")) == messages_before
+
+            migrated = list(conn.iterdump())
+            _run_migrations(legacy_db.parent)
+            assert list(conn.iterdump()) == migrated
+            output = capsys.readouterr().out
+            assert "dropped sessions.memory_flush" not in output
+            assert "old faff chat session(s)" not in output
+        finally:
+            conn.close()
+
+        store = SessionStore(legacy_db)
+        try:
+            main = store.get_or_create_main_session(MAIN_SESSION_KEY)
+            assert main.id == "shared"
+            history = store.get_history(main.id)
+            assert [(msg.id, msg.role, msg.content) for msg in history] == [
+                ("shared-user", "user", "shared question"),
+                ("shared-reply", "assistant", "shared answer"),
+            ]
+            assert history[0].images == ["shared/inbox/photo.png"]
+            assert store.delete_expired((started - timedelta(seconds=1)).isoformat()) == (1, 1)
+            assert [msg.id for msg in store.get_history("chat")] == ["chat-msg"]
+            assert [msg.id for msg in store.get_history("other-chat")] == ["other-msg"]
+            assert store.delete_expired((finished + timedelta(seconds=1)).isoformat()) == (2, 2)
+            assert store.get_history("chat") == []
+            assert store.get_history("other-chat") == []
+            assert store.get_history(main.id) == history
+        finally:
+            store.close()
+        conn = sqlite3.connect(legacy_db)
+        try:
+            assert conn.execute("SELECT id FROM sessions").fetchall() == [("shared",)]
+            assert conn.execute("SELECT id FROM messages ORDER BY id").fetchall() == [
+                ("shared-reply",), ("shared-user",),
+            ]
+        finally:
+            conn.close()
+
+    def test_current_sessions_are_unchanged(self, tmp_path, capsys):
+        """A current database needs no session migration or change messages."""
+        db_path = tmp_path / "state" / "sessions.db"
+        store = SessionStore(db_path)
+        try:
+            main = store.get_or_create_main_session(MAIN_SESSION_KEY)
+            store.append_message(main.id, "user", "keep this history")
+        finally:
+            store.close()
+        conn = sqlite3.connect(db_path)
+        try:
+            before = list(conn.iterdump())
+            _run_migrations(db_path.parent)
+            assert list(conn.iterdump()) == before
+        finally:
+            conn.close()
+        output = capsys.readouterr().out
+        assert "dropped sessions.memory_flush" not in output
+        assert "old faff chat session(s)" not in output
+
+    @pytest.mark.parametrize("failure", ["dependent_view", "retirement_trigger"])
+    def test_session_migration_error_rolls_back_and_update_continues(
+        self, legacy_db, tmp_path, capsys, monkeypatch, failure,
+    ):
+        """Either migration failure preserves the whole database and allows update to finish."""
+        conn = sqlite3.connect(legacy_db)
+        try:
+            if failure == "dependent_view":
+                conn.execute("CREATE VIEW flushes AS SELECT memory_flush FROM sessions")
+                error = "error in view flushes"
+            else:
+                conn.executescript("""
+                    CREATE TRIGGER prevent_retirement BEFORE UPDATE OF active ON sessions
+                    BEGIN
+                        SELECT RAISE(ABORT, 'retirement blocked');
+                    END;
+                """)
+                error = "retirement blocked"
+            before = list(conn.iterdump())
+            monkeypatch.setattr("faffmonkey.cli.update._find_project_root", lambda: tmp_path)
+
+            assert run_update(tmp_path) == 0
+
+            assert list(conn.iterdump()) == before
+            if failure == "dependent_view":
+                assert conn.execute("SELECT * FROM flushes").fetchall() == [(1,), (0,), (1,), (1,)]
+        finally:
+            conn.close()
+        output = capsys.readouterr().out
+        assert "  database: migration failed (" in output
+        assert error in output
+        assert "); nothing changed\n" in output
+        assert "unreadable" not in output
+        assert "dropped sessions.memory_flush" not in output
+        assert "old faff chat session(s)" not in output
+        assert "Done." in output
 
 
 class TestSyncTemplates:

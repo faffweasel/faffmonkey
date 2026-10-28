@@ -341,7 +341,9 @@ build-mirror refresh need the host.
 data root (one time, with confirmation, container stopped); snapshot
 the data root to `$FAFF_HOME/backups/update-<timestamp>.tar.gz` (keeps
 the last five update and pre-restore tarballs together); check the
-database schema version; copy any new workspace templates and built-in
+database schema version, drop the unused `sessions.memory_flush` column
+and retire the old separate `faff chat` session (retention deletes it
+after `memory.retain_days`); copy any new workspace templates and built-in
 skills, and replace built-in skills you have not modified when their
 template changed (modified ones are reported, never touched); remove
 cron jobs with `rotate_session: true`, printing each one's schedule and

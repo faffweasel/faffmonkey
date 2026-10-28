@@ -62,6 +62,33 @@ def _run_migrations(state_dir: Path) -> None:
         else:
             print(f"  database: schema v{current}, expected v{SCHEMA_VERSION}")
             print("  no migrations implemented yet; manual intervention required")
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sessions'"
+        ).fetchone() is None:
+            return
+
+        # Explicit BEGIN includes the schema change in the retirement transaction.
+        conn.execute("BEGIN")
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+        dropped = "memory_flush" in columns
+        if dropped:
+            conn.execute("ALTER TABLE sessions DROP COLUMN memory_flush")
+        retired = conn.execute(
+            "UPDATE sessions SET active = 0, updated_at = ? "
+            "WHERE channel_id = 'cli' AND active = 1",
+            (datetime.now(timezone.utc).isoformat(),),
+        ).rowcount
+        conn.commit()
+        if dropped:
+            print("  dropped sessions.memory_flush")
+        if retired:
+            print(
+                f"  retired {retired} old faff chat session(s); "
+                "retention deletes them after memory.retain_days"
+            )
+    except sqlite3.Error as e:
+        conn.rollback()
+        print(f"  database: migration failed ({e}); nothing changed")
     finally:
         conn.close()
 
