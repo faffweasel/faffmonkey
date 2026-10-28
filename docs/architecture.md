@@ -740,16 +740,15 @@ A tick, in order:
 1. Skipped when `heartbeat.enabled` is false or the hour is outside
    `heartbeat.active_hours`, recorded as a skipped run with the reason.
 2. The watchdog runs: the heartbeat skill's `run` script, zero tokens.
-   It performs its health checks (yesterday's daily file exists,
-   otherwise it is created; the morning routine ran before its
-   deadline; LEARNINGS.md is under its entry threshold; the last two
+   It performs its health checks (the morning routine ran before its
+   deadline; LEARNINGS.md is under its entry threshold; both
    raised once a day via `reported.json`), collects every trigger file
    in `skills-data/heartbeat/triggers.d/` and the last line of every
    `workspace/readings/*.jsonl`, and writes
    `skills-data/heartbeat/triggers.json`: `status` (`clean` or
    `attention`), `triggers` (one line each), `files` (the tray entries
-   it included), `readings` (one line each: source, age, summary) and
-   `fixed`. Its only decision is whether the trigger list is empty.
+   it included), and `readings` (one line each: source, age, summary).
+   Its only decision is whether the trigger list is empty.
 3. `clean`: the tick ends. No model call and no run-log row, so
    `faff cron history heartbeat` lists wakes and errors only; `faff
    status` reports the last tick from the scheduler's last-fire time.

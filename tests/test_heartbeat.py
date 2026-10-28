@@ -72,29 +72,6 @@ class TestWatchdogConfig:
         assert config == watchdog.DEFAULT_CONFIG
 
 
-class TestWatchdogYesterdayMemory:
-    def test_creates_missing_memory_file(self, tmp_path):
-        tz = ZoneInfo("UTC")
-        yesterday = (datetime.now(tz) - timedelta(days=1)).date()
-        fixed = watchdog.check_yesterday_memory(tmp_path, tz)
-        memory_file = tmp_path / "memory" / "daily" / f"{yesterday.isoformat()}.md"
-        assert memory_file.exists()
-        assert f"# {yesterday.isoformat()}" in memory_file.read_text()
-        assert len(fixed) == 1
-        assert "created missing memory file" in fixed[0]
-
-    def test_existing_memory_file_untouched(self, tmp_path):
-        tz = ZoneInfo("UTC")
-        yesterday = (datetime.now(tz) - timedelta(days=1)).date()
-        memory_dir = tmp_path / "memory" / "daily"
-        memory_dir.mkdir(parents=True)
-        memory_file = memory_dir / f"{yesterday.isoformat()}.md"
-        memory_file.write_text("# existing content")
-        fixed = watchdog.check_yesterday_memory(tmp_path, tz)
-        assert memory_file.read_text() == "# existing content"
-        assert fixed == []
-
-
 class TestMorningMissedIsRaisedOnceADay:
     """The morning_missed trigger is emitted at most once per day."""
 
@@ -222,17 +199,40 @@ class TestWatchdogLearningsFull:
 
 
 class TestWatchdogRunFull:
+    def test_does_not_create_memory_directory(self, tmp_path):
+        """A watchdog tick leaves an absent memory directory absent."""
+        skill_data = tmp_path / "skills-data" / "heartbeat"
+
+        watchdog.run_watchdog(tmp_path, skill_data, ZoneInfo("UTC"))
+
+        assert not (tmp_path / "memory").exists()
+
+    def test_does_not_create_daily_log(self, tmp_path):
+        """A watchdog tick leaves an empty daily-log directory empty."""
+        daily_dir = tmp_path / "memory" / "daily"
+        daily_dir.mkdir(parents=True)
+        skill_data = tmp_path / "skills-data" / "heartbeat"
+
+        watchdog.run_watchdog(tmp_path, skill_data, ZoneInfo("UTC"))
+
+        assert list(daily_dir.iterdir()) == []
+
+    def test_triggers_omit_fixed(self, tmp_path):
+        """Watchdog results and saved triggers omit the repair field."""
+        skill_data = tmp_path / "skills-data" / "heartbeat"
+
+        result = watchdog.run_watchdog(tmp_path, skill_data, ZoneInfo("UTC"))
+
+        saved = json.loads((skill_data / "triggers.json").read_text())
+        assert "fixed" not in saved
+        assert "fixed" not in result
+
     def test_writes_clean_triggers(self, tmp_path):
         tz = ZoneInfo("UTC")
         fixed_time = datetime(2025, 6, 15, 6, 0, 0, tzinfo=tz)
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         skill_data = tmp_path / "skill_data"
-
-        yesterday = (fixed_time - timedelta(days=1)).date()
-        memory_dir = workspace / "memory" / "daily"
-        memory_dir.mkdir(parents=True)
-        (memory_dir / f"{yesterday.isoformat()}.md").write_text("# exists")
 
         with patch.object(watchdog, "datetime") as mock_dt:
             mock_dt.now.return_value = fixed_time
@@ -252,11 +252,6 @@ class TestWatchdogRunFull:
 
         lines = ["# L\n"] + [f"- item {i}\n" for i in range(40)]
         (workspace / "LEARNINGS.md").write_text("".join(lines))
-
-        yesterday = (datetime.now(tz) - timedelta(days=1)).date()
-        memory_dir = workspace / "memory" / "daily"
-        memory_dir.mkdir(parents=True)
-        (memory_dir / f"{yesterday.isoformat()}.md").write_text("# exists")
 
         result = watchdog.run_watchdog(workspace, skill_data, tz)
         assert result["status"] == "attention"

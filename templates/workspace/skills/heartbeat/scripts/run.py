@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import os
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -33,18 +33,6 @@ def load_config(skill_data: Path) -> dict:
         return merged
     except (json.JSONDecodeError, OSError):
         return dict(DEFAULT_CONFIG)
-
-
-def check_yesterday_memory(workspace: Path, tz: ZoneInfo) -> list[str]:
-    """Create yesterday's daily file if missing. Returns what was fixed."""
-    yesterday = (datetime.now(tz) - timedelta(days=1)).date()
-    daily_dir = workspace / "memory" / "daily"
-    daily_dir.mkdir(parents=True, exist_ok=True)
-    yesterday_file = daily_dir / f"{yesterday.isoformat()}.md"
-    if yesterday_file.exists():
-        return []
-    yesterday_file.write_text(f"# {yesterday.isoformat()}\n")
-    return [f"created missing memory file: memory/daily/{yesterday.isoformat()}.md"]
 
 
 def check_morning_stamp(workspace: Path, tz: ZoneInfo, deadline_hour: int) -> list[str]:
@@ -175,7 +163,6 @@ def run_watchdog(workspace: Path, skill_data: Path, tz: ZoneInfo) -> dict:
     config = load_config(skill_data)
     now = datetime.now(tz)
     all_triggers: list[str] = []
-    all_fixed = check_yesterday_memory(workspace, tz)
 
     today = now.date().isoformat()
     all_triggers.extend(_once_a_day(
@@ -196,7 +183,6 @@ def run_watchdog(workspace: Path, skill_data: Path, tz: ZoneInfo) -> dict:
         "triggers": all_triggers,
         "files": files,
         "readings": collect_readings(workspace, now),
-        "fixed": all_fixed,
     }
 
     skill_data.mkdir(parents=True, exist_ok=True)
@@ -221,8 +207,6 @@ def main() -> None:
 
     result = run_watchdog(workspace, skill_data, tz)
     parts = []
-    if result["fixed"]:
-        parts.append("fixed: " + ", ".join(result["fixed"]))
     if result["triggers"]:
         parts.append("triggers: " + ", ".join(result["triggers"]))
     summary = "; ".join(parts) if parts else "all clear"

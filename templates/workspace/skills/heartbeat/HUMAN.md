@@ -8,8 +8,8 @@ decide whether to wake the agent; the agent decides what to say.
 Every tick of the `heartbeat` job (every five minutes by default):
 
 1. **Watchdog** (this skill's `run` action, no model call). Runs its
-   health checks (yesterday's memory file exists, the morning routine
-   ran before its deadline, LEARNINGS.md is under its entry threshold),
+   health checks (the morning routine ran before its deadline,
+   LEARNINGS.md is under its entry threshold),
    then reads every trigger in `skills-data/heartbeat/triggers.d/` and
    the last line of every `workspace/readings/*.jsonl`. Writes
    `triggers.json` with status `clean` or `attention`.

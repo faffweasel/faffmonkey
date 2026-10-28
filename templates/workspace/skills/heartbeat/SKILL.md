@@ -22,7 +22,7 @@ When you are running AS the heartbeat (a cron job with `context: heartbeat`, wok
 
 ## Actions
 
-**run**, the watchdog: health checks, then the trigger tray and the readings, no LLM. Writes `skills-data/heartbeat/triggers.json` and fixes simple issues itself (creates a missing daily memory file):
+**run**, the watchdog: health checks, then the trigger tray and the readings, no LLM. Writes `skills-data/heartbeat/triggers.json`:
 
 ```
 run
@@ -67,14 +67,13 @@ The last line is the latest; keep about seven days. The watchdog puts the last l
     "aqi (alert): AQI 192, above your 180 threshold"
   ],
   "files": ["aqi-high.json"],
-  "readings": ["aqi (5m ago): AQI 192 at Hoan Kiem, PM2.5"],
-  "fixed": []
+  "readings": ["aqi (5m ago): AQI 192 at Hoan Kiem, PM2.5"]
 }
 ```
 
 - `status` is `clean` or `attention`; `attention` means at least one trigger.
 - Watchdog triggers: `morning_missed` and `learnings_full` (LEARNINGS.md over its entry threshold, run self-review). Each is raised once per day, recorded in `reported.json`.
-- `files` are the tray entries included in this run; `fixed` is what the watchdog repaired itself.
+- `files` are the tray entries included in this run.
 
 ## Limitations
 
