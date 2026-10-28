@@ -138,7 +138,6 @@ without a restart.
 | `model` | no | A slot name; default `routing.cron_default` |
 | `deliver` | no | `{"mode": "announce", "channel": "telegram"}`, or `"channel": "last"` for wherever you last spoke, or `{"mode": "none"}` |
 | `enabled` | no | `true` by default |
-| `rotate_session` | no | `main` only; start a fresh session after the run's memory flush succeeds or reports nothing to save |
 | `context` | no | `"heartbeat"` for the heartbeat job |
 
 The first channel wizard creates three jobs, the day's skeleton:
@@ -153,15 +152,6 @@ Heartbeat and morning announce to `last`, the channel you most recently
 sent a direct message on. Preconscious decay is silent.
 Edit or remove these jobs like any other job. The channel wizards add
 missing defaults and leave existing jobs unchanged.
-
-If a `rotate_session` job's memory save fails, the conversation stays active and the
-job reports an error in cron history and status. The scheduler retries
-the save after backoff, without repeating the job's turn, including
-after a restart. Any announcement waits until rotation succeeds. Starting
-a new session yourself cancels the old pending rotation; it cannot close
-the replacement session. Disabling or removing the job also cancels its
-pending rotation. A manual `faff cron run` reports failure but does not
-schedule an automatic retry.
 
 Three ways to manage jobs: ask the agent (it uses the cron-manager
 skill: `list`, `add`, `update`, `remove`, `enable`, `disable`,

@@ -479,8 +479,7 @@ the lock. This establishes a baseline even when the first live session
 has no conversation text, so later runs include sessions retired after
 that baseline. A run failing before this point leaves an unset timestamp
 unset. An empty live session stays active; a run with no chunks preserves an existing
-settled-through timestamp. Existing `rotate_session` jobs still flush
-and rotate independently. Every rollover attempt writes a `RunLog`
+settled-through timestamp. Every rollover attempt writes a `RunLog`
 under job id `rollover`, visible in `faff cron history rollover` and
 `faff status`. Log pruning preserves it even though it is absent from
 jobs.json. `faff cron run` runs configured jobs and cannot run rollover.
@@ -644,35 +643,12 @@ at the first real instant after it.
 Job fields: `id`; `schedule` (5-field cron, day-of-week accepts 7 for
 Sunday) or `at` (one-shot, deleted on success only); `prompt` or
 `skill`; `session`; `model` slot override; `deliver` (`announce` to a
-channel, or `none`); `enabled`; `rotate_session` (main only: flush
-memory and rotate the session after the run); `context: "heartbeat"`
+channel, or `none`); `enabled`; `context: "heartbeat"`
 for the heartbeat tick (below).
 
-Rotation requires a memory flush that reports saved or nothing to save.
-A failed flush, including an exception, keeps the current session active,
-leaves rotation events unset and records an error in the job's run log.
-The scheduler retains the session id and redacted review output in
-`state/cron-state.json`. Pending rotations retry on later ticks after
-backoff, independently of the cron schedule and without repeating the
-review completion. Retries use the memory-flush model routes, without
-probing the review model first. Delivery waits for successful rotation.
-Lock contention defers rotation through the same retry path.
-Writing the review signals channel loops to reload history on their next
-turn, even when rotation fails or delivery is disabled.
-
-A retry checks that the original session is still active. If `/new` or
-another rotation has replaced it, the pending work is cancelled with a
-skipped run, without flushing or rotating the replacement or delivering
-the old review. A cancelled one-shot is removed. Removing or disabling
-the job, changing its session mode or turning rotation off cancels its
-pending rotation on the next tick. Manual `faff cron run` calls report
-failures but do not persist pending retries, like their other scheduler
-state.
-
-Jobs are validated as whole shapes, not field by field: `enabled` and
-`rotate_session` must be real booleans (the string `"false"` is truthy
-and is what LLM-written JSON produces), `rotate_session: true` is
-rejected on any session but `main`, only `session: "none"` reads
+Jobs are validated as whole shapes, not field by field: `enabled`
+must be a real boolean (the string `"false"` is truthy
+and is what LLM-written JSON produces), only `session: "none"` reads
 `skill`, and every other mode needs a `prompt`. A rejected job is
 logged and skipped.
 
@@ -688,8 +664,7 @@ makes a `none` job a zero-token watch; empty output is recorded as a
 failed run.
 
 Tool-capable cron runs use fresh `agent` sessions. Jobs that need live
-conversation history use `main` without tools; the memory flush handles
-file writes before rotation.
+conversation history use `main` without tools.
 
 `agent` resolves its slot itself and passes it to the loop, rather than
 routing for `conversation`. Image turns still route through
@@ -707,8 +682,8 @@ it writes the exchange only once the reply is non-empty, after the
 same empty-reply retries as
 `isolated`, since every row in the shared session is replayed on every
 later turn. The store is the authority on which session is active:
-each loop checks it at every turn boundary, which is how a rotation
-done by `faff cron run` in another process is followed.
+each loop checks it at every turn boundary, which is how a session
+retired by rollover or replaced in another process is followed.
 `deliver.channel` may be `"last"`: the channel the
 user most recently sent a direct message on, remembered by the
 scheduler in `cron-state.json`, falling back to the first running

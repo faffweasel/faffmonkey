@@ -135,13 +135,6 @@ def _validate_job(job: dict) -> str | None:
 
     if "enabled" in job and not isinstance(job["enabled"], bool):
         return "enabled must be a boolean"
-    if "rotate_session" in job:
-        if not isinstance(job["rotate_session"], bool):
-            return "rotate_session must be a boolean"
-        # The scheduler rejects this too: an isolated job must not flush
-        # memory and rotate a main session it never ran in.
-        if job["rotate_session"] and session != "main":
-            return f"rotate_session is only valid on session 'main', not {session!r}"
 
     return None
 

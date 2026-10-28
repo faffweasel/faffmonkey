@@ -99,7 +99,6 @@ class CronJob:
     deliver_mode: str = "announce"
     deliver_channel: str | None = None
     enabled: bool = True
-    rotate_session: bool = False
 
 
 @dataclass
@@ -141,12 +140,6 @@ class RunLog:
     output: str | None = None
 
 
-@dataclass
-class PendingRotation:
-    session_id: str
-    output: str
-
-
 def _stagger_offset(job_id: str, max_seconds: int = 300) -> int:
     h = hashlib.md5(job_id.encode()).hexdigest()
     return int(h, 16) % max_seconds
@@ -154,7 +147,6 @@ def _stagger_offset(job_id: str, max_seconds: int = 300) -> int:
 
 def _cross_field_error(
     session: str, context: str | None, prompt: str | None, skill: str | None,
-    rotate_session: bool = False,
 ) -> str | None:
     """Reject job shapes that run but cannot do what the author meant.
 
@@ -162,11 +154,6 @@ def _cross_field_error(
     `prompt or ""`, so a skill-only job on any other session would run an
     empty user turn and log success.
     """
-    # rotate_session is main-only (architecture.md, cron-manager SKILL.md):
-    # on any other mode it would flush and rotate a main session the job
-    # never ran in.
-    if rotate_session and session != "main":
-        return f"rotate_session is only valid on session 'main', not {session!r}"
     if context == "heartbeat":
         return None
     if session == "none":
@@ -237,20 +224,13 @@ def load_jobs(workspace: Path) -> list[CronJob]:
                     logger.error("skipping job %r: invalid at %r", job_id, at)
                     continue
             enabled = entry.get("enabled", True)
-            rotate_session = entry.get("rotate_session", False)
             # "false" is truthy, and LLM-written JSON produces it.
             if not isinstance(enabled, bool):
                 logger.error("skipping job %r: enabled must be true or false, got %r", job_id, enabled)
                 continue
-            if not isinstance(rotate_session, bool):
-                logger.error(
-                    "skipping job %r: rotate_session must be true or false, got %r",
-                    job_id, rotate_session,
-                )
-                continue
             prompt = entry.get("prompt")
             reason = _cross_field_error(
-                session, entry.get("context"), prompt, skill, rotate_session,
+                session, entry.get("context"), prompt, skill,
             )
             if reason is not None:
                 logger.error("skipping job %r: %s", job_id, reason)
@@ -267,7 +247,6 @@ def load_jobs(workspace: Path) -> list[CronJob]:
                 deliver_mode=deliver_mode,
                 deliver_channel=deliver_channel,
                 enabled=enabled,
-                rotate_session=rotate_session,
             ))
         except (KeyError, TypeError, AttributeError) as e:
             logger.error("skipping bad job entry: %s", e)
@@ -1249,39 +1228,6 @@ def _retire_main_session(
     return "rotated"
 
 
-def _rotate_main_session(
-    config: Config,
-    resolve_provider: Callable[[ModelConfig], object],
-    workspace: Path,
-    state_dir: Path,
-    channel_id: str,
-    expected_session_id: str | None = None,
-) -> Literal["rotated", "busy", "superseded"]:
-    """Return rotated, busy or superseded; raise if persistence fails."""
-    from faffmonkey.runtime.compaction import FLUSH_NOTHING, FLUSH_SAVED, memory_flush
-    from faffmonkey.runtime.session import SessionStore
-
-    lock = main_session_lock(state_dir)
-    if not lock.acquire(blocking=False):
-        logger.warning("skipping rotation for %s: main session in active use", channel_id)
-        return "busy"
-
-    try:
-        session_store = SessionStore(state_dir / "sessions.db")
-        try:
-            session = session_store.get_or_create_main_session(channel_id)
-            if expected_session_id is not None and session.id != expected_session_id:
-                return "superseded"
-            outcome = memory_flush(session_store, session.id, workspace, resolve_provider, config)
-            if outcome not in (FLUSH_SAVED, FLUSH_NOTHING):
-                raise RuntimeError("memory flush failed; active session retained")
-            return _retire_main_session(session_store, channel_id, session.id)
-        finally:
-            session_store.close()
-    finally:
-        lock.release()
-
-
 def _run_agent(
     job: CronJob,
     config: Config,
@@ -1465,7 +1411,6 @@ class Scheduler:
     deliver_output: bool = True
     _backoff: dict[str, BackoffState] = field(default_factory=dict)
     _last_fire: dict[str, datetime] = field(default_factory=dict)
-    _pending_rotations: dict[str, PendingRotation] = field(default_factory=dict)
     _rollover_pending: bool = False
     _rollover_settled_through: str | None = None
     _rollover_backup: str | None = None
@@ -1520,13 +1465,6 @@ class Scheduler:
             last = parse_timestamp(str(entry.get("last_fire", "")), timezone.utc)
             if last is not None:
                 self._last_fire[job_id] = last
-            pending = entry.get("pending_rotation")
-            if isinstance(pending, dict):
-                session_id = pending.get("session_id")
-                output = pending.get("output")
-                if (isinstance(session_id, str) and session_id
-                        and isinstance(output, str) and output.strip()):
-                    self._pending_rotations[job_id] = PendingRotation(session_id, output)
             recent = entry.get("recent")
             if isinstance(recent, list):
                 self._recent[job_id] = [
@@ -1564,8 +1502,6 @@ class Scheduler:
                 entry["next_retry_at"] = (
                     state.next_retry_at.isoformat(timespec="seconds").replace("+00:00", "Z")
                 )
-        for job_id, pending in self._pending_rotations.items():
-            jobs.setdefault(job_id, {})["pending_rotation"] = dataclasses.asdict(pending)
         if self._rollover_pending:
             jobs.setdefault("rollover", {})["pending"] = True
         if self._rollover_settled_through is not None:
@@ -1674,10 +1610,9 @@ class Scheduler:
         now_str = utc_now_iso()
         backoff = self._get_backoff(job.id)
         one_shot = job.at is not None and delete_one_shot
-        pending = self._pending_rotations.get(job.id)
 
         needs_provider = job.session in ("isolated", "main", "agent") or job.context == "heartbeat"
-        if needs_provider and pending is None:
+        if needs_provider:
             try:
                 # A heartbeat wake routes through the "heartbeat" slot when
                 # one is configured, so that is the endpoint to probe.
@@ -1713,9 +1648,7 @@ class Scheduler:
                 return run_log
 
         try:
-            if pending is not None:
-                text, usage = pending.output, TokenUsage()
-            elif job.context == "heartbeat":
+            if job.context == "heartbeat":
                 text, usage, skip_reason = _run_heartbeat(
                     job, self.config, self.resolve_provider,
                     self.workspace, self.state_dir,
@@ -1746,18 +1679,6 @@ class Scheduler:
                         job, self.config, self.resolve_provider,
                         self.workspace, self.state_dir,
                     )
-                    if job.rotate_session and text.strip():
-                        from faffmonkey.runtime.redaction import redact
-                        from faffmonkey.runtime.session import SessionStore
-
-                        store = SessionStore(self.state_dir / "sessions.db")
-                        try:
-                            session = store.get_or_create_main_session(MAIN_SESSION_KEY)
-                            pending = PendingRotation(session.id, redact(_redact_for_history(text, job.id)))
-                            self._pending_rotations[job.id] = pending
-                            self._save_state()
-                        finally:
-                            store.close()
             elif job.session == "none":
                 text, usage = _run_none(job, self.workspace, state_dir=self.state_dir)
             elif job.session == "agent":
@@ -1806,41 +1727,6 @@ class Scheduler:
             return run_log
 
         send_error: str | None = None
-
-        if job.rotate_session:
-            try:
-                rotation = _rotate_main_session(
-                    self.config, self.resolve_provider,
-                    self.workspace, self.state_dir, MAIN_SESSION_KEY,
-                    expected_session_id=pending.session_id if pending else None,
-                )
-                if rotation == "busy":
-                    raise RuntimeError("main session in active use; rotation deferred")
-            except Exception as e:
-                backoff.record_failure()
-                self._save_state()
-                run_log = RunLog(
-                    timestamp=now_str, job_id=job.id, status="error",
-                    duration_ms=int((time.monotonic() - start) * 1000),
-                    tokens=dataclasses.asdict(usage), error=f"session rotation failed: {e}",
-                    output=text,
-                )
-                _log_run(self.state_dir, run_log)
-                return run_log
-            self._pending_rotations.pop(job.id, None)
-            if rotation == "superseded":
-                backoff.record_success()
-                self._save_state()
-                if one_shot:
-                    self._drop_one_shot(job)
-                run_log = RunLog(
-                    timestamp=now_str, job_id=job.id, status="skipped",
-                    duration_ms=int((time.monotonic() - start) * 1000),
-                    tokens=dataclasses.asdict(usage),
-                    error="pending rotation cancelled: active session replaced",
-                )
-                _log_run(self.state_dir, run_log)
-                return run_log
 
         backoff.record_success()
         self._save_state()
@@ -1957,15 +1843,6 @@ class Scheduler:
 
         self._check_jobs_changed()
         jobs = load_jobs(self.workspace)
-        rotating_jobs = {
-            job.id for job in jobs
-            if job.enabled and job.rotate_session and job.session == "main"
-        }
-        cancelled = self._pending_rotations.keys() - rotating_jobs
-        for job_id in cancelled:
-            del self._pending_rotations[job_id]
-        if cancelled:
-            self._save_state()
         results: list[RunLog] = []
 
         for job in jobs:
@@ -1981,19 +1858,6 @@ class Scheduler:
 
             backoff = self._get_backoff(job.id)
             if backoff.is_backed_off():
-                continue
-
-            if job.id in self._pending_rotations:
-                # A pending review covers this session. Do not run it again
-                # if another scheduled fire falls due before saving succeeds.
-                if job.schedule is not None:
-                    due = due_fire_time(
-                        job.id, parse_cron(job.schedule), now, self.config.timezone,
-                        self._last_fire.get(job.id),
-                    )
-                    if due is not None:
-                        self._last_fire[job.id] = due
-                results.append(self.run_job(job))
                 continue
 
             if job.at is not None:

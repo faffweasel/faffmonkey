@@ -7,7 +7,7 @@ import time
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -31,7 +31,7 @@ from faffmonkey.runtime.scheduler import (
     _is_stale_ack,
     _matches_cron,
     _parse_field,
-    _rotate_main_session,
+    _retire_main_session,
     _run_heartbeat,
     _run_isolated,
     _run_main,
@@ -665,31 +665,22 @@ class TestLoadJobs:
         assert jobs[0].session == "agent"
         assert jobs[0].deliver_mode == "announce"
         assert jobs[0].enabled is True
-        assert jobs[0].rotate_session is False
 
-    def test_rotate_session_parsed(self, tmp_path):
+    @pytest.mark.parametrize("session", ["main", "isolated", "agent"])
+    @pytest.mark.parametrize("value", ["false", None, 1, {}, []])
+    def test_legacy_rotation_value_is_ignored(self, tmp_path, caplog, session, value):
+        """Unread legacy job fields neither change validation nor emit warnings."""
         workspace = tmp_path / "workspace"
         (workspace / "config").mkdir(parents=True)
-        (workspace / "config" / "jobs.json").write_text(
-            json.dumps([{"id": "rotator", "schedule": "0 7 * * *",
-                         "prompt": "hi", "session": "main",
-                         "rotate_session": True}])
-        )
-        jobs = load_jobs(workspace)
-        assert jobs[0].rotate_session is True
+        (workspace / "config" / "jobs.json").write_text(json.dumps([{
+            "id": "legacy", "schedule": "0 7 * * *", "prompt": "hi",
+            "session": session, "rotate_session": value,
+        }]))
 
-    def test_rejects_rotate_session_on_non_main(self, tmp_path, caplog):
-        """Rotation is allowed only for session='main'; an omitted session
-        defaults to agent."""
-        workspace = tmp_path / "workspace"
-        (workspace / "config").mkdir(parents=True)
-        (workspace / "config" / "jobs.json").write_text(
-            json.dumps([{"id": "rotator", "schedule": "0 7 * * *",
-                         "prompt": "hi", "rotate_session": True}])
-        )
-        jobs = load_jobs(workspace)
-        assert jobs == []
-        assert "rotate_session is only valid on session 'main'" in caplog.text
+        assert load_jobs(workspace) == [CronJob(
+            id="legacy", schedule="0 7 * * *", prompt="hi", session=session,
+        )]
+        assert caplog.text == ""
 
     def test_rejects_invalid_session(self, tmp_path, caplog):
         workspace = tmp_path / "workspace"
@@ -1051,8 +1042,39 @@ class TestPreflight:
 
 # -- empty response retry --
 
-class TestRotateSession:
-    def _make_scheduler(self, tmp_path, provider_response="test output"):
+class TestRetireMainSession:
+    def test_failed_replacement_keeps_original_session_active(self, tmp_path):
+        """Deactivation and replacement commit together or both roll back."""
+        from faffmonkey.runtime.session import SessionStore
+
+        store = SessionStore(tmp_path / "sessions.db")
+        original = store.get_or_create_main_session(MAIN_SESSION_KEY)
+        store.append_message(original.id, "user", "Retain this history.")
+        with patch.object(SessionStore, "_create_session", side_effect=RuntimeError("cannot create session")):
+            with pytest.raises(RuntimeError, match="cannot create session"):
+                _retire_main_session(store, MAIN_SESSION_KEY, original.id)
+        assert store.get_or_create_main_session(MAIN_SESSION_KEY).id == original.id
+        assert [m.content for m in store.get_history(original.id)] == ["Retain this history."]
+        store.close()
+
+    def test_superseded_retirement_keeps_active_session(self, tmp_path):
+        """Retiring a stale session id leaves its active replacement untouched."""
+        from faffmonkey.runtime.session import SessionStore
+
+        store = SessionStore(tmp_path / "sessions.db")
+        original = store.get_or_create_main_session(MAIN_SESSION_KEY)
+        store.deactivate_session(original.id)
+        replacement = store.get_or_create_main_session(MAIN_SESSION_KEY)
+        store.append_message(replacement.id, "user", "Fresh conversation.")
+
+        assert _retire_main_session(store, MAIN_SESSION_KEY, original.id) == "superseded"
+        assert store.get_or_create_main_session(MAIN_SESSION_KEY).id == replacement.id
+        assert [m.content for m in store.get_history(replacement.id)] == ["Fresh conversation."]
+        store.close()
+
+
+class TestMainSessionJobs:
+    def _make_scheduler(self, tmp_path):
         config = _make_config()
         workspace = tmp_path / "workspace"
         workspace.mkdir()
@@ -1063,7 +1085,7 @@ class TestRotateSession:
 
         provider = MagicMock()
         provider.complete.return_value = CompletionResponse(
-            text=provider_response, model="test",
+            text="test output", model="test",
         )
 
         scheduler = Scheduler(
@@ -1073,151 +1095,8 @@ class TestRotateSession:
         )
         return scheduler, provider
 
-    def test_rotate_calls_flush_then_rotates(self, tmp_path):
-        scheduler, provider = self._make_scheduler(tmp_path)
-        job = CronJob(
-            id="test", schedule="* * * * *", prompt="hello",
-            session="main", deliver_mode="none",
-            rotate_session=True,
-        )
-
-        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True), \
-             patch("faffmonkey.runtime.scheduler._rotate_main_session") as mock_rotate:
-            result = scheduler.run_job(job)
-
-        assert result.status == "success"
-        mock_rotate.assert_called_once_with(
-            scheduler.config, scheduler.resolve_provider,
-            scheduler.workspace, scheduler.state_dir, MAIN_SESSION_KEY,
-            expected_session_id=ANY,
-        )
-
-    def test_rotate_false_does_nothing(self, tmp_path):
-        scheduler, provider = self._make_scheduler(tmp_path)
-        job = CronJob(
-            id="test", schedule="* * * * *", prompt="hello",
-            session="isolated", deliver_mode="none",
-            rotate_session=False,
-        )
-
-        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True), \
-             patch("faffmonkey.runtime.scheduler._rotate_main_session") as mock_rotate:
-            result = scheduler.run_job(job)
-
-        assert result.status == "success"
-        mock_rotate.assert_not_called()
-
-    @pytest.mark.parametrize("outcome", ["saved", "nothing", "failed", RuntimeError("models down")])
-    def test_rotation_requires_successful_persistence(self, tmp_path, outcome):
-        """Only saved or explicitly empty memory permits a new active session."""
-        scheduler, provider = self._make_scheduler(tmp_path)
-        job = CronJob(
-            id="test", schedule="* * * * *", prompt="hello",
-            session="main", deliver_mode="none",
-            rotate_session=True, deliver_channel="telegram",
-        )
-        from faffmonkey.runtime.session import SessionStore
-
-        store = SessionStore(scheduler.state_dir / "sessions.db")
-        original = store.get_or_create_main_session(MAIN_SESSION_KEY)
-        store.append_message(original.id, "user", "Keep this conversation.")
-        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True), \
-             patch("faffmonkey.runtime.compaction.memory_flush") as flush:
-            if isinstance(outcome, Exception):
-                flush.side_effect = outcome
-            else:
-                flush.return_value = outcome
-            result = scheduler.run_job(job)
-
-        active = store.get_or_create_main_session(MAIN_SESSION_KEY)
-        history = store.get_history(original.id)
-        assert history[0].content == "Keep this conversation."
-        assert history[-1].content == "test output"
-        saved = outcome in ("saved", "nothing")
-        assert (active.id != original.id) == saved
-        assert result.status == ("success" if saved else "error")
-        assert scheduler._get_backoff(job.id).failure_count == (0 if saved else 1)
-        logged = recent_cron_runs(scheduler.state_dir)[0]
-        assert logged.status == result.status
-        if not saved:
-            assert "rotation" in result.error
-            assert "rotation" in logged.error
-            assert len(store.get_history(active.id)) == 3
-        store.close()
-
-    @pytest.mark.parametrize("restart", [False, True])
-    @pytest.mark.parametrize("one_shot", [False, True])
-    @pytest.mark.parametrize("retry_delay", [timedelta(minutes=2), timedelta(days=1, minutes=2)])
-    def test_rotation_retry_does_not_repeat_review(self, tmp_path, restart, one_shot, retry_delay):
-        """A failed evening save retries outside its schedule without another review."""
-        from faffmonkey.runtime.session import SessionStore
-
-        scheduler, provider = self._make_scheduler(tmp_path)
-        jobs_path = scheduler.workspace / "config" / "jobs.json"
-        entry = {
-            "id": "evening", "prompt": "Review today",
-            "session": "main", "rotate_session": True,
-            "deliver": {"mode": "announce", "channel": "telegram"},
-        }
-        entry.update({"at": "2026-05-14 22:01"} if one_shot else {"schedule": "1 22 * * *"})
-        jobs_path.write_text(json.dumps([entry]))
-        store = SessionStore(scheduler.state_dir / "sessions.db")
-        original = store.get_or_create_main_session(MAIN_SESSION_KEY)
-        store.append_message(original.id, "user", "Remember this.")
-        now = DAYTIME.replace(hour=22, minute=1)
-
-        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True), \
-             patch("faffmonkey.runtime.compaction.memory_flush", return_value="failed") as flush:
-            assert scheduler.tick(now)[0].status == "error"
-            assert scheduler.tick(now + timedelta(seconds=10)) == []
-            flush.assert_called_once()
-        scheduler.channels["telegram"].send.assert_not_called()
-        assert len(json.loads(jobs_path.read_text())) == 1
-        if restart:
-            scheduler = Scheduler(
-                config=scheduler.config, workspace=scheduler.workspace,
-                state_dir=scheduler.state_dir, resolve_provider=scheduler.resolve_provider,
-                channels=scheduler.channels,
-            )
-            scheduler.load_state()
-            assert scheduler.tick(now + timedelta(minutes=1)) == []
-        store.append_message(original.id, "user", "New information before retry.")
-        with patch("faffmonkey.runtime.scheduler.time.monotonic", return_value=time.monotonic() + 120), \
-             patch("faffmonkey.runtime.compaction.memory_flush", return_value="saved") as flush, \
-             patch("faffmonkey.runtime.scheduler.provider_preflight") as preflight:
-            results = scheduler.tick(now + retry_delay)
-            assert len(results) == 1
-            assert results[0].status == "success"
-            assert scheduler.tick(now + retry_delay + timedelta(minutes=1)) == []
-        assert provider.complete.call_count == 1
-        flush.assert_called_once()
-        assert flush.call_args.args[1] == original.id
-        preflight.assert_not_called()
-        scheduler.channels["telegram"].send.assert_called_once()
-        assert scheduler.channels["telegram"].send.call_args.args[0].text == "test output"
-        assert store.get_or_create_main_session(MAIN_SESSION_KEY).id != original.id
-        assert store.get_history(original.id)[-1].content == "New information before retry."
-        assert scheduler._get_backoff("evening").failure_count == 0
-        assert len(json.loads(jobs_path.read_text())) == (0 if one_shot else 1)
-        store.close()
-
-    def test_repeated_save_failure_increases_backoff(self, tmp_path):
-        scheduler, provider = self._make_scheduler(tmp_path)
-        job = CronJob(id="evening", prompt="Review today", session="main",
-                      deliver_mode="none", rotate_session=True)
-        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True), \
-             patch("faffmonkey.runtime.compaction.memory_flush", return_value="failed"):
-            assert scheduler.run_job(job).status == "error"
-            assert scheduler.run_job(job).status == "error"
-        assert provider.complete.call_count == 1
-        backoff = scheduler._get_backoff(job.id)
-        assert backoff.failure_count == 2
-        assert backoff.next_retry_after > time.monotonic() + 50
-
-    @pytest.mark.parametrize("outcome", ["failed", RuntimeError("models down")])
-    @pytest.mark.parametrize("deliver_mode", ["none", "announce"])
-    def test_failed_rotation_review_reaches_running_loop(self, tmp_path, outcome, deliver_mode):
-        """The next conversation turn sees a stored review even when rotation fails."""
+    def test_main_job_exchange_reaches_running_loop(self, tmp_path):
+        """The next conversation turn includes a main job's stored exchange."""
         from faffmonkey.runtime.loop import AgentLoop
         from faffmonkey.seams.channel_noop import NoopChannel
 
@@ -1231,143 +1110,45 @@ class TestRotateSession:
         original_id = loop._session_id
         provider.complete.return_value = CompletionResponse(text="Evening review.", model="test")
         job = CronJob(id="evening", prompt="Review today", session="main",
-                      deliver_mode=deliver_mode, deliver_channel="telegram", rotate_session=True)
-        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True), \
-             patch("faffmonkey.runtime.compaction.memory_flush") as flush:
-            if isinstance(outcome, Exception):
-                flush.side_effect = outcome
-            else:
-                flush.return_value = outcome
-            assert scheduler.run_job(job).status == "error"
+                      deliver_mode="none", deliver_channel="telegram")
+        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
+            assert scheduler.run_job(job).status == "success"
 
         scheduler.channels["telegram"].send.assert_not_called()
         loop.handle_message("What did the evening review say?")
         request = provider.complete.call_args.args[0]
+        assert any(m.role == "user" and m.content == "Review today" for m in request.messages[:-1])
         assert any(m.role == "assistant" and m.content == "Evening review." for m in request.messages[:-1])
         assert loop._session_id == original_id
         loop._store.close()
 
-    def test_busy_rotation_retains_retry(self, tmp_path):
-        """An active conversation turn defers a pending save without blocking."""
-        scheduler, provider = self._make_scheduler(tmp_path)
-        job = CronJob(id="evening", prompt="Review today", session="main",
-                      deliver_mode="none", rotate_session=True)
-        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True), \
-             patch("faffmonkey.runtime.compaction.memory_flush", return_value="failed"):
-            assert scheduler.run_job(job).status == "error"
-        held = threading.Event()
-        release = threading.Event()
-
-        def hold():
-            with main_session_lock(scheduler.state_dir):
-                held.set()
-                release.wait(5)
-
-        thread = threading.Thread(target=hold)
-        thread.start()
-        try:
-            assert held.wait(2)
-            with patch("faffmonkey.runtime.compaction.memory_flush") as flush:
-                result = scheduler.run_job(job)
-            assert result.status == "error"
-            assert "active use" in result.error
-            flush.assert_not_called()
-        finally:
-            release.set()
-            thread.join()
-        with patch("faffmonkey.runtime.compaction.memory_flush", return_value="nothing"):
-            assert scheduler.run_job(job).status == "success"
-        assert provider.complete.call_count == 1
-
-    @pytest.mark.parametrize("change", ["remove", "disable", "no_rotation"])
-    def test_job_change_cancels_pending_rotation(self, tmp_path, change):
-        scheduler, provider = self._make_scheduler(tmp_path)
-        entry = {
-            "id": "evening", "schedule": "1 22 * * *", "prompt": "Review today",
-            "session": "main", "rotate_session": True, "deliver": {"mode": "none"},
-        }
-        jobs_path = scheduler.workspace / "config" / "jobs.json"
-        jobs_path.write_text(json.dumps([entry]))
-        now = DAYTIME.replace(hour=22, minute=1)
-        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True), \
-             patch("faffmonkey.runtime.compaction.memory_flush", return_value="failed"):
-            assert scheduler.tick(now)[0].status == "error"
-        if change == "disable":
-            entry["enabled"] = False
-        elif change == "no_rotation":
-            entry["rotate_session"] = False
-        jobs_path.write_text(json.dumps([] if change == "remove" else [entry]))
-        with patch("faffmonkey.runtime.scheduler.time.monotonic", return_value=time.monotonic() + 120), \
-             patch("faffmonkey.runtime.compaction.memory_flush") as flush:
-            assert scheduler.tick(now + timedelta(minutes=2)) == []
-        flush.assert_not_called()
-        assert provider.complete.call_count == 1
-        state = json.loads((scheduler.state_dir / "cron-state.json").read_text())
-        assert "pending_rotation" not in state["jobs"]["evening"]
-
-    def test_pending_output_is_redacted(self, tmp_path):
-        secret = "sk-abcdefghijklmnopqrstuvwxyz123456"
-        scheduler, provider = self._make_scheduler(tmp_path, provider_response=f"Review {secret}")
-        job = CronJob(id="evening", prompt="Review today", session="main",
-                      deliver_mode="none", rotate_session=True)
-        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True), \
-             patch("faffmonkey.runtime.compaction.memory_flush", return_value="failed"):
-            assert scheduler.run_job(job).status == "error"
-        state = (scheduler.state_dir / "cron-state.json").read_text()
-        assert secret not in state
-        assert "Review" in json.loads(state)["jobs"]["evening"]["pending_rotation"]["output"]
-
-    def test_failed_replacement_keeps_original_session_active(self, tmp_path):
-        """Deactivation and replacement commit together or both roll back."""
+    def test_legacy_evening_job_runs_without_retiring_main(self, tmp_path):
+        """A legacy evening job keeps its exchange in the same active session."""
         from faffmonkey.runtime.session import SessionStore
 
         scheduler, provider = self._make_scheduler(tmp_path)
+        (scheduler.workspace / "config" / "jobs.json").write_text(json.dumps([{
+            "id": "evening", "schedule": "0 22 * * *", "prompt": "Review today",
+            "session": "main", "deliver": {"mode": "none"}, "rotate_session": True,
+        }]))
+        jobs = load_jobs(scheduler.workspace)
+        assert len(jobs) == 1
         store = SessionStore(scheduler.state_dir / "sessions.db")
         original = store.get_or_create_main_session(MAIN_SESSION_KEY)
-        store.append_message(original.id, "user", "Retain this history.")
-        with patch("faffmonkey.runtime.compaction.memory_flush", return_value="saved"), \
-             patch.object(SessionStore, "_create_session", side_effect=RuntimeError("cannot create session")):
-            with pytest.raises(RuntimeError, match="cannot create session"):
-                _rotate_main_session(
-                    scheduler.config, scheduler.resolve_provider,
-                    scheduler.workspace, scheduler.state_dir, MAIN_SESSION_KEY,
-                    expected_session_id=original.id,
-                )
+        store.append_message(original.id, "user", "Keep this conversation.")
+
+        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
+            result = scheduler.run_job(jobs[0])
+
+        assert result.status == "success"
         assert store.get_or_create_main_session(MAIN_SESSION_KEY).id == original.id
-        assert [m.content for m in store.get_history(original.id)] == ["Retain this history."]
-        store.close()
-
-    @pytest.mark.parametrize("one_shot", [False, True])
-    def test_replaced_session_cancels_pending_rotation(self, tmp_path, one_shot):
-        """A retry never flushes, rotates or delivers into a replacement session."""
-        from faffmonkey.runtime.session import SessionStore
-
-        scheduler, provider = self._make_scheduler(tmp_path)
-        entry = {
-            "id": "evening", "prompt": "Review today", "session": "main",
-            "rotate_session": True, "deliver": {"mode": "none"},
-        }
-        entry.update({"at": "2026-05-14 22:01"} if one_shot else {"schedule": "1 22 * * *"})
-        jobs_path = scheduler.workspace / "config" / "jobs.json"
-        jobs_path.write_text(json.dumps([entry]))
-        now = DAYTIME.replace(hour=22, minute=1)
-        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True), \
-             patch("faffmonkey.runtime.compaction.memory_flush", return_value="failed"):
-            assert scheduler.tick(now)[0].status == "error"
-        store = SessionStore(scheduler.state_dir / "sessions.db")
-        original = store.get_or_create_main_session(MAIN_SESSION_KEY)
-        store.deactivate_session(original.id)
-        replacement = store.get_or_create_main_session(MAIN_SESSION_KEY)
-        store.append_message(replacement.id, "user", "Fresh conversation.")
-        with patch("faffmonkey.runtime.scheduler.time.monotonic", return_value=time.monotonic() + 120), \
-             patch("faffmonkey.runtime.compaction.memory_flush") as flush:
-            result = scheduler.tick(now + timedelta(minutes=2))[0]
-            assert result.status == "skipped"
-            assert scheduler.tick(now + timedelta(minutes=3)) == []
-        flush.assert_not_called()
+        assert [(m.role, m.content) for m in store.get_history(original.id)] == [
+            ("user", "Keep this conversation."),
+            ("user", "Review today"),
+            ("assistant", "test output"),
+        ]
         assert provider.complete.call_count == 1
-        assert store.get_or_create_main_session(MAIN_SESSION_KEY).id == replacement.id
-        assert [m.content for m in store.get_history(replacement.id)] == ["Fresh conversation."]
+        scheduler.channels["telegram"].send.assert_not_called()
         store.close()
 
 
@@ -1436,22 +1217,20 @@ class TestRunMainEmptyResponse:
     def _job(self):
         return CronJob(
             id="evening", schedule="* * * * *", prompt="End of day.",
-            session="main", deliver_mode="none", rotate_session=True,
+            session="main", deliver_mode="none",
         )
 
-    def test_blank_after_retries_persists_nothing_and_skips_rotation(self, tmp_path):
+    def test_blank_after_retries_persists_nothing(self, tmp_path):
         provider = MagicMock()
         provider.complete.return_value = CompletionResponse(text="", model="test")
         scheduler, state_dir = self._scheduler(tmp_path, provider)
 
-        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True), \
-                patch("faffmonkey.runtime.scheduler._rotate_main_session") as rotate:
+        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
             result = scheduler.run_job(self._job())
 
         assert result.status == "error"
         assert "empty response" in result.error
         assert provider.complete.call_count == 1 + 3
-        rotate.assert_not_called()
         assert self._main_history(state_dir) == []
 
     def test_blank_then_answer_persists_one_exchange(self, tmp_path):
@@ -1462,8 +1241,7 @@ class TestRunMainEmptyResponse:
         ]
         scheduler, state_dir = self._scheduler(tmp_path, provider)
 
-        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True), \
-                patch("faffmonkey.runtime.scheduler._rotate_main_session"):
+        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
             result = scheduler.run_job(self._job())
 
         assert result.status == "success"
@@ -1923,33 +1701,6 @@ class TestDeliverToLastChannel:
         scheduler.note_activity("slack")
         assert scheduler._resolve_deliver_channel(self._job()) == "discord"
 
-    def test_rotation_is_skipped_while_a_turn_holds_the_lock(self, tmp_path):
-        """A loop holds the session lock for its whole turn; rotating the
-        session underneath it would orphan the turn in a dead session."""
-        scheduler = self._scheduler(tmp_path, {})
-        held = threading.Event()
-        release = threading.Event()
-
-        def hold():
-            with main_session_lock(scheduler.state_dir):
-                held.set()
-                release.wait(2)
-
-        t = threading.Thread(target=hold)
-        t.start()
-        held.wait(2)
-        try:
-            with patch("faffmonkey.runtime.compaction.memory_flush") as flush:
-                _rotate_main_session(
-                    scheduler.config, scheduler.resolve_provider,
-                    scheduler.workspace, scheduler.state_dir, MAIN_SESSION_KEY,
-                )
-                flush.assert_not_called()
-        finally:
-            release.set()
-            t.join()
-
-
 @pytest.fixture
 def locked_main_session_file(tmp_path: Path) -> Iterator[tuple[Path, subprocess.Popen[str]]]:
     state_dir = tmp_path / "state"
@@ -2099,17 +1850,6 @@ class TestMainSessionLock:
             lock.acquire(blocking=False)
         state_dir.mkdir()
         assert _try_main_session_lock_from_thread(state_dir) is True
-
-    def test_rotation_is_busy_while_another_process_holds_lock(self, locked_main_session_file):
-        """A held file lock defers rotation without flushing the active session."""
-        state_dir, _child = locked_main_session_file
-        with patch("faffmonkey.runtime.compaction.memory_flush") as flush:
-            result = _rotate_main_session(
-                _make_config(), MagicMock(), state_dir.parent / "workspace",
-                state_dir, MAIN_SESSION_KEY,
-            )
-        assert result == "busy"
-        flush.assert_not_called()
 
 
 # -- session lock prevents split messages --
@@ -2383,7 +2123,7 @@ class TestMainSessionRedaction:
 
 class TestSharedSessionRotation:
     def test_scheduler_rotation_visible_to_agent_loop(self, tmp_path):
-        """The next loop turn follows the session rotated by the scheduler."""
+        """The next loop turn follows the active session after store retirement."""
         config = _make_config()
         workspace = tmp_path / "workspace"
         workspace.mkdir()
@@ -2405,19 +2145,27 @@ class TestSharedSessionRotation:
             config=config,
             channel=NoopChannel(),
             db_path=db_path,
-            channel_id="default",
+            channel_id="default", session_key=MAIN_SESSION_KEY,
         )
-        loop._ensure_db()
+        loop.handle_message("before retirement")
         original_session_id = loop._session_id
 
-        _rotate_main_session(
-            config, lambda m: provider,
-            workspace, state_dir, "default",
-        )
+        from faffmonkey.runtime.session import SessionStore
 
-        loop.handle_message("after scheduler rotation")
+        store = SessionStore(db_path)
+        try:
+            assert _retire_main_session(store, MAIN_SESSION_KEY, original_session_id) == "rotated"
+            replacement_id = store.get_or_create_main_session(MAIN_SESSION_KEY).id
+        finally:
+            store.close()
 
+        loop.handle_message("after retirement")
+
+        assert loop._session_id == replacement_id
         assert loop._session_id != original_session_id
+        request = provider.complete.call_args.args[0]
+        assert [m.content for m in request.messages] == ["after retirement"]
+        loop._store.close()
 
 
 class TestAtJobSurvivesFailure:
@@ -3598,6 +3346,30 @@ class TestCronStatePersistence:
         assert restarted._get_backoff("daily").failure_count == 1
         assert restarted._get_backoff("daily").is_backed_off()
 
+    def test_legacy_pending_rotation_is_dropped_on_save(self, tmp_path):
+        """Legacy pending work is ignored while fire and retry state survive."""
+        scheduler = self._make(tmp_path)
+        last_fire = "2026-05-14T03:05:00Z"
+        retry_at = (datetime.now(timezone.utc) + timedelta(hours=1)).replace(microsecond=0)
+        entry = {
+            "last_fire": last_fire, "failure_count": 2,
+            "next_retry_at": retry_at.isoformat().replace("+00:00", "Z"),
+            "pending_rotation": {"session_id": "retired-session", "output": "Review today"},
+        }
+        scheduler._state_path.write_text(json.dumps({"jobs": {"daily": entry}}))
+
+        scheduler.load_state()
+
+        assert scheduler._last_fire["daily"] == datetime(2026, 5, 14, 3, 5, tzinfo=timezone.utc)
+        backoff = scheduler._get_backoff("daily")
+        assert backoff.failure_count == 2
+        assert backoff.next_retry_at == retry_at
+        assert backoff.is_backed_off()
+        scheduler._save_state()
+        saved = json.loads(scheduler._state_path.read_text())["jobs"]["daily"]
+        assert "pending_rotation" not in saved
+        assert saved == {key: value for key, value in entry.items() if key != "pending_rotation"}
+
     def test_unreadable_state_is_ignored(self, tmp_path):
         scheduler = self._make(tmp_path)
         (tmp_path / "state" / "cron-state.json").write_text("{not json")
@@ -3804,13 +3576,6 @@ class TestJobShapeValidation:
         })
         assert jobs == []
         assert "enabled must be true or false" in caplog.text
-
-    def test_string_rotate_session_is_rejected(self, tmp_path, caplog):
-        jobs = self._load(tmp_path, {
-            "id": "j", "schedule": "* * * * *", "prompt": "p", "rotate_session": "false",
-        })
-        assert jobs == []
-        assert "rotate_session must be true or false" in caplog.text
 
 
 class TestAgentSessionSlot:

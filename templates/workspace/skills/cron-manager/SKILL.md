@@ -73,13 +73,6 @@ args: ["history", "heartbeat", "25"]
 | `model` | No | `routing.cron_default` | Any model slot configured in `state/config.json`, commonly `main` or `cheap`. Slots are user-defined, so this is not a fixed list. Ignored for `none`. |
 | `deliver` | No | `{"mode": "announce"}` | See delivery modes below. |
 | `enabled` | No | `true` | Set `false` to disable without deleting. |
-| `rotate_session` | No | `false` | `main` sessions only: start a fresh main session after the memory flush succeeds or explicitly has nothing to save. |
-
-Failed rotation keeps the current conversation active and reports an error.
-The scheduler retries the pending save after backoff, including after a
-restart, without repeating the review. Announcements wait for rotation.
-Replacing the active session or disabling/removing the job cancels the
-pending rotation. Manual `faff cron run` failures do not schedule retries.
 
 **Session modes:**
 
@@ -99,7 +92,7 @@ Only `agent` can use tools. If the prompt asks the agent to invoke a skill or to
 | `announce` | Send output to a channel. Requires `deliver.channel`: a channel name (`"telegram"`) or `"last"`, the channel the user most recently spoke on. Prefer `"last"` unless the user names a channel. |
 | `none` | Internal only; output is logged, nothing sent. |
 
-If the user is meant to read what the job produces (a reminder, a daily word, a briefing, a report), it must be `announce`. `none` is for jobs whose product is a file or a data update: watchdogs, indexers, the evening memory wrap. A job that ran "successfully" with `none` and a user asking why nothing arrived is the sign you picked wrong; `update` the deliver block.
+If the user is meant to read what the job produces (a reminder, a daily word, a briefing, a report), it must be `announce`. `none` is for jobs whose product is a file or a data update: watchdogs, indexers. A job that ran "successfully" with `none` and a user asking why nothing arrived is the sign you picked wrong; `update` the deliver block.
 
 If the agent's output is exactly `NO_REPLY`, delivery is suppressed even in announce mode. Use for conditional delivery: "Only respond if something needs attention, otherwise reply with NO_REPLY."
 
@@ -133,15 +126,6 @@ Reminders (no LLM; the script prints `NO_REPLY` or the reminder, and only the re
 
 ```
 args: ["add", "{\"id\": \"reminder-check\", \"schedule\": \"*/5 * * * *\", \"skill\": \"reminders\", \"session\": \"none\", \"deliver\": {\"mode\": \"announce\", \"channel\": \"last\"}}"]
-```
-
-Evening wrap (main session, internal, rotates session):
-
-The main completion leaves a review in the conversation. The memory flush
-triggered by rotation writes the files.
-
-```
-args: ["add", "{\"id\": \"evening-wrap\", \"schedule\": \"0 22 * * *\", \"prompt\": \"End of day. List briefly what from today's conversation is worth remembering: decisions, facts about the user, tasks done or promised, preferences. This note is for the memory flush that follows, not for the user.\", \"session\": \"main\", \"model\": \"cheap\", \"deliver\": {\"mode\": \"none\"}, \"rotate_session\": true}"]
 ```
 
 ## Limitations
