@@ -30,6 +30,7 @@ from faffmonkey.types import CompletionRequest, CompletionResponse, Message, Out
 logger = logging.getLogger(__name__)
 
 BACKOFF_STEPS = [30, 60, 300, 900, 3600]
+FAILED_RUNS_ALERT = 3
 MEMORY_BACKUP_PATTERN = re.compile(r"memory-[0-9]{8}T[0-9]{6}Z")
 EMPTY_RESPONSE_RETRIES = 3
 PREFLIGHT_CACHE_SECONDS = 300
@@ -45,6 +46,8 @@ _TOOL_SYNTAX_MARKERS = ("<function_calls>", "<invoke name=", "<tool_call>", "<|t
 _VALID_SESSIONS = frozenset({"isolated", "main", "none", "agent"})
 _VALID_DELIVER_MODES = frozenset({"announce", "none"})
 _SAFE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$")
+# Trigger filenames include a prefix and extension around a full job id.
+_TRIGGER_NAME_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]*")
 
 # deliver.channel value meaning "wherever the user last spoke".
 LAST_CHANNEL = "last"
@@ -80,6 +83,7 @@ _MAX_LOG_LINES_READ = 200
 # morning's worth of jobs at once.
 CATCHUP_MINUTES = 6
 _MAX_STAGGER_SECONDS = 300
+CATCHUP_WINDOW = timedelta(minutes=CATCHUP_MINUTES + (_MAX_STAGGER_SECONDS + 59) // 60)
 
 
 class SkillFailed(RuntimeError):
@@ -129,6 +133,13 @@ class BackoffState:
 
 
 @dataclass
+class _ExpectedFire:
+    schedule: str
+    last_fire: datetime
+    at: datetime | None
+
+
+@dataclass
 class RunLog:
     timestamp: str
     job_id: str
@@ -170,71 +181,67 @@ def _cross_field_error(
     return None
 
 
-def load_jobs(workspace: Path) -> list[CronJob]:
+def load_jobs(workspace: Path, rejections: list[str] | None = None) -> list[CronJob]:
     jobs_path = workspace / "config" / "jobs.json"
-    if not jobs_path.exists():
-        return []
     try:
         raw = json.loads(jobs_path.read_text())
-    except (json.JSONDecodeError, OSError) as e:
-        logger.error("failed to load jobs.json: %s", e)
+        if not isinstance(raw, list):
+            raise ValueError("expected a list of jobs")
+    except FileNotFoundError:
+        return []
+    except (ValueError, OSError) as e:
+        reason = f"jobs.json: {e}"
+        logger.error("%s", reason)
+        if rejections is not None:
+            rejections.append(reason)
         return []
     jobs: list[CronJob] = []
-    for entry in raw:
+    for position, entry in enumerate(raw, 1):
+        name = f"entry {position}"
         try:
             job_id = entry.get("id")
             if not job_id:
-                logger.error("skipping job entry with missing or empty id")
-                continue
-            if not _SAFE_NAME_RE.match(job_id):
-                logger.error("skipping job with invalid id: %r", job_id)
-                continue
+                raise ValueError("missing or empty id")
+            if not isinstance(job_id, str) or not _SAFE_NAME_RE.fullmatch(job_id):
+                raise ValueError(f"invalid id: {job_id!r}")
+            name = job_id
             if job_id == "rollover":
-                logger.error("skipping job %r: id is reserved for nightly rollover", job_id)
-                continue
+                raise ValueError("id is reserved for nightly rollover")
             session = entry.get("session", "agent")
             if session not in _VALID_SESSIONS:
-                logger.error("skipping job %r: invalid session %r", job_id, session)
-                continue
+                raise ValueError(f"invalid session {session!r}")
             deliver = entry.get("deliver", {})
             deliver_mode = deliver.get("mode", "announce")
             if deliver_mode not in _VALID_DELIVER_MODES:
-                logger.error("skipping job %r: invalid deliver_mode %r", job_id, deliver_mode)
-                continue
+                raise ValueError(f"invalid deliver_mode {deliver_mode!r}")
             deliver_channel = deliver.get("channel")
             if deliver_channel is not None and not _SAFE_NAME_RE.match(deliver_channel):
-                logger.error("skipping job %r: invalid deliver_channel %r", job_id, deliver_channel)
-                continue
+                raise ValueError(f"invalid deliver_channel {deliver_channel!r}")
             skill = entry.get("skill")
             if skill is not None and not _SAFE_NAME_RE.match(skill):
-                logger.error("skipping job %r: invalid skill name %r", job_id, skill)
-                continue
+                raise ValueError(f"invalid skill name {skill!r}")
             schedule = entry.get("schedule")
             if schedule is not None:
                 try:
                     parse_cron(schedule)
                 except ValueError as e:
-                    logger.error("skipping job %r: invalid schedule %r: %s", job_id, schedule, e)
-                    continue
+                    raise ValueError(f"invalid schedule {schedule!r}: {e}") from e
             at = entry.get("at")
             if at is not None:
                 try:
                     datetime.strptime(at, "%Y-%m-%d %H:%M")
-                except ValueError:
-                    logger.error("skipping job %r: invalid at %r", job_id, at)
-                    continue
+                except ValueError as e:
+                    raise ValueError(f"invalid at {at!r}") from e
             enabled = entry.get("enabled", True)
             # "false" is truthy, and LLM-written JSON produces it.
             if not isinstance(enabled, bool):
-                logger.error("skipping job %r: enabled must be true or false, got %r", job_id, enabled)
-                continue
+                raise ValueError(f"enabled must be true or false, got {enabled!r}")
             prompt = entry.get("prompt")
             reason = _cross_field_error(
                 session, entry.get("context"), prompt, skill,
             )
             if reason is not None:
-                logger.error("skipping job %r: %s", job_id, reason)
-                continue
+                raise ValueError(reason)
             jobs.append(CronJob(
                 id=job_id,
                 schedule=schedule,
@@ -248,9 +255,11 @@ def load_jobs(workspace: Path) -> list[CronJob]:
                 deliver_channel=deliver_channel,
                 enabled=enabled,
             ))
-        except (KeyError, TypeError, AttributeError) as e:
-            logger.error("skipping bad job entry: %s", e)
-            continue
+        except (KeyError, TypeError, AttributeError, ValueError) as e:
+            reason = f"{name}: {e}"
+            logger.error("skipping job %s", reason)
+            if rejections is not None:
+                rejections.append(reason)
     return jobs
 
 
@@ -608,8 +617,7 @@ def due_fire_time(
     # plus the catch-up allowance, or a job staggered near the end of the
     # range falls outside it whenever a tick cycle runs long and is never
     # owed the fire.
-    window = CATCHUP_MINUTES + (_MAX_STAGGER_SECONDS + 59) // 60
-    earliest = now_minute - timedelta(minutes=window)
+    earliest = now_minute - CATCHUP_WINDOW
     if last_fire is not None:
         last_minute = last_fire.astimezone(timezone.utc).replace(second=0, microsecond=0)
         earliest = max(earliest, last_minute + timedelta(minutes=1))
@@ -1043,6 +1051,17 @@ def _heartbeat_skip_reason(config: Config, now: datetime) -> str | None:
     return None
 
 
+def write_trigger(workspace: Path, name: str, source: str, text: str) -> None:
+    if not _TRIGGER_NAME_RE.fullmatch(name):
+        raise ValueError(f"invalid trigger name: {name!r}")
+    path = workspace / "skills-data/heartbeat/triggers.d" / f"{name}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "at": datetime.now(timezone.utc).isoformat(),
+        "source": source, "kind": "alert", "text": text,
+    }) + "\n", encoding="utf-8")
+
+
 def _consume_triggers(workspace: Path, files: list) -> None:
     """Delete the trigger files a wake was handed.
 
@@ -1051,7 +1070,7 @@ def _consume_triggers(workspace: Path, files: list) -> None:
     """
     triggers_dir = workspace / "skills-data" / "heartbeat" / "triggers.d"
     for name in files:
-        if not isinstance(name, str) or not _SAFE_NAME_RE.match(name):
+        if not isinstance(name, str) or not _TRIGGER_NAME_RE.fullmatch(name):
             continue
         try:
             (triggers_dir / name).unlink()
@@ -1411,6 +1430,9 @@ class Scheduler:
     deliver_output: bool = True
     _backoff: dict[str, BackoffState] = field(default_factory=dict)
     _last_fire: dict[str, datetime] = field(default_factory=dict)
+    _missed_fire: dict[str, datetime] = field(default_factory=dict)
+    _expected_fire: dict[str, _ExpectedFire] = field(default_factory=dict)
+    _rejected_jobs: list[str] = field(default_factory=list)
     _rollover_pending: bool = False
     _rollover_settled_through: str | None = None
     _rollover_backup: str | None = None
@@ -1451,6 +1473,9 @@ class Scheduler:
         last_channel = raw.get("last_channel")
         if isinstance(last_channel, str) and _SAFE_NAME_RE.match(last_channel):
             self._last_channel = last_channel
+        rejections = raw.get("rejected_jobs")
+        if isinstance(rejections, list) and all(isinstance(r, str) for r in rejections):
+            self._rejected_jobs = rejections
         for job_id, entry in (raw.get("jobs") or {}).items():
             if not isinstance(entry, dict):
                 continue
@@ -1465,6 +1490,9 @@ class Scheduler:
             last = parse_timestamp(str(entry.get("last_fire", "")), timezone.utc)
             if last is not None:
                 self._last_fire[job_id] = last
+            missed = parse_timestamp(str(entry.get("missed_fire", "")), timezone.utc)
+            if missed is not None:
+                self._missed_fire[job_id] = missed
             recent = entry.get("recent")
             if isinstance(recent, list):
                 self._recent[job_id] = [
@@ -1493,6 +1521,10 @@ class Scheduler:
             jobs.setdefault(job_id, {})["last_fire"] = (
                 last.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
             )
+        for job_id, missed in self._missed_fire.items():
+            jobs.setdefault(job_id, {})["missed_fire"] = (
+                missed.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+            )
         for job_id, state in self._backoff.items():
             if state.failure_count == 0:
                 continue
@@ -1519,7 +1551,7 @@ class Scheduler:
         try:
             self.state_dir.mkdir(parents=True, exist_ok=True)
             tmp = self._state_path.with_suffix(".json.tmp")
-            state: dict = {"jobs": jobs}
+            state: dict = {"jobs": jobs, "rejected_jobs": self._rejected_jobs}
             if self._last_channel is not None:
                 state["last_channel"] = self._last_channel
             tmp.write_text(json.dumps(state, indent=2) + "\n")
@@ -1837,12 +1869,51 @@ class Scheduler:
             _log_run(self.state_dir, run)
             return run
 
+    def _check_failed_run(self, previous_failures: int, run: RunLog) -> None:
+        if previous_failures < FAILED_RUNS_ALERT <= self._get_backoff(run.job_id).failure_count:
+            write_trigger(
+                self.workspace, f"job-{run.job_id}", "cron",
+                f"{run.job_id} failed {FAILED_RUNS_ALERT} runs in a row: {run.error}",
+            )
+
+    def _check_missed_fire(
+        self, job_id: str, schedule: str, fields: dict[str, set[int]], now: datetime,
+    ) -> None:
+        last = self._last_fire.get(job_id)
+        if last is None or self._get_backoff(job_id).failure_count != 0:
+            return
+        last = last.astimezone(timezone.utc)
+        expected = self._expected_fire.get(job_id)
+        if expected is None or expected.schedule != schedule or expected.last_fire != last:
+            try:
+                at = next_fire_time(fields, last, self.config.timezone).astimezone(timezone.utc)
+            except ValueError:
+                at = None
+            expected = _ExpectedFire(schedule, last, at)
+            self._expected_fire[job_id] = expected
+        cutoff = now.astimezone(timezone.utc) - CATCHUP_WINDOW
+        if expected.at is None or expected.at >= cutoff or self._missed_fire.get(job_id) == expected.at:
+            return
+        local = expected.at.astimezone(self.config.timezone).strftime("%Y-%m-%d %H:%M")
+        write_trigger(
+            self.workspace, f"job-{job_id}", "cron",
+            f"{job_id} missed its run at {local}; faff was not running or a tick stalled",
+        )
+        self._missed_fire[job_id] = expected.at
+        self._save_state()
+
     def tick(self, now: datetime | None = None) -> list[RunLog]:
         if now is None:
             now = datetime.now(self.config.timezone)
 
         self._check_jobs_changed()
-        jobs = load_jobs(self.workspace)
+        rejections: list[str] = []
+        jobs = load_jobs(self.workspace, rejections)
+        if rejections != self._rejected_jobs:
+            if rejections:
+                write_trigger(self.workspace, "jobs-rejected", "cron", "\n".join(rejections))
+            self._rejected_jobs = rejections
+            self._save_state()
         results: list[RunLog] = []
 
         for job in jobs:
@@ -1864,33 +1935,36 @@ class Scheduler:
                 fire_time = next_one_shot_time(job.at, self.config.timezone)
                 if fire_time is None or now < fire_time:
                     continue
-                results.append(self.run_job(job))
+            elif job.schedule is not None:
+                try:
+                    fields = parse_cron(job.schedule)
+                except ValueError as e:
+                    logger.error("invalid cron for job %s: %s", job.id, e)
+                    continue
+                if job.context != "heartbeat":
+                    self._check_missed_fire(job.id, job.schedule, fields, now)
+                due = due_fire_time(
+                    job.id, fields, now, self.config.timezone,
+                    self._last_fire.get(job.id),
+                )
+                if due is None:
+                    continue
+                self._last_fire[job.id] = due
+                self._save_state()
+            else:
                 continue
-
-            if job.schedule is None:
-                continue
-
-            try:
-                fields = parse_cron(job.schedule)
-            except ValueError as e:
-                logger.error("invalid cron for job %s: %s", job.id, e)
-                continue
-
-            due = due_fire_time(
-                job.id, fields, now, self.config.timezone,
-                self._last_fire.get(job.id),
-            )
-            if due is None:
-                continue
-
-            self._last_fire[job.id] = due
-            self._save_state()
-            results.append(self.run_job(job))
+            previous_failures = backoff.failure_count
+            run = self.run_job(job)
+            self._check_failed_run(previous_failures, run)
+            results.append(run)
 
         if not self._stop_event.is_set() and not self._get_backoff("rollover").is_backed_off():
             hour, minute = map(int, self.config.memory.rollover_at.split(":"))
+            schedule = f"{minute} {hour} * * *"
+            fields = parse_cron(schedule)
+            self._check_missed_fire("rollover", schedule, fields, now)
             due = due_fire_time(
-                "rollover", parse_cron(f"{minute} {hour} * * *"), now,
+                "rollover", fields, now,
                 self.config.timezone, self._last_fire.get("rollover"),
             )
             if due is not None:
@@ -1898,7 +1972,10 @@ class Scheduler:
                 self._rollover_pending = True
                 self._save_state()
             if self._rollover_pending:
-                results.append(self._run_rollover())
+                previous_failures = self._get_backoff("rollover").failure_count
+                run = self._run_rollover()
+                self._check_failed_run(previous_failures, run)
+                results.append(run)
 
         return results
 

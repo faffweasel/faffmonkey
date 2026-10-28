@@ -13,7 +13,7 @@ from faffmonkey.config import Config, ModelConfig
 from faffmonkey.runtime.compaction import refresh_memory_index
 from faffmonkey.runtime.loop import _provider_complete_with_timeout
 from faffmonkey.runtime.retry import retry_with_fallback
-from faffmonkey.runtime.scheduler import MEMORY_BACKUP_PATTERN, _retire_main_session, main_session_lock
+from faffmonkey.runtime.scheduler import MEMORY_BACKUP_PATTERN, _retire_main_session, main_session_lock, write_trigger
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 from faffmonkey.runtime.tokens import count_tokens
 from faffmonkey.runtime.tools import ToolRegistry, validate_workspace_path
@@ -301,11 +301,7 @@ def _flag_memory_failure(workspace: Path, failure: _CheckFailure, action: str) -
         existing = None
     if isinstance(existing, dict) and isinstance(existing.get("text"), str):
         text = f"{existing['text']}; {text}"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({
-        "at": datetime.now(timezone.utc).isoformat(),
-        "source": "memory", "kind": "alert", "text": text,
-    }) + "\n", encoding="utf-8")
+    write_trigger(workspace, f"memory-{failure.check}", "memory", text)
 
 
 def _maintain_memory_lists(workspace: Path, backup_dir: Path, tz: str) -> None:

@@ -278,6 +278,24 @@ class TestWatchdogTray:
     them into prompt lines and names them, so the wake can remove exactly
     what it saw."""
 
+    def test_collects_cron_job_health_trigger(self, tmp_path):
+        """Scheduler alerts use the watchdog's wire format without translation."""
+        from faffmonkey.runtime.scheduler import _consume_triggers, write_trigger
+
+        text = "morning failed 3 runs in a row: preflight failed"
+        skill_data = tmp_path / "skills-data/heartbeat"
+        for job_id in ("morning", "a" * 63):
+            name = f"job-{job_id}"
+            write_trigger(tmp_path, name, "cron", text)
+            path = skill_data / "triggers.d" / f"{name}.json"
+            flag = json.loads(path.read_text())
+            assert set(flag) == {"at", "source", "kind", "text"}
+            assert datetime.fromisoformat(flag["at"]).utcoffset() == timedelta(0)
+            lines, files = watchdog.collect_triggers(skill_data)
+            assert (lines, files) == ([f"cron (alert): {text}"], [f"{name}.json"])
+            _consume_triggers(tmp_path, files)
+            assert not path.exists()
+
     def test_collects_rollover_memory_flag(self, tmp_path):
         """Rollover alerts use the watchdog's wire format without translation."""
         chunk = Chunk("2026-10-19", "A conversation to record.", "cursor")

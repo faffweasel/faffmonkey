@@ -650,7 +650,7 @@ Jobs are validated as whole shapes, not field by field: `enabled`
 must be a real boolean (the string `"false"` is truthy
 and is what LLM-written JSON produces), only `session: "none"` reads
 `skill`, and every other mode needs a `prompt`. A rejected job is
-logged and skipped.
+logged and skipped, and its rejection is also raised as a heartbeat trigger.
 
 Session modes: `agent` (ephemeral tool-capable turn, the default, and
 the only mode that can invoke skills or write files), `isolated` (fresh
@@ -763,6 +763,20 @@ A tick, in order:
    The trigger files handed over are then deleted; a turn that raised
    keeps them for the retry, and file names outside the job-id
    character set are never touched.
+
+The scheduler raises job-health alerts with source `cron`, including for
+rollover: three consecutive failed runs, a scheduled fire missed beyond
+the eleven-minute catch-up window (six minutes plus the largest stagger),
+and rejected jobs. Failures alert once per streak, reset by success;
+missed fires alert once per expected time, only with a last fire and no
+failures, excluding one-shots and heartbeat jobs (redundant outage
+alerts); rejections alert when the nonempty reason list changes, with
+recovery remembered too. These markers persist across
+restarts in `cron-state.json`. The files are `job-<id>.json` for failures
+and missed fires, and `jobs-rejected.json` for rejections, in the trigger
+tray. Manual runs and clean heartbeat skips never raise failure alerts.
+Nothing is raised while faff is down; a missed fire is reported at the
+first tick after restart.
 
 `HEARTBEAT.md` is standing instructions, read only on a wake: how to
 weigh what the sensors found and when to stay quiet. Nothing evaluates

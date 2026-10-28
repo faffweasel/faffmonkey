@@ -165,7 +165,10 @@ Behaviour worth knowing:
 - Top-of-hour jobs get a 0-5 minute stagger; schedule at minute 1 to
   avoid it.
 - After a failure a job backs off (30s doubling to 60m) and a one-shot
-  stays in the file until it succeeds.
+  stays in the file until it succeeds. Three consecutive failures,
+  missed scheduled fires beyond eleven minutes, and rejected jobs reach
+  you through the heartbeat, including rollover health, while heartbeat
+  is enabled and within active hours.
 - A restart replays at most the last eleven minutes of missed fires.
 - `faff cron run` runs the job and prints the result; it says which
   channel the scheduler would have delivered to and sends nothing.

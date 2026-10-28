@@ -54,7 +54,7 @@ from faffmonkey.runtime.scheduler import (
     _record_delivery,
     MAX_RECORDED_PROMPT_CHARS,
 )
-from faffmonkey.types import CompletionResponse
+from faffmonkey.types import CompletionResponse, TokenUsage
 from tests.faux_provider import FauxProvider, faux_response
 
 
@@ -4358,3 +4358,247 @@ def test_pruning_keeps_builtin_rollover_log(tmp_path):
     _log_run(tmp_path, RunLog(timestamp=utc_now_iso(), job_id="rollover", status="success"))
     assert prune_cron_logs(tmp_path, set()) == []
     assert [run.job_id for run in recent_cron_runs(tmp_path)] == ["rollover"]
+
+
+class TestJobHealth:
+    @pytest.fixture(autouse=True)
+    def preflight(self):
+        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True) as probe:
+            yield probe
+
+    def _make(self, tmp_path, jobs=()):
+        workspace = tmp_path / "workspace"
+        (workspace / "config").mkdir(parents=True, exist_ok=True)
+        (workspace / "config/jobs.json").write_text(json.dumps(list(jobs)))
+        provider = FauxProvider([faux_response(text="done")] * 10)
+        config = _make_config(memory=MemoryConfig(rollover_at="04:01"))
+        config.routing["memory"] = "main"
+        return Scheduler(config, workspace, tmp_path / "state", lambda _: provider, {})
+
+    def _job(self, job_id="daily", **overrides):
+        return {
+            "id": job_id, "schedule": "5 7 * * *", "prompt": "Check",
+            "session": "isolated", "deliver": {"mode": "none"}, **overrides,
+        }
+
+    def _time(self, day=20, hour=7, minute=30):
+        return datetime(2026, 10, day, hour, minute, tzinfo=ZoneInfo("Asia/Bangkok"))
+
+    def _tray(self, scheduler):
+        return scheduler.workspace / "skills-data/heartbeat/triggers.d"
+
+    @pytest.mark.parametrize("job_id", ["daily", "rollover"])
+    @pytest.mark.parametrize("failure", ["preflight", "provider"])
+    def test_failure_alert_once_per_streak_including_restart(self, tmp_path, preflight, job_id, failure):
+        """Only a tick crossing three consecutive failures alerts, including after restart."""
+        jobs = [self._job(schedule="* * * * *")] if job_id == "daily" else []
+        scheduler = self._make(tmp_path, jobs)
+        flag = self._tray(scheduler) / f"job-{job_id}.json"
+        now = self._time(hour=4, minute=5) if job_id == "rollover" else self._time(minute=5)
+        error = "preflight failed" if failure == "preflight" else "provider down"
+        target = (
+            "faffmonkey.runtime.rollover.run_rollover" if job_id == "rollover"
+            else "tests.faux_provider.FauxProvider.complete"
+        )
+        with patch(target, side_effect=RuntimeError(error)) as run:
+            preflight.return_value = failure != "preflight"
+            for i in range(3):
+                scheduler._get_backoff(job_id).next_retry_after = 0
+                result = scheduler.tick(now + timedelta(minutes=i))
+                assert len(result) == 1 and result[0].error == error
+                assert flag.exists() == (i == 2)
+            payload = json.loads(flag.read_text())
+            assert payload["source"] == "cron" and payload["kind"] == "alert"
+            assert payload["text"] == f"{job_id} failed 3 runs in a row: {error}"
+            flag.unlink()
+            restarted = self._make(tmp_path, jobs)
+            restarted.load_state()
+            assert restarted._get_backoff(job_id).failure_count == 3
+            for i, current in enumerate((scheduler, restarted), 3):
+                current._get_backoff(job_id).next_retry_after = 0
+                assert current.tick(now + timedelta(minutes=i))[0].error == error
+                assert not flag.exists()
+
+            preflight.return_value = True
+            run.side_effect = None
+            run.return_value = None if job_id == "rollover" else faux_response(text="done")
+            restarted._get_backoff(job_id).next_retry_after = 0
+            assert restarted.tick(now + timedelta(minutes=5))[0].status == "success"
+            assert restarted._get_backoff(job_id).failure_count == 0
+            run.side_effect = RuntimeError(error)
+            preflight.return_value = failure != "preflight"
+            # A successful rollover next runs the following night.
+            next_streak = now + (timedelta(days=1) if job_id == "rollover" else timedelta(minutes=6))
+            for i in range(3):
+                restarted._get_backoff(job_id).next_retry_after = 0
+                assert restarted.tick(next_streak + timedelta(minutes=i))[0].error == error
+                assert flag.exists() == (i == 2)
+
+    def test_manual_failures_and_clean_heartbeat_do_not_alert(self, tmp_path, preflight):
+        """Manual runs never alert, and clean skips leave a failure streak untouched."""
+        job = self._job("heartbeat", schedule="* * * * *", context="heartbeat")
+        scheduler = self._make(tmp_path, [job])
+        flag = self._tray(scheduler) / "job-heartbeat.json"
+        preflight.return_value = False
+        for _ in range(3):
+            assert scheduler.run_job(load_jobs(scheduler.workspace)[0]).error == "preflight failed"
+        assert not flag.exists()
+        scheduler._get_backoff("heartbeat").failure_count = 2
+        preflight.return_value = True
+        with patch("faffmonkey.runtime.scheduler._run_heartbeat", return_value=("", TokenUsage(), "clean")):
+            for i in range(4):
+                scheduler._get_backoff("heartbeat").next_retry_after = 0
+                assert scheduler.tick(self._time(minute=5 + i))[0].error == "clean"
+                assert scheduler._get_backoff("heartbeat").failure_count == 2
+                assert not flag.exists()
+        preflight.return_value = False
+        assert scheduler.tick(self._time(minute=9))[0].error == "preflight failed"
+        assert "failed 3 runs in a row" in json.loads(flag.read_text())["text"]
+
+    @pytest.mark.parametrize("job_id", ["daily", "rollover"])
+    def test_missed_fire_once_including_restart(self, tmp_path, job_id):
+        """An overdue expected fire alerts once, while a fire inside catch-up still runs."""
+        jobs = [self._job()] if job_id == "daily" else []
+        scheduler = self._make(tmp_path, jobs)
+        if job_id == "rollover":
+            scheduler.config.memory.rollover_at = "07:05"
+        scheduler._last_fire[job_id] = self._time(day=19, minute=5)
+        flag = self._tray(scheduler) / f"job-{job_id}.json"
+        assert scheduler.tick(self._time(minute=8))[0].status == "success"
+        assert not flag.exists()
+        assert scheduler.tick(self._time(day=21)) == []
+        assert json.loads(flag.read_text())["text"] == (
+            f"{job_id} missed its run at 2026-10-21 07:05; faff was not running or a tick stalled"
+        )
+        flag.unlink()
+        assert scheduler.tick(self._time(day=21, minute=31)) == []
+        assert not flag.exists()
+        restarted = self._make(tmp_path, jobs)
+        restarted.config.memory.rollover_at = scheduler.config.memory.rollover_at
+        restarted.load_state()
+        assert restarted.tick(self._time(day=21, minute=32)) == []
+        assert not flag.exists()
+
+    @pytest.mark.parametrize("excluded", [
+        "backoff", "no-last-fire", "disabled", "one-shot", "no-schedule", "heartbeat",
+    ])
+    def test_missed_fire_exclusions(self, tmp_path, excluded):
+        """Missed-fire alerts exclude heartbeat jobs and jobs with no eligible scheduled fire."""
+        job = self._job("excluded")
+        if excluded == "disabled":
+            job["enabled"] = False
+        elif excluded == "one-shot":
+            job.pop("schedule")
+            job["at"] = "2026-10-20 07:05"
+        elif excluded == "no-schedule":
+            job.pop("schedule")
+        elif excluded == "heartbeat":
+            job["context"] = "heartbeat"
+        scheduler = self._make(tmp_path, [self._job(), job])
+        scheduler._last_fire["daily"] = self._time(day=19, minute=5)
+        if excluded != "no-last-fire":
+            scheduler._last_fire["excluded"] = self._time(day=19, minute=5)
+        if excluded == "backoff":
+            scheduler._get_backoff("excluded").record_failure()
+            scheduler._get_backoff("excluded").next_retry_after = 0
+        results = scheduler.tick(self._time())
+        assert not (self._tray(scheduler) / "job-excluded.json").exists()
+        assert (self._tray(scheduler) / "job-daily.json").exists()
+        if excluded == "one-shot":
+            assert [run.job_id for run in results] == ["excluded"]
+            assert results[0].status == "success"
+
+    def test_expected_fire_cached_until_last_fire_or_schedule_changes(self, tmp_path):
+        """Minute walking happens only when the expected fire's inputs change."""
+        scheduler = self._make(tmp_path, [self._job()])
+        scheduler._last_fire["daily"] = self._time(day=19, minute=5)
+        with patch("faffmonkey.runtime.scheduler.next_fire_time", wraps=next_fire_time) as next_fire:
+            for minute in (0, 1, 2):
+                assert scheduler.tick(self._time(minute=minute)) == []
+            assert next_fire.call_count == 1
+            scheduler._last_fire["daily"] = self._time(day=18, minute=5)
+            assert scheduler.tick(self._time(minute=3)) == []
+            assert next_fire.call_count == 2
+            (scheduler.workspace / "config/jobs.json").write_text(json.dumps([
+                self._job(schedule="6 7 * * *"),
+            ]))
+            assert scheduler.tick(self._time(minute=4)) == []
+            assert next_fire.call_count == 3
+            assert "07:06" in json.loads((self._tray(scheduler) / "job-daily.json").read_text())["text"]
+
+    def test_schedule_without_fire_is_cached_and_never_missed(self, tmp_path):
+        """No matching fire within a year is neither overdue nor recomputed each tick."""
+        scheduler = self._make(tmp_path, [self._job(), self._job("rare", schedule="0 0 31 2 *")])
+        for job_id in ("daily", "rare"):
+            scheduler._last_fire[job_id] = self._time(day=19, minute=5)
+        with patch("faffmonkey.runtime.scheduler.next_fire_time", wraps=next_fire_time) as next_fire:
+            for minute in (30, 31, 32):
+                assert scheduler.tick(self._time(minute=minute)) == []
+            assert next_fire.call_count == 2
+        assert not (self._tray(scheduler) / "job-rare.json").exists()
+        assert (self._tray(scheduler) / "job-daily.json").exists()
+
+    def test_rejections_report_changes_and_recovery_across_restart(self, tmp_path):
+        """Rejections alert on a changed nonempty list, with recovery persisted too."""
+        bad = self._job("broken", session="bogus")
+        good = self._job("good", enabled=False)
+        scheduler = self._make(tmp_path, [bad, good])
+        assert [job.id for job in load_jobs(scheduler.workspace)] == ["good"]
+        flag = self._tray(scheduler) / "jobs-rejected.json"
+        assert scheduler.tick(self._time()) == []
+        payload = json.loads(flag.read_text())
+        assert payload["source"] == "cron" and payload["kind"] == "alert"
+        assert "broken: invalid session 'bogus'" in payload["text"]
+        flag.unlink()
+        assert scheduler.tick(self._time(minute=31)) == []
+        assert not flag.exists()
+        restarted = self._make(tmp_path, [bad, good])
+        restarted.load_state()
+        assert restarted.tick(self._time(minute=32)) == []
+        assert not flag.exists()
+        bad["session"] = "also-bogus"
+        jobs_path = restarted.workspace / "config/jobs.json"
+        jobs_path.write_text(json.dumps([bad, good]))
+        assert restarted.tick(self._time(minute=33)) == []
+        assert "also-bogus" in json.loads(flag.read_text())["text"]
+        flag.unlink()
+        jobs_path.write_text(json.dumps([good]))
+        assert restarted.tick(self._time(minute=34)) == []
+        assert not flag.exists()
+        recovered = self._make(tmp_path, [bad, good])
+        recovered.load_state()
+        assert recovered.tick(self._time(minute=35)) == []
+        assert "also-bogus" in json.loads(flag.read_text())["text"]
+
+    @pytest.mark.parametrize("contents", ["not json", "[]"])
+    def test_unreadable_jobs_raise_a_rejection(self, tmp_path, contents):
+        """Both invalid JSON and filesystem read errors reach the heartbeat."""
+        scheduler = self._make(tmp_path)
+        path = scheduler.workspace / "config/jobs.json"
+        if contents == "not json":
+            path.write_text(contents)
+        else:
+            path.unlink()
+            path.mkdir()
+        assert scheduler.tick(self._time()) == []
+        text = json.loads((self._tray(scheduler) / "jobs-rejected.json").read_text())["text"]
+        assert "jobs.json:" in text
+        assert "Expecting value" in text if contents == "not json" else "directory" in text.lower()
+
+    def test_rejection_reasons_match_logs_and_name_unusable_ids_by_position(self, tmp_path, caplog):
+        """Every rejected entry is named, and good jobs survive alongside malformed entries."""
+        scheduler = self._make(tmp_path, [
+            self._job("good", enabled=False), {}, "bad entry", self._job("../unsafe"),
+            self._job("broken", enabled="false"),
+        ])
+        reasons = []
+        assert [job.id for job in load_jobs(scheduler.workspace, reasons)] == ["good"]
+        assert len(reasons) == 4
+        assert all(reason in caplog.text for reason in reasons)
+        assert reasons[0].startswith("entry 2:")
+        assert reasons[1].startswith("entry 3:")
+        assert reasons[2].startswith("entry 4:")
+        assert reasons[3] == "broken: enabled must be true or false, got 'false'"
+        assert scheduler.tick(self._time()) == []
+        text = json.loads((self._tray(scheduler) / "jobs-rejected.json").read_text())["text"]
+        assert all(reason in text for reason in reasons)
