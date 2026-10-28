@@ -9,7 +9,7 @@ actions: prepare, stamp
 
 ### Step 1: Prepare
 
-Invoke `prepare`. It creates today's memory file if missing, checks whether this morning's greeting was already sent, and prints pending carry-over items and the preconscious buffer.
+Invoke `prepare`. It checks whether this morning's greeting was already sent and prints pending carry-over items and the preconscious buffer. It creates no memory files.
 
 - Output contains `ALREADY_RUN`: today's greeting already went out. Respond with exactly `NO_REPLY` and do nothing else.
 - Output contains `READY`: continue.

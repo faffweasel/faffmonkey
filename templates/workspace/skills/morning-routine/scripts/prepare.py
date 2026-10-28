@@ -1,6 +1,7 @@
-"""Morning routine preparation: idempotency check, memory file, context dump.
-Prints ALREADY_RUN if today's greeting was already sent; otherwise prints
-pending carry-over items, the preconscious buffer, and READY.
+"""Prepare morning context without creating memory files.
+Check skills-data/morning-routine/stamp.json for today's greeting.
+Print ALREADY_RUN if sent; otherwise print pending carry-over items,
+the preconscious buffer, and READY.
 """
 from __future__ import annotations
 
@@ -10,18 +11,6 @@ import sys
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
-
-STAMP = "Morning message sent"
-
-
-def ensure_today_file(workspace: Path, tz: ZoneInfo) -> Path:
-    today = datetime.now(tz).date().isoformat()
-    daily_dir = workspace / "memory" / "daily"
-    daily_dir.mkdir(parents=True, exist_ok=True)
-    today_file = daily_dir / f"{today}.md"
-    if not today_file.exists():
-        today_file.write_text(f"# {today}\n")
-    return today_file
 
 
 def pending_carry_over(workspace: Path) -> list[str]:
@@ -71,8 +60,13 @@ def main() -> None:
     workspace = Path(workspace_env)
     tz = ZoneInfo(os.environ.get("TZ", "UTC"))
 
-    today_file = ensure_today_file(workspace, tz)
-    if STAMP in today_file.read_text():
+    today = datetime.now(tz).date().isoformat()
+    stamp_path = workspace / "skills-data" / "morning-routine" / "stamp.json"
+    try:
+        stamp = json.loads(stamp_path.read_text())
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        stamp = None
+    if isinstance(stamp, dict) and isinstance(stamp.get("date"), str) and stamp["date"] == today:
         print("ALREADY_RUN")
         return
 

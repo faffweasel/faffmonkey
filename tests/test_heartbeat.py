@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
+import pytest
 
 from faffmonkey.config import CompactionConfig, Config, HeartbeatConfig, ModelConfig
 from faffmonkey.runtime.scheduler import CronJob, Scheduler, _load_triggers, _run_heartbeat
@@ -127,18 +128,57 @@ class TestWatchdogMorningStamp:
         assert len(triggers) == 0
 
     def test_no_flag_when_stamp_present(self, tmp_path):
-        tz = ZoneInfo("UTC")
-        today = datetime.now(tz).date()
-        memory_dir = tmp_path / "memory" / "daily"
-        memory_dir.mkdir(parents=True)
-        (memory_dir / f"{today.isoformat()}.md").write_text("# Morning routine done")
+        tz = ZoneInfo("Pacific/Kiritimati")
+        today = datetime.now(tz).date().isoformat()
+        stamp_dir = tmp_path / "skills-data" / "morning-routine"
+        stamp_dir.mkdir(parents=True)
+        (stamp_dir / "stamp.json").write_text(json.dumps({"date": today, "at": "07:05"}))
         triggers = watchdog.check_morning_stamp(tmp_path, tz, deadline_hour=0)
         assert len(triggers) == 0
 
-    def test_flags_when_no_today_file(self, tmp_path):
+    def test_flags_when_only_daily_log_mentions_morning(self, tmp_path):
         tz = ZoneInfo("UTC")
-        (tmp_path / "memory" / "daily").mkdir(parents=True)
+        today = datetime.now(tz).date().isoformat()
+        memory_dir = tmp_path / "memory" / "daily"
+        memory_dir.mkdir(parents=True)
+        (memory_dir / f"{today}.md").write_text("Morning message sent 07:05\n")
         triggers = watchdog.check_morning_stamp(tmp_path, tz, deadline_hour=0)
+        assert len(triggers) == 1
+        assert "morning_missed" in triggers[0]
+
+    def test_flags_yesterday_stamp(self, tmp_path):
+        tz = ZoneInfo("UTC")
+        yesterday = (datetime.now(tz) - timedelta(days=1)).date().isoformat()
+        stamp_dir = tmp_path / "skills-data" / "morning-routine"
+        stamp_dir.mkdir(parents=True)
+        (stamp_dir / "stamp.json").write_text(json.dumps({"date": yesterday, "at": "07:05"}))
+        memory_dir = tmp_path / "memory" / "daily"
+        memory_dir.mkdir(parents=True)
+        (memory_dir / f"{datetime.now(tz).date().isoformat()}.md").write_text("Morning message sent 07:05\n")
+        triggers = watchdog.check_morning_stamp(tmp_path, tz, deadline_hour=0)
+        assert len(triggers) == 1
+        assert "morning_missed" in triggers[0]
+
+    @pytest.mark.parametrize("content", ["not json", "[]", "null", '"text"', "{}", '{"date": 42}'])
+    def test_flags_malformed_stamp(self, tmp_path, content):
+        stamp_dir = tmp_path / "skills-data" / "morning-routine"
+        stamp_dir.mkdir(parents=True)
+        (stamp_dir / "stamp.json").write_text(content)
+        memory_dir = tmp_path / "memory" / "daily"
+        memory_dir.mkdir(parents=True)
+        today = datetime.now(ZoneInfo("UTC")).date().isoformat()
+        (memory_dir / f"{today}.md").write_text("Morning message sent 07:05\n")
+        triggers = watchdog.check_morning_stamp(tmp_path, ZoneInfo("UTC"), deadline_hour=0)
+        assert len(triggers) == 1
+        assert "morning_missed" in triggers[0]
+
+    def test_flags_unreadable_stamp(self, tmp_path):
+        (tmp_path / "skills-data" / "morning-routine" / "stamp.json").mkdir(parents=True)
+        memory_dir = tmp_path / "memory" / "daily"
+        memory_dir.mkdir(parents=True)
+        today = datetime.now(ZoneInfo("UTC")).date().isoformat()
+        (memory_dir / f"{today}.md").write_text("Morning message sent 07:05\n")
+        triggers = watchdog.check_morning_stamp(tmp_path, ZoneInfo("UTC"), deadline_hour=0)
         assert len(triggers) == 1
         assert "morning_missed" in triggers[0]
 

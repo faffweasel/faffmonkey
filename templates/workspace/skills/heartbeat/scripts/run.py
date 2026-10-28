@@ -51,12 +51,13 @@ def check_morning_stamp(workspace: Path, tz: ZoneInfo, deadline_hour: int) -> li
     now = datetime.now(tz)
     if now.hour < deadline_hour:
         return []
-    today = now.date()
-    today_file = workspace / "memory" / "daily" / f"{today.isoformat()}.md"
-    if not today_file.exists():
-        return [f"morning_missed: no morning routine stamp after {deadline_hour:02d}:00"]
-    content = today_file.read_text()
-    if "morning" in content.lower():
+    today = now.date().isoformat()
+    stamp_path = workspace / "skills-data" / "morning-routine" / "stamp.json"
+    try:
+        stamp = json.loads(stamp_path.read_text())
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        stamp = None
+    if isinstance(stamp, dict) and isinstance(stamp.get("date"), str) and stamp["date"] == today:
         return []
     return [f"morning_missed: no morning routine stamp after {deadline_hour:02d}:00"]
 

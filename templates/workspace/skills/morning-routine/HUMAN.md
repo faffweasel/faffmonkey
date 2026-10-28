@@ -6,14 +6,15 @@ Idempotent: running it twice in a day sends one greeting.
 
 ## How it works
 
-- `prepare` creates today's `memory/daily/YYYY-MM-DD.md` if missing and checks
-  it for the stamp line `Morning message sent`. If present, it reports
+- `prepare` checks `skills-data/morning-routine/stamp.json` for today's
+  date in the configured timezone. If present, it reports
   ALREADY_RUN and the agent stays silent (NO_REPLY). Otherwise it prints
   pending carry-over items and the preconscious buffer, and the agent
-  composes the greeting.
-- `stamp` appends `Morning message sent HH:MM` to today's memory file.
-  The same line satisfies the heartbeat watchdog's `morning_missed`
-  check, so a delivered greeting also clears that trigger.
+  composes the greeting. It creates no memory files.
+- `stamp` writes `{"date": "YYYY-MM-DD", "at": "HH:MM"}` to
+  `skills-data/morning-routine/stamp.json`, using the configured timezone.
+  A stamp for today is left unchanged. The heartbeat watchdog checks
+  the same date for its `morning_missed` trigger.
 - The briefing content is discovery-based: the agent uses whichever
   installed skills produce morning data and skips absent ones, so
   installing or removing a contrib skill changes the briefing without
@@ -45,8 +46,7 @@ with a `run` script at `0 7 * * *`.
 an error after the run started usually means the compose step failed
 after `stamp` had already written today's stamp, so every retry sees
 ALREADY_RUN and stays silent for the rest of the day. To retry: delete
-the `Morning message sent` line from today's
-`memory/daily/YYYY-MM-DD.md`, then run the job again.
+`skills-data/morning-routine/stamp.json`, then run the job again.
 
 ## Customisation
 

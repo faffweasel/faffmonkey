@@ -291,10 +291,10 @@ a saved note or `NOTHING_TO_SAVE`, with other answers corrected once
 before trying the next route, and if none succeeds the next due turn
 retries the same messages.
 
-The `morning` job creates today's log if missing and reads carry-over
-and memory for the greeting.
-If a daily log is missing, check `faff cron history morning`
-and container logs for daily-note failures.
+The `morning` job reads carry-over and memory for the greeting.
+Capture and nightly rollover write daily logs when there is something
+to record. If an expected daily log is missing, check container logs
+for daily-note failures and `faff cron history rollover`.
 
 Memory files are loaded as untrusted data unless you vouch for them:
 `faff trust MEMORY.md` (paths are workspace-relative; a trailing `/`

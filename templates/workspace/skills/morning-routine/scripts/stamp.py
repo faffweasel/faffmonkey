@@ -1,15 +1,14 @@
-"""Stamp today's memory file after the morning greeting is composed.
-The stamp is what prepare.py and the heartbeat watchdog check for.
+"""Record the morning greeting in skills-data/morning-routine/stamp.json.
+The date and time use TZ; prepare.py and the heartbeat watchdog read it.
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
-
-STAMP = "Morning message sent"
 
 
 def main() -> None:
@@ -21,17 +20,17 @@ def main() -> None:
     tz = ZoneInfo(os.environ.get("TZ", "UTC"))
     now = datetime.now(tz)
     today = now.date().isoformat()
-    daily_dir = workspace / "memory" / "daily"
-    daily_dir.mkdir(parents=True, exist_ok=True)
-    today_file = daily_dir / f"{today}.md"
-    existing = today_file.read_text() if today_file.exists() else f"# {today}\n"
-    if STAMP in existing:
+    stamp_path = workspace / "skills-data" / "morning-routine" / "stamp.json"
+    try:
+        stamp = json.loads(stamp_path.read_text())
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        stamp = None
+    if isinstance(stamp, dict) and isinstance(stamp.get("date"), str) and stamp["date"] == today:
         print("already stamped")
         return
-    if not existing.endswith("\n"):
-        existing += "\n"
-    today_file.write_text(f"{existing}\n{STAMP} {now.strftime('%H:%M')}\n")
-    print(f"stamped: {STAMP} {now.strftime('%H:%M')}")
+    stamp_path.parent.mkdir(parents=True, exist_ok=True)
+    stamp_path.write_text(json.dumps({"date": today, "at": now.strftime("%H:%M")}) + "\n")
+    print(f"stamped: {today} {now.strftime('%H:%M')}")
 
 
 if __name__ == "__main__":
