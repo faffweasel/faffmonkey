@@ -156,6 +156,37 @@ def _migrate_heartbeat_job(workspace: Path) -> None:
     print(f"  heartbeat job: rewrote {', '.join(changed)} as an agent wake every five minutes")
 
 
+def _remove_rotate_session_jobs(workspace: Path) -> None:
+    jobs_path = workspace / "config" / "jobs.json"
+    try:
+        jobs = json.loads(jobs_path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(jobs, list):
+        return
+    removed: list[dict] = []
+    kept: list = []
+    for job in jobs:
+        if isinstance(job, dict) and job.get("rotate_session") is True:
+            removed.append(job)
+        else:
+            kept.append(job)
+    if not removed:
+        print("  rotate_session jobs: none")
+        return
+    jobs_path.write_text(json.dumps(kept, indent=2) + "\n")
+    for job in removed:
+        when = job.get("schedule") or job.get("at")
+        print(f"  removed: {job.get('id')} ({when}): {job.get('prompt')}")
+    print("  These jobs rotated the session for the memory flush, which is gone.")
+    print(
+        "  Nightly rollover settles memory and starts a new session at "
+        "memory.rollover_at (04:00 by default); it is not moved to the old job's time."
+    )
+    print("  Standing guidance goes in workspace/ROLLOVER.md.")
+    print("  To keep an evening job, re-add it with the cron-manager skill.")
+
+
 def _migrate_heartbeat_file(workspace: Path) -> None:
     """Replace HEARTBEAT.md checklists containing both recognised default
     markers. Leave other matching checklists unchanged and print guidance.
@@ -530,6 +561,9 @@ def run_update(base: Path) -> int:
         print("\nHeartbeat:")
         _migrate_heartbeat_job(workspace_dir)
         _migrate_heartbeat_file(workspace_dir)
+
+        print("\nCron jobs:")
+        _remove_rotate_session_jobs(workspace_dir)
 
     print("\nContrib:")
     _check_contrib_staleness(base)

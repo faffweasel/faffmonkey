@@ -895,6 +895,157 @@ class TestDataRootMigration:
         assert (legacy / "state" / "config.json").is_file()
 
 
+class TestRemoveRotateSessionJobs:
+    @pytest.fixture
+    def jobs_path(self, tmp_path):
+        from faffmonkey.cli.setup_provider import DEFAULT_JOBS
+
+        path = tmp_path / "workspace" / "config" / "jobs.json"
+        path.parent.mkdir(parents=True)
+        heartbeat, morning, decay = DEFAULT_JOBS
+        jobs = [
+            heartbeat,
+            {
+                "id": "evening", "schedule": "0 22 * * *",
+                "session": "main", "deliver": {"mode": "none"},
+                "rotate_session": True, "prompt": "Reflect on the day.",
+            },
+            morning,
+            {
+                "id": "weekly-review", "schedule": "30 21 * * 5",
+                "session": "main", "rotate_session": True,
+                "prompt": "Review the week's open projects.",
+            },
+            decay,
+            {
+                "id": "keep-evening", "schedule": "15 22 * * *",
+                "prompt": "Plan tomorrow.", "rotate_session": False,
+            },
+        ]
+        path.write_text(json.dumps(jobs))
+        return path
+
+    def test_removes_only_rotating_jobs_and_explains_replacement(self, jobs_path, capsys):
+        """Removal preserves other jobs in order and reports each removed job."""
+        from faffmonkey.cli.update import _remove_rotate_session_jobs
+
+        original = json.loads(jobs_path.read_text())
+        _remove_rotate_session_jobs(jobs_path.parent.parent)
+
+        assert json.loads(jobs_path.read_text()) == [original[i] for i in (0, 2, 4, 5)]
+        out = capsys.readouterr().out
+        for job in (original[1], original[3]):
+            assert any(
+                all(job[key] in line for key in ("id", "schedule", "prompt"))
+                for line in out.splitlines()
+            )
+        for text in ("rollover_at", "ROLLOVER.md", "cron-manager"):
+            assert out.count(text) == 1
+        assert "memory flush" in out
+        assert "04:00" in out
+        assert "new session" in out
+        assert "not moved" in out
+
+    def test_remaining_jobs_load_without_rejections(self, jobs_path):
+        """Migrated jobs remain valid scheduler input."""
+        from faffmonkey.cli.update import _remove_rotate_session_jobs
+        from faffmonkey.runtime.scheduler import load_jobs
+
+        workspace = jobs_path.parent.parent
+        _remove_rotate_session_jobs(workspace)
+
+        rejections = []
+        jobs = load_jobs(workspace, rejections)
+        assert rejections == []
+        assert [job.id for job in jobs] == [
+            "heartbeat", "morning", "preconscious-decay", "keep-evening",
+        ]
+
+    def test_second_run_preserves_bytes_and_reports_none(self, jobs_path, capsys):
+        """Repeating the migration does not rewrite an already migrated file."""
+        from faffmonkey.cli.update import _remove_rotate_session_jobs
+
+        workspace = jobs_path.parent.parent
+        _remove_rotate_session_jobs(workspace)
+        first = jobs_path.read_bytes()
+        capsys.readouterr()
+
+        _remove_rotate_session_jobs(workspace)
+
+        assert jobs_path.read_bytes() == first
+        assert capsys.readouterr().out == "  rotate_session jobs: none\n"
+
+    @pytest.mark.parametrize("value", [False, None, 0, 1, "true", "false", {}, []])
+    def test_non_true_values_and_non_job_entries_are_preserved(self, jobs_path, value):
+        """Only the JSON boolean true authorises removal, regardless of truthiness."""
+        from faffmonkey.cli.update import _remove_rotate_session_jobs
+
+        keep = [{"id": "keep", "rotate_session": value}, None, "entry", 1, []]
+        jobs_path.write_text(json.dumps([{"rotate_session": True}, *keep]))
+
+        _remove_rotate_session_jobs(jobs_path.parent.parent)
+
+        assert json.loads(jobs_path.read_text()) == keep
+
+    def test_one_shot_reports_at_time(self, jobs_path, capsys):
+        """A removed one-shot reports its configured time and prompt."""
+        from faffmonkey.cli.update import _remove_rotate_session_jobs
+
+        job = {
+            "id": "once", "at": "2026-11-01 21:30",
+            "prompt": "Review the launch.", "rotate_session": True,
+        }
+        jobs_path.write_text(json.dumps([job]))
+
+        _remove_rotate_session_jobs(jobs_path.parent.parent)
+
+        assert json.loads(jobs_path.read_text()) == []
+        out = capsys.readouterr().out
+        assert all(job[key] in out for key in ("id", "at", "prompt"))
+
+    @pytest.mark.parametrize("content", [None, "invalid JSON", '{"jobs": []}'])
+    def test_missing_or_invalid_file_is_untouched(self, tmp_path, capsys, content):
+        """Missing, invalid and non-list input is silently left alone."""
+        from faffmonkey.cli.update import _remove_rotate_session_jobs
+
+        workspace = tmp_path / "workspace"
+        path = workspace / "config" / "jobs.json"
+        path.parent.mkdir(parents=True)
+        if content is not None:
+            path.write_text(content)
+
+        _remove_rotate_session_jobs(workspace)
+
+        assert capsys.readouterr().out == ""
+        if content is None:
+            assert not path.exists()
+        else:
+            assert path.read_bytes() == content.encode()
+
+    def test_unreadable_file_is_untouched(self, jobs_path, capsys):
+        """An unreadable jobs file is silently left alone."""
+        from faffmonkey.cli.update import _remove_rotate_session_jobs
+
+        original = jobs_path.read_bytes()
+        with patch.object(Path, "read_text", side_effect=PermissionError):
+            _remove_rotate_session_jobs(jobs_path.parent.parent)
+
+        assert jobs_path.read_bytes() == original
+        assert capsys.readouterr().out == ""
+
+    def test_run_update_removes_jobs_after_heartbeat(self, tmp_path, jobs_path, capsys):
+        """Update exposes the migration in its own section after Heartbeat."""
+        (tmp_path / "state").mkdir()
+
+        assert run_update(tmp_path) == 0
+
+        out = capsys.readouterr().out
+        assert out.index("Heartbeat:") < out.index("Cron jobs:") < out.index("Contrib:")
+        assert [job["id"] for job in json.loads(jobs_path.read_text())] == [
+            "heartbeat", "morning", "preconscious-decay", "keep-evening",
+        ]
+
+
 class TestMigrateHeartbeat:
     """Heartbeat migration converts non-agent jobs to agent sessions, replaces
     recognised defaults and preserves custom prompts and schedules.
