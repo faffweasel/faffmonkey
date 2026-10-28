@@ -510,9 +510,12 @@ no work. A retention error fails the run. Settlement and retirement
 already stand, so the retry can have no chunks or session to retire
 and runs retention again.
 
-Retention reaches only the live `sessions.db` and `state/backups`;
-`faff backup` and `faff update` tarballs hold `sessions.db` as it was
-when taken and retention never touches them.
+Rollover retention reaches only the live `sessions.db` and `state/backups`.
+Tarballs in `$FAFF_HOME/backups/` hold `sessions.db` as it was when taken.
+`faff update` keeps the newest five `update-<timestamp>.tar.gz` and
+`pre-restore-<timestamp>.tar.gz` tarballs together, ordered by timestamp,
+and deletes older ones. Unprefixed tarballs from `faff backup` and older
+versions stay until the operator deletes them.
 
 ### Goal loop
 

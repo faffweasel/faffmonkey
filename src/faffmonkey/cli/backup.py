@@ -13,7 +13,7 @@ _ROOT_DIRS = ("workspace", "state", "extensions")
 _ROOT_FILES = ("requirements.extra.txt",)
 
 
-def snapshot_data(root: Path, backups_dir: Path) -> Path:
+def snapshot_data(root: Path, backups_dir: Path, prefix: str = "") -> Path:
     """Stage the data root (safe SQLite copy for sessions.db), tar with
     0o600 perms, and return the tarball path.
 
@@ -34,10 +34,11 @@ def snapshot_data(root: Path, backups_dir: Path) -> Path:
             f"  sudo chown $(id -u):$(id -g) {backups_dir}"
         )
 
-    # Microseconds: "faff backup && faff update" on a small database makes
-    # two snapshots in the same second, and they must not share a name.
+    # Microseconds keep two snapshots of the same kind taken in one second
+    # from sharing a name.
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
-    staging = backups_dir / timestamp
+    snapshot_name = f"{prefix}{timestamp}"
+    staging = backups_dir / snapshot_name
     staging.mkdir(mode=0o700)
 
     state_dir = root / "state"
@@ -81,7 +82,7 @@ def snapshot_data(root: Path, backups_dir: Path) -> Path:
             shutil.copy2(f, staging / name)
             print(f"  backed up: {name}")
 
-    tar_path = backups_dir / f"{timestamp}.tar.gz"
+    tar_path = backups_dir / f"{snapshot_name}.tar.gz"
     fd = os.open(str(tar_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     os.close(fd)
     with tarfile.open(tar_path, "w:gz") as tar:
@@ -160,7 +161,7 @@ def run_restore(base: Path, name: str, force: bool = False) -> int:
                 return 1
 
         if state_dir.is_dir() and not force:
-            safety = snapshot_data(base, backups_dir)
+            safety = snapshot_data(base, backups_dir, prefix="pre-restore-")
             print(f"  current data saved to: {safety.name}")
 
         # Only once the archive is known good. Clear first: extracting over

@@ -339,7 +339,8 @@ build-mirror refresh need the host.
 
 `faff update`, in order: move a pre-release in-checkout install to the
 data root (one time, with confirmation, container stopped); snapshot
-the data root to `$FAFF_HOME/backups/` (keeps the last five); check the
+the data root to `$FAFF_HOME/backups/update-<timestamp>.tar.gz` (keeps
+the last five update and pre-restore tarballs together); check the
 database schema version; copy any new workspace templates and built-in
 skills, and replace built-in skills you have not modified when their
 template changed (modified ones are reported, never touched); compare
@@ -380,16 +381,21 @@ docker compose up -d
 `faff backup` writes `$FAFF_HOME/backups/<timestamp>.tar.gz` (0600)
 covering the whole data root: a safe copy of `sessions.db`, the rest of
 `state/`, `workspace/`, `extensions/` and `requirements.extra.txt`. It
-does not rotate; only `faff update` prunes to the last five. `backups/`
+is never deleted by faff. `faff update` keeps the newest five
+`update-<timestamp>.tar.gz` and `pre-restore-<timestamp>.tar.gz` tarballs
+together, ordered by timestamp, and deletes older ones. Tarballs from
+before this version have no prefix and are never pruned. `backups/`
 sits outside everything it protects, and on-disk is still one disk:
 copy snapshots off the machine.
-Retention deletes from the live database only; tarballs keep what they
-held until you delete them.
+Retention deletes from the live database only; a tarball keeps
+`sessions.db` as it was when taken, until `faff update` prunes it
+(update and pre-restore) or you delete it (`faff backup` and older ones).
 
 `faff restore` replaces the data root's contents (except `backups/`)
 with the tarball's, including `extensions/`, which the container mounts
-read-only. The current data is snapshotted first unless you
-pass `--force`. Old state-only tarballs from before the data root
+read-only. The current data is snapshotted first as
+`pre-restore-<timestamp>.tar.gz` unless you pass `--force`.
+Old state-only tarballs from before the data root
 existed restore into `state/`. A name that does not exist lists the available snapshots. Run
 `faff doctor` afterwards.
 

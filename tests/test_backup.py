@@ -4,9 +4,11 @@ import os
 import sqlite3
 import stat
 import tarfile
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 
 from faffmonkey.cli.backup import run_backup, run_restore, snapshot_data
 
@@ -17,12 +19,15 @@ class TestBackup:
         state_dir.mkdir()
         (state_dir / "config.json").write_text('{"test": true}')
 
-        result = run_backup(tmp_path)
+        with patch("faffmonkey.cli.backup.datetime") as clock:
+            clock.now.return_value = datetime(2026, 5, 14, 12, 34, 56, 123456, tzinfo=timezone.utc)
+            result = run_backup(tmp_path)
         assert result == 0
 
         backups_dir = tmp_path / "backups"
         tarballs = list(backups_dir.glob("*.tar.gz"))
         assert len(tarballs) == 1
+        assert tarballs[0].name == "20260514T123456.123456Z.tar.gz"
 
         with tarfile.open(tarballs[0], "r:gz") as tar:
             names = tar.getnames()
@@ -115,7 +120,9 @@ class TestBackup:
         assert permissions_during_write, "tarfile.open was not called"
         assert permissions_during_write[0] == 0o600
 
-    def test_staging_dir_created_with_0700(self, tmp_path, capsys):
+    @pytest.mark.parametrize("prefix", ["", "update-", "pre-restore-"])
+    def test_staging_dir_created_with_0700(self, tmp_path, capsys, prefix):
+        """Staging and tarball names share the caller's prefix and timestamp."""
         state_dir = tmp_path / "state"
         state_dir.mkdir()
         (state_dir / "config.json").write_text("{}")
@@ -130,11 +137,13 @@ class TestBackup:
                 dirs_created.append((self, kwargs.get("mode", None)))
 
         with patch.object(Path, "mkdir", capturing_mkdir):
-            run_backup(tmp_path)
+            tar_path = snapshot_data(tmp_path, tmp_path / "backups", prefix=prefix)
 
         assert dirs_created, "staging dir mkdir was not captured"
-        _, mode = dirs_created[0]
+        staging, mode = dirs_created[0]
         assert mode == 0o700
+        assert staging.name == tar_path.name.removesuffix(".tar.gz")
+        assert staging.name.startswith(prefix)
 
     def test_no_staging_dir_left(self, tmp_path, capsys):
         state_dir = tmp_path / "state"
@@ -240,17 +249,48 @@ class TestRestore:
         assert not (workspace / "stray.md").exists()
         assert (tmp_path / "requirements.extra.txt").read_text() == "somepkg==1\n"
 
-    def test_backups_dir_survives_the_clear(self, tmp_path, capsys):
+    @pytest.mark.parametrize("prefix", ["", "update-", "pre-restore-"])
+    def test_backups_dir_survives_the_clear(self, tmp_path, capsys, prefix):
+        """Every snapshot kind restores by name and preserves a named safety copy."""
         state_dir = tmp_path / "state"
         state_dir.mkdir()
         (state_dir / "config.json").write_text("{}")
         name = self._snapshot(tmp_path)
+        archive = tmp_path / "backups" / name
+        name = f"{prefix}{name}"
+        archive.rename(archive.with_name(name))
+        (state_dir / "config.json").write_text('{"before_restore": true}')
 
         # Without force a safety snapshot is taken first, and it lands in
         # backups/. Clearing that would destroy the escape route.
-        assert run_restore(tmp_path, name) == 0
+        with patch("faffmonkey.cli.backup.datetime") as clock:
+            clock.now.return_value = datetime(2026, 5, 14, 12, 34, 56, 123456, tzinfo=timezone.utc)
+            assert run_restore(tmp_path, name) == 0
         assert (tmp_path / "backups" / name).is_file()
         assert len(list((tmp_path / "backups").glob("*.tar.gz"))) == 2
+        assert (state_dir / "config.json").read_text() == "{}"
+        safety = tmp_path / "backups" / "pre-restore-20260514T123456.123456Z.tar.gz"
+        with tarfile.open(safety, "r:gz") as tar:
+            assert tar.extractfile("state/config.json").read() == b'{"before_restore": true}'
+
+    def test_missing_name_lists_all_snapshot_kinds(self, tmp_path, capsys):
+        """Restore discovery includes managed snapshots and unprefixed backups."""
+        backups_dir = tmp_path / "backups"
+        backups_dir.mkdir()
+        names = [
+            f"{prefix}20260514T123456.123456Z.tar.gz"
+            for prefix in ("", "update-", "pre-restore-")
+        ]
+        for name in names:
+            (backups_dir / name).write_bytes(b"snapshot")
+
+        assert run_restore(tmp_path, "missing.tar.gz") == 1
+
+        output = capsys.readouterr().out
+        assert "Available snapshots:" in output
+        assert output.split("Available snapshots:\n", 1)[1].splitlines() == [
+            f"  {name}" for name in sorted(names)
+        ]
 
     def test_a_rejected_archive_leaves_state_alone(self, tmp_path, capsys):
         state_dir = tmp_path / "state"

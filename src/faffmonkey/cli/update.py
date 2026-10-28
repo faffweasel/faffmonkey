@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 from datetime import datetime, timezone
@@ -13,15 +14,23 @@ from faffmonkey.cli.init import _check_no_symlink_components, _find_project_root
 
 
 MAX_SNAPSHOTS = 5
+_SNAPSHOT_NAME = re.compile(
+    r"(?:update|pre-restore)-([0-9]{8}T[0-9]{6}\.[0-9]{6}Z)\.tar\.gz",
+)
 
 
 def _snapshot(root: Path, backups_dir: Path) -> None:
-    tar_path = snapshot_data(root, backups_dir)
+    tar_path = snapshot_data(root, backups_dir, prefix="update-")
     print(f"  snapshot: {tar_path}")
 
-    snapshots = sorted(backups_dir.glob("*.tar.gz"))
+    snapshots: list[tuple[str, Path]] = []
+    for path in backups_dir.iterdir():
+        match = _SNAPSHOT_NAME.fullmatch(path.name)
+        if match is not None:
+            snapshots.append((match.group(1), path))
+    snapshots.sort()
     while len(snapshots) > MAX_SNAPSHOTS:
-        oldest = snapshots.pop(0)
+        _, oldest = snapshots.pop(0)
         oldest.unlink()
         print(f"  rotated: {oldest.name}")
 

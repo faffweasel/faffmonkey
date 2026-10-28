@@ -6,6 +6,7 @@ import os
 import sqlite3
 import stat
 import tarfile
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -32,10 +33,13 @@ class TestSnapshot:
         (state_dir / "config.json").write_text('{"test": true}')
         backups_dir = tmp_path / "backups"
 
-        _snapshot(tmp_path, backups_dir)
+        with patch("faffmonkey.cli.backup.datetime") as clock:
+            clock.now.return_value = datetime(2026, 5, 14, 12, 34, 56, 123456, tzinfo=timezone.utc)
+            _snapshot(tmp_path, backups_dir)
 
         tarballs = list(backups_dir.glob("*.tar.gz"))
         assert len(tarballs) == 1
+        assert tarballs[0].name == "update-20260514T123456.123456Z.tar.gz"
 
         with tarfile.open(tarballs[0], "r:gz") as tar:
             names = tar.getnames()
@@ -101,24 +105,72 @@ class TestSnapshot:
             _snapshot(tmp_path, backups_dir)
 
         assert dirs_created, "staging dir mkdir was not captured"
-        _, mode = dirs_created[0]
+        staging, mode = dirs_created[0]
         assert mode == 0o700
+        assert staging.name.startswith("update-")
+        assert (backups_dir / f"{staging.name}.tar.gz").is_file()
 
-    def test_rotates_old_snapshots(self, tmp_path, capsys):
+    def test_prunes_only_the_newest_managed_snapshots_by_timestamp(self, tmp_path, capsys):
+        """Update retains five managed snapshots across prefixes and preserves operator files."""
         state_dir = tmp_path / "state"
         state_dir.mkdir()
         (state_dir / "config.json").write_text("{}")
         backups_dir = tmp_path / "backups"
         backups_dir.mkdir()
 
-        for i in range(MAX_SNAPSHOTS + 2):
-            ts = f"20260514T{i:06d}Z"
-            (backups_dir / f"{ts}.tar.gz").write_text("fake")
+        updates = [f"update-20260514T120000.{i:06d}Z.tar.gz" for i in range(7)]
+        safety = [
+            "pre-restore-20260514T120000.000003Z.tar.gz",
+            "pre-restore-20260514T120000.000007Z.tar.gz",
+        ]
+        preserved = [
+            "20260514T120000.000000Z.tar.gz",
+            "20260514T120000.000001Z.tar.gz",
+            "20260514T120000.000002Z.tar.gz",
+            "19990101T000000Z.tar.gz",
+            "20000101T000000Z.tar.gz",
+            "operator-notes.txt",
+        ]
+        contents = {name: f"original: {name}".encode() for name in updates + safety + preserved}
+        for name, content in contents.items():
+            (backups_dir / name).write_bytes(content)
+
+        with patch("faffmonkey.cli.backup.datetime") as clock:
+            clock.now.return_value = datetime(2026, 5, 14, 12, 0, 0, 8, tzinfo=timezone.utc)
+            assert run_update(tmp_path) == 0
+
+        newest = "update-20260514T120000.000008Z.tar.gz"
+        retained = updates[4:] + [safety[1], newest]
+        assert len(retained) == MAX_SNAPSHOTS == 5
+        assert {p.name for p in backups_dir.iterdir()} == set(retained + preserved)
+        for name in retained + preserved:
+            if name != newest:
+                assert (backups_dir / name).read_bytes() == contents[name]
+
+    def test_non_snapshot_names_are_never_pruned(self, tmp_path):
+        """Only complete managed snapshot names are eligible for pruning."""
+        (tmp_path / "state").mkdir()
+        backups_dir = tmp_path / "backups"
+        backups_dir.mkdir()
+        names = [
+            "update-20260101T000000Z.tar.gz",
+            "update-20260101T000000.00000Z.tar.gz",
+            "pre-restore-20260101T000000.0000000Z.tar.gz",
+            "update-20260101T000000x000000Z.tar.gz",
+            "other-update-20260101T000000.000000Z.tar.gz",
+            "pre-restore-20260101T000000.000000Z.tar.gz.extra",
+            "update-20260101T000000.000000Z.tar.gz\n",
+        ]
+        for name in names:
+            (backups_dir / name).write_text("keep")
+        for i in range(6):
+            (backups_dir / f"update-20260514T120000.{i:06d}Z.tar.gz").write_text("managed")
 
         _snapshot(tmp_path, backups_dir)
 
-        tarballs = list(backups_dir.glob("*.tar.gz"))
-        assert len(tarballs) == MAX_SNAPSHOTS
+        for name in names:
+            assert (backups_dir / name).read_text() == "keep"
+        assert len(list(backups_dir.iterdir())) == len(names) + MAX_SNAPSHOTS
 
 
 class TestMigrations:
