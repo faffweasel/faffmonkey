@@ -312,12 +312,12 @@ TOOL_SCHEMAS: list[dict] = [
         "type": "function",
         "function": {
             "name": "file_read",
-            "description": "Read a file within workspace/. Returns first `limit` lines starting from `offset`.",
+            "description": "Read a file within workspace/. Returns up to `limit` lines starting from `offset`.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "Relative path within workspace."},
-                    "offset": {"type": "integer", "description": "Line offset to start reading from (0-based).", "default": 0},
+                    "offset": {"type": "integer", "description": "Line offset to start reading from (0-based). A negative value counts back from the end (-50 reads the last 50 lines).", "default": 0},
                     "limit": {"type": "integer", "description": "Maximum number of lines to return.", "default": 2000},
                 },
                 "required": ["path"],
@@ -910,6 +910,8 @@ class ToolRegistry:
         limit = args.get("limit", MAX_LINES)
         if not isinstance(limit, int) or isinstance(limit, bool):
             return ToolResult(id=call_id, content="'limit' must be an integer", is_error=True)
+        if limit < 1:
+            return ToolResult(id=call_id, content="'limit' must be at least 1", is_error=True)
         resolved = validate_workspace_path(self._workspace, path_str)
         if resolved is None:
             return ToolResult(id=call_id, content=f"path rejected: {self._wrap_output(path_str)}", is_error=True)
@@ -936,17 +938,31 @@ class ToolRegistry:
 
         lines = content.splitlines(keepends=True)
         total = len(lines)
-        selected = lines[offset:offset + limit]
-        result_text = "".join(selected)
-
-        if len(selected) < total:
-            end = offset + len(selected)
-            result_text += f"\n[Showing lines {offset + 1}-{end} of {total}. Use offset={end} to continue.]"
-
-        result_bytes = result_text.encode("utf-8", errors="replace")
-        if len(result_bytes) > _MAX_FILE_READ_CONTENT_BYTES:
-            result_text = result_bytes[:_MAX_FILE_READ_CONTENT_BYTES].decode("utf-8", errors="replace")
+        if not total:
+            return ToolResult(id=call_id, content=self._wrap_output(""))
+        start = max(total + offset, 0) if offset < 0 else offset
+        if start >= total:
+            return ToolResult(
+                id=call_id,
+                content=self._wrap_output(f"[File has {total} lines; offset {offset} is past the end.]"),
+            )
+        end = min(start + limit, total)
+        content_bytes = sum(len(line.encode("utf-8", errors="replace")) for line in lines[start:end])
+        truncated = content_bytes > _MAX_FILE_READ_CONTENT_BYTES
+        while content_bytes > _MAX_FILE_READ_CONTENT_BYTES and end - start > 1:
+            if offset < 0:
+                content_bytes -= len(lines[start].encode("utf-8", errors="replace"))
+                start += 1
+            else:
+                end -= 1
+                content_bytes -= len(lines[end].encode("utf-8", errors="replace"))
+        result_bytes = "".join(lines[start:end]).encode("utf-8", errors="replace")
+        result_text = result_bytes[:_MAX_FILE_READ_CONTENT_BYTES].decode("utf-8", errors="replace")
+        if truncated:
             result_text += "\n[Content truncated at 100 KB]"
+        if end - start < total:
+            continuation = f" Use offset={end} to continue." if end < total else ""
+            result_text += f"\n[Showing lines {start + 1}-{end} of {total}.{continuation}]"
 
         return ToolResult(id=call_id, content=self._wrap_output(result_text))
 

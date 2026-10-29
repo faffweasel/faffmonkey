@@ -1,4 +1,5 @@
 import json
+import re
 import socket
 import time
 import urllib.error
@@ -906,7 +907,153 @@ class TestFileReadTruncation:
             "path": "short.txt", "offset": 100,
         })
         result = registry.dispatch(call)
-        assert "[Showing lines" in result.content
+        assert result.content == "[File has 2 lines; offset 100 is past the end.]"
+
+    @pytest.mark.parametrize("count", [1, 50])
+    def test_negative_offset_reads_last_lines_of_long_file(self, ws, count):
+        """A negative offset reaches the tail even beyond the default page size."""
+        total = MAX_LINES + count + 1
+        lines = [f"line{i}\n" for i in range(total)]
+        (ws / "long.txt").write_text("".join(lines))
+        registry = self._make_registry(ws)
+        result = registry.dispatch(ToolCall(id="tc1", name="file_read", arguments={
+            "path": "long.txt", "offset": -count,
+        }))
+        assert not result.is_error
+        assert result.content == (
+            "".join(lines[-count:])
+            + f"\n[Showing lines {total - count + 1}-{total} of {total}.]"
+        )
+
+    def test_negative_offset_with_limit(self, ws):
+        """The limit counts forward from the start selected by a negative offset."""
+        total = MAX_LINES + 100
+        lines = [f"line{i}\n" for i in range(total)]
+        (ws / "long.txt").write_text("".join(lines))
+        registry = self._make_registry(ws)
+        result = registry.dispatch(ToolCall(id="tc1", name="file_read", arguments={
+            "path": "long.txt", "offset": -50, "limit": 10,
+        }))
+        assert not result.is_error
+        assert result.content == (
+            "".join(lines[total - 50:total - 40])
+            + f"\n[Showing lines {total - 49}-{total - 40} of {total}. "
+            + f"Use offset={total - 40} to continue.]"
+        )
+
+    @pytest.mark.parametrize("limit", [2, 2000])
+    def test_negative_offset_before_start(self, ws, limit):
+        """An offset before the start begins at line one and respects the limit."""
+        (ws / "short.txt").write_text("one\ntwo\nthree\n")
+        registry = self._make_registry(ws)
+        result = registry.dispatch(ToolCall(id="tc1", name="file_read", arguments={
+            "path": "short.txt", "offset": -100, "limit": limit,
+        }))
+        assert not result.is_error
+        expected = "one\ntwo\n\n[Showing lines 1-2 of 3. Use offset=2 to continue.]"
+        if limit >= 3:
+            expected = "one\ntwo\nthree\n"
+        assert result.content == expected
+
+    @pytest.mark.parametrize("limit", [0, -1])
+    def test_nonpositive_limit_is_error(self, ws, limit):
+        """Every file read requires a positive line limit."""
+        (ws / "short.txt").write_text("one\n")
+        registry = self._make_registry(ws)
+        result = registry.dispatch(ToolCall(id="tc1", name="file_read", arguments={
+            "path": "short.txt", "limit": limit,
+        }))
+        assert result.is_error
+        assert result.content == "'limit' must be at least 1"
+
+    def test_offset_at_end_is_not_error(self, ws):
+        """The first offset beyond all lines returns an informative non-error."""
+        (ws / "short.txt").write_text("one\ntwo\n")
+        registry = self._make_registry(ws)
+        result = registry.dispatch(ToolCall(id="tc1", name="file_read", arguments={
+            "path": "short.txt", "offset": 2,
+        }))
+        assert not result.is_error
+        assert result.content == "[File has 2 lines; offset 2 is past the end.]"
+
+    @pytest.mark.parametrize("offset", [0, 100, -50])
+    def test_empty_file_has_no_paging_note(self, ws, offset):
+        """An empty file returns empty content for any offset."""
+        (ws / "empty.txt").write_text("")
+        registry = self._make_registry(ws)
+        result = registry.dispatch(ToolCall(id="tc1", name="file_read", arguments={
+            "path": "empty.txt", "offset": offset,
+        }))
+        assert not result.is_error
+        assert result.content == ""
+
+    @pytest.mark.parametrize("offset", [-8, -100])
+    def test_byte_capped_tail_keeps_last_line(self, ws, offset):
+        """Tail reads drop whole leading lines to preserve the file's last line."""
+        lines = [f"{i:04}: " + "é" * 12000 + "\n" for i in range(12)]
+        (ws / "long.txt").write_text("".join(lines), encoding="utf-8")
+        registry = self._make_registry(ws)
+        result = registry.dispatch(ToolCall(id="tc1", name="file_read", arguments={
+            "path": "long.txt", "offset": offset,
+        }))
+        assert not result.is_error
+        assert result.content == (
+            "".join(lines[-4:])
+            + "\n[Content truncated at 100 KB]"
+            + "\n[Showing lines 9-12 of 12.]"
+        )
+
+    def test_paging_note_does_not_consume_content_cap(self, ws):
+        """A full-cap line survives intact when its paging note is appended."""
+        line = "x" * (_MAX_FILE_READ_CONTENT_BYTES - 1) + "\n"
+        (ws / "exact.txt").write_text(line + "last\n")
+        registry = self._make_registry(ws)
+        result = registry.dispatch(ToolCall(id="tc1", name="file_read", arguments={
+            "path": "exact.txt", "limit": 1,
+        }))
+        assert not result.is_error
+        assert result.content == line + "\n[Showing lines 1-1 of 2. Use offset=1 to continue.]"
+
+    @pytest.mark.parametrize("final_newline", [True, False])
+    def test_byte_capped_forward_paging_reproduces_file(self, ws, final_newline):
+        """Following surviving paging notes returns every long line exactly once."""
+        lines = [f"line{i}: " + "é" * (10000 + i * 1000) + "\n" for i in range(12)]
+        if not final_newline:
+            lines[-1] = lines[-1].removesuffix("\n")
+        content = "".join(lines)
+        (ws / "long.txt").write_text(content, encoding="utf-8")
+        registry = self._make_registry(ws)
+        pages = []
+        offset = 0
+        for _ in lines:
+            result = registry.dispatch(ToolCall(id="tc1", name="file_read", arguments={
+                "path": "long.txt", "offset": offset,
+            }))
+            assert not result.is_error
+            note = re.search(
+                r"\n\[Showing lines (\d+)-(\d+) of (\d+)\."
+                r"(?: Use offset=(\d+) to continue\.)?\]$",
+                result.content,
+            )
+            assert note is not None
+            page = result.content[:note.start()].removesuffix("\n[Content truncated at 100 KB]")
+            assert len(page.encode("utf-8")) <= _MAX_FILE_READ_CONTENT_BYTES
+            end = offset + len(page.splitlines())
+            assert page == "".join(lines[offset:end])
+            assert tuple(map(int, note.group(1, 2, 3))) == (offset + 1, end, len(lines))
+            pages.append(page)
+            if end == len(lines):
+                assert note.group(4) is None
+                break
+            assert "[Content truncated at 100 KB]" in result.content
+            assert note.group(4) is not None
+            next_offset = int(note.group(4))
+            assert next_offset == end
+            assert next_offset > offset
+            offset = next_offset
+        else:
+            pytest.fail("paging did not reach the end of the file")
+        assert "".join(pages) == content
 
 
 class TestShellExecTruncation:
