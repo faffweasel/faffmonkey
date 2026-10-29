@@ -5,6 +5,7 @@ import socket
 import threading
 import time
 import urllib.error
+import urllib.parse
 from contextlib import contextmanager
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -36,7 +37,6 @@ from faffmonkey.runtime.tools import (
     _APPROVAL_TTL,
     _MAX_FILE_READ_BYTES,
     _MAX_FILE_READ_CONTENT_BYTES,
-    _NoRedirectHandler,
     ToolRegistry,
     _extract_workspace_file_hashes,
     _getaddrinfo_with_timeout,
@@ -834,39 +834,6 @@ class TestWebFetchSSRF:
             mock_build.assert_called_once()
             mock_opener.open.assert_called_once()
 
-    def test_redirect_handler_blocks_all_redirects(self):
-        handler = _NoRedirectHandler()
-        req = MagicMock()
-        req.full_url = "http://safe.example.com/"
-        with pytest.raises(urllib.error.HTTPError) as exc_info:
-            handler.redirect_request(
-                req, None, 302, "Found", {},
-                "http://169.254.169.254/metadata",
-            )
-        assert exc_info.value.code == 302
-        assert "blocked" in str(exc_info.value.reason).lower()
-
-    def test_redirect_blocked_at_dispatch(self, ws):
-        registry = _registry(ws, {"web_fetch": "always"})
-
-        with patch("faffmonkey.runtime.tools._getaddrinfo_with_timeout",
-                    return_value=_fake_addrinfo("93.184.216.34")), \
-             patch("faffmonkey.runtime.tools.urllib.request.build_opener") as mock_build:
-
-            mock_opener = MagicMock()
-            mock_build.return_value = mock_opener
-            mock_opener.open.side_effect = urllib.error.HTTPError(
-                "http://example.com/", 302,
-                "redirect to 'http://169.254.169.254/' blocked by SSRF protection",
-                {}, None,
-            )
-
-            call = ToolCall(id="tc1", name="web_fetch", arguments={"url": "http://example.com/"})
-            result = registry.dispatch(call)
-            assert result.is_error
-            assert "302" in result.content
-            assert "redirect" in result.content.lower()
-
 
 class TestFileReadTruncation:
     def _make_registry(self, ws):
@@ -1122,47 +1089,69 @@ class TestWebFetchTruncation:
             assert len(result.content.encode()) < len(large_body) + 100
 
 
-class TestWebFetchSave:
-    @pytest.fixture
-    def fetch_server(self):
-        @contextmanager
-        def serve(body: bytes, content_type: str | None = "application/octet-stream",
-                  content_length: int | None = None, status: int = 200,
-                  chunked: bool = False):
-            requests: list[str] = []
+@pytest.fixture
+def fetch_server():
+    @contextmanager
+    def serve(body: bytes = b"", content_type: str | None = "application/octet-stream",
+              content_length: int | None = None, status: int = 200,
+              chunked: bool = False,
+              routes: dict[str, tuple[int, dict[str, str], bytes]] | None = None,
+              request_headers: list[dict[str, str]] | None = None):
+        requests: list[str] = []
 
-            class Handler(BaseHTTPRequestHandler):
-                def do_GET(self) -> None:
-                    requests.append(self.path)
-                    self.send_response(status)
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                requests.append(self.path)
+                if request_headers is not None:
+                    request_headers.append(dict(self.headers))
+                if routes is not None:
+                    response_status, headers, response_body = routes[self.path]
+                else:
+                    response_status, headers, response_body = status, {}, body
                     if content_type is not None:
-                        self.send_header("Content-Type", content_type)
+                        headers["Content-Type"] = content_type
                     if content_length is not None:
-                        self.send_header("Content-Length", str(content_length))
+                        headers["Content-Length"] = str(content_length)
                     if chunked:
-                        self.send_header("Transfer-Encoding", "chunked")
-                    self.end_headers()
-                    if chunked:
-                        self.wfile.write(f"{len(body):x}\r\n".encode() + body + b"\r\n0\r\n\r\n")
-                    else:
-                        self.wfile.write(body)
+                        headers["Transfer-Encoding"] = "chunked"
+                self.send_response(response_status)
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                self.end_headers()
+                if chunked:
+                    self.wfile.write(f"{len(response_body):x}\r\n".encode() + response_body + b"\r\n0\r\n\r\n")
+                else:
+                    self.wfile.write(response_body)
 
-                def log_message(self, *args: object) -> None:
-                    pass
+            def log_message(self, *args: object) -> None:
+                pass
 
-            server = HTTPServer(("127.0.0.1", 0), Handler)
-            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
-            thread.start()
-            try:
-                with patch("faffmonkey.runtime.tools._validate_fetch_url", return_value=(None, ["127.0.0.1"])):
-                    yield f"http://127.0.0.1:{server.server_address[1]}/response", requests
-            finally:
-                server.shutdown()
-                server.server_close()
-                thread.join(timeout=5)
+        def validate_url(url: str) -> tuple[str | None, list[str]]:
+            if routes is None:
+                return None, ["127.0.0.1"]
+            hostname = urllib.parse.urlparse(url).hostname
+            if hostname in ("public.test", "other.test"):
+                return None, ["127.0.0.1"]
+            if hostname == "internal.test":
+                return "resolved IP 10.0.0.1 is in blocked range 10.0.0.0/8", []
+            return _validate_fetch_url(url)
 
-        return serve
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        hostname = "public.test" if routes is not None else "127.0.0.1"
+        try:
+            with patch("faffmonkey.runtime.tools._validate_fetch_url", side_effect=validate_url):
+                yield f"http://{hostname}:{server.server_address[1]}/response", requests
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
 
+    return serve
+
+
+class TestWebFetchSave:
     @pytest.mark.parametrize("body, content_type", [
         (b"\x00\xff\x80binary\x00", "image/png"),
         ("hello café\r\n".encode(), "text/plain; charset=utf-8"),
@@ -1303,6 +1292,157 @@ class TestWebFetchSave:
         assert not result.is_error
         assert re.search(r'<untrusted nonce="([^"]+)">\ntext/plain\n</untrusted-\1>', result.content)
         assert (ws / "response").read_bytes() == b"hello"
+
+
+class TestWebFetchRedirects:
+    @pytest.mark.parametrize("wrap", [False, True])
+    def test_five_redirects_across_hosts(self, ws, fetch_server, wrap):
+        """All five redirect statuses reach the final body through pinned connections."""
+        routes = {}
+        headers = []
+        registry = _registry(ws, {"web_fetch": "always"}, wrap=wrap)
+        with fetch_server(routes=routes, request_headers=headers) as (url, requests):
+            port = urllib.parse.urlparse(url).port
+            for index, code in enumerate((301, 302, 303, 307, 308)):
+                host = "other.test" if index % 2 == 0 else "public.test"
+                target = f"http://{host}:{port}/hop{index + 1}"
+                path = "/response" if index == 0 else f"/hop{index}"
+                routes[path] = (code, {"Location": target, "Set-Cookie": "secret=value"}, b"redirect body")
+            routes["/hop5"] = (200, {"Content-Type": "text/plain"}, b"final body")
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={"url": url}))
+
+        assert not result.is_error
+        expected = f"final body\n\n[Redirected to {target}]"
+        if wrap:
+            match = re.fullmatch(r'<untrusted nonce="([^"]+)">\n(.*?)\n</untrusted-\1>', result.content, re.S)
+            assert match is not None
+            assert match.group(2) == expected
+        else:
+            assert result.content == expected
+        assert requests == ["/response", "/hop1", "/hop2", "/hop3", "/hop4", "/hop5"]
+        assert [entry["Host"] for entry in headers] == [
+            f"{host}:{port}" for host in
+            ("public.test", "other.test", "public.test", "other.test", "public.test", "other.test")
+        ]
+        assert len({entry["User-Agent"] for entry in headers}) == 1
+        assert headers[0]["User-Agent"].startswith("faffmonkey/")
+        assert all(not {"Cookie", "Authorization", "Referer"} & entry.keys() for entry in headers)
+
+    @pytest.mark.parametrize("location, destination", [
+        ("/next", "/next"),
+        ("next", "/folder/next"),
+        ("../next", "/next"),
+    ])
+    def test_relative_location_uses_current_url(self, ws, fetch_server, location, destination):
+        """Relative targets resolve against the sending hop, including after a redirect."""
+        routes = {
+            "/response": (302, {"Location": "/folder/current"}, b""),
+            "/folder/current": (307, {"Location": location}, b""),
+            destination: (200, {"Content-Type": "text/plain"}, b"relative body"),
+        }
+        registry = _registry(ws, {"web_fetch": "always"}, wrap=False)
+        with fetch_server(routes=routes) as (url, requests):
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={"url": url}))
+        final_url = urllib.parse.urljoin(url, destination)
+        assert not result.is_error
+        assert result.content == f"relative body\n\n[Redirected to {final_url}]"
+        assert requests == ["/response", "/folder/current", destination]
+
+    @pytest.mark.parametrize("target, reason", [
+        ("http://internal.test/blocked", "resolved IP 10.0.0.1 is in blocked range 10.0.0.0/8"),
+        ("file:///etc/passwd", "scheme 'file' is not allowed"),
+    ])
+    @pytest.mark.parametrize("save", [False, True])
+    @pytest.mark.parametrize("wrap", [False, True])
+    def test_blocked_redirect_never_requested_or_saved(self, ws, fetch_server, target, reason, save, wrap):
+        """Every target is validated before connecting, and rejected targets stay untrusted."""
+        routes = {}
+        registry = _registry(ws, {"web_fetch": "always"}, wrap=wrap)
+        with fetch_server(routes=routes) as (url, requests):
+            if target.startswith("http:"):
+                target = f"http://internal.test:{urllib.parse.urlparse(url).port}/blocked"
+            routes["/response"] = (302, {"Location": "/middle"}, b"")
+            routes["/middle"] = (308, {"Location": target}, b"")
+            routes["/blocked"] = (200, {}, b"must never be requested")
+            args = {"url": url}
+            if save:
+                args["save_to"] = "downloads/response"
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments=args))
+        assert result.is_error
+        assert result.content.startswith("web_fetch blocked: redirect to ")
+        assert result.content.endswith(". Only public HTTP/HTTPS URLs are allowed.")
+        if wrap:
+            blocks = re.findall(r'<untrusted nonce="([^"]+)">\n(.*?)\n</untrusted-\1>', result.content, re.S)
+            assert [body for _, body in blocks] == [target, reason]
+        else:
+            assert result.content == (
+                f"web_fetch blocked: redirect to {target}: {reason}. Only public HTTP/HTTPS URLs are allowed."
+            )
+        assert requests == ["/response", "/middle"]
+        assert list(ws.iterdir()) == []
+
+    @pytest.mark.parametrize("loop", [False, True])
+    def test_sixth_redirect_stops_after_six_requests(self, ws, fetch_server, loop):
+        """Both long chains and self-loops stop before a sixth redirect is followed."""
+        routes = {}
+        for index in range(6):
+            path = "/response" if index == 0 else f"/hop{index}"
+            target = "/response" if loop else f"/hop{index + 1}"
+            routes[path] = (302, {"Location": target}, b"")
+        routes["/hop6"] = (200, {}, b"unreachable")
+        registry = _registry(ws, {"web_fetch": "always"})
+        with fetch_server(routes=routes) as (url, requests):
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={
+                "url": url, "save_to": "response",
+            }))
+        assert result.is_error
+        assert result.content == "too many redirects (more than 5)"
+        assert requests == (["/response"] * 6 if loop else ["/response", "/hop1", "/hop2", "/hop3", "/hop4", "/hop5"])
+        assert not (ws / "response").exists()
+
+    @pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+    def test_missing_location_names_status(self, ws, fetch_server, code):
+        """A redirect needs a Location header and reports its HTTP status when absent."""
+        registry = _registry(ws, {"web_fetch": "always"})
+        with fetch_server(routes={"/response": (code, {}, b"")}) as (url, requests):
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={"url": url}))
+        assert result.is_error
+        assert result.content == f"HTTP {code}: redirect without a Location header"
+        assert requests == ["/response"]
+
+    @pytest.mark.parametrize("code", [300, 304, 305, 306])
+    def test_other_3xx_statuses_remain_errors(self, ws, fetch_server, code):
+        """Unrecognised 3xx statuses never cause another request, even with Location."""
+        registry = _registry(ws, {"web_fetch": "always"})
+        with fetch_server(routes={"/response": (code, {"Location": "/next"}, b"")}) as (url, requests):
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={"url": url}))
+        assert result.is_error
+        assert result.content.startswith(f"HTTP {code}:")
+        assert requests == ["/response"]
+
+    @pytest.mark.parametrize("wrap", [False, True])
+    def test_save_uses_final_body_and_wraps_source(self, ws, fetch_server, wrap):
+        """Saving writes only the final raw bytes and reports the final URL as untrusted."""
+        body = b"\x00\xfffinal binary body\r\n"
+        routes = {
+            "/response": (303, {"Location": "/download"}, b"redirect body"),
+            "/download": (200, {"Content-Type": "image/png"}, body),
+        }
+        registry = _registry(ws, {"web_fetch": "always"}, wrap=wrap)
+        with fetch_server(routes=routes) as (url, requests):
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={
+                "url": url, "save_to": "downloads/response",
+            }))
+        final_url = urllib.parse.urljoin(url, "/download")
+        assert not result.is_error
+        assert (ws / "downloads/response").read_bytes() == body
+        assert requests == ["/response", "/download"]
+        if wrap:
+            match = re.search(r'<untrusted nonce="([^"]+)">\n(from .*?)\n</untrusted-\1>$', result.content, re.S)
+            assert match is not None
+            assert match.group(2) == f"from {final_url}"
+        else:
+            assert result.content == f"saved downloads/response ({len(body)} bytes, image/png) from {final_url}"
 
 
 class TestToolValidation:

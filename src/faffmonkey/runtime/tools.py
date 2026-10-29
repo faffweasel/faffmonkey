@@ -45,6 +45,7 @@ logger = logging.getLogger(__name__)
 MAX_FETCH_BYTES = 50 * 1024
 MAX_SAVE_BYTES = 10 * 1024 * 1024
 FETCH_TIMEOUT = 30
+MAX_REDIRECTS = 5
 SHELL_TIMEOUT = 600
 FILE_READ_TIMEOUT = 10
 DNS_TIMEOUT = 5
@@ -182,12 +183,14 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise urllib.error.HTTPError(
-            req.full_url, code,
-            f"redirect to {newurl!r} blocked by SSRF protection",
-            headers, fp,
-        )
+    def http_error_302(self, req, fp, code, msg, headers):
+        # Keep the raw Location for per-hop validation, including non-HTTP URLs.
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+
+    http_error_301 = http_error_302
+    http_error_303 = http_error_302
+    http_error_307 = http_error_302
+    http_error_308 = http_error_302
 
 
 # Secrets, tool permissions and the cron schedule: the files that change
@@ -468,7 +471,7 @@ TOOL_SCHEMAS: list[dict] = [
         "type": "function",
         "function": {
             "name": "web_fetch",
-            "description": "Fetch a URL: return text up to 50KB, or use save_to to save any response (30s timeout).",
+            "description": "Fetch a URL: follows up to 5 redirects; return text up to 50KB, or use save_to to save any response (30s timeout).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1459,6 +1462,51 @@ class ToolRegistry:
             parts.append(self._wrap_output(entry))
         return ToolResult(id=call_id, content="\n\n".join(parts))
 
+    def _open_fetch(self, call_id: str, url: str) -> tuple[http.client.HTTPResponse, str, bool] | ToolResult:
+        redirects = 0
+        while True:
+            blocked_reason, resolved_ips = _validate_fetch_url(url)
+            if blocked_reason is not None:
+                target = f"redirect to {self._wrap_output(url)}: " if redirects else ""
+                return ToolResult(
+                    id=call_id,
+                    content=(
+                        f"web_fetch blocked: {target}{self._wrap_output(blocked_reason)}. "
+                        "Only public HTTP/HTTPS URLs are allowed."
+                    ),
+                    is_error=True,
+                )
+
+            http_conn, https_conn = _make_pinned_connection(resolved_ips[0])
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}),
+                _PinnedHTTPHandler(http_conn),
+                _PinnedHTTPSHandler(https_conn),
+                _NoRedirectHandler,
+            )
+            req = urllib.request.Request(url, headers={"User-Agent": f"faffmonkey/{__version__}"})
+            try:
+                return opener.open(req, timeout=FETCH_TIMEOUT), url, redirects > 0
+            except urllib.error.HTTPError as e:
+                if e.code not in (301, 302, 303, 307, 308):
+                    raise
+                with e:
+                    location = e.headers.get("Location")
+                    if location is None:
+                        return ToolResult(
+                            id=call_id,
+                            content=f"HTTP {e.code}: redirect without a Location header",
+                            is_error=True,
+                        )
+                    if redirects == MAX_REDIRECTS:
+                        return ToolResult(
+                            id=call_id,
+                            content=f"too many redirects (more than {MAX_REDIRECTS})",
+                            is_error=True,
+                        )
+                    url = urllib.parse.urljoin(url, location)
+                    redirects += 1
+
     def _handle_web_fetch(self, args: dict) -> ToolResult:
         call_id = args["_call_id"]
         url = args.get("url")
@@ -1477,24 +1525,12 @@ class ToolRegistry:
             if refused is not None:
                 return refused
 
-        blocked_reason, resolved_ips = _validate_fetch_url(url)
-        if blocked_reason is not None:
-            return ToolResult(
-                id=call_id,
-                content=f"web_fetch blocked: {self._wrap_output(blocked_reason)}. Only public HTTP/HTTPS URLs are allowed.",
-                is_error=True,
-            )
-
-        http_conn, https_conn = _make_pinned_connection(resolved_ips[0])
-        opener = urllib.request.build_opener(
-            _PinnedHTTPHandler(http_conn),
-            _PinnedHTTPSHandler(https_conn),
-            _NoRedirectHandler,
-        )
-
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": f"faffmonkey/{__version__}"})
-            with opener.open(req, timeout=FETCH_TIMEOUT) as resp:
+            opened = self._open_fetch(call_id, url)
+            if isinstance(opened, ToolResult):
+                return opened
+            response, final_url, redirected = opened
+            with response as resp:
                 content_type = resp.headers.get("Content-Type", "")
                 if resolved is not None:
                     declared_length = resp.length
@@ -1522,6 +1558,8 @@ class ToolRegistry:
                     body = data[:MAX_FETCH_BYTES].decode("utf-8", errors="replace")
                     if len(data) > MAX_FETCH_BYTES:
                         body += "\n\n[Content truncated at 50 KB]"
+                    if redirected:
+                        body += f"\n\n[Redirected to {final_url}]"
                     return ToolResult(id=call_id, content=self._wrap_output(body))
 
             try:
@@ -1535,6 +1573,7 @@ class ToolRegistry:
                 content=(
                     f"saved {self._wrap_output(actual)} "
                     f"({len(data)} bytes, {self._wrap_output(content_type or 'unknown')})"
+                    + (f" {self._wrap_output(f'from {final_url}')}" if redirected else "")
                 ),
             )
         except urllib.error.HTTPError as e:
