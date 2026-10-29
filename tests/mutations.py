@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run source mutations and check that the test suite detects each change.
+"""Run source mutations and report which changes the behavioural tests detect.
 
 Run:  .venv/bin/python tests/mutations.py            # every mutation
       .venv/bin/python tests/mutations.py -k compact # matching ones
@@ -7,6 +7,7 @@ Run:  .venv/bin/python tests/mutations.py            # every mutation
 
 A mutation whose `old` text is absent is an error, preventing source
 changes from silently retiring a check.
+Mutation runs exclude the anchor test, which checks the unmutated source.
 """
 
 from __future__ import annotations
@@ -336,7 +337,8 @@ def _run_suite(tests: str) -> tuple[str, str]:
     """
     try:
         proc = subprocess.run(
-            [str(PYTEST), tests, "-x", "-q", "--tb=no", "-p", "no:cacheprovider"],
+            [str(PYTEST), tests, "-x", "-q", "--tb=no", "-p", "no:cacheprovider",
+             "--ignore", str(ROOT / "tests" / "test_mutations_anchored.py")],
             cwd=ROOT, capture_output=True, text=True, timeout=SUITE_TIMEOUT,
         )
     except subprocess.TimeoutExpired:
