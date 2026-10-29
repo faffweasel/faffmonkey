@@ -440,8 +440,15 @@ mirror, `.env` (compose variables: FAFF_UID, FAFF_GID, FAFF_HOME) and
 What the agent can reach: its file tools are confined to `workspace/`
 and refuse `state/.env`, `state/config.json` and
 `workspace/config/jobs.json` (the cron-manager skill is the route to
-the last). `shell_exec` is confined only by the container, which is the
-real boundary.
+the last). Skill scripts and shell commands are not: they run as the same
+user as faff, inherit its environment with every key from
+`state/.env`, and can read anything in `state/`. The container is
+the only boundary around them; see
+[Security model](architecture.md#security-model).
+
+The agent keeps scratch files in `workspace/tmp/`, and the runtime
+saves long shell output there. General scratch files are not cleaned
+automatically. Runtime output dumps retain at most 10 files.
 
 | Host path | Container path | Mode |
 |---|---|---|

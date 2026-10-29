@@ -141,7 +141,7 @@ Examples:
 
 ## Environment variables passed to scripts
 
-Scripts run as a subprocess with the full parent environment, any `state/commands.json` entries (the command seam), and three additional variables:
+Scripts run as a subprocess with the full parent environment. That includes every key in `state/.env`. Scripts also receive any `state/commands.json` entries (the command seam) and three additional variables:
 
 | Variable | Value | Description |
 |----------|-------|-------------|

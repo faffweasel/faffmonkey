@@ -213,7 +213,9 @@ root per agent, each checkout's `.env` naming its own `FAFF_HOME`.
 
 Secrets only. The runtime reads keys from its environment, never from
 the file; it is compose that turns the file into the container's
-environment (see below). Env var names must match
+environment (see below). Skill scripts and shell commands
+inherit that environment, every key included; see
+[Security model](architecture.md#security-model). Env var names must match
 `[A-Z][A-Z0-9_]*_(API_KEY|TOKEN|SECRET)`: `OPENROUTER_API_KEY`,
 `TELEGRAM_BOT_TOKEN`, `BRAVE_API_KEY`. A configured `api_key_env` that
 is not set at startup is a config error, not a runtime surprise. A

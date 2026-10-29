@@ -52,7 +52,10 @@ is a second checkout with its own .env and data root.
 - **workspace/** is the agent's filesystem: SOUL.md, IDENTITY.md,
   USER.md, AGENTS.md, HEARTBEAT.md, MEMORY.md, LEARNINGS.md, memory/,
   skills/, skills-data/, shared/ (file exchange, with inbox/ for
-  inbound media), config/ (jobs.json, location.json), documents/.
+  inbound media), config/ (jobs.json, location.json), documents/,
+  tmp/ (scratch; the runtime saves long shell output there).
+  General scratch files are not cleaned automatically. Runtime output
+  dumps retain at most 10 files.
 - **state/** holds config.json, .env (secrets), commands.json,
   sessions.db, main-session.lock, trusted.json, cron-state.json, logs/,
   backups/ (memory backups). File tools cannot reach it; shell can,
@@ -72,7 +75,8 @@ Inbound:   Channel -> Access Control -> Transcriber -> Agent
 Outbound:  Agent -> Secret Redaction -> Synthesiser -> Channel
 ```
 
-Redaction runs before synthesis so secrets are never spoken. Voice
+Redaction runs before synthesis so redacted secrets are not spoken;
+see [Security model](#security-model) for its coverage and limits. Voice
 replies are synthesised only when the inbound message was voice, and
 the text reply always accompanies the audio. A transcript is marked
 `[voice note, transcribed]` and the system prompt states both facts
@@ -885,6 +889,10 @@ Defence in depth, from the outside in:
    verification of referenced files. A hardline blocklist is checked
    before pre-approval and approval, with no override. Commands are
    decomposed across pipes, chains, and substitutions before matching.
+   skill_invoke runs any script under `skills/<name>/scripts/`,
+   including one the agent has just written, with no approval and
+   no blocklist, on every channel. The shell controls limit how the
+   agent runs a command, not what code it can run.
 5. **Protected paths**: writes to `state/.env`, `state/config.json`,
    `config/jobs.json` and `ROLLOVER.md` are refused by the file tools,
    with a result naming the route instead: the cron-manager skill for jobs.json, the
@@ -919,19 +927,31 @@ Defence in depth, from the outside in:
    resolution with private/reserved range blocking, connection pinning
    against rebinding, redirects blocked, cloud metadata hostnames
    blocked.
-9. **Outbound redaction** (`runtime/redaction.py`): known API key,
-   token, and JWT patterns replaced with `[REDACTED]` on all channel
-   output.
+9. **Redaction** (`runtime/redaction.py`): every tool result is
+   redacted before it is stored or sent to the model, and every
+   message before it reaches a channel (replies, goal updates, cron
+   deliveries). It replaces with `[REDACTED]` the exact value of
+   every environment variable whose name ends in `API_KEY`, `TOKEN`,
+   `SECRET`, `PASSWORD` or `_KEY` (8 characters or longer), known
+   key, token and JWT formats, and passwords in URLs, including
+   copies broken across lines or disguised with invisible or
+   lookalike characters. It cannot catch a key that has been
+   encoded or otherwise transformed, a value under any other name or
+   from `state/commands.json`, or a key that code sends out itself.
 10. **Permissions and access control**: known tools omitted from config
     retain their built-in defaults. Calls to tools absent from the
     registry's permission map are denied. Unknown senders are dropped.
 
-Skill and shell subprocesses deliberately inherit the full environment
-including API keys: skills need the keys to function, and in-process
-env partitioning cannot contain a hostile process that can read
-`/proc`. The load-bearing controls are that secrets never land in
-workspace-readable files and outbound content is redacted. The
-container's egress is the real limit on exfiltration.
+Skill and shell subprocesses inherit the runtime's full
+environment, including every key from `state/.env`, because
+skills need their keys to work. They run as the same user as the
+runtime, so a clean environment would not keep keys from them:
+they can also read the runtime's environment through `/proc` and
+read `state/.env` itself. Any code the agent runs can therefore
+read every key. Redaction (item 9) keeps keys out of what the
+model and the channels see; it does not stop code that encodes a
+key or sends it out itself, and the default compose file does not
+restrict the container's network.
 
 ## Tools
 
@@ -942,7 +962,7 @@ container's egress is the real limit on exfiltration.
 | web_search | always | via SearchProvider seam; errors if unconfigured |
 | web_fetch | always | 50KB cap, 30s timeout, SSRF-guarded, no redirects |
 | shell_exec | ask | 600s timeout, cwd=workspace, blocklist first |
-| skill_invoke | always | loads SKILL.md, optionally runs an action script |
+| skill_invoke | always | loads SKILL.md, optionally runs an action script; no approval, on every channel; scripts inherit the full environment |
 
 ## Configuration
 
