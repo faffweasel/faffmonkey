@@ -957,7 +957,7 @@ restrict the container's network.
 
 | Tool | Default | Notes |
 |---|---|---|
-| file_read / file_list / file_write / file_edit | always | workspace-only; file_read takes a negative offset to read from the end; file_list is one directory, non-recursive, symlinks skipped, with size and modified time, sortable by name or newest first; file_write has mode=append; post-write lint (.py/.json/.toml/.yaml, informational). Each path component reuses an unambiguous case-insensitive match to an existing non-symlink entry. file_write reports the actual written path |
+| file_read / file_list / file_write / file_edit | always | workspace-only; file_read takes a negative offset to read from the end; file_list lists one directory or, with recursive=true, the tree below it (5000-entry walk cap), with an optional name glob; symlinks skipped, with size and modified time, sortable by name or newest first; file_write has mode=append; post-write lint (.py/.json/.toml/.yaml, informational). Each path component reuses an unambiguous case-insensitive match to an existing non-symlink entry. file_write reports the actual written path |
 | file_search / file_copy / file_move / file_delete | always | the grep/cp/mv/rm the agent would otherwise need a shell for, under the same workspace-only, symlink and protected-path guards; search is recursive, case-insensitive, capped at 100 matches and 5000 files; copy and move refuse an existing destination; delete needs recursive=true for a non-empty directory and refuses the workspace root or a directory holding a protected file |
 | web_search | always | via SearchProvider seam; errors if unconfigured |
 | web_fetch | always | 50KB cap, 30s timeout, SSRF-guarded, no redirects |

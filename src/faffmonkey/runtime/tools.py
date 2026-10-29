@@ -331,12 +331,14 @@ TOOL_SCHEMAS: list[dict] = [
         "type": "function",
         "function": {
             "name": "file_list",
-            "description": "List one directory within the workspace: names, with / after directories, sizes after files, and modified time in the agent's timezone. Not recursive. Use \".\" for the workspace root.",
+            "description": "List a directory or directory tree within the workspace: relative paths, with / after directories, sizes after files, and modified time in the agent's timezone. Recursive listings collect at most 5000 entries; all listings display at most 500 entries. Use \".\" for the workspace root.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "Directory path relative to the workspace root.", "default": "."},
-                    "sort": {"type": "string", "enum": ["name", "modified"], "description": "Sort by name (default) or modified time, newest first with ties by name.", "default": "name"},
+                    "recursive": {"type": "boolean", "description": "List the tree below the directory, without following symlinks.", "default": False},
+                    "glob": {"type": "string", "description": "Only list files whose name matches, e.g. *.md; omit directories.", "default": ""},
+                    "sort": {"type": "string", "enum": ["name", "modified"], "description": "Sort by relative path (default) or modified time, newest first with ties by relative path. If the walk stops at the cap, newest means newest among entries reached.", "default": "name"},
                 },
             },
         },
@@ -878,6 +880,12 @@ class ToolRegistry:
         sort = args.get("sort", "name")
         if sort not in ("name", "modified"):
             return ToolResult(id=call_id, content="'sort' must be name or modified", is_error=True)
+        recursive = args.get("recursive", False)
+        if not isinstance(recursive, bool):
+            return ToolResult(id=call_id, content="'recursive' must be a boolean", is_error=True)
+        glob = args.get("glob", "")
+        if not isinstance(glob, str):
+            return ToolResult(id=call_id, content="'glob' must be a string", is_error=True)
         resolved = validate_workspace_path(self._workspace, path_str)
         if resolved is None:
             return ToolResult(id=call_id, content=f"path rejected: {self._wrap_output(path_str)}", is_error=True)
@@ -885,41 +893,62 @@ class ToolRegistry:
             return ToolResult(id=call_id, content=f"path rejected: {self._wrap_output(path_str)} is a symlink", is_error=True)
         if not resolved.is_dir():
             return ToolResult(id=call_id, content=f"not a directory: {self._wrap_output(path_str)}", is_error=True)
-        try:
-            entries: list[tuple[Path, os.stat_result | None]] = []
-            for entry in resolved.iterdir():
+        entries: list[tuple[Path, os.stat_result | None]] = []
+        pending = [resolved]
+        capped = False
+        while pending and not capped:
+            directory = pending.pop()
+            try:
+                children = sorted(directory.iterdir(), key=lambda entry: entry.name)
+            except OSError as e:
+                if directory == resolved:
+                    return ToolResult(id=call_id, content=f"list error: {self._wrap_output(str(e))}", is_error=True)
+                continue
+            subdirectories: list[Path] = []
+            for entry in children:
                 try:
                     info = entry.lstat()
                 except OSError:
                     info = None
                 if info is not None and stat.S_ISLNK(info.st_mode):
                     continue
-                entries.append((entry, info))
-        except OSError as e:
-            return ToolResult(id=call_id, content=f"list error: {self._wrap_output(str(e))}", is_error=True)
+                if recursive and info is not None and stat.S_ISDIR(info.st_mode):
+                    subdirectories.append(entry)
+                if glob and (
+                    info is None or not stat.S_ISREG(info.st_mode)
+                    or not fnmatch.fnmatch(entry.name, glob)
+                ):
+                    continue
+                if recursive and len(entries) >= _MAX_SEARCH_FILES:
+                    capped = True
+                    break
+                entries.append((entry.relative_to(resolved), info))
+            pending.extend(reversed(subdirectories))
         if sort == "modified":
             entries.sort(key=lambda item: (
                 item[1] is None,
                 -item[1].st_mtime_ns if item[1] is not None else 0,
-                item[0].name,
+                item[0].parts,
             ))
         else:
-            entries.sort(key=lambda item: item[0].name)
+            entries.sort(key=lambda item: item[0].parts)
         lines: list[str] = []
         tz = ZoneInfo(self._tz)
-        for entry, info in entries[:_MAX_LIST_ENTRIES]:
+        for name, info in entries[:_MAX_LIST_ENTRIES]:
             if info is None:
-                lines.append(entry.name)
+                lines.append(str(name))
                 continue
             modified = datetime.fromtimestamp(info.st_mtime, tz).strftime("%Y-%m-%d %H:%M")
             if stat.S_ISDIR(info.st_mode):
-                lines.append(f"{entry.name}/  {modified}")
+                lines.append(f"{name}/  {modified}")
             else:
-                lines.append(f"{entry.name}  {info.st_size}  {modified}")
+                lines.append(f"{name}  {info.st_size}  {modified}")
         if len(entries) > _MAX_LIST_ENTRIES:
             lines.append(f"[{len(entries) - _MAX_LIST_ENTRIES} more entries not shown]")
+        if capped:
+            lines.append(f"[stopped after {_MAX_SEARCH_FILES} entries; narrow the path or glob]")
         if not lines:
-            return ToolResult(id=call_id, content="(empty directory)")
+            return ToolResult(id=call_id, content="(no entries)" if recursive or glob else "(empty directory)")
         return ToolResult(id=call_id, content=self._wrap_output("\n".join(lines)))
 
     def _handle_file_read(self, args: dict) -> ToolResult:

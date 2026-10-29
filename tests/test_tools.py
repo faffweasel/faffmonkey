@@ -2759,6 +2759,191 @@ class TestFileList:
         from faffmonkey.runtime.tools import TOOL_SCHEMAS
         assert "file_list" in [t["function"]["name"] for t in TOOL_SCHEMAS]
 
+    def test_recursive_lists_every_entry_once_relative_to_the_directory(self, ws):
+        """A tree listing names every descendant relative to the listed root."""
+        documents = ws / "documents"
+        (documents / "drafts" / "nested").mkdir(parents=True)
+        for name in ("a.md", "drafts/a.md", "drafts/nested/z.txt"):
+            (documents / name).write_text("hello")
+        timestamp = 1_793_257_380
+        names = ["a.md", "drafts", "drafts/a.md", "drafts/nested", "drafts/nested/z.txt"]
+        for name in names:
+            os.utime(documents / name, (timestamp, timestamp))
+        modified = datetime.fromtimestamp(timestamp, ZoneInfo("UTC")).strftime("%Y-%m-%d %H:%M")
+        result = self._list(ws, "documents", recursive=True)
+        assert not result.is_error
+        assert result.content.splitlines() == [
+            f"a.md  5  {modified}",
+            f"drafts/  {modified}",
+            f"drafts/a.md  5  {modified}",
+            f"drafts/nested/  {modified}",
+            f"drafts/nested/z.txt  5  {modified}",
+        ]
+
+    @pytest.mark.parametrize("glob", ["", "*.md"])
+    def test_recursive_skips_symlinked_files_and_outside_directories(self, ws, tmp_path, glob):
+        """Symlinks are neither listed nor traversed, including outside targets."""
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "secret.md").write_text("secret")
+        (ws / "drafts").mkdir()
+        (ws / "drafts" / "escape").symlink_to(outside, target_is_directory=True)
+        (ws / "drafts" / "link.md").symlink_to(outside / "secret.md")
+        (ws / "drafts" / "real.md").write_text("hello")
+        result = self._list(ws, recursive=True, glob=glob)
+        assert not result.is_error
+        names = [line.split("  ")[0] for line in result.content.splitlines()]
+        assert names == (["drafts/", "drafts/real.md"] if not glob else ["drafts/real.md"])
+
+    @pytest.mark.parametrize("recursive", [False, True])
+    def test_glob_filters_file_names_and_omits_directories(self, ws, recursive):
+        """Name globs select only files, at each depth the listing reaches."""
+        (ws / "folder.md").mkdir()
+        for name in ("note.md", "other.txt", "folder.md/note.md", "folder.md/other.txt"):
+            (ws / name).write_text("")
+        result = self._list(ws, recursive=recursive, glob="n?te.[m]d")
+        assert not result.is_error
+        assert [line.split("  ")[0] for line in result.content.splitlines()] == (
+            ["folder.md/note.md", "note.md"] if recursive else ["note.md"]
+        )
+
+    def test_recursive_modified_sort_uses_timestamps_then_relative_paths(self, ws):
+        """A file's depth does not affect timestamp order or relative-path ties."""
+        (ws / "a").mkdir()
+        (ws / "z").mkdir()
+        for name, timestamp in (("old.md", 100), ("a/z.md", 200), ("z/a.md", 200), ("z/new.md", 300)):
+            (ws / name).write_text("")
+            os.utime(ws / name, (timestamp, timestamp))
+        result = self._list(ws, recursive=True, glob="*.md", sort="modified")
+        assert not result.is_error
+        assert [line.split("  ")[0] for line in result.content.splitlines()] == [
+            "z/new.md", "a/z.md", "z/a.md", "old.md",
+        ]
+
+    @pytest.mark.parametrize("sort", ["name", "modified"])
+    def test_recursive_walk_caps_collection_before_sorting_and_display(self, ws, sort):
+        """A stopped walk sorts only reached entries, then applies the display cap."""
+        directory = ws / "tree"
+        directory.mkdir()
+        for i in range(5000):
+            entry = directory / f"{i:05d}.txt"
+            entry.write_text("")
+            os.utime(entry, (i + 1, i + 1))
+        os.utime(directory, (0, 0))
+        result = self._list(ws, recursive=True, sort=sort)
+        assert not result.is_error
+        lines = result.content.splitlines()
+        expected_names = (
+            [f"tree/{i:05d}.txt" for i in range(4998, 4498, -1)]
+            if sort == "modified" else ["tree/"] + [f"tree/{i:05d}.txt" for i in range(499)]
+        )
+        assert [line.split("  ")[0] for line in lines[:500]] == expected_names
+        assert lines[500] == "[4500 more entries not shown]"
+        assert len(lines) == 502
+        assert lines[-1] == "[stopped after 5000 entries; narrow the path or glob]"
+
+    @pytest.mark.parametrize("recursive", [False, True])
+    def test_glob_misses_and_symlinks_do_not_consume_the_walk_cap(self, ws, recursive):
+        """Only listable entries count toward the walk budget, including at its boundary."""
+        for i in range(5):
+            (ws / f"miss-{i}.txt").write_text("")
+            (ws / f"link-{i}.md").symlink_to(ws / "match-0.md")
+        for i in range(3):
+            (ws / f"match-{i}.md").write_text("")
+        with patch("faffmonkey.runtime.tools._MAX_SEARCH_FILES", 3):
+            result = self._list(ws, recursive=recursive, glob="*.md")
+        assert not result.is_error
+        assert [line.split("  ")[0] for line in result.content.splitlines()] == [
+            "match-0.md", "match-1.md", "match-2.md",
+        ]
+
+    @pytest.mark.parametrize("recursive", [None, 0, 1, "true", [], {}])
+    def test_invalid_recursive_is_an_error(self, ws, recursive):
+        """Recursion accepts only actual booleans."""
+        result = self._list(ws, recursive=recursive)
+        assert result.is_error
+        assert result.content == "'recursive' must be a boolean"
+
+    @pytest.mark.parametrize("glob", [None, 0, True, [], {}])
+    def test_invalid_glob_is_an_error(self, ws, glob):
+        """Globs accept only strings."""
+        result = self._list(ws, glob=glob)
+        assert result.is_error
+        assert result.content == "'glob' must be a string"
+
+    def test_recursive_and_filtered_listings_with_no_entries_say_so(self, ws):
+        """A listing with no results distinguishes traversal or filtering from a plain empty directory."""
+        assert self._list(ws, recursive=True).content == "(no entries)"
+        (ws / "note.txt").write_text("")
+        assert self._list(ws, recursive=True, glob="*.md").content == "(no entries)"
+        assert self._list(ws, glob="*.md").content == "(no entries)"
+
+    def test_non_recursive_modified_sort_ignores_the_walk_cap(self, ws):
+        """A single-directory listing selects the newest 500 from every listable entry."""
+        for i in range(507):
+            entry = ws / f"{i:05d}.txt"
+            entry.write_text("")
+            os.utime(entry, (i, i))
+        with patch("faffmonkey.runtime.tools._MAX_SEARCH_FILES", 3):
+            result = self._list(ws, sort="modified")
+        assert not result.is_error
+        lines = result.content.splitlines()
+        assert [line.split("  ")[0] for line in lines[:-1]] == [
+            f"{i:05d}.txt" for i in range(506, 6, -1)
+        ]
+        assert lines[-1] == "[7 more entries not shown]"
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root can list directories without read permission")
+    def test_recursive_skips_an_unreadable_subdirectory(self, ws):
+        """An unreadable child does not prevent listing other reachable descendants."""
+        unreadable = ws / "a-unreadable"
+        unreadable.mkdir()
+        (unreadable / "hidden.md").write_text("")
+        (ws / "z-readable").mkdir()
+        (ws / "z-readable" / "visible.md").write_text("")
+        (ws / "root.md").write_text("")
+        unreadable.chmod(0o000)
+        try:
+            result = self._list(ws, recursive=True)
+            requested_result = self._list(ws, "a-unreadable", recursive=True)
+        finally:
+            unreadable.chmod(0o700)
+        assert not result.is_error
+        assert [line.split("  ")[0] for line in result.content.splitlines()] == [
+            "a-unreadable/", "root.md", "z-readable/", "z-readable/visible.md",
+        ]
+        assert requested_result.is_error
+        assert requested_result.content.startswith("list error: ")
+
+    def test_recursive_cap_reaches_entries_in_name_order(self, ws):
+        """Creation order does not affect which matching entries a capped walk reaches."""
+        (ws / "z").mkdir()
+        (ws / "z" / "first-created.md").write_text("")
+        (ws / "a").mkdir()
+        (ws / "a" / "z.md").write_text("")
+        (ws / "a" / "a.md").write_text("")
+        with patch("faffmonkey.runtime.tools._MAX_SEARCH_FILES", 1):
+            result = self._list(ws, recursive=True, glob="*.md")
+        assert not result.is_error
+        lines = result.content.splitlines()
+        assert len(lines) == 2
+        assert lines[0].startswith("a/a.md  0  ")
+        assert lines[1] == "[stopped after 1 entries; narrow the path or glob]"
+
+    @pytest.mark.parametrize("sort", ["name", "modified"])
+    def test_recursive_sort_keeps_contents_before_a_sibling_extending_the_name(self, ws, sort):
+        """Path components keep descendants beside their parent, including timestamp ties."""
+        (ws / "drafts-old").mkdir()
+        (ws / "drafts").mkdir()
+        (ws / "drafts" / "a.md").write_text("")
+        for name in ("drafts-old", "drafts", "drafts/a.md"):
+            os.utime(ws / name, (100, 100))
+        result = self._list(ws, recursive=True, sort=sort)
+        assert not result.is_error
+        assert [line.split("  ")[0] for line in result.content.splitlines()] == [
+            "drafts/", "drafts/a.md", "drafts-old/",
+        ]
+
 
 class TestUnattendedDenial:
     """Under a channel there is nobody to ask, so an unattended shell_exec
