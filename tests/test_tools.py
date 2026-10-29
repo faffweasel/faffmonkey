@@ -2,9 +2,12 @@ import json
 import os
 import re
 import socket
+import threading
 import time
 import urllib.error
+from contextlib import contextmanager
 from datetime import datetime
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
@@ -1107,6 +1110,7 @@ class TestWebFetchTruncation:
             mock_opener = MagicMock()
             mock_build.return_value = mock_opener
             mock_resp = MagicMock()
+            mock_resp.headers = {"Content-Type": "text/plain"}
             mock_resp.read.return_value = large_body
             mock_resp.__enter__ = lambda s: s
             mock_resp.__exit__ = MagicMock(return_value=False)
@@ -1116,6 +1120,189 @@ class TestWebFetchTruncation:
             result = registry.dispatch(call)
             assert "[Content truncated at 50 KB]" in result.content
             assert len(result.content.encode()) < len(large_body) + 100
+
+
+class TestWebFetchSave:
+    @pytest.fixture
+    def fetch_server(self):
+        @contextmanager
+        def serve(body: bytes, content_type: str | None = "application/octet-stream",
+                  content_length: int | None = None, status: int = 200,
+                  chunked: bool = False):
+            requests: list[str] = []
+
+            class Handler(BaseHTTPRequestHandler):
+                def do_GET(self) -> None:
+                    requests.append(self.path)
+                    self.send_response(status)
+                    if content_type is not None:
+                        self.send_header("Content-Type", content_type)
+                    if content_length is not None:
+                        self.send_header("Content-Length", str(content_length))
+                    if chunked:
+                        self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    if chunked:
+                        self.wfile.write(f"{len(body):x}\r\n".encode() + body + b"\r\n0\r\n\r\n")
+                    else:
+                        self.wfile.write(body)
+
+                def log_message(self, *args: object) -> None:
+                    pass
+
+            server = HTTPServer(("127.0.0.1", 0), Handler)
+            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+            thread.start()
+            try:
+                with patch("faffmonkey.runtime.tools._validate_fetch_url", return_value=(None, ["127.0.0.1"])):
+                    yield f"http://127.0.0.1:{server.server_address[1]}/response", requests
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=5)
+
+        return serve
+
+    @pytest.mark.parametrize("body, content_type", [
+        (b"\x00\xff\x80binary\x00", "image/png"),
+        ("hello café\r\n".encode(), "text/plain; charset=utf-8"),
+    ])
+    @pytest.mark.parametrize("existing", [False, True])
+    def test_saved_bytes_match_response(self, ws, fetch_server, body, content_type, existing):
+        """Saving preserves every byte, creates parents and overwrites existing files."""
+        target = ws / "downloads" / "response"
+        if existing:
+            target.parent.mkdir()
+            target.write_bytes(b"old content that is longer than the response")
+        registry = _registry(ws, {"web_fetch": "always"}, wrap=False)
+        with fetch_server(body, content_type, len(body)) as (url, requests):
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={
+                "url": url, "save_to": "downloads/response",
+            }))
+        assert not result.is_error
+        assert result.content == f"saved downloads/response ({len(body)} bytes, {content_type})"
+        assert target.read_bytes() == body
+        assert requests == ["/response"]
+
+    @pytest.mark.parametrize("content_length", [17, None])
+    @pytest.mark.parametrize("existing", [False, True])
+    def test_over_cap_never_changes_destination(self, ws, fetch_server, content_length, existing):
+        """Over-cap responses leave new and existing destinations untouched."""
+        target = ws / "response"
+        if existing:
+            target.write_bytes(b"original")
+        registry = _registry(ws, {"web_fetch": "always"})
+        with fetch_server(b"x" * 17, content_length=content_length) as (url, _), \
+             patch("faffmonkey.runtime.tools.MAX_SAVE_BYTES", 16):
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={
+                "url": url, "save_to": "response",
+            }))
+        assert result.is_error
+        assert result.content == "response over 10 MB; not saved"
+        assert target.read_bytes() == b"original" if existing else not target.exists()
+
+    def test_declared_over_cap_body_is_not_read(self, ws, fetch_server):
+        """An over-cap Content-Length is refused before reading any response body."""
+        registry = _registry(ws, {"web_fetch": "always"})
+        with fetch_server(b"", content_length=17) as (url, _), \
+             patch("faffmonkey.runtime.tools.MAX_SAVE_BYTES", 16):
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={
+                "url": url, "save_to": "downloads/response",
+            }))
+        assert result.is_error
+        assert result.content == "response over 10 MB; not saved"
+        assert not (ws / "downloads").exists()
+
+    @pytest.mark.parametrize("status, content_length, error", [(404, 4, "HTTP 404:"), (200, 5, "fetch error:")])
+    @pytest.mark.parametrize("existing", [False, True])
+    def test_response_errors_leave_destination_untouched(self, ws, fetch_server, status, content_length, error, existing):
+        """HTTP errors and incomplete bodies cannot create or overwrite the destination."""
+        target = ws / "response"
+        if existing:
+            target.write_bytes(b"original")
+        registry = _registry(ws, {"web_fetch": "always"})
+        with fetch_server(b"body", content_length=content_length, status=status) as (url, _):
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={
+                "url": url, "save_to": "response",
+            }))
+        assert result.is_error
+        assert result.content.startswith(error)
+        assert target.read_bytes() == b"original" if existing else not target.exists()
+
+    @pytest.mark.parametrize("path", [
+        "ROLLOVER.md", "state/config.json", "extensions/module.py", "link", "../outside",
+    ])
+    def test_refused_paths_do_not_fetch(self, ws, fetch_server, path):
+        """Protected, operator-controlled, symlink and traversal paths cause no request."""
+        (ws / "original").write_bytes(b"original")
+        (ws / "link").symlink_to(ws / "original")
+        registry = _registry(ws, {"web_fetch": "always"})
+        with fetch_server(b"unwanted") as (url, requests):
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={"url": url, "save_to": path}))
+        assert result.is_error
+        assert requests == []
+        assert (ws / "original").read_bytes() == b"original"
+        assert not (ws / "response").exists()
+
+    @pytest.mark.parametrize("save_to", [None, "", False, 123, [], {}])
+    def test_invalid_save_to_does_not_fetch(self, ws, fetch_server, save_to):
+        """A supplied save_to must be a non-empty string before any request is sent."""
+        registry = _registry(ws, {"web_fetch": "always"})
+        with fetch_server(b"unwanted") as (url, requests):
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={"url": url, "save_to": save_to}))
+        assert result.is_error
+        assert result.content == "'save_to' must be a non-empty string"
+        assert requests == []
+
+    @pytest.mark.parametrize("content_type, body, text", [
+        ("image/png", b"\x00\xffprivate image body", False),
+        ("text/html", b"<p>hello</p>", True),
+        ("application/rss+xml", b"<rss/>", True),
+        ("application/json", b'{"hello": true}', True),
+        ("application/xml", b"<hello/>", True),
+        ("application/javascript", b"hello();", True),
+        ("application/ld+json", b'{"hello": true}', True),
+        ("Text/Plain; charset=utf-8", b"hello", True),
+        (None, b"hidden\x00body", False),
+        (None, b"hello", True),
+        (None, b"x" * 8191 + b"\x00", False),
+        (None, b"x" * 8192 + b"\x00", True),
+    ], ids=["png", "html", "rss", "json", "xml", "javascript", "json-suffix", "mixed-case",
+            "untyped-binary", "untyped-text", "nul-in-prefix", "nul-after-prefix"])
+    def test_inline_content_classification(self, ws, fetch_server, content_type, body, text):
+        """Only text media types or NUL-free untyped content are returned inline."""
+        registry = _registry(ws, {"web_fetch": "always"}, wrap=False)
+        with fetch_server(body, content_type) as (url, _):
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={"url": url}))
+        assert not result.is_error
+        if text:
+            assert result.content == body.decode()
+        else:
+            assert result.content == f"binary content ({content_type or 'unknown'}) not shown; pass save_to to save it"
+        assert list(ws.iterdir()) == []
+
+    @pytest.mark.parametrize("body", [b"x" * 16, b"x" * 17], ids=["at-cap", "over-cap"])
+    def test_chunked_body_uses_actual_size(self, ws, fetch_server, body):
+        """Chunk framing is decoded and only bodies within the byte cap are saved."""
+        registry = _registry(ws, {"web_fetch": "always"})
+        with fetch_server(body, chunked=True) as (url, _), patch("faffmonkey.runtime.tools.MAX_SAVE_BYTES", 16):
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={"url": url, "save_to": "response"}))
+        if len(body) == 16:
+            assert not result.is_error
+            assert (ws / "response").read_bytes() == body
+        else:
+            assert result.is_error
+            assert result.content == "response over 10 MB; not saved"
+            assert not (ws / "response").exists()
+
+    def test_save_wraps_server_content_type(self, ws, fetch_server):
+        """Server-provided metadata remains untrusted even when the body is saved."""
+        registry = _registry(ws, {"web_fetch": "always"}, wrap=True)
+        with fetch_server(b"hello", "text/plain") as (url, _):
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={"url": url, "save_to": "response"}))
+        assert not result.is_error
+        assert re.search(r'<untrusted nonce="([^"]+)">\ntext/plain\n</untrusted-\1>', result.content)
+        assert (ws / "response").read_bytes() == b"hello"
 
 
 class TestToolValidation:

@@ -43,6 +43,7 @@ from faffmonkey.types import ToolCall, ToolResult
 logger = logging.getLogger(__name__)
 
 MAX_FETCH_BYTES = 50 * 1024
+MAX_SAVE_BYTES = 10 * 1024 * 1024
 FETCH_TIMEOUT = 30
 SHELL_TIMEOUT = 600
 FILE_READ_TIMEOUT = 10
@@ -467,11 +468,15 @@ TOOL_SCHEMAS: list[dict] = [
         "type": "function",
         "function": {
             "name": "web_fetch",
-            "description": "Fetch URL contents as text (50KB max, 30s timeout).",
+            "description": "Fetch a URL: return text up to 50KB, or use save_to to save any response (30s timeout).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "url": {"type": "string", "description": "URL to fetch."},
+                    "save_to": {
+                        "type": "string",
+                        "description": "Workspace path to save the raw response (10 MB cap). Creates parent directories and overwrites an existing file.",
+                    },
                 },
                 "required": ["url"],
             },
@@ -609,6 +614,13 @@ def _safe_write_text(path: Path, content: str, append: bool = False) -> None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | (os.O_APPEND if append else os.O_TRUNC)
     fd = os.open(str(path), flags, 0o644)
     with os.fdopen(fd, 'w') as f:
+        f.write(content)
+
+
+def _safe_write_bytes(path: Path, content: bytes) -> None:
+    """Write raw bytes using O_NOFOLLOW to refuse a symlink at open time."""
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_TRUNC, 0o644)
+    with os.fdopen(fd, 'wb') as f:
         f.write(content)
 
 
@@ -1453,6 +1465,18 @@ class ToolRegistry:
         if not isinstance(url, str) or not url:
             return ToolResult(id=call_id, content="missing or invalid 'url' argument", is_error=True)
 
+        resolved = None
+        if "save_to" in args:
+            save_to = args["save_to"]
+            if not isinstance(save_to, str) or not save_to:
+                return ToolResult(id=call_id, content="'save_to' must be a non-empty string", is_error=True)
+            resolved = validate_workspace_path(self._workspace, save_to)
+            if resolved is None:
+                return ToolResult(id=call_id, content=f"path rejected: {self._wrap_output(save_to)}", is_error=True)
+            refused = self._writable(call_id, save_to, resolved)
+            if refused is not None:
+                return refused
+
         blocked_reason, resolved_ips = _validate_fetch_url(url)
         if blocked_reason is not None:
             return ToolResult(
@@ -1471,25 +1495,53 @@ class ToolRegistry:
         try:
             req = urllib.request.Request(url, headers={"User-Agent": f"faffmonkey/{__version__}"})
             with opener.open(req, timeout=FETCH_TIMEOUT) as resp:
-                data = resp.read(MAX_FETCH_BYTES + 1)
-                if len(data) > MAX_FETCH_BYTES:
-                    body = (
-                        data[:MAX_FETCH_BYTES].decode("utf-8", errors="replace")
-                        + "\n\n[Content truncated at 50 KB]"
+                content_type = resp.headers.get("Content-Type", "")
+                if resolved is not None:
+                    declared_length = resp.length
+                    if declared_length is not None and declared_length > MAX_SAVE_BYTES:
+                        return ToolResult(id=call_id, content="response over 10 MB; not saved", is_error=True)
+                    data = resp.read(MAX_SAVE_BYTES + 1)
+                    if len(data) > MAX_SAVE_BYTES:
+                        return ToolResult(id=call_id, content="response over 10 MB; not saved", is_error=True)
+                    if declared_length is not None and len(data) < declared_length:
+                        raise http.client.IncompleteRead(data, declared_length - len(data))
+                else:
+                    data = resp.read(MAX_FETCH_BYTES + 1)
+                    media_type = content_type.split(";", 1)[0].strip().lower()
+                    is_text = (
+                        media_type.startswith("text/")
+                        or media_type in ("application/json", "application/xml", "application/javascript")
+                        or media_type.endswith(("+json", "+xml"))
+                        or (not content_type and b"\x00" not in data[:8192])
                     )
-                    return ToolResult(
-                        id=call_id,
-                        content=self._wrap_output(body),
-                    )
-                return ToolResult(
-                    id=call_id,
-                    content=self._wrap_output(data.decode("utf-8", errors="replace")),
-                )
+                    if not is_text:
+                        return ToolResult(
+                            id=call_id,
+                            content=f"binary content ({self._wrap_output(content_type or 'unknown')}) not shown; pass save_to to save it",
+                        )
+                    body = data[:MAX_FETCH_BYTES].decode("utf-8", errors="replace")
+                    if len(data) > MAX_FETCH_BYTES:
+                        body += "\n\n[Content truncated at 50 KB]"
+                    return ToolResult(id=call_id, content=self._wrap_output(body))
+
+            try:
+                resolved.parent.mkdir(parents=True, exist_ok=True)
+                _safe_write_bytes(resolved, data)
+            except OSError as e:
+                return ToolResult(id=call_id, content=f"write error: {self._wrap_output(str(e))}", is_error=True)
+            actual = str(resolved.relative_to(self._workspace.resolve()))
+            return ToolResult(
+                id=call_id,
+                content=(
+                    f"saved {self._wrap_output(actual)} "
+                    f"({len(data)} bytes, {self._wrap_output(content_type or 'unknown')})"
+                ),
+            )
         except urllib.error.HTTPError as e:
             return ToolResult(id=call_id, content=f"HTTP {e.code}: {self._wrap_output(str(e.reason))}", is_error=True)
         except urllib.error.URLError as e:
             return ToolResult(id=call_id, content=f"fetch error: {self._wrap_output(str(e.reason))}", is_error=True)
-        except (TimeoutError, OSError) as e:
+        except (TimeoutError, OSError, http.client.HTTPException) as e:
             return ToolResult(id=call_id, content=f"fetch error: {self._wrap_output(str(e))}", is_error=True)
 
     def _tail_truncate(self, output: str) -> str:
