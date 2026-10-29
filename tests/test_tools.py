@@ -1,8 +1,11 @@
 import json
+import os
 import re
 import socket
 import time
 import urllib.error
+from datetime import datetime
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
@@ -2600,18 +2603,104 @@ class TestFileList:
     """Workspace listing is read-only and allowed by default without an
     interactive shell approval."""
 
-    def _list(self, ws, path=None, permissions=None):
-        registry = _registry(ws, permissions or {"file_list": "always"}, wrap=False)
-        args = {} if path is None else {"path": path}
+    def _list(self, ws, path=None, permissions=None, *, tz="UTC", **args):
+        registry = _registry(ws, permissions or {"file_list": "always"}, wrap=False, tz=tz)
+        if path is not None:
+            args["path"] = path
         return registry.dispatch(ToolCall(id="tc1", name="file_list", arguments=args))
 
     def test_lists_names_with_dirs_marked_and_file_sizes(self, ws):
         (ws / "documents").mkdir()
         (ws / "documents" / "notes.md").write_text("hello")
         (ws / "documents" / "drafts").mkdir()
+        timestamp = 1_793_257_380
+        for name in ("notes.md", "drafts"):
+            os.utime(ws / "documents" / name, (timestamp, timestamp))
+        modified = datetime.fromtimestamp(timestamp, ZoneInfo("UTC")).strftime("%Y-%m-%d %H:%M")
         result = self._list(ws, "documents")
         assert not result.is_error
-        assert result.content.splitlines() == ["drafts/", "notes.md  5"]
+        assert result.content.splitlines() == [f"drafts/  {modified}", f"notes.md  5  {modified}"]
+
+    def test_modified_time_uses_the_registry_timezone(self, ws):
+        """Files and directories show their modification time in the agent's timezone."""
+        timestamp = 1_793_257_380
+        (ws / "notes.md").write_text("hello")
+        (ws / "drafts").mkdir()
+        for name in ("notes.md", "drafts"):
+            os.utime(ws / name, (timestamp, timestamp))
+        modified = datetime.fromtimestamp(timestamp, ZoneInfo("Asia/Ho_Chi_Minh")).strftime("%Y-%m-%d %H:%M")
+        result = self._list(ws, tz="Asia/Ho_Chi_Minh")
+        assert not result.is_error
+        assert result.content.splitlines() == [f"drafts/  {modified}", f"notes.md  5  {modified}"]
+
+    def test_modified_sort_is_newest_first_with_ties_by_name(self, ws):
+        """Modification order uses actual timestamps, then names for ties."""
+        for name, timestamp in (("a-old.txt", 100), ("c-new.txt", 130), ("b-new.txt", 130)):
+            (ws / name).write_text("")
+            os.utime(ws / name, (timestamp, timestamp))
+        result = self._list(ws, sort="modified")
+        assert not result.is_error
+        assert [line.split("  ")[0] for line in result.content.splitlines()] == [
+            "b-new.txt", "c-new.txt", "a-old.txt",
+        ]
+
+    def test_modified_sort_keeps_the_newest_500_entries(self, ws):
+        """The listing cap retains the newest entries and counts the remainder."""
+        for i in range(507):
+            entry = ws / f"{i:05d}.txt"
+            entry.write_text("")
+            os.utime(entry, (i, i))
+        result = self._list(ws, sort="modified")
+        assert not result.is_error
+        lines = result.content.splitlines()
+        assert [line.split("  ")[0] for line in lines[:-1]] == [
+            f"{i:05d}.txt" for i in range(506, 6, -1)
+        ]
+        assert lines[-1] == "[7 more entries not shown]"
+
+    @pytest.mark.parametrize("sort", ["name", "modified"])
+    @pytest.mark.parametrize("count", [500, 507])
+    def test_symlinks_do_not_count_toward_the_cap_or_remainder(self, ws, sort, count):
+        """Only entries that can be listed consume the cap and remainder count."""
+        for i in range(count):
+            entry = ws / f"{i:05d}.txt"
+            entry.write_text("")
+            os.utime(entry, (i, i))
+        for i in range(10):
+            (ws / f"!link-{i}").symlink_to(ws / "00000.txt")
+        result = self._list(ws, sort=sort)
+        assert not result.is_error
+        lines = result.content.splitlines()
+        expected_names = [f"{i:05d}.txt" for i in range(count)]
+        if sort == "modified":
+            expected_names.reverse()
+        assert [line.split("  ")[0] for line in lines[:500]] == expected_names[:500]
+        assert lines[500:] == (["[7 more entries not shown]"] if count > 500 else [])
+
+    @pytest.mark.parametrize("sort", ["newest", "", None, 1, [], {}])
+    def test_invalid_sort_is_an_error(self, ws, sort):
+        """Only the two documented sort values are accepted."""
+        result = self._list(ws, sort=sort)
+        assert result.is_error
+        assert result.content == "'sort' must be name or modified"
+
+    def test_unstatable_entries_show_only_names_and_sort_last(self, ws):
+        """A metadata failure preserves the name and sorts after known timestamps."""
+        for name in ("a-missing.txt", "b-missing.txt", "z-readable.txt"):
+            (ws / name).write_text("")
+        original_lstat = Path.lstat
+
+        def lstat(path, *args, **kwargs):
+            if path.name in ("a-missing.txt", "b-missing.txt"):
+                raise OSError("metadata unavailable")
+            return original_lstat(path, *args, **kwargs)
+
+        with patch.object(Path, "lstat", lstat):
+            result = self._list(ws, sort="modified")
+        assert not result.is_error
+        lines = result.content.splitlines()
+        assert lines[0].startswith("z-readable.txt  0  ")
+        assert lines[1:] == ["a-missing.txt", "b-missing.txt"]
 
     def test_default_path_is_the_workspace_root(self, ws):
         (ws / "MEMORY.md").write_text("x")
@@ -2641,8 +2730,11 @@ class TestFileList:
         (outside / "secret").write_text("s")
         (ws / "escape").symlink_to(outside)
         (ws / "real.txt").write_text("r")
+        timestamp = 1_793_257_380
+        os.utime(ws / "real.txt", (timestamp, timestamp))
+        modified = datetime.fromtimestamp(timestamp, ZoneInfo("UTC")).strftime("%Y-%m-%d %H:%M")
         assert self._list(ws, "escape").is_error
-        assert self._list(ws, ".").content.splitlines() == ["real.txt  1"]
+        assert self._list(ws, ".").content.splitlines() == [f"real.txt  1  {modified}"]
 
     def test_a_file_path_is_refused(self, ws):
         (ws / "a.txt").write_text("a")

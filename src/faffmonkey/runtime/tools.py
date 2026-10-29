@@ -14,6 +14,7 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import threading
 import time
@@ -21,7 +22,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from faffmonkey import __version__
 from faffmonkey.runtime.blocklist import check_blocklist
@@ -328,11 +331,12 @@ TOOL_SCHEMAS: list[dict] = [
         "type": "function",
         "function": {
             "name": "file_list",
-            "description": "List one directory within the workspace: names, with / after directories and sizes after files. Not recursive. Use \".\" for the workspace root.",
+            "description": "List one directory within the workspace: names, with / after directories, sizes after files, and modified time in the agent's timezone. Not recursive. Use \".\" for the workspace root.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "Directory path relative to the workspace root.", "default": "."},
+                    "sort": {"type": "string", "enum": ["name", "modified"], "description": "Sort by name (default) or modified time, newest first with ties by name.", "default": "name"},
                 },
             },
         },
@@ -871,6 +875,9 @@ class ToolRegistry:
         path_str = args.get("path", ".")
         if not isinstance(path_str, str) or not path_str:
             return ToolResult(id=call_id, content="'path' must be a non-empty string", is_error=True)
+        sort = args.get("sort", "name")
+        if sort not in ("name", "modified"):
+            return ToolResult(id=call_id, content="'sort' must be name or modified", is_error=True)
         resolved = validate_workspace_path(self._workspace, path_str)
         if resolved is None:
             return ToolResult(id=call_id, content=f"path rejected: {self._wrap_output(path_str)}", is_error=True)
@@ -879,20 +886,36 @@ class ToolRegistry:
         if not resolved.is_dir():
             return ToolResult(id=call_id, content=f"not a directory: {self._wrap_output(path_str)}", is_error=True)
         try:
-            entries = sorted(resolved.iterdir(), key=lambda p: p.name)
+            entries: list[tuple[Path, os.stat_result | None]] = []
+            for entry in resolved.iterdir():
+                try:
+                    info = entry.lstat()
+                except OSError:
+                    info = None
+                if info is not None and stat.S_ISLNK(info.st_mode):
+                    continue
+                entries.append((entry, info))
         except OSError as e:
             return ToolResult(id=call_id, content=f"list error: {self._wrap_output(str(e))}", is_error=True)
+        if sort == "modified":
+            entries.sort(key=lambda item: (
+                item[1] is None,
+                -item[1].st_mtime_ns if item[1] is not None else 0,
+                item[0].name,
+            ))
+        else:
+            entries.sort(key=lambda item: item[0].name)
         lines: list[str] = []
-        for entry in entries[:_MAX_LIST_ENTRIES]:
-            if entry.is_symlink():
+        tz = ZoneInfo(self._tz)
+        for entry, info in entries[:_MAX_LIST_ENTRIES]:
+            if info is None:
+                lines.append(entry.name)
                 continue
-            if entry.is_dir():
-                lines.append(f"{entry.name}/")
+            modified = datetime.fromtimestamp(info.st_mtime, tz).strftime("%Y-%m-%d %H:%M")
+            if stat.S_ISDIR(info.st_mode):
+                lines.append(f"{entry.name}/  {modified}")
             else:
-                try:
-                    lines.append(f"{entry.name}  {entry.stat().st_size}")
-                except OSError:
-                    lines.append(entry.name)
+                lines.append(f"{entry.name}  {info.st_size}  {modified}")
         if len(entries) > _MAX_LIST_ENTRIES:
             lines.append(f"[{len(entries) - _MAX_LIST_ENTRIES} more entries not shown]")
         if not lines:
