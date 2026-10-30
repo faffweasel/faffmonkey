@@ -160,7 +160,8 @@ note and starts no agent turn.
 - **Isolated**: fresh context for completion-only cron runs, ephemeral.
 - **Agent** (cron only): one ephemeral tool-capable AgentLoop turn.
   Its history stays in memory. Standard loop budgets apply, and `ask`
-  permissions are denied with a "not available on this channel" result.
+  tools are not offered, except shell_exec when `tools.shell_preapproved`
+  has patterns, offered as limited to them.
   `job.model` routes the turn, except that a request carrying an image goes to
   `image_understanding` whatever the override says (see cron modes
   below). The agent session's history is discarded. File tools and skill
@@ -192,7 +193,8 @@ mode, so `"cron_default": "cheap"` covers every job without a `model`.
 ### Bootstrap (system prompt assembly)
 
 `runtime/bootstrap.py` assembles, in order: SOUL.md, IDENTITY.md,
-USER.md, AGENTS.md, tool summary, voice note (when a transcriber or
+USER.md, AGENTS.md, tool summary (exactly the tools that loop offers the
+model), voice note (when a transcriber or
 synthesiser is configured), skill catalog (names and descriptions
 only), instruction-source policy, current time and location, MEMORY.md,
 LEARNINGS.md, today and yesterday's daily logs (memory/daily/YYYY-MM-DD.md),
@@ -881,17 +883,19 @@ Defence in depth, from the outside in:
    paths, reject traversal and symlinks (writes use O_NOFOLLOW).
 4. **Shell controls**: default `ask`. Only `faff chat` can prompt for
    approval. Under `faff run` (Telegram, Discord) and in cron agent
-   jobs there is no prompt, and an `ask` call is refused with a "not
-   available on this channel" result. Commands matching the glob
+   jobs there is no prompt, so `ask` tools are not offered; shell_exec
+   is offered there only when `tools.shell_preapproved` has patterns,
+   and the agent is told it runs only those. Commands matching the glob
    pre-approval list (`tools.shell_preapproved`) run without approval
    on every channel, cron included. An approval in `faff chat` is bound
    to the exact command hash with 300s expiry and TOCTOU hash
    verification of referenced files. A hardline blocklist is checked
    before pre-approval and approval, with no override. Commands are
    decomposed across pipes, chains, and substitutions before matching.
-   skill_invoke runs any script under `skills/<name>/scripts/`,
+   At its default `always`, skill_invoke runs any script under `skills/<name>/scripts/`,
    including one the agent has just written, with no approval and
-   no blocklist, on every channel. The shell controls limit how the
+   no blocklist, on every channel; at `ask` each call needs approval,
+   so it is offered only in `faff chat`. The shell controls limit how the
    agent runs a command, not what code it can run.
 5. **Protected paths**: writes to `state/.env`, `state/config.json`,
    `config/jobs.json` and `ROLLOVER.md` are refused by the file tools,
@@ -963,7 +967,7 @@ restrict the container's network.
 | web_search | always | via SearchProvider seam; errors if unconfigured |
 | web_fetch | always | text returned up to 50KB, binary not shown inline; save_to writes the raw response (10 MB cap) to a workspace path under file_write's guards; 30s timeout, SSRF-guarded, follows up to 5 redirects, each hop SSRF-checked |
 | shell_exec | ask | 600s timeout, cwd=workspace, blocklist first |
-| skill_invoke | always | loads SKILL.md, optionally runs an action script; no approval, on every channel; scripts inherit the full environment |
+| skill_invoke | always | loads SKILL.md, optionally runs an action script; at always, no approval, on every channel; at ask, approved per call in faff chat and not offered elsewhere; scripts inherit the full environment |
 
 ## Configuration
 

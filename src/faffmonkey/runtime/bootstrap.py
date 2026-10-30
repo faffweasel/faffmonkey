@@ -398,6 +398,8 @@ def load_bootstrap(
     mode: str = "full",
     wrap: bool = False,
     trust_store: dict[str, TrustEntry] | None = None,
+    *,
+    tools: dict[str, str] | None = None,
 ) -> BootstrapResult:
     _trust = trust_store or {}
     file_tokens: dict[str, int] = {}
@@ -461,7 +463,7 @@ def load_bootstrap(
         _add_file(workspace / "USER.md")
         _add_file(workspace / "AGENTS.md")
 
-        tool_text = _format_tools(config.tool_permissions)
+        tool_text = _format_tools(tools or {})
         if tool_text:
             sections.append(tool_text)
         voice_text = _format_voice(config)

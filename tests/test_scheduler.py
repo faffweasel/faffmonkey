@@ -3032,6 +3032,52 @@ class TestAgentSession:
         assert (workspace / "out.txt").read_text() == "from agent"
         assert provider.complete.call_count == 2
 
+    @pytest.mark.parametrize("patterns", [[], ["git status", "ls *"]])
+    def test_agent_tools_match_system_prompt(self, tmp_path, patterns):
+        """Cron advertises and describes the same tools and unattended limits."""
+        provider = FauxProvider([faux_response(text="finished")])
+        config = _make_config(
+            tool_permissions={"file_read": "always", "file_write": "never",
+                              "shell_exec": "ask", "skill_invoke": "ask"},
+            shell_preapproved=patterns,
+        )
+        scheduler, workspace, state_dir = self._setup(tmp_path, provider, config)
+        job = CronJob(
+            id="agent-tools", schedule="* * * * *", session="agent",
+            prompt="inspect the workspace", deliver_mode="none",
+        )
+        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
+            result = scheduler.run_job(job)
+        assert result.status == "success"
+        provider.assert_exhausted()
+        request = provider.calls[0]
+        schema_names = {schema["function"]["name"] for schema in request.tools}
+        system = next(message.content for message in request.messages if message.role == "system")
+        section = system.split("Tools:\n", 1)[1].split("\n\n", 1)[0]
+        prompt_names = {line.removeprefix("  - ").split(": ", 1)[0] for line in section.splitlines()}
+        expected = {"file_read", "shell_exec"} if patterns else {"file_read"}
+        assert schema_names == prompt_names == expected
+        assert "skill_invoke" not in schema_names
+        if patterns:
+            assert "shell_exec: only commands matching `git status`, `ls *`" in section
+
+    def test_main_session_has_no_tool_summary(self, tmp_path):
+        """A main cron completion has no tools or tool summary."""
+        provider = FauxProvider([faux_response(text="finished")])
+        scheduler, workspace, state_dir = self._setup(tmp_path, provider)
+        job = CronJob(
+            id="main-tools", schedule="* * * * *", session="main",
+            prompt="consider the conversation", deliver_mode="none",
+        )
+        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
+            result = scheduler.run_job(job)
+        assert result.status == "success"
+        provider.assert_exhausted()
+        request = provider.calls[0]
+        assert not request.tools
+        system = next(message.content for message in request.messages if message.role == "system")
+        assert "Tools:" not in system
+
     def test_agent_session_reprompts_a_stale_ack(self, tmp_path):
         provider = MagicMock()
         provider.complete.side_effect = [

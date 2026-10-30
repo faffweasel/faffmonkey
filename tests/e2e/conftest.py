@@ -77,10 +77,6 @@ class Install:
 
         runtime = self.runtime()
         trust_store = load_trust_store(self.state)
-        bootstrap = load_bootstrap(
-            self.workspace, runtime.config, mode="full",
-            wrap=True, trust_store=trust_store,
-        )
         registry = ToolRegistry(
             workspace=self.workspace,
             permissions=runtime.config.tool_permissions,
@@ -90,6 +86,10 @@ class Install:
             wrap=True,
             search_provider=runtime.search_provider,
             state_dir=self.state,
+        )
+        bootstrap = load_bootstrap(
+            self.workspace, runtime.config, mode="full",
+            wrap=True, trust_store=trust_store, tools=registry.offered(),
         )
         kwargs = dict(
             resolve_provider=runtime.resolve_provider,

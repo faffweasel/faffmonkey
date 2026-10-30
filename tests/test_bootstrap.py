@@ -305,11 +305,28 @@ class TestLoadBootstrapFullMode:
         workspace = tmp_path / "workspace"
         _make_workspace(tmp_path, {})
         config = _make_config()
+        tools = {"file_list": "always", "shell_exec": "only commands matching `git status`, `ls *`"}
         with patch("faffmonkey.runtime.bootstrap._find_template_dir", return_value=None):
-            result = load_bootstrap(workspace, config, mode="full")
-        assert "Tools:" in result.text
-        assert "file_read: always" in result.text
-        assert "shell_exec: ask" in result.text
+            result = load_bootstrap(workspace, config, mode="full", tools=tools)
+        section = result.text.split("Tools:\n", 1)[1].split("\n\n", 1)[0]
+        entries = {
+            name: text.split(" -- ", 1)[0]
+            for line in section.splitlines()
+            for name, text in [line.removeprefix("  - ").split(": ", 1)]
+        }
+        assert entries == tools
+
+    def test_no_offered_tools_omits_summary_despite_config(self, tmp_path):
+        """Only the caller's offered tools belong in the system prompt."""
+        workspace = tmp_path / "workspace"
+        _make_workspace(tmp_path, {})
+        config = _make_config()
+        assert config.tool_permissions
+        with patch("faffmonkey.runtime.bootstrap._find_template_dir", return_value=None):
+            omitted = load_bootstrap(workspace, config, mode="full")
+            empty = load_bootstrap(workspace, config, mode="full", tools={})
+        assert "Tools:" not in omitted.text
+        assert "Tools:" not in empty.text
 
     def test_voice_facts_only_when_configured(self, tmp_path):
         """The full prompt explains transcription and spoken replies when voice

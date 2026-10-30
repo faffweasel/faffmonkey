@@ -732,6 +732,7 @@ class ToolRegistry:
         self._state_dir = state_dir
         self._permissions = dict(permissions)
         self._shell_preapproved = list(shell_preapproved)
+        self._shell_preapproved_text = ", ".join(f"`{pattern}`" for pattern in self._shell_preapproved)
         self._prompt_fn = prompt_fn
         self._tz = tz
         self._wrap = wrap
@@ -808,7 +809,12 @@ class ToolRegistry:
             # Without a prompt nobody refused anything: saying "denied by
             # user" reads as a verdict on this command and invites a retry
             # with a variant, each one a full round-trip.
-            if self._prompt_fn is None:
+            if self._prompt_fn is None and call.name == "shell_exec" and self._shell_preapproved:
+                content = (
+                    f"shell_exec here runs only pre-approved commands ({self._shell_preapproved_text}); "
+                    "this command was not run."
+                )
+            elif self._prompt_fn is None:
                 content = (
                     f"tool {call.name!r} is not available on this channel: nobody "
                     "can approve it. Use file_write or file_edit (they create "
@@ -825,13 +831,28 @@ class ToolRegistry:
 
         return handler(call.arguments | {"_call_id": call.id})
 
+    def offered(self) -> dict[str, str]:
+        """Tools this registry can run, with their approval requirements."""
+        tools: dict[str, str] = {}
+        for schema in TOOL_SCHEMAS:
+            name = schema["function"]["name"]
+            perm = self._permissions.get(name, "never")
+            if perm == "always":
+                tools[name] = "always"
+            elif perm == "ask":
+                if self._prompt_fn is not None:
+                    tools[name] = "ask"
+                elif name == "shell_exec" and self._shell_preapproved:
+                    tools[name] = f"only commands matching {self._shell_preapproved_text}"
+        return tools
+
     def schemas(self) -> list[dict]:
-        """The tool definitions to advertise: a tool set to `never` is not
-        offered, so the model is not invited to call something that can
-        only answer "disabled"."""
+        """Advertise only usable tools, keeping schemas and the system
+        prompt's tool summary aligned through offered()."""
+        offered = self.offered()
         return [
             schema for schema in TOOL_SCHEMAS
-            if self._permissions.get(schema["function"]["name"], "never") != "never"
+            if schema["function"]["name"] in offered
         ]
 
     def _check_approval(self, call: ToolCall) -> bool:

@@ -30,8 +30,6 @@
 
 ## Tools
 
-- Prefer file_list, file_read, file_write, file_edit and file_search over shell_exec.
-- Under a channel, shell_exec is denied unless the operator pre-approved the command.
 - Running a shell command: say what and why.
 - Destructive command: confirm first.
 

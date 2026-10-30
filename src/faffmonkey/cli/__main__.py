@@ -153,8 +153,6 @@ def cmd_chat(args: argparse.Namespace) -> None:
     # project base, not the agent workspace
     runtime = wire(state_dir, workspace=state_dir.parent)
     trust_store = load_trust_store(state_dir)
-    bootstrap = load_bootstrap(workspace_dir, runtime.config, mode="full", wrap=True, trust_store=trust_store)
-
     tool_registry = ToolRegistry(
         workspace=workspace_dir,
         permissions=runtime.config.tool_permissions,
@@ -164,6 +162,10 @@ def cmd_chat(args: argparse.Namespace) -> None:
         wrap=True,
         search_provider=runtime.search_provider,
         state_dir=state_dir,
+    )
+    bootstrap = load_bootstrap(
+        workspace_dir, runtime.config, mode="full", wrap=True,
+        trust_store=trust_store, tools=tool_registry.offered(),
     )
 
     channel = CLIChannel()
@@ -178,6 +180,7 @@ def cmd_chat(args: argparse.Namespace) -> None:
         system_prompt_fn=lambda: load_bootstrap(
             workspace_dir, runtime.config, mode="full", wrap=True,
             trust_store=load_trust_store(state_dir),
+            tools=tool_registry.offered(),
         ).text,
         db_path=state_dir / "sessions.db",
         state_dir=state_dir,
@@ -223,7 +226,6 @@ def cmd_run(args: argparse.Namespace) -> None:
     base_dir = state_dir.parent
     runtime = wire(state_dir, workspace=base_dir)
     trust_store = load_trust_store(state_dir)
-    bootstrap = load_bootstrap(workspace_dir, runtime.config, mode="full", wrap=True, trust_store=trust_store)
     db_path = state_dir / "sessions.db"
 
     channels = _build_channels(runtime.config, workspace_dir, base_dir)
@@ -276,18 +278,23 @@ def cmd_run(args: argparse.Namespace) -> None:
             search_provider=runtime.search_provider,
             state_dir=state_dir,
         )
+        bootstrap = load_bootstrap(
+            workspace_dir, runtime.config, mode="full", wrap=True,
+            trust_store=trust_store, tools=channel_tool_registry.offered(),
+        )
         loop = AgentLoop(
             resolve_provider=runtime.resolve_provider,
             config=runtime.config,
             channel=channel,
             system_prompt=bootstrap.text,
-        context_window=runtime.config.resolve_model("conversation").context_window,
-        # Rebuilt per turn so the clock, daily logs and MEMORY.md keep
-        # advancing in a long-running process.
-        system_prompt_fn=lambda: load_bootstrap(
-            workspace_dir, runtime.config, mode="full", wrap=True,
-            trust_store=load_trust_store(state_dir),
-        ).text,
+            context_window=runtime.config.resolve_model("conversation").context_window,
+            # Rebuilt per turn so the clock, daily logs and MEMORY.md keep
+            # advancing in a long-running process.
+            system_prompt_fn=lambda registry=channel_tool_registry: load_bootstrap(
+                workspace_dir, runtime.config, mode="full", wrap=True,
+                trust_store=load_trust_store(state_dir),
+                tools=registry.offered(),
+            ).text,
             db_path=db_path,
             state_dir=state_dir,
             channel_id=name,

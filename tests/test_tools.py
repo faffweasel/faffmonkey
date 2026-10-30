@@ -3301,9 +3301,33 @@ class TestUnattendedDenial:
         assert result.is_error
         assert result.content == "tool execution denied by user"
 
+    def test_preapproved_commands_are_the_unattended_limit(self, ws):
+        """Unattended shell calls either match a named pattern or do not run."""
+        registry = _registry(
+            ws, {"shell_exec": "ask"},
+            shell_preapproved=["echo allowed", "ls *"], wrap=False,
+        )
+        refused = registry.dispatch(ToolCall(
+            id="refused", name="shell_exec", arguments={"command": "touch marker.txt"},
+        ))
+        assert refused.is_error
+        assert refused.content == (
+            "shell_exec here runs only pre-approved commands (`echo allowed`, `ls *`); "
+            "this command was not run."
+        )
+        assert "denied by user" not in refused.content
+        assert "not available" not in refused.content
+        assert not (ws / "marker.txt").exists()
+
+        allowed = registry.dispatch(ToolCall(
+            id="allowed", name="shell_exec", arguments={"command": "echo allowed"},
+        ))
+        assert not allowed.is_error
+        assert allowed.content.strip() == "allowed"
+
 
 class TestAdvertisedSchemas:
-    """A tool the model is told is disabled should not be offered to it."""
+    """Schemas and prompt summaries offer exactly the tools usable here."""
 
     def test_never_tools_are_not_offered(self, ws):
         registry = _registry(ws, {"file_read": "always", "shell_exec": "never"})
@@ -3316,7 +3340,54 @@ class TestAdvertisedSchemas:
         assert [s["function"]["name"] for s in registry.schemas()] == ["file_read"]
 
     def test_ask_tools_are_offered(self, ws):
-        registry = _registry(ws, {"shell_exec": "ask"})
+        registry = _registry(ws, {"shell_exec": "ask"}, prompt_fn=lambda _: True)
+        assert [s["function"]["name"] for s in registry.schemas()] == ["shell_exec"]
+
+    @pytest.mark.parametrize("name", ["shell_exec", "skill_invoke", "web_fetch"])
+    @pytest.mark.parametrize(("permission", "can_prompt", "expected"), [
+        ("never", True, False),
+        ("ask", True, True),
+        ("ask", False, False),
+        ("always", False, True),
+        ("unknown", True, False),
+    ])
+    def test_offering_matches_usable_permissions(self, ws, name, permission, can_prompt, expected):
+        skill = ws / "skills" / "probe"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("offer-marker")
+        registry = _registry(
+            ws, {name: permission},
+            prompt_fn=(lambda _: True) if can_prompt else None, wrap=False,
+        )
+        arguments = {
+            "shell_exec": {"command": "echo offer-marker"},
+            "skill_invoke": {"name": "probe"},
+            "web_fetch": {"url": "https://example.com/"},
+        }
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.headers = {"Content-Type": "text/plain"}
+        response.read.return_value = b"offer-marker"
+        with patch.object(registry, "_open_fetch", return_value=(response, "https://example.com/", False)):
+            result = registry.dispatch(ToolCall(id="probe", name=name, arguments=arguments[name]))
+
+        offered = registry.offered()
+        assert (name in offered) == expected
+        assert [s["function"]["name"] for s in registry.schemas()] == list(offered)
+        refused = "is disabled" in result.content or "not available on this channel" in result.content
+        assert (not refused) == expected
+        if expected:
+            assert offered[name] == permission
+            assert not result.is_error
+            assert "offer-marker" in result.content
+
+    def test_unattended_shell_offers_every_preapproved_pattern(self, ws):
+        registry = _registry(
+            ws, {"shell_exec": "ask"}, shell_preapproved=["git status", "ls *"],
+        )
+        assert registry.offered() == {
+            "shell_exec": "only commands matching `git status`, `ls *`",
+        }
         assert [s["function"]["name"] for s in registry.schemas()] == ["shell_exec"]
 
 

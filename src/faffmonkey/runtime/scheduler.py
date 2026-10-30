@@ -1260,9 +1260,10 @@ def _run_agent(
     """One ephemeral tool-capable AgentLoop turn.
 
     Nothing is persisted: db_path=None keeps SessionStore untouched and the
-    in-memory history dies with the turn. Ask-level tool permissions are
-    denied (no human present at cron time). The loop's existing budgets
-    (tool calls, LLM round-trips, inactivity timeout) bound the turn.
+    in-memory history dies with the turn. Ask-level tools are not offered
+    without a human, except shell_exec limited to pre-approved commands.
+    The loop's existing budgets (tool calls, LLM round-trips, inactivity
+    timeout) bound the turn.
 
     `prompt` and `slot` override the job's own; the heartbeat assembles its
     prompt from the watchdog's findings and runs on its own route.
@@ -1277,7 +1278,6 @@ def _run_agent(
     slot = slot or job.model or config.routing.get("cron_default", "main")
 
     trust_store = load_trust_store(state_dir)
-    bootstrap = load_bootstrap(workspace, config, mode="full", wrap=True, trust_store=trust_store)
     registry = ToolRegistry(
         workspace=workspace,
         permissions=config.tool_permissions,
@@ -1287,6 +1287,10 @@ def _run_agent(
         wrap=True,
         search_provider=search_provider,
         state_dir=state_dir,
+    )
+    bootstrap = load_bootstrap(
+        workspace, config, mode="full", wrap=True,
+        trust_store=trust_store, tools=registry.offered(),
     )
     loop = AgentLoop(
         resolve_provider=resolve_provider,
