@@ -7,6 +7,7 @@ import http.client
 import ipaddress
 import json
 import logging
+import lzma
 import os
 import os.path
 import re
@@ -16,12 +17,17 @@ import signal
 import socket
 import stat
 import subprocess
+import tarfile
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
+import zlib
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -53,6 +59,8 @@ MAX_LINES = 2000
 MAX_OUTPUT_BYTES = 50 * 1024
 MAX_DUMP_BYTES = 1024 * 1024
 MAX_DUMP_FILES = 10
+MAX_ARCHIVE_MEMBERS = 5000
+MAX_ARCHIVE_BYTES = 100 * 1024 * 1024
 _CHUNK_SIZE = 64 * 1024
 _MAX_MEMORY_BYTES = MAX_OUTPUT_BYTES * 2
 _MAX_FILE_READ_BYTES = 10 * 1024 * 1024
@@ -314,6 +322,15 @@ def _unified_diff(old: str, new: str, filename: str) -> str:
     return "".join(diff)
 
 
+@dataclass
+class _ArchiveMember:
+    name: str
+    path: Path
+    info: zipfile.ZipInfo | tarfile.TarInfo
+    kind: str
+    size: int
+
+
 TOOL_SCHEMAS: list[dict] = [
     {
         "type": "function",
@@ -393,6 +410,22 @@ TOOL_SCHEMAS: list[dict] = [
                     "destination": {"type": "string", "description": "New path relative to the workspace root; parent directories are created."},
                 },
                 "required": ["source", "destination"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "archive_extract",
+            "description": "Unpack a zip or tar archive (gz, bz2, xz) into a new workspace directory, or list it with list=true. The destination must not exist. Files and directories only; links are skipped. Limits: 5000 entries, 100 MB. Use instead of unzip or tar.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Archive path relative to the workspace root."},
+                    "destination": {"type": "string", "description": "New directory relative to the workspace root; required unless listing."},
+                    "list": {"type": "boolean", "description": "List members without extracting.", "default": False},
+                },
+                "required": ["path"],
             },
         },
     },
@@ -722,6 +755,7 @@ class ToolRegistry:
             "file_edit": self._handle_file_edit,
             "file_search": self._handle_file_search,
             "file_copy": self._handle_file_copy,
+            "archive_extract": self._handle_archive_extract,
             "file_move": self._handle_file_move,
             "file_delete": self._handle_file_delete,
             "web_search": self._handle_web_search,
@@ -1188,6 +1222,150 @@ class ToolRegistry:
             id=call_id,
             content=f"copied {self._wrap_output(args['source'])} -> {self._wrap_output(args['destination'])}",
         )
+
+    def _handle_archive_extract(self, args: dict) -> ToolResult:
+        call_id = args["_call_id"]
+        path_str = args.get("path")
+        if not isinstance(path_str, str) or not path_str:
+            return ToolResult(id=call_id, content="missing or invalid 'path' argument", is_error=True)
+        listing = args.get("list", False)
+        if not isinstance(listing, bool):
+            return ToolResult(id=call_id, content="'list' must be a boolean", is_error=True)
+        destination = args.get("destination")
+        if not listing and (not isinstance(destination, str) or not destination):
+            return ToolResult(id=call_id, content="missing or invalid 'destination' argument", is_error=True)
+        src = validate_workspace_path(self._workspace, path_str)
+        if src is None:
+            return ToolResult(id=call_id, content=f"path rejected: {self._wrap_output(path_str)}", is_error=True)
+        if (self._workspace / path_str).is_symlink():
+            return ToolResult(id=call_id, content=f"path rejected: {self._wrap_output(path_str)} is a symlink", is_error=True)
+        if not src.exists():
+            return ToolResult(id=call_id, content=f"not found: {self._wrap_output(path_str)}", is_error=True)
+        dst = None
+        if not listing:
+            dst = validate_workspace_path(self._workspace, destination)
+            if dst is None:
+                return ToolResult(id=call_id, content=f"path rejected: {self._wrap_output(destination)}", is_error=True)
+            refused = self._writable(call_id, destination, dst)
+            if refused is not None:
+                return refused
+            if dst.exists():
+                return ToolResult(
+                    id=call_id,
+                    content=f"destination exists: {self._wrap_output(destination)}. Delete it first or choose another name.",
+                    is_error=True,
+                )
+
+        staging = None
+        try:
+            if not src.is_file():
+                return ToolResult(id=call_id, content=f"not a file: {self._wrap_output(path_str)}", is_error=True)
+            if tarfile.is_tarfile(src):
+                archive = tarfile.open(src, "r:*")
+            elif zipfile.is_zipfile(src):
+                archive = zipfile.ZipFile(src)
+            else:
+                return ToolResult(id=call_id, content=f"not a zip or tar archive: {self._wrap_output(path_str)}", is_error=True)
+
+            with archive:
+                members: list[_ArchiveMember] = []
+                seen: set[Path] = set()
+                declared_bytes = 0
+                entries = archive.infolist() if isinstance(archive, zipfile.ZipFile) else archive
+                for info in entries:
+                    if isinstance(info, zipfile.ZipInfo):
+                        name = info.orig_filename
+                        mode = stat.S_IFMT(info.external_attr >> 16)
+                        kind = "directory" if info.is_dir() else "file"
+                        if mode not in (0, stat.S_IFREG, stat.S_IFDIR):
+                            kind = "skipped"
+                        size = info.file_size
+                    else:
+                        name = info.name
+                        kind = "directory" if info.isdir() else "file" if info.isreg() else "skipped"
+                        size = info.size
+                    member_path = Path(name)
+                    if (member_path.is_absolute() or ".." in member_path.parts
+                            or "\x00" in name or not name.rstrip("/")):
+                        raise ValueError(f"invalid archive member: {name}")
+                    if member_path in seen:
+                        raise ValueError(f"duplicate archive member: {name}")
+                    seen.add(member_path)
+                    if dst is not None:
+                        relative = str(dst.relative_to(self._workspace.resolve()) / member_path)
+                        if _is_protected(relative) or _is_operator_controlled(relative):
+                            raise ValueError(f"protected archive member: {name}")
+                    if len(members) >= MAX_ARCHIVE_MEMBERS:
+                        raise ValueError(f"archive exceeds {MAX_ARCHIVE_MEMBERS} entries at member: {name}")
+                    if kind == "file":
+                        declared_bytes += size
+                        if size < 0 or declared_bytes > MAX_ARCHIVE_BYTES:
+                            raise ValueError(f"archive exceeds {MAX_ARCHIVE_BYTES} bytes at member: {name}")
+                    members.append(_ArchiveMember(name, member_path, info, kind, size))
+
+                # Tar iteration can stop before a compressed stream's trailer.
+                # Reading to EOF also verifies its checksum and completeness.
+                if isinstance(archive, tarfile.TarFile):
+                    trailer_bytes = 0
+                    while chunk := archive.fileobj.read(_CHUNK_SIZE):
+                        trailer_bytes += len(chunk)
+                        if trailer_bytes > MAX_ARCHIVE_BYTES:
+                            raise ValueError(f"archive exceeds {MAX_ARCHIVE_BYTES} bytes after its last member")
+
+                if listing:
+                    lines = []
+                    for member in members[:_MAX_LIST_ENTRIES]:
+                        if member.kind == "directory":
+                            lines.append(f"{member.name.rstrip('/')}/")
+                        elif member.kind == "file":
+                            lines.append(f"{member.name}  {member.size}")
+                        else:
+                            lines.append(f"{member.name}  (skipped: link or special file)")
+                    if len(members) > _MAX_LIST_ENTRIES:
+                        lines.append(f"[{len(members) - _MAX_LIST_ENTRIES} more entries not shown]")
+                    return ToolResult(id=call_id, content=self._wrap_output("\n".join(lines)))
+
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                staging = Path(tempfile.mkdtemp(prefix=f".{dst.name}-", dir=dst.parent))
+                files = directories = skipped = written = 0
+                for member in members:
+                    if member.kind == "skipped":
+                        skipped += 1
+                        continue
+                    parent = staging
+                    for part in member.path.parts[:-1]:
+                        parent /= part
+                        parent.mkdir(mode=0o755, exist_ok=True)
+                    target = staging / member.path
+                    if member.kind == "directory":
+                        target.mkdir(mode=0o755, exist_ok=True)
+                        directories += 1
+                        continue
+                    source = (archive.open(member.info) if isinstance(archive, zipfile.ZipFile)
+                              else archive.extractfile(member.info))
+                    with source:
+                        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+                        with os.fdopen(fd, "wb") as output:
+                            while chunk := source.read(_CHUNK_SIZE):
+                                count = output.write(chunk)
+                                written += count
+                                if written > MAX_ARCHIVE_BYTES:
+                                    raise ValueError(f"archive exceeds {MAX_ARCHIVE_BYTES} bytes at member: {member.name}")
+                    files += 1
+            staging.chmod(0o755)
+            staging.rename(dst)
+            staging = None
+        except (zipfile.BadZipFile, tarfile.TarError, zlib.error, lzma.LZMAError,
+                EOFError, RuntimeError, OSError, ValueError) as e:
+            return ToolResult(id=call_id, content=f"archive error: {self._wrap_output(str(e))}", is_error=True)
+        finally:
+            if staging is not None:
+                shutil.rmtree(staging)
+
+        content = f"extracted {files} files and {directories} directories ({written} bytes) to {self._wrap_output(destination)}"
+        if skipped:
+            content += f"; skipped {skipped} links or special files"
+        return ToolResult(id=call_id, content=content)
 
     def _handle_file_move(self, args: dict) -> ToolResult:
         call_id = args["_call_id"]

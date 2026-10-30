@@ -1,11 +1,17 @@
+import bz2
+import gzip
+import io
 import json
 import os
 import re
 import socket
+import stat
+import tarfile
 import threading
 import time
 import urllib.error
 import urllib.parse
+import zipfile
 from contextlib import contextmanager
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -4051,6 +4057,316 @@ class TestFileCopy:
         (ws / "d").mkdir()
         r = _call(_registry(ws, _FILE_TOOLS), "file_copy", source="d", destination="d/inner")
         assert r.is_error and "inside the source" in r.content
+
+
+class TestArchiveExtract:
+    def _archive(self, ws, format="zip", entries=None):
+        if entries is None:
+            entries = [("nested/", None), ("nested/deep/", None),
+                       ("nested/deep/data.bin", b"\x00\xffhello"), ("root.txt", b"root")]
+        path = ws / "download"
+        if format == "zip":
+            with zipfile.ZipFile(path, "w") as archive:
+                for name, data in entries:
+                    archive.writestr(name, data or b"")
+        else:
+            mode = {"tar": "w", "tar.gz": "w:gz", "tar.bz2": "w:bz2", "tar.xz": "w:xz"}[format]
+            with tarfile.open(path, mode) as archive:
+                for name, data in entries:
+                    info = tarfile.TarInfo(name)
+                    info.type = tarfile.DIRTYPE if data is None else tarfile.REGTYPE
+                    info.size = len(data) if data is not None else 0
+                    archive.addfile(info, io.BytesIO(data) if data is not None else None)
+        return path
+
+    def _extract(self, ws, *, wrap=False, **arguments):
+        return _call(_registry(ws, {"archive_extract": "always"}, wrap=wrap),
+                     "archive_extract", **arguments)
+
+    @pytest.mark.parametrize("format", ["zip", "tar", "tar.gz", "tar.bz2", "tar.xz"])
+    def test_extracts_nested_files_and_directories(self, ws, format):
+        self._archive(ws, format)
+        result = self._extract(ws, path="download", destination="documents/unpacked")
+        assert not result.is_error
+        assert result.content == "extracted 2 files and 2 directories (11 bytes) to documents/unpacked"
+        assert (ws / "documents/unpacked/nested/deep/data.bin").read_bytes() == b"\x00\xffhello"
+        assert (ws / "documents/unpacked/root.txt").read_bytes() == b"root"
+        assert (ws / "documents/unpacked/nested/deep").is_dir()
+        assert sorted(p.name for p in (ws / "documents").iterdir()) == ["unpacked"]
+
+    @pytest.mark.parametrize(("format", "filename"), [("zip", "wrong.tar.gz"), ("tar.gz", "wrong.zip")])
+    def test_detects_content_independently_of_extension(self, ws, format, filename):
+        self._archive(ws, format).rename(ws / filename)
+        result = self._extract(ws, path=filename, destination="out")
+        assert not result.is_error
+        assert (ws / "out/nested/deep/data.bin").read_bytes() == b"\x00\xffhello"
+
+    @pytest.mark.parametrize("listing", [False, True])
+    def test_tar_with_zip_as_last_member_keeps_the_outer_members(self, ws, listing):
+        zipped = io.BytesIO()
+        with zipfile.ZipFile(zipped, "w") as archive:
+            archive.writestr("inner.txt", b"inner contents")
+        zip_bytes = zipped.getvalue()
+        readme = b"read the outer tar\n"
+        self._archive(ws, "tar", [("readme.txt", readme), ("nested.zip", zip_bytes)])
+        result = self._extract(ws, path="download", destination="out", list=listing)
+        assert not result.is_error
+        if listing:
+            assert result.content == f"readme.txt  {len(readme)}\nnested.zip  {len(zip_bytes)}"
+            assert sorted(p.name for p in ws.iterdir()) == ["download"]
+        else:
+            assert sorted(p.name for p in (ws / "out").iterdir()) == ["nested.zip", "readme.txt"]
+            assert (ws / "out/readme.txt").read_bytes() == readme
+            assert (ws / "out/nested.zip").read_bytes() == zip_bytes
+
+    def test_tar_root_directory_and_implicit_parents_are_supported(self, ws):
+        self._archive(ws, "tar", [(".", None), ("./nested/file", b"data")])
+        result = self._extract(ws, path="download", destination="out", wrap=True)
+        assert not result.is_error
+        assert re.fullmatch(
+            r'extracted 1 files and 1 directories \(4 bytes\) to <untrusted nonce="([^\"]+)">\nout\n</untrusted-\1>',
+            result.content,
+        )
+        assert (ws / "out/nested/file").read_bytes() == b"data"
+        assert stat.S_IMODE((ws / "out/nested").stat().st_mode) == 0o755
+
+    @pytest.mark.parametrize("format", ["zip", "tar"])
+    @pytest.mark.parametrize("name", ["../evil", "/abs", "a/../../evil", "a/../b", "", "/"])
+    def test_unsafe_names_refuse_the_whole_archive_without_writes(self, ws, format, name):
+        self._archive(ws, format, [("good", b"safe"), (name, b"evil")])
+        before = set(ws.parent.rglob("*"))
+        result = self._extract(ws, path="download", destination="new/parents/out", wrap=True)
+        assert result.is_error
+        assert "invalid archive member" in result.content
+        assert '<untrusted nonce="' in result.content
+        assert set(ws.parent.rglob("*")) == before
+
+    def test_zip_nul_name_is_rejected_before_zipfile_can_truncate_it(self, ws):
+        path = self._archive(ws, entries=[("badXname", b"evil")])
+        path.write_bytes(path.read_bytes().replace(b"badXname", b"bad\x00name"))
+        before = set(ws.parent.rglob("*"))
+        result = self._extract(ws, path="download", destination="out")
+        assert result.is_error and "invalid archive member" in result.content
+        assert set(ws.parent.rglob("*")) == before
+
+    def test_tar_links_and_special_files_are_skipped(self, ws):
+        outside = ws.parent / "outside"
+        outside.write_bytes(b"unchanged")
+        with tarfile.open(ws / "download", "w") as archive:
+            info = tarfile.TarInfo("regular")
+            info.size = 4
+            archive.addfile(info, io.BytesIO(b"safe"))
+            for name, kind, link in [
+                ("symlink", tarfile.SYMTYPE, str(outside)),
+                ("hardlink", tarfile.LNKTYPE, str(outside)),
+                ("internal", tarfile.LNKTYPE, "regular"),
+                ("device", tarfile.CHRTYPE, ""),
+                ("block", tarfile.BLKTYPE, ""),
+                ("fifo", tarfile.FIFOTYPE, ""),
+            ]:
+                info = tarfile.TarInfo(name)
+                info.type = kind
+                info.linkname = link
+                archive.addfile(info)
+        result = self._extract(ws, path="download", destination="out")
+        assert not result.is_error
+        assert result.content == "extracted 1 files and 0 directories (4 bytes) to out; skipped 6 links or special files"
+        assert [p.name for p in (ws / "out").iterdir()] == ["regular"]
+        assert outside.read_bytes() == b"unchanged"
+
+    def test_zip_symlink_is_skipped(self, ws):
+        outside = ws.parent / "outside"
+        outside.write_bytes(b"unchanged")
+        with zipfile.ZipFile(ws / "download", "w") as archive:
+            archive.writestr("regular", b"safe")
+            link = zipfile.ZipInfo("link")
+            link.create_system = 3
+            link.external_attr = (stat.S_IFLNK | 0o777) << 16
+            archive.writestr(link, str(outside))
+        result = self._extract(ws, path="download", destination="out")
+        assert not result.is_error and "; skipped 1 links or special files" in result.content
+        assert not (ws / "out/link").is_symlink()
+        assert not (ws / "out/link").exists()
+        assert outside.read_bytes() == b"unchanged"
+
+    @pytest.mark.parametrize("destination", ["config", "extensions/out", "state/out", "../out"])
+    def test_destination_and_member_protection(self, ws, destination):
+        self._archive(ws, entries=[("good", b"safe"), ("jobs.json", b"[]")])
+        before = set(ws.parent.rglob("*"))
+        result = self._extract(ws, path="download", destination=destination, wrap=True)
+        assert result.is_error
+        if destination == "config":
+            assert "protected archive member" in result.content and "jobs.json" in result.content
+            assert '<untrusted nonce="' in result.content
+        assert set(ws.parent.rglob("*")) == before
+
+    @pytest.mark.parametrize("directory", [False, True])
+    def test_existing_destination_is_never_replaced(self, ws, directory):
+        self._archive(ws)
+        target = ws / "out"
+        if directory:
+            target.mkdir()
+        else:
+            target.write_bytes(b"keep")
+        result = self._extract(ws, path="download", destination="out")
+        assert result.is_error
+        assert result.content == "destination exists: out. Delete it first or choose another name."
+        assert list(target.iterdir()) == [] if directory else target.read_bytes() == b"keep"
+
+    @pytest.mark.parametrize("format", ["zip", "tar"])
+    @pytest.mark.parametrize("second", ["same", "./same", "same/"])
+    def test_members_cannot_map_to_the_same_path(self, ws, format, second):
+        if format == "zip" and second == "same":
+            with pytest.warns(UserWarning, match="Duplicate name"):
+                self._archive(ws, format, [("same", b"one"), (second, b"two")])
+        else:
+            self._archive(ws, format, [("same", b"one"), (second, b"two")])
+        before = set(ws.parent.rglob("*"))
+        result = self._extract(ws, path="download", destination="out")
+        assert result.is_error and "duplicate archive member" in result.content
+        assert second in result.content
+        assert set(ws.parent.rglob("*")) == before
+
+    @pytest.mark.parametrize("format", ["zip", "tar"])
+    @pytest.mark.parametrize("listing", [False, True])
+    def test_entry_cap_stops_at_first_excess_member(self, ws, format, listing):
+        self._archive(ws, format, [("first", b""), ("second", b""), ("../unread", b"")])
+        before = set(ws.parent.rglob("*"))
+        with patch("faffmonkey.runtime.tools.MAX_ARCHIVE_MEMBERS", 1):
+            result = self._extract(ws, path="download", destination="out", list=listing)
+        assert result.is_error and "exceeds 1 entries at member: second" in result.content
+        assert set(ws.parent.rglob("*")) == before
+
+    @pytest.mark.parametrize("format", ["zip", "tar"])
+    def test_declared_total_size_is_checked_before_writes(self, ws, format):
+        self._archive(ws, format, [("first", b"12"), ("second", b"34")])
+        before = set(ws.parent.rglob("*"))
+        with patch("faffmonkey.runtime.tools.MAX_ARCHIVE_BYTES", 3):
+            result = self._extract(ws, path="download", destination="new/out")
+        assert result.is_error and "exceeds 3 bytes at member: second" in result.content
+        assert set(ws.parent.rglob("*")) == before
+
+    def test_actual_bytes_are_capped_even_if_metadata_understates_them(self, ws):
+        self._archive(ws, entries=[("small", b"x")])
+        before = set(ws.parent.rglob("*"))
+        with (patch("faffmonkey.runtime.tools.MAX_ARCHIVE_BYTES", 3),
+              patch.object(zipfile.ZipFile, "open", return_value=io.BytesIO(b"1234"))):
+            result = self._extract(ws, path="download", destination="out")
+        assert result.is_error and "exceeds 3 bytes at member: small" in result.content
+        assert set(ws.parent.rglob("*")) == before
+
+    @pytest.mark.parametrize("compress", [bz2.compress, gzip.compress], ids=["tar.bz2", "tar.gz"])
+    @pytest.mark.parametrize("listing", [False, True])
+    def test_tar_trailer_size_is_capped_before_any_writes(self, ws, compress, listing):
+        path = self._archive(ws, "tar", [("small", b"data")])
+        path.write_bytes(compress(path.read_bytes() + bytes(256 * 1024)))
+        before = set(ws.parent.rglob("*"))
+        with patch("faffmonkey.runtime.tools.MAX_ARCHIVE_BYTES", 64 * 1024):
+            result = self._extract(ws, path="download", destination="new/parents/out", list=listing, wrap=True)
+        assert result.is_error
+        assert re.fullmatch(
+            r'archive error: <untrusted nonce="([^\"]+)">\n'
+            r'archive exceeds 65536 bytes after its last member\n</untrusted-\1>',
+            result.content,
+        )
+        assert set(ws.parent.rglob("*")) == before
+
+    @pytest.mark.parametrize("removed", [8, 40])
+    def test_truncated_gzip_leaves_no_destination_or_staging_directory(self, ws, removed):
+        path = self._archive(ws, "tar.gz")
+        path.write_bytes(path.read_bytes()[:-removed])
+        before = set(ws.parent.rglob("*"))
+        result = self._extract(ws, path="download", destination="out", wrap=True)
+        assert result.is_error and "archive error:" in result.content
+        assert '<untrusted nonce="' in result.content
+        assert set(ws.parent.rglob("*")) == before
+
+    @pytest.mark.parametrize("failure", [zipfile.BadZipFile("bad CRC"), RuntimeError("encrypted member"), OSError("write failed")])
+    def test_extraction_failure_removes_staging_directory(self, ws, failure):
+        self._archive(ws)
+        before = set(ws.parent.rglob("*"))
+        with patch.object(zipfile.ZipFile, "open", side_effect=failure):
+            result = self._extract(ws, path="download", destination="out", wrap=True)
+        assert result.is_error and "archive error:" in result.content
+        assert '<untrusted nonce="' in result.content
+        assert set(ws.parent.rglob("*")) == before
+
+    def test_archive_permissions_are_not_applied(self, ws):
+        with tarfile.open(ws / "download", "w") as archive:
+            info = tarfile.TarInfo("executable")
+            info.mode = 0o4755
+            info.size = 1
+            archive.addfile(info, io.BytesIO(b"x"))
+        result = self._extract(ws, path="download", destination="out")
+        assert not result.is_error
+        assert stat.S_IMODE((ws / "out/executable").stat().st_mode) == 0o644
+        assert stat.S_IMODE((ws / "out").stat().st_mode) == 0o755
+
+    @pytest.mark.parametrize("format", ["zip", "tar"])
+    def test_listing_is_wrapped_ordered_and_needs_no_destination(self, ws, format):
+        path = self._archive(ws, format, [("dir/", None), ("dir/file", b"data")])
+        if format == "zip":
+            with zipfile.ZipFile(path, "a") as archive:
+                info = zipfile.ZipInfo("link")
+                info.external_attr = (stat.S_IFLNK | 0o777) << 16
+                archive.writestr(info, "../outside")
+        else:
+            with tarfile.open(path, "a") as archive:
+                info = tarfile.TarInfo("link")
+                info.type = tarfile.SYMTYPE
+                info.linkname = "../outside"
+                archive.addfile(info)
+        before = set(ws.parent.rglob("*"))
+        result = self._extract(ws, path="download", list=True, wrap=True)
+        assert not result.is_error
+        assert re.fullmatch(
+            r'<untrusted nonce="([^\"]+)">\ndir/\ndir/file  4\nlink  \(skipped: link or special file\)\n</untrusted-\1>',
+            result.content,
+        )
+        assert set(ws.parent.rglob("*")) == before
+
+    def test_long_listing_reports_omitted_entries(self, ws):
+        self._archive(ws, entries=[("one", b"1"), ("two/", None), ("three", b"333")])
+        with patch("faffmonkey.runtime.tools._MAX_LIST_ENTRIES", 1):
+            result = self._extract(ws, path="download", list=True)
+        assert not result.is_error
+        assert result.content == "one  1\n[2 more entries not shown]"
+        assert sorted(p.name for p in ws.iterdir()) == ["download"]
+
+    @pytest.mark.parametrize("kind", ["missing", "directory", "symlink", "plain", "traversal"])
+    def test_input_must_be_a_workspace_archive_file(self, ws, kind):
+        if kind == "directory":
+            (ws / "download").mkdir()
+        elif kind == "symlink":
+            self._archive(ws).rename(ws / "real")
+            (ws / "download").symlink_to(ws / "real")
+        elif kind == "plain":
+            (ws / "download").write_text("plain text")
+        result = self._extract(ws, path="../outside" if kind == "traversal" else "download", destination="out")
+        assert result.is_error
+        assert result.content == {
+            "missing": "not found: download",
+            "directory": "not a file: download",
+            "symlink": "path rejected: download is a symlink",
+            "plain": "not a zip or tar archive: download",
+            "traversal": "path rejected: ../outside",
+        }[kind]
+        assert not (ws / "out").exists()
+
+    @pytest.mark.parametrize(("arguments", "error"), [
+        ({}, "missing or invalid 'path' argument"),
+        ({"path": 3}, "missing or invalid 'path' argument"),
+        ({"path": ""}, "missing or invalid 'path' argument"),
+        ({"path": "download"}, "missing or invalid 'destination' argument"),
+        ({"path": "download", "destination": 3}, "missing or invalid 'destination' argument"),
+        ({"path": "download", "destination": ""}, "missing or invalid 'destination' argument"),
+        ({"path": "download", "list": "true"}, "'list' must be a boolean"),
+        ({"path": "download", "list": 1}, "'list' must be a boolean"),
+        ({"path": "download", "list": None}, "'list' must be a boolean"),
+    ])
+    def test_argument_validation(self, ws, arguments, error):
+        result = self._extract(ws, **arguments)
+        assert result.is_error and result.content == error
 
 
 class TestFileMove:

@@ -93,6 +93,7 @@ _TOOL_HINTS = {
     "file_edit": "replace an exact string in a workspace file",
     "file_search": "find text across workspace files, recursively; no grep or find needed",
     "file_copy": "copy a file or directory; no cp needed",
+    "archive_extract": "unpack or list a zip or tar archive; no unzip or tar needed",
     "file_move": "move or rename a file or directory; no mv needed",
     "file_delete": "delete a file or directory; no rm needed",
     "web_search": "search the web",

@@ -132,6 +132,7 @@ DEFAULT_TOOL_PERMISSIONS: dict[str, str] = {
     "file_edit": "always",
     "file_search": "always",
     "file_copy": "always",
+    "archive_extract": "always",
     "file_move": "always",
     "file_delete": "always",
     "shell_exec": "ask",
