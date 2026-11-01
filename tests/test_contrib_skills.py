@@ -1,11 +1,13 @@
 """Offline tests for contrib skill scripts (no network)."""
 
 import json
+import shlex
 import subprocess
 import sys
 import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -1527,6 +1529,440 @@ class TestWordDaily:
         assert out["word"] == "hola"
         assert out["languages"] == {"learning": "Spanish", "bridge": "English"}
         assert (sd / "words.json").read_bytes() == original_words
+
+
+class TestDreaming:
+    @pytest.fixture
+    def dream_env(self, tmp_path):
+        data = tmp_path / "skills-data" / "dreaming"
+        data.mkdir(parents=True)
+        (data / "dream-config.json").write_text(json.dumps({
+            "quietStart": 0, "quietEnd": 24, "dreamChance": 1.0,
+            "maxDreamsPerNight": 3, "dreamImages": False,
+        }))
+        return {
+            "WORKSPACE": str(tmp_path), "TZ": "Pacific/Kiritimati",
+            "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
+        }
+
+    def _post(
+        self, env, dream_file, index=1, intensity=4, mood="curious", *,
+        summary="A fleeting sense of home and the fear of losing it.",
+        image_prompt=None, medium=None, with_character=False, shot=None,
+    ):
+        command = [
+            "--dream-file", str(dream_file), "--dream-index", str(index),
+            "--intensity", str(intensity), "--mood", mood,
+            "--summary", summary,
+        ]
+        for flag, value in (("--image-prompt", image_prompt), ("--medium", medium), ("--shot", shot)):
+            if value is not None:
+                command.extend([flag, value])
+        if with_character:
+            command.append("--with-character")
+        return _run("dreaming", "post-dream.py", command, env)
+
+    @pytest.fixture
+    def dream_image_env(self, tmp_path, dream_env):
+        config_file = tmp_path / "skills-data" / "dreaming" / "dream-config.json"
+        config = json.loads(config_file.read_text())
+        config.update({
+            "dreamImages": True, "dreamImageThreshold": 4,
+            "mediums": {"oil": "Rich colour and crisp brushwork", "abstract": "Layered paper collage"},
+        })
+        config_file.write_text(json.dumps(config))
+        generator = tmp_path / "fake image.py"
+        selfie = tmp_path / "skills" / "selfie" / "scripts" / "selfie.py"
+        selfie.parent.mkdir(parents=True)
+        for script in (generator, selfie):
+            script.write_text(
+                "import json, os, sys\n"
+                "from pathlib import Path\n"
+                "root = Path(os.environ['WORKSPACE'])\n"
+                "(root / 'image-args.json').write_text(json.dumps({\n"
+                "    'script': Path(__file__).name, 'args': sys.argv[1:],\n"
+                "}))\n"
+                "if os.environ.get('FAIL_DREAM_IMAGE'):\n"
+                "    raise SystemExit('image failed')\n"
+                "Path(sys.argv[sys.argv.index('--output') + 1]).write_bytes(b'fake png')\n"
+            )
+        dream_env["IMAGE_GEN_CMD"] = shlex.join([sys.executable, str(generator)])
+        return dream_env
+
+    @pytest.fixture
+    def dream_file(self, tmp_path):
+        path = tmp_path / "memory" / "dreams" / "2026-01-02-b.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("## Dream two\n\nA bird sits by the window.\n")
+        return path
+
+    def test_seeds_read_daily_log_and_nested_archive(self, tmp_path, dream_env):
+        yesterday = (datetime.now(ZoneInfo(dream_env["TZ"])) - timedelta(days=1)).date()
+        daily = tmp_path / "memory" / "daily"
+        daily.mkdir(parents=True)
+        (daily / f"{yesterday}.md").write_text("Yesterday we planted a pear tree.\n")
+        projects = tmp_path / "memory" / "projects"
+        projects.mkdir()
+        (projects / "orchard.md").write_text("The orchard has a stone wall.\n")
+
+        result = _run("dreaming", "should-dream.py", [], dream_env)
+
+        assert result.returncode == 0, result.stderr
+        seeds = json.loads(result.stdout)["seeds"]
+        assert "Yesterday we planted a pear tree." in seeds["yesterday"]
+        assert seeds["archival"] == "The orchard has a stone wall."
+        assert "Yesterday" not in seeds["archival"]
+
+    def test_yesterday_alone_is_not_an_archival_seed(self, tmp_path, dream_env):
+        yesterday = (datetime.now(ZoneInfo(dream_env["TZ"])) - timedelta(days=1)).date()
+        daily = tmp_path / "memory" / "daily"
+        daily.mkdir(parents=True)
+        (daily / f"{yesterday}.md").write_text("Yesterday is not archival.\n")
+
+        result = _run("dreaming", "should-dream.py", [], dream_env)
+
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)["seeds"]["archival"] == ""
+
+    @pytest.mark.parametrize("stored_day,count,expected_index", [
+        ("today", 2, 3), ("yesterday", 3, 1), (None, 0, 1),
+    ])
+    def test_should_dream_does_not_change_state(
+        self, tmp_path, dream_env, stored_day, count, expected_index,
+    ):
+        state = tmp_path / "skills-data" / "dreaming" / "dream-state.json"
+        original = None
+        if stored_day:
+            day = datetime.now(ZoneInfo(dream_env["TZ"])).date()
+            if stored_day == "yesterday":
+                day -= timedelta(days=1)
+            original = json.dumps({"lastDreamDate": str(day), "dreamsTonight": count})
+            state.write_text(original)
+
+        for _ in range(2):
+            result = _run("dreaming", "should-dream.py", [], dream_env)
+            assert result.returncode == 0, result.stderr
+            assert json.loads(result.stdout)["dreamIndex"] == expected_index
+            assert (state.read_text() if state.exists() else None) == original
+
+    @pytest.mark.parametrize("previous_state", ["absent", "yesterday", "today"])
+    def test_post_dream_counts_until_nightly_limit(self, tmp_path, dream_env, previous_state):
+        today = datetime.now(ZoneInfo(dream_env["TZ"])).date()
+        state = tmp_path / "skills-data" / "dreaming" / "dream-state.json"
+        initial_count = 0
+        if previous_state != "absent":
+            day = today if previous_state == "today" else today - timedelta(days=1)
+            state.write_text(json.dumps({"lastDreamDate": str(day), "dreamsTonight": 2}))
+            initial_count = 2 if previous_state == "today" else 0
+        dream_file = tmp_path / "memory" / "dreams" / f"{today}.md"
+        dream_file.parent.mkdir(parents=True)
+        dream_file.write_text(f"# Dreams, {today}\n")
+        config = json.loads((state.parent / "dream-config.json").read_text())
+
+        for count in range(initial_count, config["maxDreamsPerNight"]):
+            should = _run("dreaming", "should-dream.py", [], dream_env)
+            assert should.returncode == 0, should.stderr
+            index = json.loads(should.stdout)["dreamIndex"]
+            assert index == count + 1
+            with dream_file.open("a") as stream:
+                stream.write(f"\n## Dream {index}\n\nA bird sits by the window.\n")
+            post = self._post(dream_env, dream_file, index)
+            assert post.returncode == 0, post.stderr
+            assert json.loads(state.read_text()) == {
+                "lastDreamDate": str(today), "dreamsTonight": index,
+            }
+
+        result = _run("dreaming", "should-dream.py", [], dream_env)
+        assert result.returncode == 1
+        assert "Nightly limit reached" in result.stderr
+
+    @pytest.mark.parametrize("intensity,mood", [(3, "serene"), (4, "curious")])
+    def test_second_dream_gets_its_own_score(self, tmp_path, dream_env, intensity, mood):
+        dream_file = tmp_path / "memory" / "dreams" / "2026-01-02.md"
+        dream_file.parent.mkdir(parents=True)
+        first = "## Dream one\n\nA bird sits by the window.\n"
+        dream_file.write_text(first)
+        result = self._post(dream_env, dream_file)
+        assert result.returncode == 0, result.stderr
+        scored_first = dream_file.read_text()
+        with dream_file.open("a") as stream:
+            stream.write("\n## 05:15: dream: A garden\n\nA tree glows.\n")
+
+        result = self._post(dream_env, dream_file, 2, intensity, mood)
+
+        assert result.returncode == 0, result.stderr
+        content = dream_file.read_text()
+        assert content.startswith(scored_first)
+        assert content.count("**Intensity:**") == 2
+        assert (
+            "## 05:15: dream: A garden\n"
+            f"**Intensity:** {intensity}/7 | **Mood:** {mood}\n"
+        ) in content
+
+    def test_post_dream_rerun_does_not_rescore_or_recount(self, tmp_path, dream_env):
+        dream_file = tmp_path / "memory" / "dreams" / "2026-01-02.md"
+        dream_file.parent.mkdir(parents=True)
+        dream_file.write_text("## Dream one\n\nA bird sits by the window.\n")
+        result = self._post(dream_env, dream_file)
+        assert result.returncode == 0, result.stderr
+        original = dream_file.read_bytes()
+        state = tmp_path / "skills-data" / "dreaming" / "dream-state.json"
+        original_state = state.read_bytes()
+
+        result = self._post(dream_env, dream_file, intensity=3, mood="serene")
+
+        assert result.returncode == 0, result.stderr
+        assert dream_file.read_bytes() == original
+        assert dream_file.read_text().count("**Intensity:**") == 1
+        assert state.read_bytes() == original_state
+        assert json.loads(original_state)["dreamsTonight"] == 1
+
+    @pytest.mark.parametrize("kind", ["absolute", "parent", "symlink", "directory-symlink"])
+    def test_outside_dream_files_are_refused_without_writes(self, tmp_path, dream_env, kind):
+        workspace = tmp_path / "workspace"
+        dreams = workspace / "memory" / "dreams"
+        dreams.mkdir(parents=True)
+        dream_env["WORKSPACE"] = str(workspace)
+        target = tmp_path / "outside.md"
+        original = b"## Dream outside\n\nLeave this file alone.\n"
+        target.write_bytes(original)
+        if kind == "absolute":
+            argument = target
+        elif kind == "parent":
+            argument = Path("../outside.md")
+        elif kind == "symlink":
+            argument = dreams / "link.md"
+            argument.symlink_to(target)
+        else:
+            dreams.rmdir()
+            dreams.symlink_to(tmp_path, target_is_directory=True)
+            argument = dreams / target.name
+
+        result = self._post(dream_env, argument, intensity=6)
+
+        assert result.returncode == 1
+        assert "inside memory/dreams/" in result.stderr
+        assert target.read_bytes() == original
+        assert not (workspace / "skills-data").exists()
+        assert not (dreams / "images").exists()
+
+    def test_no_image_without_agent_prompt(self, tmp_path, dream_image_env, dream_file):
+        """A vivid dream and concrete prose never opt into an image on their own."""
+        result = self._post(dream_image_env, dream_file, intensity=6)
+
+        assert result.returncode == 0, result.stderr
+        assert not (tmp_path / "image-args.json").exists()
+        assert not (dream_file.parent / "images").exists()
+        assert "**Medium:**" not in dream_file.read_text()
+
+    @pytest.mark.parametrize("enabled,intensity", [(False, 6), (True, 3)])
+    def test_image_respects_opt_in_and_threshold(
+        self, tmp_path, dream_image_env, dream_file, enabled, intensity,
+    ):
+        """An image prompt cannot bypass the operator's image switch or threshold."""
+        config_file = tmp_path / "skills-data" / "dreaming" / "dream-config.json"
+        config = json.loads(config_file.read_text())
+        config["dreamImages"] = enabled
+        config_file.write_text(json.dumps(config))
+
+        result = self._post(
+            dream_image_env, dream_file, intensity=intensity,
+            image_prompt="Gravity turns turquoise.", medium="oil",
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert not (tmp_path / "image-args.json").exists()
+        assert not (dream_file.parent / "images").exists()
+        assert "**Medium:**" not in dream_file.read_text()
+
+    @pytest.mark.parametrize("medium", [None, "unknown"])
+    def test_image_requires_a_configured_medium(
+        self, tmp_path, dream_image_env, dream_file, medium,
+    ):
+        """Missing or unknown mediums skip the image and name the available choices."""
+        result = self._post(
+            dream_image_env, dream_file, image_prompt="Gravity turns turquoise.", medium=medium,
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert "valid mediums:" in result.stderr
+        assert "oil" in result.stderr
+        assert "abstract" in result.stderr
+        assert not (tmp_path / "image-args.json").exists()
+        assert not (dream_file.parent / "images").exists()
+        assert "**Medium:**" not in dream_file.read_text()
+
+    @pytest.mark.parametrize("medium,description", [
+        ("oil", "Rich colour and crisp brushwork"), ("abstract", "Layered paper collage"),
+    ])
+    @pytest.mark.parametrize("shot", [None, "close-up", "full-body", "wide"])
+    def test_character_image_passes_agent_choices_to_selfie(
+        self, tmp_path, dream_image_env, dream_file, medium, description, shot,
+    ):
+        """Character presence alone selects selfie, with the chosen expression, framing and look."""
+        prompt = "Gravity turns turquoise."
+        result = self._post(
+            dream_image_env, dream_file, index=2, mood="reflective", image_prompt=prompt,
+            medium=medium, with_character=True, shot=shot,
+        )
+
+        assert result.returncode == 0, result.stderr
+        output = tmp_path / "memory" / "dreams" / "images" / "2026-01-02-dream2.png"
+        invocation = json.loads((tmp_path / "image-args.json").read_text())
+        assert invocation["script"] == "selfie.py"
+        arguments = invocation["args"]
+        assert dict(zip(arguments[::2], arguments[1::2])) == {
+            "--prompt": prompt, "--style": description, "--mood": "reflective",
+            "--shot": shot or "full-body", "--output": str(output),
+        }
+        assert output.read_bytes() == b"fake png"
+        assert f"MEDIA: {output}" in result.stdout
+        assert f"**Intensity:** 4/7 | **Mood:** reflective | **Medium:** {medium}\n" in dream_file.read_text()
+
+    @pytest.mark.parametrize("medium,description", [
+        ("oil", "Rich colour and crisp brushwork"), ("abstract", "Layered paper collage"),
+    ])
+    def test_image_without_character_uses_generation(
+        self, tmp_path, dream_image_env, dream_file, medium, description,
+    ):
+        """Any medium can use plain generation, even when selfie is installed."""
+        prompt = "Gravity turns turquoise."
+        result = self._post(
+            dream_image_env, dream_file, index=2, image_prompt=prompt, medium=medium,
+        )
+
+        assert result.returncode == 0, result.stderr
+        output = tmp_path / "memory" / "dreams" / "images" / "2026-01-02-dream2.png"
+        invocation = json.loads((tmp_path / "image-args.json").read_text())
+        assert invocation["script"] == "fake image.py"
+        arguments = invocation["args"]
+        assert dict(zip(arguments[::2], arguments[1::2])) == {
+            "--prompt": f"Gravity turns turquoise. {description}", "--output": str(output),
+        }
+        assert output.read_bytes() == b"fake png"
+        assert f"MEDIA: {output}" in result.stdout
+        assert f"**Intensity:** 4/7 | **Mood:** curious | **Medium:** {medium}\n" in dream_file.read_text()
+
+    def test_character_without_selfie_falls_back_to_generation(
+        self, tmp_path, dream_image_env, dream_file,
+    ):
+        """A missing selfie skill falls back to generation and explains the lost reference."""
+        (tmp_path / "skills" / "selfie" / "scripts" / "selfie.py").unlink()
+        result = self._post(
+            dream_image_env, dream_file, image_prompt="Gravity turns turquoise.",
+            medium="oil", with_character=True,
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert "selfie skill not installed" in result.stderr
+        invocation = json.loads((tmp_path / "image-args.json").read_text())
+        assert invocation["script"] == "fake image.py"
+        arguments = invocation["args"]
+        assert arguments[arguments.index("--prompt") + 1] == (
+            "Gravity turns turquoise. Rich colour and crisp brushwork"
+        )
+        assert "**Medium:** oil" in dream_file.read_text()
+
+    def test_missing_image_command_does_not_record_medium(
+        self, tmp_path, dream_image_env, dream_file,
+    ):
+        """An unavailable generation command is a skip, not an image attempt."""
+        del dream_image_env["IMAGE_GEN_CMD"]
+        result = self._post(
+            dream_image_env, dream_file, image_prompt="Gravity turns turquoise.", medium="oil",
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert "IMAGE_GEN_CMD not set" in result.stderr
+        assert not (tmp_path / "image-args.json").exists()
+        assert not (dream_file.parent / "images").exists()
+        assert "**Medium:**" not in dream_file.read_text()
+
+    def test_failed_image_attempt_records_medium(self, tmp_path, dream_image_env, dream_file):
+        """The header records an attempted medium even when the image command fails."""
+        dream_image_env["FAIL_DREAM_IMAGE"] = "1"
+        result = self._post(
+            dream_image_env, dream_file, image_prompt="Gravity turns turquoise.", medium="oil",
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert (tmp_path / "image-args.json").is_file()
+        assert "dream image failed:" in result.stderr
+        assert "**Intensity:** 4/7 | **Mood:** curious | **Medium:** oil\n" in dream_file.read_text()
+        assert "MEDIA:" not in result.stdout
+
+    def test_summary_is_separate_from_image_prompt(self, tmp_path, dream_image_env, dream_file):
+        """Preconscious keeps the dream's meaning while the image command receives its own prose."""
+        add_script = tmp_path / "skills" / "preconscious" / "scripts" / "add.py"
+        add_script.parent.mkdir(parents=True)
+        add_script.write_text(
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "Path('preconscious-args.json').write_text(json.dumps(sys.argv[1:]))\n"
+        )
+        summary = "The dream was about the fear of losing a familiar belonging."
+        prompt = "Gravity turns turquoise."
+        result = self._post(
+            dream_image_env, dream_file, intensity=6,
+            summary=summary, image_prompt=prompt, medium="oil",
+        )
+
+        assert result.returncode == 0, result.stderr
+        preconscious = json.loads((tmp_path / "preconscious-args.json").read_text())
+        assert preconscious == [f"Dream: {summary}", "5", "4"]
+        arguments = json.loads((tmp_path / "image-args.json").read_text())["args"]
+        assert arguments[arguments.index("--prompt") + 1] == "Gravity turns turquoise. Rich colour and crisp brushwork"
+
+    def test_should_dream_reports_configured_mediums_without_history(self, tmp_path, dream_image_env):
+        """The agent sees the operator's medium descriptions and an empty history on first use."""
+        result = _run("dreaming", "should-dream.py", [], dream_image_env)
+
+        assert result.returncode == 0, result.stderr
+        data = json.loads(result.stdout)
+        assert data["mediums"] == {
+            "oil": "Rich colour and crisp brushwork", "abstract": "Layered paper collage",
+        }
+        assert data["recentMediums"] == []
+
+    def test_should_dream_reports_five_newest_header_mediums(self, tmp_path, dream_image_env):
+        """Dated files and reverse header order determine the last five mediums, retaining repeats."""
+        dreams = tmp_path / "memory" / "dreams"
+        dreams.mkdir(parents=True)
+        for day, mediums in [
+            (5, [None]), (4, ["gouache", "oil", None]), (3, ["oil"]),
+            (2, ["retired-medium", "bw35"]), (1, ["animation"]),
+        ]:
+            text = "# Dreams\n"
+            for index, medium in enumerate(mediums):
+                text += f"\n## Dream {index + 1}\n**Intensity:** 6/7 | **Mood:** curious"
+                if medium:
+                    text += f" | **Medium:** {medium}"
+                text += "\n\nDream prose.\n**Medium:** not a scoring header\n"
+            (dreams / f"2026-01-{day:02d}.md").write_text(text)
+
+        result = _run("dreaming", "should-dream.py", [], dream_image_env)
+
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)["recentMediums"] == [
+            "oil", "gouache", "oil", "bw35", "retired-medium",
+        ]
+
+    @pytest.mark.parametrize("source", ["seed", "custom"])
+    def test_topic_prompt_reaches_agent_as_written(self, tmp_path, dream_env, source):
+        """Topics are plain prompts, including colons within their prose."""
+        if source == "seed":
+            topics = json.loads((_CONTRIB_SKILLS / "dreaming" / "seed" / "dream-topics.json").read_text())["topics"]
+        else:
+            topics = ["A doorway: the tide comes in through it"]
+            path = tmp_path / "skills-data" / "dreaming" / "dream-topics.json"
+            path.write_text(json.dumps({"topics": topics}))
+
+        result = _run("dreaming", "should-dream.py", [], dream_env)
+
+        assert result.returncode == 0, result.stderr
+        data = json.loads(result.stdout)
+        assert data["prompt"] in topics
+        assert "category" not in data
 
 
 class TestWeeklyStateOfMe:

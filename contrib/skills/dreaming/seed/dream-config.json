@@ -1,0 +1,20 @@
+{
+  "quietStart": 1,
+  "quietEnd": 6,
+  "maxDreamsPerNight": 3,
+  "dreamChance": 1.0,
+  "dreamImages": false,
+  "dreamImageThreshold": 4,
+  "mediums": {
+    "polaroid": "square instant photo with a thick white border, flash-lit, soft focus, faded colours with a blue-green cast",
+    "iphone": "sharp phone photo, wide lens, bright even exposure, crisp detail",
+    "kodak": "1980s colour print, warm yellow-red colours, faded and slightly overexposed",
+    "pentax110": "pocket-camera snapshot on tiny film, heavy grain, soft focus, dark corners, muted colours",
+    "bw35": "black-and-white 35mm film photo, heavy grain, soft natural light, rich blacks",
+    "animation": "hand-drawn animation still, clean ink lines, flat painted colour, soft watercolour backgrounds",
+    "3d": "stylised 3D animated film render, smooth simplified skin and fabric, clean CG surfaces, soft painterly lighting",
+    "watercolour": "watercolour painting, transparent washes, soft edges, paper texture showing through",
+    "gouache": "gouache illustration, opaque matte colour, visible brush marks, flat shapes",
+    "oil": "oil painting, crisp brushwork, rich colour, defined edges"
+  }
+}

@@ -85,6 +85,7 @@ docker compose exec faffmonkey faff skill install weather
 | **github-deps** | Watch GitHub repos for new releases via their Atom feeds | |
 | **word-daily** | One vocabulary word a day with spaced repetition, any language pair | |
 | **weekly-state-of-me** | Weekly self-reflection over memory and learnings | |
+| **dreaming** | Dreams in quiet hours from recent memory, written to `memory/dreams/`, with optional images | |
 | **openrouter-image-simple** | Generate, edit and analyse images via OpenRouter | `OPENROUTER_API_KEY` |
 | **venice-ai-media** | Generate, edit and upscale images, image-to-video, via Venice AI | `VENICE_API_KEY` |
 

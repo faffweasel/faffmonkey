@@ -366,6 +366,7 @@ class TestInstallSetupChecklist:
         ("digest-engine", ["separate cron job for each digest", "alone does not run anything"]),
         ("github-deps", ["public repositories", "On-demand checks do not need a job"]),
         ("weekly-state-of-me", ["Sundays at 08:00", "capable model slot"]),
+        ("dreaming", ["after the nightly rollover", "Optional dream images"]),
         ("aqi", ["Optional automation", "watch_threshold", "On-demand queries need no job"]),
         ("weather", ["Optional automation", "rain alerts", "On-demand queries need no job"]),
         ("calendar", ["at least one calendar source", "No scheduled job is needed"]),
