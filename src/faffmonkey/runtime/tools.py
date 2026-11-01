@@ -524,7 +524,7 @@ TOOL_SCHEMAS: list[dict] = [
         "type": "function",
         "function": {
             "name": "shell_exec",
-            "description": "Execute a shell command inside the container (600s timeout).",
+            "description": "Execute a shell command in the workspace root (600s timeout). Paths are relative to the workspace root (no workspace/ prefix).",
             "parameters": {
                 "type": "object",
                 "properties": {

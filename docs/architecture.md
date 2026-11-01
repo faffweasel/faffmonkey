@@ -197,7 +197,8 @@ mode, so `"cron_default": "cheap"` covers every job without a `model`.
 USER.md, AGENTS.md, tool summary (exactly the tools that loop offers the
 model), voice note (when a transcriber or
 synthesiser is configured), skill catalog (names and descriptions
-only), instruction-source policy, current time and location, MEMORY.md,
+only), instruction-source policy, workspace guidance (the agent works
+in the workspace root and stays in it), current time and location, MEMORY.md,
 LEARNINGS.md, today and yesterday's daily logs (memory/daily/YYYY-MM-DD.md),
 pending carry-over items, and the preconscious buffer. Isolated cron
 sessions load a reduced subset: SOUL.md, IDENTITY.md, USER.md, AGENTS.md,
@@ -912,7 +913,10 @@ Defence in depth, from the outside in:
    including one the agent has just written, with no approval and
    no blocklist, on every channel; at `ask` each call needs approval,
    so it is offered only in `faff chat`. The shell controls limit how the
-   agent runs a command, not what code it can run. skill_invoke runs
+   agent runs a command, not what code it can run. The system prompt
+   tells the agent to stay in the workspace. This is guidance, not a
+   boundary: shell_exec and skill scripts can reach whatever the
+   container user can. skill_invoke runs
    scripts with no trust check. The skill_invoke and shell_exec
    permissions gate the model's calls only: the heartbeat watchdog,
    cron jobs with `session: none`, the memory index refresh after a
