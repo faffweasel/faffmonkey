@@ -8,8 +8,12 @@ While the agent is up, use `docker compose exec faffmonkey faff <command>`
 inside its container; use `docker compose run --rm faffmonkey faff <command>`
 only when it is not running, for the first `faff init` and `faff setup provider`
 before `docker compose up -d`, or after `docker compose stop`.
-Commands shown as `./bin/faff ...` run on the host because `extensions/`
-is read-only in the container.
+Commands shown as `./bin/faff ...` run the checkout's code on the host,
+outside the container, because `extensions/` is read-only in the
+container. Use `./bin/faff` only for the commands these docs show with it.
+Runtime commands (`chat`, `run`, `cron run`) go through
+`docker compose exec`; started with `./bin/faff`, they run the agent's
+tools and skill scripts on the host.
 Host commands that touch `sessions.db` or replace the data root require
 the agent to be stopped.
 
@@ -65,6 +69,11 @@ and run `docker compose up -d`.
 error.
 
 ## Talking to the agent
+
+Everything you send counts as yours, forwarded and pasted text included,
+so the agent may act on instructions inside it. Say when text is only
+data, or save it as a file and ask the agent to read it: file_read
+returns it wrapped as data.
 
 ### Channels
 
@@ -395,7 +404,10 @@ stored, and listed in the output. The backup is never deleted by faff.
 together, ordered by timestamp, and deletes older ones. Tarballs from
 before this version have no prefix and are never pruned. `backups/`
 sits outside everything it protects, and on-disk is still one disk:
-copy snapshots off the machine.
+copy snapshots off the machine. Code the agent runs can change or
+delete the snapshots in `backups/`, which is mounted read-write.
+After a suspected compromise, restore from a copy kept off the machine
+and reinstall extensions with `./bin/faff update-extension <name>`.
 Retention deletes from the live database only; a tarball keeps
 `sessions.db` as it was when taken, until `faff update` prunes it
 (update and pre-restore) or you delete it (`faff backup` and older ones).
@@ -448,7 +460,13 @@ and refuse `state/.env`, `state/config.json` and
 the last). Skill scripts and shell commands are not: they run as the same
 user as faff, inherit its environment with every key from
 `state/.env`, and can read anything in `state/`. The container is
-the only boundary around them; see
+the only boundary around them. They can also change anything in
+`state/` and `backups/`, so use keys you can revoke. They can reach
+the LAN, the Docker host and cloud metadata; blocking that is a host
+firewall matter. web_fetch at its default `always` can send workspace
+text out in a URL; for control over outbound fetches set it to `ask`,
+after which it is offered only in `faff chat`. The skill_invoke and
+shell_exec permissions gate the model's calls only; see
 [Security model](architecture.md#security-model).
 
 The agent keeps scratch files in `workspace/tmp/`, and the runtime

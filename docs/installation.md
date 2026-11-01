@@ -10,8 +10,9 @@ Getting from a clone to a running agent. Everything after that
 
 - Docker with BuildKit
 - Docker Compose
-- Python 3.14+ on the host, only for the extension wizards
-  (`./bin/faff setup telegram` and friends run outside the container)
+- Python 3.14+ on the host, for the commands these docs run with
+  `./bin/faff` (extension setup, update, update-extension, restore,
+  skill install)
 
 Clone the repository anywhere (`git clone https://github.com/faffweasel/faffmonkey.git`).
 The checkout is only code: your data lives in the data root, `$FAFF_HOME`
@@ -185,6 +186,9 @@ Host commands read API keys from their environment, not `state/.env`.
 Before starting chat, securely supply the variables required by your
 provider; see [Configuration](configuration.md#stateenv).
 
+There is no container here, so shell_exec and skill scripts run on
+your machine as you.
+
 ```bash
 .venv/bin/python bin/faff chat
 ```
@@ -210,8 +214,9 @@ workspace/config/       Agent-facing config (jobs.json)
 workspace/documents/    Files the agent writes for you, and files you give it; searchable
 workspace/tmp/          Scratch space
 state/                  Runtime config and secrets (0700)
-state/backups/          Snapshots (0700)
+state/backups/          Memory file backups from nightly rollover (0700)
 extensions/             Extension modules (0700)
+backups/                Snapshots from faff backup, faff update and restore (0700)
 ```
 
 | File | Source | Content |
@@ -226,7 +231,7 @@ extensions/             Extension modules (0700)
 | `workspace/config/jobs.json` | generated | `[]`; the first channel wizard adds the heartbeat, morning and preconscious-decay jobs |
 | `state/config.json` | generated | Defaults with your timezone and active hours |
 | `state/.env` | generated | API key template (0600) |
-| `state/commands.json` | generated | `{}`, the command seam between skills |
+| `state/commands.json` | generated | `{}`, the command seam between skills; not for secrets, keys go in `state/.env` |
 | `extensions/.origin.json` | generated | `{}` |
 | `requirements.extra.txt` | generated | Empty, for extension pip dependencies |
 

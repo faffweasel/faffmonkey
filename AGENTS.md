@@ -43,7 +43,7 @@ Key constraints:
 - All seam interfaces are in `src/faffmonkey/seams/`. They are `typing.Protocol` classes.
 - All config-driven seam wiring happens in `src/faffmonkey/wiring.py`. It is the only place a seam implementation is chosen from config; the CLI resolves channels through the same helpers.
 - Noop defaults exist for every optional seam. The agent runs with zero optional config.
-- `workspace/` is the agent's world. `state/` is runtime config. file_read and file_write cannot reach `state/`; shell_exec can, so the container is the real boundary. Only `faff chat` can prompt for shell_exec approval. Under `faff run` (Telegram, Discord) and in cron, nothing can approve a call, so shell_exec runs only commands matching `tools.shell_preapproved`, or everything if its permission is `always`.
+- `workspace/` is the agent's world. `state/` is runtime config. file_read and file_write cannot reach `state/`; shell_exec and skill scripts can, so the container is the real boundary. Only `faff chat` can prompt for shell_exec approval. Under `faff run` (Telegram, Discord) and in cron, nothing can approve a call, so shell_exec runs only commands matching `tools.shell_preapproved`, or everything if its permission is `always`.
 
 ## File Structure
 
@@ -171,7 +171,7 @@ Do not report tests pass without showing the output.
 ## Security
 
 - Secrets in `state/.env`, loaded as environment variables. Never in workspace, never in code.
-- File tools restricted to workspace/ paths. Reject any path with `..` traversal.
+- File tools restricted to workspace/ paths. A path is resolved and refused if it lands outside workspace/, `..` included.
 - `runtime/blocklist.py` patterns checked BEFORE tool permission checking. No override.
 - `runtime/redaction.py` strips API key patterns from all outbound messages.
 - The container is the trust boundary, not workspace path restrictions. Document this honestly.

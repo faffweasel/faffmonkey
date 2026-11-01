@@ -58,8 +58,9 @@ is a second checkout with its own .env and data root.
   dumps retain at most 10 files.
 - **state/** holds config.json, .env (secrets), commands.json,
   sessions.db, main-session.lock, trusted.json, cron-state.json, logs/,
-  backups/ (memory backups). File tools cannot reach it; shell can,
-  because the container, not the path check, is the security perimeter.
+  backups/ (memory backups). File tools cannot reach it; shell_exec
+  and skill scripts can, because the container, not the path check,
+  is the security perimeter.
 - **contrib/** supplies seam implementations and optional skills. Setup
   wizards copy seam modules into extensions/; `faff skill install <name>`
   copies skills into workspace/skills/. Both record provenance in
@@ -875,12 +876,18 @@ files are corrected, they do not arbitrate.
 
 Defence in depth, from the outside in:
 
-1. **Container boundary** is the primary perimeter; all tool execution
-   happens inside it.
+1. **Container boundary** is the perimeter for what runs inside it.
+   `faff run` is the container's process; `faff chat` and `faff cron run`
+   reach it through `docker compose exec`. `./bin/faff` runs the
+   checkout's code on the host: a runtime command started that way
+   (`chat`, `run`, `cron run`) runs tools and skill scripts on the host,
+   as the operator.
 2. **Stdlib-only core**: the core runtime has no third-party Python
    dependencies. Optional seam implementations may add packages.
 3. **Workspace restriction**: file tools resolve-then-prefix-check
-   paths, reject traversal and symlinks (writes use O_NOFOLLOW).
+   paths and refuse a path that resolves outside the workspace (a `..`
+   that stays inside is allowed). They reject symlinks (writes use
+   O_NOFOLLOW).
 4. **Shell controls**: default `ask`. Only `faff chat` can prompt for
    approval. Under `faff run` (Telegram, Discord) and in cron agent
    jobs there is no prompt, so `ask` tools are not offered; shell_exec
@@ -897,12 +904,19 @@ Defence in depth, from the outside in:
    including one the agent has just written, with no approval and
    no blocklist, on every channel; at `ask` each call needs approval,
    so it is offered only in `faff chat`. The shell controls limit how the
-   agent runs a command, not what code it can run.
+   agent runs a command, not what code it can run. skill_invoke runs
+   scripts with no trust check. The skill_invoke and shell_exec
+   permissions gate the model's calls only: the heartbeat watchdog,
+   cron jobs with `session: none`, the memory index refresh after a
+   daily note, and the owner's `/skill` command run skill scripts
+   whatever those permissions say. The agent can edit those scripts,
+   so `never` does not stop agent-written code from running.
 5. **Protected paths**: writes to `state/.env`, `state/config.json`,
    `config/jobs.json` and `ROLLOVER.md` are refused by the file tools,
    with a result naming the route instead: the cron-manager skill for jobs.json, the
    operator by hand for `state/` and `ROLLOVER.md`. ROLLOVER.md steers
-   the nightly writer that can change every memory file. Injected
+   the nightly writer that rewrites the day's log and edits MEMORY.md
+   and the person and project files under memory/. Injected
    content can steer the agent, so only the operator edits it by hand.
    The result states that there is no file-tool approval override.
    The identity files (SOUL.md,
@@ -911,16 +925,31 @@ Defence in depth, from the outside in:
    and fills in what the scaffold leaves, and customises installed
    ones (a modified built-in is left alone by `faff update`, which
    says so). The rule about asking before rewriting SOUL.md or
-   IDENTITY.md lives in AGENTS.md, not in code. Because identity files
-   and SKILL.md are loaded unfiltered (item 6), the agent writing them
-   is the one path by which injected content could persist; `chmod
-   444` is the operator's opt-in if that trade is not wanted.
+   IDENTITY.md lives in AGENTS.md, not in code. SOUL.md, IDENTITY.md,
+   USER.md and AGENTS.md, and each skill's name and description
+   (SKILL.md frontmatter, in the skill catalog), enter the system prompt
+   every turn unwrapped (bootstrap.py, `load_bootstrap`; skills.py,
+   `scan_skills`). HEARTBEAT.md enters the heartbeat's wake prompt
+   unwrapped (scheduler.py, `_run_heartbeat`). A full SKILL.md read
+   through skill_invoke is wrapped like any tool result. Injected
+   content the agent writes into an identity file or a skill description
+   is therefore read later as instruction; written into memory files
+   or logs it comes back wrapped as data; written into a skill script
+   it runs. `chmod 444` on an identity file stops file_write and
+   file_edit overwriting it, but the runtime user owns the file, so
+   file_delete then file_write, or any code the agent runs, still
+   replaces it.
 6. **Trust system**: workspace files loaded into context are verified
    against SHA-256 hashes in `state/trusted.json` (`faff trust`).
    Identity files and `ROLLOVER.md` are always-trusted and loaded
    verbatim; everything else is untrusted by default and wrapped
-   (item 7) until the operator trusts it. The agent and operator can
-   write identity files under AGENTS.md's rules. `ROLLOVER.md` is
+   (item 7) until the operator trusts it, except the skill catalog
+   (each SKILL.md's name and description) and the location line (the
+   city from config/location.json), which enter the system prompt
+   unwrapped and without a trust check. Trust covers what is loaded
+   into context, not what runs: skill scripts are never trust-checked.
+   The agent and operator can write identity files under AGENTS.md's
+   rules. `ROLLOVER.md` is
    protected (item 5), so only the operator writes it.
 7. **Injection pipeline** (`runtime/ingest.py`): untrusted content is
    stripped of invisible characters, homoglyph-normalised, scanned for
@@ -935,8 +964,10 @@ Defence in depth, from the outside in:
 9. **Redaction** (`runtime/redaction.py`): every tool result is
    redacted before it is stored or sent to the model, and every
    message before it reaches a channel (replies, goal updates, cron
-   deliveries). Everything capture and rollover send to the memory
-   model, including the conversation and the logs and files they read,
+   deliveries). Redaction covers text; a file a skill attaches to a
+   reply (a MEDIA line) is sent as it is. Everything capture and
+   rollover send to the memory model, including the conversation and
+   the logs and files they read,
    is redacted, so a key pasted into chat does not reach memory files.
    It replaces with `[REDACTED]` the exact value of
    every environment variable whose name ends in `API_KEY`, `TOKEN`,
@@ -959,11 +990,16 @@ environment, including every key from `state/.env`, because
 skills need their keys to work. They run as the same user as the
 runtime, so a clean environment would not keep keys from them:
 they can also read the runtime's environment through `/proc` and
-read `state/.env` itself. Any code the agent runs can therefore
-read every key. Redaction (item 9) keeps keys out of what the
+read `state/.env` itself and the snapshots in `backups/`, which hold
+copies of it. Any code the agent runs can therefore read every key.
+The same code can change runtime state in `state/` (config, trust
+store, sessions, cron state) and the snapshots in `backups/`. Use keys
+you can revoke. Redaction (item 9) keeps keys out of what the
 model and the channels see; it does not stop code that encodes a
-key or sends it out itself, and the default compose file does not
-restrict the container's network.
+key or sends it out itself. Code the agent runs can reach the LAN,
+the Docker host and cloud metadata endpoints; the SSRF checks
+(item 8) apply to web_fetch only, and blocking the rest is a host
+firewall matter.
 
 ## Tools
 
@@ -988,7 +1024,9 @@ fields, defaults and model routing.
 
 Secrets enter the runtime through environment variables. Compose loads
 them from `state/.env` when creating the container.
-`state/commands.json` supplies command-seam entries, and
+`state/commands.json` supplies command-seam entries. Never put a key
+in it: every skill receives its values and redaction does not cover
+them. Keys go in `state/.env`.
 `workspace/config/jobs.json` holds the scheduler's jobs.
 
 `faff doctor` checks configuration and installation health. See

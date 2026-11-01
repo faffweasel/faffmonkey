@@ -42,6 +42,11 @@ agent's world) and `state/` (config, secrets, sessions) under the data
 root: `$FAFF_HOME`, default `~/.faffmonkey`. Delete or re-clone the
 checkout freely; the agent's data never lives inside it.
 
+Code the agent runs (skills and shell commands) runs as the same user
+as faff, so it can read every key in `state/.env` and change the agent's
+state and backups. The container is the boundary. Use keys you can
+revoke. See the [security model](docs/architecture.md#security-model).
+
 ## Docs
 
 | | |
