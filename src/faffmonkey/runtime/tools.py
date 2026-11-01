@@ -62,6 +62,7 @@ MAX_DUMP_BYTES = 1024 * 1024
 MAX_DUMP_FILES = 10
 MAX_ARCHIVE_MEMBERS = 5000
 MAX_ARCHIVE_BYTES = 100 * 1024 * 1024
+MIN_FREE_BYTES = 1024 * 1024 * 1024
 _CHUNK_SIZE = 64 * 1024
 _MAX_MEMORY_BYTES = MAX_OUTPUT_BYTES * 2
 _MAX_FILE_READ_BYTES = 10 * 1024 * 1024
@@ -1112,6 +1113,10 @@ class ToolRegistry:
         if refused is not None:
             return refused
 
+        refused = self._check_disk_space(call_id, len(content.encode("utf-8")))
+        if refused is not None:
+            return refused
+
         try:
             resolved.parent.mkdir(parents=True, exist_ok=True)
             _safe_write_text(resolved, content, append=mode == "append")
@@ -1131,6 +1136,16 @@ class ToolRegistry:
                 ),
             )
         return ToolResult(id=call_id, content=f"{verb} {self._wrap_output(path_str)} ({len(content)} bytes)")
+
+    def _check_disk_space(self, call_id: str, incoming: int) -> ToolResult | None:
+        free = shutil.disk_usage(self._workspace).free
+        if free - incoming < MIN_FREE_BYTES:
+            return ToolResult(
+                id=call_id,
+                content="disk nearly full: this would leave less than 1 GB free. Nothing was written.",
+                is_error=True,
+            )
+        return None
 
     def _writable(self, call_id: str, path_str: str, resolved: Path) -> ToolResult | None:
         """The refusals shared by every tool that creates, changes or
@@ -1236,6 +1251,14 @@ class ToolRegistry:
             return pair
         src, dst = pair
         try:
+            incoming = (
+                sum(p.stat().st_size for p in src.rglob("*", recurse_symlinks=False)
+                    if not p.is_symlink() and p.is_file())
+                if src.is_dir() else src.stat().st_size
+            )
+            refused = self._check_disk_space(call_id, incoming)
+            if refused is not None:
+                return refused
             dst.parent.mkdir(parents=True, exist_ok=True)
             if src.is_dir():
                 # Never follow links: a link inside a copied tree could
@@ -1351,6 +1374,10 @@ class ToolRegistry:
                     if len(members) > _MAX_LIST_ENTRIES:
                         lines.append(f"[{len(members) - _MAX_LIST_ENTRIES} more entries not shown]")
                     return ToolResult(id=call_id, content=self._wrap_output("\n".join(lines)))
+
+                refused = self._check_disk_space(call_id, declared_bytes)
+                if refused is not None:
+                    return refused
 
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 staging = Path(tempfile.mkdtemp(prefix=f".{dst.name}-", dir=dst.parent))
@@ -1617,6 +1644,10 @@ class ToolRegistry:
         elif original_ending == b"\r":
             new_content = new_content.replace("\n", "\r")
 
+        refused = self._check_disk_space(call_id, len(new_content.encode("utf-8")))
+        if refused is not None:
+            return refused
+
         try:
             _safe_write_text(resolved, new_content)
         except OSError as e:
@@ -1778,6 +1809,10 @@ class ToolRegistry:
                     if redirected:
                         body += f"\n\n[Redirected to {final_url}]"
                     return ToolResult(id=call_id, content=self._wrap_output(body))
+
+            refused = self._check_disk_space(call_id, len(data))
+            if refused is not None:
+                return refused
 
             try:
                 resolved.parent.mkdir(parents=True, exist_ok=True)

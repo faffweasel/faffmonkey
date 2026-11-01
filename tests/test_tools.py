@@ -7,6 +7,7 @@ import re
 import socket
 import stat
 import tarfile
+import tempfile
 import threading
 import time
 import urllib.error
@@ -4076,6 +4077,199 @@ _FILE_TOOLS = {
     "file_write": "always", "file_search": "always", "file_copy": "always",
     "file_move": "always", "file_delete": "always",
 }
+
+
+class TestDiskSpace:
+    """File tools preserve the free-space floor and refused calls change nothing."""
+
+    FLOOR = 1024 * 1024 * 1024
+    REFUSAL = "disk nearly full: this would leave less than 1 GB free. Nothing was written."
+
+    @pytest.fixture
+    def disk_usage(self, ws):
+        with patch("faffmonkey.runtime.tools.shutil.disk_usage") as usage:
+            yield usage
+
+    @contextmanager
+    def _no_creation(self, headroom):
+        if headroom == -1:
+            with (
+                patch("faffmonkey.runtime.tools.Path.mkdir", autospec=True, side_effect=Path.mkdir) as mkdir,
+                patch("faffmonkey.runtime.tools.tempfile.mkdtemp", wraps=tempfile.mkdtemp) as mkdtemp,
+            ):
+                yield
+            mkdir.assert_not_called()
+            mkdtemp.assert_not_called()
+        else:
+            yield
+
+    @pytest.mark.parametrize("headroom", [0, -1], ids=["boundary", "refused"])
+    @pytest.mark.parametrize("mode", ["overwrite", "append"])
+    @pytest.mark.parametrize("existing", [False, True], ids=["new", "existing"])
+    def test_file_write(self, ws, disk_usage, headroom, mode, existing):
+        """Both write modes charge encoded bytes before creating or changing a path."""
+        target = ws / "new-parent/nested/note.txt"
+        original = b"existing bytes\x00\xff"
+        if existing:
+            target.parent.mkdir(parents=True)
+            target.write_bytes(original)
+        before = set(ws.rglob("*"))
+        content = "café\n"
+        disk_usage.return_value.free = self.FLOOR + len(content.encode("utf-8")) + headroom
+        with self._no_creation(headroom):
+            result = _call(_registry(ws, {"file_write": "always"}, wrap=False),
+                           "file_write", path=str(target.relative_to(ws)), content=content, mode=mode)
+        disk_usage.assert_called_once_with(ws)
+        assert result.id == "t"
+        if headroom == -1:
+            assert set(ws.rglob("*")) == before
+            if existing:
+                assert target.read_bytes() == original
+            else:
+                assert not target.exists()
+            assert result.is_error and result.content == self.REFUSAL
+        else:
+            assert not result.is_error
+            prefix = original if existing and mode == "append" else b""
+            assert target.read_bytes() == prefix + content.encode("utf-8")
+
+    @pytest.mark.parametrize("headroom", [0, -1], ids=["boundary", "refused"])
+    @pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+    def test_file_edit(self, ws, disk_usage, headroom, ending):
+        """Edits charge the entire encoded result, preserving its line endings."""
+        target = ws / "note.txt"
+        original = f"unchanged{ending}old{ending}".encode("utf-8")
+        expected = f"unchanged{ending}café{ending}".encode("utf-8")
+        target.write_bytes(original)
+        before = set(ws.rglob("*"))
+        disk_usage.return_value.free = self.FLOOR + len(expected) + headroom
+        with self._no_creation(headroom):
+            result = _call(_registry(ws, {"file_edit": "always"}, wrap=False),
+                           "file_edit", path="note.txt", edits=[{"old_text": "old", "new_text": "café"}])
+        disk_usage.assert_called_once_with(ws)
+        assert set(ws.rglob("*")) == before
+        if headroom == -1:
+            assert target.read_bytes() == original
+            assert result.is_error and result.content == self.REFUSAL
+        else:
+            assert not result.is_error
+            assert target.read_bytes() == expected
+
+    @pytest.mark.parametrize("headroom", [0, -1], ids=["boundary", "refused"])
+    @pytest.mark.parametrize("directory", [False, True], ids=["file", "directory"])
+    def test_file_copy(self, ws, disk_usage, headroom, directory):
+        """Copies charge every regular file and skip file and directory symlinks."""
+        source = ws / "source"
+        first, second = b"first\x00\xff", b"second"
+        if directory:
+            (source / "nested").mkdir(parents=True)
+            (source / "one").write_bytes(first)
+            (source / "nested/two").write_bytes(second)
+            (source / "file-link").symlink_to(source / "one")
+            (source / "directory-link").symlink_to(source / "nested", target_is_directory=True)
+            (source / "loop").symlink_to(source, target_is_directory=True)
+            (source / "broken").symlink_to(ws / "missing")
+        else:
+            source.write_bytes(first)
+        incoming = len(first) + (len(second) if directory else 0)
+        disk_usage.return_value.free = self.FLOOR + incoming + headroom
+        before = set(ws.rglob("*"))
+        with self._no_creation(headroom):
+            result = _call(_registry(ws, {"file_copy": "always"}, wrap=False),
+                           "file_copy", source="source", destination="new-parent/nested/copy")
+        disk_usage.assert_called_once_with(ws)
+        if headroom == -1:
+            assert set(ws.rglob("*")) == before
+            assert not (ws / "new-parent").exists()
+            assert result.is_error and result.content == self.REFUSAL
+        else:
+            assert not result.is_error
+            target = ws / "new-parent/nested/copy"
+            if directory:
+                assert sorted(str(p.relative_to(target)) for p in target.rglob("*")) == ["nested", "nested/two", "one"]
+                assert (target / "one").read_bytes() == first
+                assert (target / "nested/two").read_bytes() == second
+            else:
+                assert target.read_bytes() == first
+        assert (source / "one" if directory else source).read_bytes() == first
+        if directory:
+            assert (source / "nested/two").read_bytes() == second
+
+    @pytest.mark.parametrize("headroom", [0, -1], ids=["boundary", "refused"])
+    @pytest.mark.parametrize("existing", [False, True], ids=["new", "existing"])
+    def test_web_fetch_save(self, ws, fetch_server, disk_usage, headroom, existing):
+        """Saving a response checks its actual bytes before touching the destination."""
+        target = ws / "new-parent/nested/download"
+        original, body = b"keep these bytes\x00\xff", b"response\x00\xff"
+        if existing:
+            target.parent.mkdir(parents=True)
+            target.write_bytes(original)
+        before = set(ws.rglob("*"))
+        disk_usage.return_value.free = self.FLOOR + len(body) + headroom
+        with self._no_creation(headroom), fetch_server(body) as (url, requests):
+            result = _call(_registry(ws, {"web_fetch": "always"}, wrap=False),
+                           "web_fetch", url=url, save_to=str(target.relative_to(ws)))
+        disk_usage.assert_called_once_with(ws)
+        assert requests == ["/response"]
+        if headroom == -1:
+            assert set(ws.rglob("*")) == before
+            if existing:
+                assert target.read_bytes() == original
+            else:
+                assert not target.exists()
+            assert result.is_error and result.content == self.REFUSAL
+        else:
+            assert not result.is_error
+            assert target.read_bytes() == body
+
+    @pytest.mark.parametrize("headroom", [0, -1], ids=["boundary", "refused"])
+    @pytest.mark.parametrize("format", ["zip", "tar"])
+    @pytest.mark.parametrize("existing_parent", [False, True], ids=["new-parent", "existing-parent"])
+    def test_archive_extract(self, ws, disk_usage, headroom, format, existing_parent):
+        """Extraction charges the declared file total before parents or staging exist."""
+        first, second = b"first\x00\xff", b"second"
+        source = TestArchiveExtract()._archive(ws, format, [("one", first), ("nested/two", second)])
+        original = source.read_bytes()
+        if existing_parent:
+            (ws / "new-parent/nested").mkdir(parents=True)
+        before = set(ws.rglob("*"))
+        disk_usage.return_value.free = self.FLOOR + len(first) + len(second) + headroom
+        with self._no_creation(headroom):
+            result = _call(_registry(ws, {"archive_extract": "always"}, wrap=False),
+                           "archive_extract", path=source.name, destination="new-parent/nested/unpacked")
+        disk_usage.assert_called_once_with(ws)
+        assert source.read_bytes() == original
+        if headroom == -1:
+            assert set(ws.rglob("*")) == before
+            assert not (ws / "new-parent/nested/unpacked").exists()
+            assert result.is_error and result.content == self.REFUSAL
+        else:
+            assert not result.is_error
+            assert (ws / "new-parent/nested/unpacked/one").read_bytes() == first
+            assert (ws / "new-parent/nested/unpacked/nested/two").read_bytes() == second
+
+    @pytest.mark.parametrize("tool", ["file_move", "file_delete", "archive_extract"])
+    def test_operations_without_writes_below_floor(self, ws, tool):
+        """Moving, deleting and listing remain available below the free-space floor."""
+        if tool == "archive_extract":
+            TestArchiveExtract()._archive(ws)
+            arguments = {"path": "download", "list": True}
+        else:
+            (ws / "source").write_bytes(b"keep or delete")
+            arguments = ({"source": "source", "destination": "new-parent/moved"}
+                         if tool == "file_move" else {"path": "source"})
+        with patch("faffmonkey.runtime.tools.shutil.disk_usage") as usage:
+            usage.return_value.free = self.FLOOR - 1
+            result = _call(_registry(ws, {tool: "always"}, wrap=False), tool, **arguments)
+        assert not result.is_error
+        usage.assert_not_called()
+        if tool == "file_move":
+            assert not (ws / "source").exists()
+            assert (ws / "new-parent/moved").read_bytes() == b"keep or delete"
+        elif tool == "file_delete":
+            assert not (ws / "source").exists()
+        else:
+            assert sorted(p.name for p in ws.iterdir()) == ["download"]
 
 
 class TestFileToolsAreWiredEverywhere:

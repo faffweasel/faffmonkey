@@ -977,6 +977,8 @@ restrict the container's network.
 | shell_exec | ask | 600s timeout, cwd=workspace, blocklist first |
 | skill_invoke | always | loads SKILL.md, optionally runs an action script; at always, no approval, on every channel; at ask, approved per call in faff chat and not offered elsewhere; scripts inherit the full environment |
 
+file_write, file_edit, file_copy, web_fetch save_to and archive_extract refuse a write that would leave less than 1 GB free on the workspace's filesystem; file_move and file_delete are not limited, and code the agent runs (skills, shell_exec) writes directly and is not checked.
+
 ## Configuration
 
 Runtime configuration lives in `state/config.json`. Validation in
