@@ -1011,7 +1011,10 @@ the slash command includes a one-line cron health summary.
 
 Docker is required for production: multi-stage build, digest-pinned
 base, tzdata, BuildKit, log rotation caps, and the bind mounts from the
-data root (workspace rw, state rw, extensions read-only). The process
+data root (workspace rw, state rw, extensions read-only). Compose caps
+the container at 2 GB of memory, 512 processes and one CPU, so runaway
+code the agent runs, including processes that outlive a shell_exec
+timeout, cannot take the whole host. The process
 runs as an unprivileged user (uid 1000, overridable via `FAFF_UID`/`FAFF_GID`
 in compose) so files it writes to the mounts belong to the operator,
 not root. The image source (/app/src, bin, templates, contrib and

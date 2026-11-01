@@ -363,7 +363,10 @@ rebuild is only needed if the extension's pip dependency changed.
 
 Customise compose with a `docker-compose.override.yml` (merged
 automatically, ignored by git) rather than editing
-`docker-compose.yml`, so a pull never conflicts.
+`docker-compose.yml`, so a pull never conflicts. Compose caps the
+container at 2 GB of memory (`mem_limit`), 512 processes (`pids_limit`)
+and one CPU (`cpus`); an override changes these limits. Setting `cpus`
+above the host's CPU count stops the container starting.
 
 ## Backup and restore
 

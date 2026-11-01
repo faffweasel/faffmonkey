@@ -1941,8 +1941,9 @@ class ToolRegistry:
             try:
                 proc.wait(timeout=self._shell_timeout)
             except subprocess.TimeoutExpired:
-                # killpg won't catch double-forked daemons; container cgroup limits
-                # are the real boundary for leaked processes.
+                # killpg does not reach processes that double-fork out of the group;
+                # they run until the container stops, within compose's memory, pid
+                # and CPU limits.
                 try:
                     os.killpg(proc.pid, signal.SIGKILL)
                 except OSError:
