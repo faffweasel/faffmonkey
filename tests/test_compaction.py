@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import shutil
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -1077,6 +1078,110 @@ class TestDailyNote:
         return faux_response(tool_calls=[{
             "name": "daily_note", "arguments": {"content": content},
         }])
+
+    def test_backlog_keeps_the_newest_pending_messages_within_the_route_budget(self, tmp_path, caplog):
+        """Capture drops an oldest prefix, preserves order and advances through the newest message."""
+        from faffmonkey.runtime.compaction import daily_note
+        workspace, store, session, config = self._session(tmp_path)
+        config.models["cheap"].context_window = 10000
+        for i in range(8):
+            store.append_message(
+                session.id, "user" if i % 2 == 0 else "assistant",
+                f"message {i}: " + "ordinary text " * 160,
+                timestamp=f"2026-08-24T17:{i:02}:00+00:00",
+            )
+        original = store.get_history(session.id)
+        provider = FauxProvider([self._note_response("Kept the latest plans.")])
+        try:
+            assert daily_note(store, session.id, workspace, lambda _: provider, config)
+            provider.assert_exhausted()
+            request = provider.calls[0]
+            budget = int(config.models["cheap"].context_window * 0.4)
+            total = sum(count_tokens(m.content or "") for m in request.messages)
+            assert total <= budget
+            sent = [(m.role, m.content) for m in request.messages[1:]]
+            assert 0 < len(sent) < len(original)
+            assert sent == [(m.role, m.content) for m in original[-len(sent):]]
+            assert total + count_tokens(original[-len(sent) - 1].content) > budget
+            omitted = len(original) - len(sent)
+            assert any(
+                record.levelname == "WARNING" and request.model in record.getMessage()
+                and str(omitted) in record.getMessage()
+                for record in caplog.records
+            )
+            assert store.daily_note_at(session.id) == original[-1].timestamp
+            assert store.get_history(session.id) == original
+            log = workspace / "memory" / "daily" / "2026-08-25.md"
+            assert "- 00:07 Kept the latest plans." in log.read_text()
+        finally:
+            store.close()
+
+    def test_each_route_uses_its_own_window_after_a_wrong_answer(self, tmp_path):
+        """A larger fallback sees more pending conversation, within its own input budget."""
+        from faffmonkey.runtime.compaction import daily_note
+        workspace, store, session, config = self._session(tmp_path)
+        config.models["cheap"].context_window = 10000
+        config.models["main"].context_window = 20000
+        for i in range(12):
+            store.append_message(
+                session.id, "user" if i % 2 == 0 else "assistant",
+                f"message {i}: " + "ordinary text " * 160,
+            )
+        original = store.get_history(session.id)
+        provider = FauxProvider([
+            faux_response(text="There are plans to save."),
+            faux_response(text="There are plans to save."),
+            self._note_response("Kept the plans."),
+        ])
+        try:
+            assert daily_note(store, session.id, workspace, lambda _: provider, config)
+            provider.assert_exhausted()
+            assert [r.model for r in provider.calls] == ["faux-cheap", "faux-cheap", "faux-main"]
+            windows = {model.model: model.context_window for model in config.models.values()}
+            cheap, _, main = provider.calls
+            assert len(main.messages) > len(cheap.messages)
+            for request in (cheap, main):
+                assert sum(count_tokens(m.content or "") for m in request.messages) <= int(
+                    windows[request.model] * 0.4
+                )
+                sent = [(m.role, m.content) for m in request.messages[1:]]
+                assert sent == [(m.role, m.content) for m in original[-len(sent):]]
+            assert store.daily_note_at(session.id) == original[-1].timestamp
+        finally:
+            store.close()
+
+    @pytest.mark.parametrize("content", [
+        "abcdefghijklmnopqrstuvwxyz" * 2000,
+        "一二三四五六七八九十" * 2000,
+        "😀🚀🌍🎉" * 5000,
+    ], ids=["ascii", "cjk", "emoji"])
+    def test_single_oversized_message_is_cut_only_in_the_request(self, tmp_path, content):
+        """Capture preserves both ends in budget while database text and the newest cursor stay exact."""
+        from faffmonkey.runtime.compaction import daily_note
+        workspace, store, session, config = self._session(tmp_path)
+        config.models["cheap"].context_window = 10000
+        timestamp = "2026-08-24T17:20:00+00:00"
+        message_id = store.append_message(session.id, "user", content, timestamp=timestamp)
+        provider = FauxProvider([self._note_response("Kept the plan.")])
+        try:
+            assert daily_note(store, session.id, workspace, lambda _: provider, config)
+            request = provider.calls[0]
+            assert sum(count_tokens(m.content or "") for m in request.messages) <= 4000
+            assert len(request.messages) == 2
+            sent = request.messages[1].content
+            marker = re.search(r"\[\.\.\. (\d+) characters cut \.\.\.\]", sent)
+            assert marker is not None
+            start, end = sent[:marker.start()], sent[marker.end():]
+            assert start and content.startswith(start)
+            assert end and content.endswith(end)
+            assert int(marker[1]) == len(content) - len(start) - len(end)
+            assert store.daily_note_at(session.id) == timestamp
+            with sqlite3.connect(tmp_path / "state" / "sessions.db") as connection:
+                assert connection.execute(
+                    "SELECT content FROM messages WHERE id = ?", (message_id,),
+                ).fetchone() == (content,)
+        finally:
+            store.close()
 
     def test_capture_redacts_conversation_without_changing_stored_text(self, tmp_path, monkeypatch):
         """A key in pending conversation never reaches the memory model; stored text stays exact."""

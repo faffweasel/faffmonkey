@@ -1,4 +1,8 @@
-from faffmonkey.runtime.tokens import BudgetResult, check_budget, count_tokens
+import re
+
+import pytest
+
+from faffmonkey.runtime.tokens import BudgetResult, check_budget, count_tokens, cut_to_budget
 
 
 class TestCountTokens:
@@ -65,6 +69,34 @@ class TestCountTokens:
 
     def test_returns_int(self):
         assert isinstance(count_tokens("any text"), int)
+
+
+@pytest.mark.parametrize("text", [
+    "abcdefghijklmnopqrstuvwxyz" * 2000,
+    "一二三四五六七八九十" * 2000,
+    "😀🚀🌍🎉" * 5000,
+    "a" * 20000 + "一😀" * 10000 + "z" * 20000,
+    "一😀" * 10000 + "a" * 20000 + "一😀" * 10000,
+], ids=["ascii", "cjk", "emoji", "ascii-ends", "unicode-ends"])
+def test_cut_text_fits_and_preserves_both_ends_with_an_exact_removed_count(text):
+    """The budget includes the marker, whose count measures removed Unicode characters."""
+    budget = 2000
+    assert count_tokens(text) > budget
+    result = cut_to_budget(text, budget)
+    assert count_tokens(result) <= budget
+    marker = re.search(r"\[\.\.\. (\d+) characters cut \.\.\.\]", result)
+    assert marker is not None
+    start, end = result[:marker.start()], result[marker.end():]
+    assert start and text.startswith(start)
+    assert end and text.endswith(end)
+    assert int(marker[1]) == len(text) - len(start) - len(end)
+
+
+@pytest.mark.parametrize("text", ["", "hello", "一二三", "😀🚀", "x" * 5000],
+                         ids=["empty", "ascii", "cjk", "emoji", "exact-budget"])
+def test_cut_text_within_budget_is_unchanged(text):
+    """Text that fits, including an exact fit, is preserved byte for byte."""
+    assert cut_to_budget(text, 2000) == text
 
 
 class TestCheckBudget:

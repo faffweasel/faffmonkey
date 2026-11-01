@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import sqlite3
 from datetime import datetime, timezone
@@ -76,28 +77,42 @@ def test_only_timestamped_user_and_assistant_content_is_used():
     )]
 
 
-def test_budget_splits_at_message_boundaries_and_isolates_oversized_message():
-    """Budgeted chunks preserve every message in order, with an oversized message alone."""
-    contents = [f"message {i:02}" for i in range(7)]
-    contents.insert(4, "oversized " * 100)
+@pytest.mark.parametrize("large_content", [
+    "abcdefghijklmnopqrstuvwxyz" * 2000,
+    "一二三四五六七八九十" * 2000,
+    "😀🚀🌍🎉" * 5000,
+], ids=["ascii", "cjk", "emoji"])
+def test_budget_bounds_every_chunk_and_preserves_order_and_timestamps(large_content):
+    """Oversized content fits with its prefix and both ends; cursors cover the last message."""
+    contents = [f"message {i:02}: " + "ordinary text " * 160 for i in range(7)]
+    contents.insert(4, large_content)
     messages = [
         Message(role="user", content=content, timestamp=f"2026-10-19T09:{i:02}:00+00:00")
         for i, content in enumerate(contents)
     ]
-    chunks = build_chunks(messages, ZoneInfo("UTC"), 40)
+    chunks = build_chunks(messages, ZoneInfo("UTC"), 2000)
     expected_groups = [messages[:2], messages[2:4], messages[4:5], messages[5:7], messages[7:]]
     assert len(chunks) == len(expected_groups)
     for chunk, group in zip(chunks, expected_groups, strict=True):
         assert chunk.date == "2026-10-19"
-        assert chunk.text == "\n".join(
-            f"[2026-10-19 09:{messages.index(message):02}] user: {message.content}"
-            for message in group
-        )
         assert chunk.through == group[-1].timestamp
+        assert count_tokens(chunk.text) <= 2000
         if group == messages[4:5]:
-            assert count_tokens(chunk.text) > 40
+            prefix = "[2026-10-19 09:04] user: "
+            assert chunk.text.startswith(prefix)
+            content = chunk.text[len(prefix):]
+            marker = re.search(r"\[\.\.\. (\d+) characters cut \.\.\.\]", content)
+            assert marker is not None
+            start, end = content[:marker.start()], content[marker.end():]
+            assert start and large_content.startswith(start)
+            assert end and large_content.endswith(end)
+            assert int(marker[1]) == len(large_content) - len(start) - len(end)
         else:
-            assert count_tokens(chunk.text) <= 40
+            assert chunk.text == "\n".join(
+                f"[2026-10-19 09:{messages.index(message):02}] user: {message.content}"
+                for message in group
+            )
+    assert messages[4].content == large_content
 
 
 def test_text_exactly_at_budget_fits_in_one_chunk():

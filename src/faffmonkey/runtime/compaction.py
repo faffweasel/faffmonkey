@@ -10,7 +10,7 @@ from faffmonkey.config import CompactionConfig, Config, ConfigError, DailyNoteCo
 from faffmonkey.runtime.redaction import redact
 from faffmonkey.runtime.session import SessionStore
 from faffmonkey.runtime.skills import invoke as skill_invoke
-from faffmonkey.runtime.tokens import count_tokens
+from faffmonkey.runtime.tokens import count_tokens, cut_to_budget
 from faffmonkey.seams.provider import Provider
 from faffmonkey.types import CompletionRequest, Message, ToolCall
 
@@ -281,10 +281,8 @@ def daily_note(
     latest = max(m.timestamp for m in pending if m.timestamp is not None)
     now = datetime.fromisoformat(latest).astimezone(config.timezone)
     date = now.date().isoformat()
-    messages = [
-        Message(role="system", content=_daily_note_prompt(date)),
-        *[Message(role=m.role, content=redact(m.content)) for m in pending],
-    ]
+    system = Message(role="system", content=_daily_note_prompt(date))
+    conversation = [Message(role=m.role, content=redact(m.content)) for m in pending]
     tool_schema = {
         "type": "function",
         "function": {
@@ -313,6 +311,26 @@ def daily_note(
         key = (model_config.provider, model_config.model)
         if key in answered_wrongly:
             continue
+        budget = int(model_config.context_window * 0.4)
+        sizes = [count_tokens(m.content or "") for m in conversation]
+        total = count_tokens(system.content or "") + sum(sizes)
+        omitted = 0
+        while total > budget and omitted < len(conversation) - 1:
+            total -= sizes[omitted]
+            omitted += 1
+        messages = [system, *conversation[omitted:]]
+        if total > budget:
+            messages[-1] = Message(
+                role=messages[-1].role,
+                content=cut_to_budget(
+                    messages[-1].content or "", budget - count_tokens(system.content or ""),
+                ),
+            )
+        if omitted:
+            logger.warning(
+                "daily_note: %s left out %d oldest pending messages to fit its budget",
+                model_config.model, omitted,
+            )
         try:
             calls = _save_attempt(
                 provider_fn(model_config), messages, model_config, tool_schema,

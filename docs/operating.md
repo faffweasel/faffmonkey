@@ -294,7 +294,8 @@ Group conversations are not captured into the daily log.
 
 After each reply, the loop checks the [daily-note thresholds](configuration.md#daily_note)
 (defaults: ten user turns or sixty minutes). When a note is due, it asks
-a model to review the messages since the last note. See
+a model to review the messages since the last note. A backlog bigger than
+40% of that model's context window is trimmed from the oldest end. See
 [Daily note](architecture.md#daily-note) for model selection and persistence.
 The runtime appends a timestamped entry if the model returns something
 to keep, choosing today's file itself. Idle sessions make no calls.

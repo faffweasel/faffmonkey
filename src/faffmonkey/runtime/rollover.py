@@ -16,7 +16,7 @@ from faffmonkey.runtime.redaction import redact
 from faffmonkey.runtime.retry import retry_with_fallback
 from faffmonkey.runtime.scheduler import MEMORY_BACKUP_PATTERN, _retire_main_session, main_session_lock, write_trigger
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
-from faffmonkey.runtime.tokens import count_tokens
+from faffmonkey.runtime.tokens import count_tokens, cut_to_budget
 from faffmonkey.runtime.tools import ToolRegistry, validate_workspace_path
 from faffmonkey.runtime.trust import read_and_check_trust
 from faffmonkey.seams.provider import Provider
@@ -64,20 +64,23 @@ def build_chunks(
             continue
         local = datetime.fromisoformat(message.timestamp).astimezone(timezone)
         date = local.date().isoformat()
-        text = f"[{local:%Y-%m-%d %H:%M}] {message.role}: {message.content}"
-        oversized = count_tokens(text) > max_tokens
+        prefix = f"[{local:%Y-%m-%d %H:%M}] {message.role}: "
+        text = prefix + message.content
+        if count_tokens(text) > max_tokens:
+            content_budget = max_tokens - count_tokens(prefix)
+            text = prefix + cut_to_budget(message.content, content_budget)
+            # The prefix's byte cost depends on the content's non-ASCII ratio.
+            while (excess := count_tokens(text) - max_tokens) > 0:
+                content_budget -= excess
+                text = prefix + cut_to_budget(message.content, content_budget)
         if current is not None:
             combined = f"{current.text}\n{text}"
-            if (current.date == date and not oversized
-                    and count_tokens(combined) <= max_tokens):
+            if current.date == date and count_tokens(combined) <= max_tokens:
                 current.text = combined
                 current.through = message.timestamp
                 continue
             chunks.append(current)
         current = Chunk(date=date, text=text, through=message.timestamp)
-        if oversized:
-            chunks.append(current)
-            current = None
     if current is not None:
         chunks.append(current)
     return chunks

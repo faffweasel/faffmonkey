@@ -22,6 +22,27 @@ def count_tokens(text: str) -> int:
     return max(char_estimate, byte_estimate)
 
 
+def cut_to_budget(text: str, max_tokens: int) -> str:
+    """Keep both ends around a character-count marker within the token budget."""
+    if count_tokens(text) <= max_tokens:
+        return text
+    low, high = 0, len(text) - 1
+    result = f"[... {len(text)} characters cut ...]"
+    while low <= high:
+        kept = (low + high) // 2
+        start = (kept + 1) // 2
+        end = len(text) - kept // 2
+        candidate = (
+            f"{text[:start]}[... {len(text) - kept} characters cut ...]{text[end:]}"
+        )
+        if count_tokens(candidate) <= max_tokens:
+            result = candidate
+            low = kept + 1
+        else:
+            high = kept - 1
+    return result
+
+
 def check_budget(
     bootstrap: str,
     model_context_window: int,

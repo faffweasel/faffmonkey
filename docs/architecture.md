@@ -278,6 +278,12 @@ so it survives restarts and is shared by every loop on the session).
 When `every_turns` have accumulated or `every_minutes` have passed
 since the last capture, whichever first, `daily_note` sends the user and
 assistant text since the cursor with a single tool, `daily_note(content)`.
+The request is kept within 40% of each route's model's context window,
+counting the system prompt and redacted message content. The oldest pending
+messages are left out first. A single message still too big is cut, keeping
+its start and end around a `[... N characters cut ...]` marker. Capture does
+not note what it left out; rollover still reads it from sessions.db.
+sessions.db and exports keep messages whole.
 A capture requires at least one new user message; before the first
 capture, elapsed time is measured from the first pending user message.
 Entries carry the time of the latest message they cover, converted to
@@ -327,7 +333,9 @@ live main session. Later runs read messages strictly after that UTC
 timestamp across live and retired main sessions, including compacted
 rows. Only timestamped user and assistant text enters chunks, split at
 local date boundaries and at 40% of the memory model's context window.
-Messages stay whole; an oversized message is a chunk by itself.
+A message over the budget is cut to fit, keeping its timestamp prefix and
+its content's start and end around a `[... N characters cut ...]` marker.
+sessions.db and exports keep it whole.
 
 Each chunk is settled in order through the `memory` route. The model
 receives the chunk, its dated daily log, person and project filenames,
