@@ -1014,7 +1014,9 @@ base, tzdata, BuildKit, log rotation caps, and the bind mounts from the
 data root (workspace rw, state rw, extensions read-only). The process
 runs as an unprivileged user (uid 1000, overridable via `FAFF_UID`/`FAFF_GID`
 in compose) so files it writes to the mounts belong to the operator,
-not root. `faff` is on PATH in the image and there is no entrypoint, so
+not root. The image source (/app/src, bin, templates, contrib and
+pyproject.toml) is owned by root and not writable by the runtime user.
+`faff` is on PATH in the image and there is no entrypoint, so
 `docker compose run --rm` and `docker compose exec` both take the same
 `faff <command>` the docs show. Use `exec` while the agent runs and
 `run --rm` only when it does not, so one process uses the data at a time.

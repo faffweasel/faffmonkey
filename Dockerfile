@@ -26,9 +26,10 @@ COPY src/ src/
 COPY bin/ bin/
 COPY templates/ templates/
 COPY contrib/ contrib/
-# COPY keeps the host's mode bits and makes root the owner, so a file that
-# is 0600 or 0711 on the host would be unreadable by the faff user.
-RUN chmod -R a+rX src bin templates contrib \
+# COPY keeps the host's mode bits and makes root the owner, so without this
+# a file could be unreadable by the faff user (0600 on the host) or writable
+# by it (group or world write on the host).
+RUN chmod -R a+rX,go-w pyproject.toml src bin templates contrib \
     && chmod +x bin/faff && ln -s /app/bin/faff /usr/local/bin/faff
 
 COPY requirements.extra.txt* ./
