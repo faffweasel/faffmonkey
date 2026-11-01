@@ -139,8 +139,8 @@ class Install:
 
 def make_install(base: Path, provider: ScriptedProvider) -> Install:
     base.mkdir(parents=True, exist_ok=True)
-    # "" accepts the detected timezone and skips every identity question.
-    with patch("builtins.input", return_value=""):
+    # Non-interactive init takes every default; the timezone is set below.
+    with patch("builtins.input", side_effect=EOFError):
         run_init(base)
 
     install = Install(base=base, provider=provider)

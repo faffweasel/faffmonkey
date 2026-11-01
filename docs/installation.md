@@ -68,12 +68,14 @@ the directory), give each checkout's `.env` its own absolute
 checkout. Nothing is shared: each container sees only its own four
 mounts, and each `./bin/faff` writes only to its own data root.
 
-`faff init` asks a short setup: timezone (detected, confirm or
-correct), the heartbeat's active hours (the window in which it may
+`faff init` asks a short setup: timezone (detected and confirmed),
+the heartbeat's active hours (the window in which it may
 message you), your name, the agent's name, its role, your preferred
 communication style, and one thing the agent should remember about
-you. Every question can be skipped with Enter; skipped answers leave
-template placeholders to edit later. Re-running init offers the
+you. Every question can be skipped with Enter except the timezone
+when detection fails, as in the container: you must type a city or
+zone name. Skipped identity answers leave template placeholders to
+edit later. Re-running init offers the
 configured values as defaults and never touches identity files that
 already exist.
 

@@ -7,7 +7,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import NoReturn
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, available_timezones
 
 from faffmonkey.config import (
     DEFAULT_ROUTING,
@@ -162,47 +162,72 @@ def _existing_timezone(config_path: Path) -> str | None:
     return tz
 
 
+def _confirm_timezone(zone: str) -> bool:
+    while True:
+        confirm = input(f"  Use {zone}? [Y/n] ").strip().lower()
+        if confirm in ("", "y", "yes"):
+            return True
+        if confirm in ("n", "no"):
+            return False
+        print("  Please answer y or n.")
+
+
 def _prompt_timezone(current: str | None = None) -> str:
     # The configured timezone is the default on a re-run, not the machine
     # one: inside the container detection always yields UTC, and accepting
     # it would shift every cron schedule and dated memory file by the offset.
+    # For the same reason a detected UTC is never offered.
     detected = current or _detect_timezone()
-    label = "Configured" if current else "Detected"
-    print(f"\n  {label} timezone: {detected}")
-    while True:
-        try:
-            confirm = input(f"  Use {detected}? [Y/n] ").strip().lower()
-        except EOFError:
-            print()
-            return detected
-        except KeyboardInterrupt:
-            _abort()
-
-        if confirm in ("", "y", "yes"):
+    try:
+        if current or detected != "UTC":
+            label = "Configured" if current else "Detected"
+            print(f"\n  {label} timezone: {detected}")
             try:
-                ZoneInfo(detected)
+                if _confirm_timezone(detected):
+                    return detected
+            except EOFError:
+                print()
                 return detected
-            except (KeyError, ValueError):
-                print(f"  Detected timezone {detected!r} is invalid.")
-                break
-        elif confirm in ("n", "no"):
-            break
         else:
-            print("  Please answer y or n.")
+            print("\n  The timezone could not be detected. Enter a city or zone name.")
 
-    while True:
-        try:
-            tz = input("  Enter timezone (e.g. America/New_York): ").strip()
-        except EOFError:
-            print()
-            return "UTC"
-        except KeyboardInterrupt:
-            _abort()
-        try:
-            ZoneInfo(tz)
-            return tz
-        except (KeyError, ValueError):
-            print(f"  Invalid timezone {tz!r}, please try again.")
+        zones = sorted(available_timezones())
+        full_names = {zone.casefold(): zone for zone in zones}
+        cities = {zone: zone.rsplit("/", 1)[-1].casefold() for zone in zones}
+        while True:
+            text = input("  Enter city or zone name (e.g. London or Asia/Tokyo): ").strip()
+            if not text:
+                print("  Please enter a city or zone name.")
+                continue
+            full_name = full_names.get(text.casefold())
+            if full_name is not None:
+                return full_name
+
+            query = text.replace(" ", "_").casefold()
+            matches = [zone for zone, city in cities.items() if city == query]
+            if not matches:
+                matches = [zone for zone, city in cities.items() if query in city]
+            if not matches:
+                print(f"  No timezone is named after that city: {text!r}.")
+                print("  Try a nearby large city, or run timedatectl on the host to see its timezone.")
+            elif len(matches) == 1:
+                if _confirm_timezone(matches[0]):
+                    return matches[0]
+            elif len(matches) <= 10:
+                for number, zone in enumerate(matches, 1):
+                    print(f"  {number}. {zone}")
+                choice = input("  Choose a timezone number: ").strip()
+                selections = {str(number): zone for number, zone in enumerate(matches, 1)}
+                if choice in selections:
+                    return selections[choice]
+                print("  Please enter a listed number; try the city or zone name again.")
+            else:
+                print(f"  {len(matches)} timezones match. Please enter more of the name.")
+    except EOFError:
+        print()
+        return "UTC"
+    except KeyboardInterrupt:
+        _abort()
 
 
 def _existing_active_hours(config_path: Path) -> tuple[int, int] | None:

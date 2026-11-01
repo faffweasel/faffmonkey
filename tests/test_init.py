@@ -20,6 +20,12 @@ def project_dir(tmp_path):
     return tmp_path / "myproject"
 
 
+@pytest.fixture(autouse=True)
+def detected_timezone():
+    with patch("faffmonkey.cli.init._detect_timezone", return_value="Europe/London") as detect:
+        yield detect
+
+
 def _run_init_noninteractive(base_path):
     # "" accepts the detected timezone and skips every identity question
     with patch("builtins.input", return_value=""):
@@ -228,6 +234,176 @@ class TestInit:
         backups_path = project_dir / "state" / "backups"
         mode = stat.S_IMODE(os.stat(backups_path).st_mode)
         assert mode == 0o700
+
+
+class TestTimezoneSelection:
+    @pytest.fixture(autouse=True)
+    def timezone_questions(self, detected_timezone):
+        detected_timezone.return_value = "UTC"
+        zones = {
+            "Africa/Cairo", "Africa/Johannesburg",
+            "America/Argentina/San_Juan", "America/Argentina/San_Luis",
+            "America/Bahia", "America/Bahia_Banderas", "America/Chicago",
+            "America/Los_Angeles", "America/New_York", "America/Santiago",
+            "America/Santo_Domingo", "Asia/Bangkok", "Asia/Kolkata",
+            "Asia/Shanghai", "Asia/Tokyo", "Australia/Perth", "Europe/Berlin",
+            "Europe/London", "Pacific/Auckland", "UTC",
+        }
+        with patch("faffmonkey.cli.init.available_timezones", return_value=zones):
+            yield
+
+    def test_undetected_timezone_requires_an_answer(self, project_dir, capsys):
+        project_dir.mkdir()
+        with patch("builtins.input", side_effect=["", "London", "", *[""] * 6]) as ask:
+            run_init(project_dir)
+
+        config = json.loads((project_dir / "state" / "config.json").read_text())
+        assert config["timezone"] == "Europe/London"
+        prompts = [call.args[0] for call in ask.call_args_list]
+        assert "city or zone name" in prompts[0]
+        assert prompts[0] == prompts[1]
+        assert prompts[2] == "  Use Europe/London? [Y/n] "
+        assert all("Use UTC?" not in prompt for prompt in prompts)
+        output = capsys.readouterr().out
+        assert "timezone could not be detected" in output
+        assert "Please enter a city or zone name" in output
+
+    @pytest.mark.parametrize("answers, expected", [
+        (["  new york  ", ""], "America/New_York"),
+        (["utc"], "UTC"),
+        (["asia/tokyo"], "Asia/Tokyo"),
+        (["lOnDoN", "yes"], "Europe/London"),
+        (["lon", "y"], "Europe/London"),
+        (["Bahia", ""], "America/Bahia"),
+        (["London", "n", "utc"], "UTC"),
+    ])
+    def test_city_and_zone_names_save_listed_spelling(self, project_dir, answers, expected):
+        project_dir.mkdir()
+        with (
+            patch("builtins.input", side_effect=[*answers, *[""] * 6]) as ask,
+            patch("faffmonkey.cli.init.ZoneInfo") as zone_info,
+        ):
+            run_init(project_dir)
+
+        config = json.loads((project_dir / "state" / "config.json").read_text())
+        assert config["timezone"] == expected
+        assert ask.call_count == len(answers) + 6
+        zone_info.assert_not_called()
+
+    @pytest.mark.parametrize("number, expected", [
+        (1, "America/Argentina/San_Juan"),
+        (2, "America/Argentina/San_Luis"),
+        (3, "America/Santiago"),
+        (4, "America/Santo_Domingo"),
+    ])
+    def test_number_selects_the_displayed_zone(self, project_dir, capsys, number, expected):
+        project_dir.mkdir()
+        with patch("builtins.input", side_effect=["san", str(number), *[""] * 6]):
+            run_init(project_dir)
+
+        output = capsys.readouterr().out
+        assert f"  {number}. {expected}\n" in output
+        config = json.loads((project_dir / "state" / "config.json").read_text())
+        assert config["timezone"] == expected
+
+    @pytest.mark.parametrize("choice", ["", "0", "5", "-1", "London", "²"])
+    def test_invalid_number_returns_to_city_prompt(self, project_dir, choice):
+        project_dir.mkdir()
+        with patch("builtins.input", side_effect=["san", choice, "utc", *[""] * 6]) as ask:
+            run_init(project_dir)
+
+        config = json.loads((project_dir / "state" / "config.json").read_text())
+        assert config["timezone"] == "UTC"
+        assert ask.call_args_list[0] == ask.call_args_list[2]
+
+    @pytest.mark.parametrize("text, message", [
+        ("a", "14 timezones match. Please enter more of the name."),
+        ("Hanoi", "No timezone is named after that city"),
+    ])
+    def test_unresolved_city_asks_again(self, project_dir, capsys, text, message):
+        project_dir.mkdir()
+        with patch("builtins.input", side_effect=[text, "utc", *[""] * 6]) as ask:
+            run_init(project_dir)
+
+        output = capsys.readouterr().out
+        assert message in output
+        if text == "Hanoi":
+            assert "nearby large city" in output
+            assert "timedatectl on the host" in output
+        assert ask.call_args_list[0] == ask.call_args_list[1]
+        config = json.loads((project_dir / "state" / "config.json").read_text())
+        assert config["timezone"] == "UTC"
+
+    def test_configured_utc_is_offered_on_rerun(self, project_dir, capsys):
+        project_dir.mkdir()
+        with patch("builtins.input", side_effect=["utc", *[""] * 6]):
+            run_init(project_dir)
+        capsys.readouterr()
+
+        with patch("builtins.input", return_value="") as ask:
+            run_init(project_dir)
+
+        assert "Configured timezone: UTC" in capsys.readouterr().out
+        assert ask.call_args_list[0].args[0] == "  Use UTC? [Y/n] "
+        config = json.loads((project_dir / "state" / "config.json").read_text())
+        assert config["timezone"] == "UTC"
+
+    def test_detected_zone_is_offered_on_enter(self, project_dir, detected_timezone, capsys):
+        project_dir.mkdir()
+        detected_timezone.return_value = "Asia/Tokyo"
+        with patch("builtins.input", return_value="") as ask:
+            run_init(project_dir)
+
+        assert "Detected timezone: Asia/Tokyo" in capsys.readouterr().out
+        assert ask.call_args_list[0].args[0] == "  Use Asia/Tokyo? [Y/n] "
+        config = json.loads((project_dir / "state" / "config.json").read_text())
+        assert config["timezone"] == "Asia/Tokyo"
+
+    @pytest.mark.parametrize("answers", [
+        [EOFError],
+        ["London", EOFError],
+        ["san", EOFError],
+    ])
+    def test_eof_at_any_timezone_question_saves_utc(self, project_dir, answers):
+        project_dir.mkdir()
+        with patch("builtins.input", side_effect=[*answers, *[""] * 6]):
+            run_init(project_dir)
+
+        config = json.loads((project_dir / "state" / "config.json").read_text())
+        assert config["timezone"] == "UTC"
+
+    @pytest.mark.parametrize("answers", [
+        [KeyboardInterrupt],
+        ["London", KeyboardInterrupt],
+        ["san", KeyboardInterrupt],
+    ])
+    def test_ctrl_c_at_any_timezone_question_aborts(self, project_dir, answers):
+        project_dir.mkdir()
+        with patch("builtins.input", side_effect=answers):
+            with pytest.raises(SystemExit) as exc:
+                run_init(project_dir)
+
+        assert exc.value.code == 1
+        assert not (project_dir / "state" / "config.json").exists()
+
+    @pytest.mark.parametrize("configured, expected", [
+        (False, "Asia/Tokyo"),
+        (True, "Europe/London"),
+    ])
+    def test_eof_at_default_confirmation_keeps_the_offered_zone(
+        self, project_dir, detected_timezone, configured, expected,
+    ):
+        """Non-interactive init never replaces a configured or detected zone with UTC."""
+        project_dir.mkdir()
+        detected_timezone.return_value = "Asia/Tokyo"
+        config_path = project_dir / "state" / "config.json"
+        if configured:
+            config_path.parent.mkdir()
+            config_path.write_text(json.dumps({"timezone": "Europe/London"}))
+        with patch("builtins.input", side_effect=EOFError):
+            run_init(project_dir)
+
+        assert json.loads(config_path.read_text())["timezone"] == expected
 
 
 class TestSymlinkRefusal:
