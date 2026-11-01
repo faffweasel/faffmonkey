@@ -50,7 +50,7 @@ from faffmonkey.types import ToolCall, ToolResult
 logger = logging.getLogger(__name__)
 
 MAX_FETCH_BYTES = 50 * 1024
-MAX_SAVE_BYTES = 10 * 1024 * 1024
+MAX_SAVE_BYTES = 100 * 1024 * 1024
 FETCH_TIMEOUT = 30
 MAX_REDIRECTS = 5
 SHELL_TIMEOUT = 600
@@ -512,7 +512,7 @@ TOOL_SCHEMAS: list[dict] = [
                     "url": {"type": "string", "description": "URL to fetch."},
                     "save_to": {
                         "type": "string",
-                        "description": "Workspace path to save the raw response (10 MB cap). Creates parent directories and overwrites an existing file.",
+                        "description": "Workspace path to save the raw response (100 MB cap). Creates parent directories and overwrites an existing file.",
                     },
                 },
                 "required": ["url"],
@@ -1752,10 +1752,10 @@ class ToolRegistry:
                 if resolved is not None:
                     declared_length = resp.length
                     if declared_length is not None and declared_length > MAX_SAVE_BYTES:
-                        return ToolResult(id=call_id, content="response over 10 MB; not saved", is_error=True)
+                        return ToolResult(id=call_id, content="response over 100 MB; not saved", is_error=True)
                     data = resp.read(MAX_SAVE_BYTES + 1)
                     if len(data) > MAX_SAVE_BYTES:
-                        return ToolResult(id=call_id, content="response over 10 MB; not saved", is_error=True)
+                        return ToolResult(id=call_id, content="response over 100 MB; not saved", is_error=True)
                     if declared_length is not None and len(data) < declared_length:
                         raise http.client.IncompleteRead(data, declared_length - len(data))
                 else:

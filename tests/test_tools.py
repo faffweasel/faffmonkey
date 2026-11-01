@@ -40,6 +40,7 @@ from faffmonkey.runtime.tools import (
     MAX_DUMP_FILES,
     MAX_LINES,
     MAX_OUTPUT_BYTES,
+    MAX_SAVE_BYTES,
     _APPROVAL_TTL,
     _MAX_FILE_READ_BYTES,
     _MAX_FILE_READ_CONTENT_BYTES,
@@ -1265,6 +1266,18 @@ class TestWebFetchSave:
         assert target.read_bytes() == body
         assert requests == ["/response"]
 
+    def test_response_over_10_mib_is_saved(self, ws, fetch_server):
+        """A response of 10 MiB plus one byte is saved without altering its bytes."""
+        body = b"x" * (10 * 1024 * 1024 + 1)
+        registry = _registry(ws, {"web_fetch": "always"}, wrap=False)
+        with fetch_server(body, content_length=len(body)) as (url, requests):
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={
+                "url": url, "save_to": "downloads/response",
+            }))
+        assert not result.is_error
+        assert (ws / "downloads" / "response").read_bytes() == body
+        assert requests == ["/response"]
+
     @pytest.mark.parametrize("content_length", [17, None])
     @pytest.mark.parametrize("existing", [False, True])
     def test_over_cap_never_changes_destination(self, ws, fetch_server, content_length, existing):
@@ -1279,7 +1292,7 @@ class TestWebFetchSave:
                 "url": url, "save_to": "response",
             }))
         assert result.is_error
-        assert result.content == "response over 10 MB; not saved"
+        assert result.content == "response over 100 MB; not saved"
         assert target.read_bytes() == b"original" if existing else not target.exists()
 
     def test_declared_over_cap_body_is_not_read(self, ws, fetch_server):
@@ -1291,8 +1304,22 @@ class TestWebFetchSave:
                 "url": url, "save_to": "downloads/response",
             }))
         assert result.is_error
-        assert result.content == "response over 10 MB; not saved"
+        assert result.content == "response over 100 MB; not saved"
         assert not (ws / "downloads").exists()
+
+    def test_declared_over_100_mib_body_is_not_read(self, ws, fetch_server):
+        """A declared length above the save cap is refused without reading or writing."""
+        registry = _registry(ws, {"web_fetch": "always"})
+        with fetch_server(b"", content_length=MAX_SAVE_BYTES + 1) as (url, requests), \
+             patch("http.client.HTTPResponse.read", side_effect=AssertionError("body must not be read")) as read:
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={
+                "url": url, "save_to": "downloads/response",
+            }))
+        assert result.is_error
+        assert result.content == "response over 100 MB; not saved"
+        assert not (ws / "downloads").exists()
+        assert requests == ["/response"]
+        read.assert_not_called()
 
     @pytest.mark.parametrize("status, content_length, error", [(404, 4, "HTTP 404:"), (200, 5, "fetch error:")])
     @pytest.mark.parametrize("existing", [False, True])
@@ -1373,7 +1400,7 @@ class TestWebFetchSave:
             assert (ws / "response").read_bytes() == body
         else:
             assert result.is_error
-            assert result.content == "response over 10 MB; not saved"
+            assert result.content == "response over 100 MB; not saved"
             assert not (ws / "response").exists()
 
     def test_save_wraps_server_content_type(self, ws, fetch_server):
