@@ -27,6 +27,281 @@ def _run(skill: str, script: str, args: list[str], env: dict[str, str]):
         )
 
 
+class TestSelfie:
+    @pytest.fixture
+    def selfie_env(self, tmp_path: Path) -> dict[str, str]:
+        workspace = tmp_path / "workspace"
+        data = workspace / "skills-data" / "selfie"
+        data.mkdir(parents=True)
+        photo = workspace / "reference.png"
+        photo.write_bytes(bytes.fromhex(
+            "89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c02"
+            "0000000b4944415478da6364f80f00010501012718e3660000000049454e44ae426082"
+        ))
+        (data / "selfie-config.json").write_text(json.dumps({
+            "appearance": {
+                "faceAnchor": "same face with round glasses",
+                "bodyAnchor": "same broad build and proportions",
+                "defaultClothing": "casual everyday clothes",
+                "defaultExpression": "relaxed, natural smile",
+            },
+            "referenceImages": {"portrait": "${WORKSPACE}/reference.png"},
+        }))
+        fake = tmp_path / "fake edit.py"
+        fake.write_text(
+            "import argparse\n"
+            "import json\n"
+            "from pathlib import Path\n"
+            "parser = argparse.ArgumentParser()\n"
+            "parser.add_argument('--input', required=True)\n"
+            "parser.add_argument('--prompt', required=True)\n"
+            "parser.add_argument('--output', required=True)\n"
+            "args = parser.parse_args()\n"
+            "Path(__file__).with_name('edit-args.json').write_text(json.dumps(vars(args)))\n"
+            "Path(args.output).write_bytes(b'generated image')\n"
+            "print(f'MEDIA: {args.output}')\n"
+        )
+        return {
+            "WORKSPACE": str(workspace),
+            "IMAGE_EDIT_CMD": shlex.join([sys.executable, str(fake)]),
+        }
+
+    @pytest.mark.parametrize("absolute", [False, True])
+    def test_output_inside_workspace(self, tmp_path, selfie_env, absolute):
+        """The edit command receives the reference and an output inside the workspace."""
+        workspace = Path(selfie_env["WORKSPACE"])
+        output = workspace / "memory" / "dreams" / "selfie.png"
+        argument = str(output) if absolute else str(output.relative_to(workspace))
+        result = _run("selfie", "selfie.py", ["--prompt", "at a desk", "--output", argument], selfie_env)
+        assert result.returncode == 0, result.stderr
+        args = json.loads((tmp_path / "edit-args.json").read_text())
+        assert args["input"] == str(workspace / "reference.png")
+        assert args["output"] == str(output)
+        assert output.read_bytes() == b"generated image"
+        assert result.stdout.strip() == f"MEDIA: {output}"
+        assert args["prompt"].startswith(
+            "same face with round glasses. same broad build and proportions. "
+        )
+        assert not list(workspace.rglob("preferences.json"))
+
+    @pytest.mark.parametrize(("mood", "suffix"), [
+        (None, "-at-a-desk-tea-books.png"),
+        (" \t ", "-at-a-desk-tea-books.png"),
+        ("Quietly Hopeful / Curious!", "-quietly-hopeful-curious-at-a-desk-tea-books.png"),
+    ])
+    def test_default_output_under_shared_selfies(self, tmp_path, selfie_env, mood, suffix):
+        """Default filenames slugify an explicit mood and scene under shared/selfies."""
+        command = ["--prompt", "At a desk, tea & books!"]
+        if mood is not None:
+            command.extend(["--mood", mood])
+        result = _run("selfie", "selfie.py", command, selfie_env)
+        assert result.returncode == 0, result.stderr
+        args = json.loads((tmp_path / "edit-args.json").read_text())
+        output = Path(args["output"])
+        assert output.parent == Path(selfie_env["WORKSPACE"]) / "shared" / "selfies"
+        datetime.strptime(output.name[:10], "%Y-%m-%d")
+        assert output.name[10:] == suffix
+        assert output.read_bytes() == b"generated image"
+        assert result.stdout.strip() == f"MEDIA: {output}"
+
+    @pytest.mark.parametrize("escape", ["absolute", "parent", "symlink", "symlink_directory"])
+    @pytest.mark.parametrize("existing", [False, True])
+    def test_outside_output_refused_without_writes(self, tmp_path, selfie_env, escape, existing):
+        """Escaping paths cannot run the editor or create or overwrite files."""
+        workspace = Path(selfie_env["WORKSPACE"])
+        target = tmp_path / "workspace-other" / "selfie.png"
+        if existing:
+            target.parent.mkdir()
+            target.write_bytes(b"keep this image")
+        if escape == "absolute":
+            output = str(target)
+        elif escape == "parent":
+            output = "../workspace-other/selfie.png"
+        elif escape == "symlink":
+            (workspace / "link.png").symlink_to(target)
+            output = "link.png"
+        else:
+            (workspace / "linked-dir").symlink_to(target.parent, target_is_directory=True)
+            output = "linked-dir/selfie.png"
+        before = set(tmp_path.rglob("*"))
+        result = _run("selfie", "selfie.py", ["--prompt", "at a desk", "--output", output], selfie_env)
+        assert result.returncode == 1
+        assert "output path must be inside WORKSPACE" in result.stderr
+        assert "MEDIA:" not in result.stdout
+        assert not (tmp_path / "edit-args.json").exists()
+        assert set(tmp_path.rglob("*")) == before
+        if existing:
+            assert target.read_bytes() == b"keep this image"
+        else:
+            assert not target.exists()
+
+    def test_invalid_output_does_not_seed_config(self, tmp_path, selfie_env):
+        """Output validation precedes even first-run configuration writes."""
+        workspace = tmp_path / "empty-workspace"
+        workspace.mkdir()
+        selfie_env["WORKSPACE"] = str(workspace)
+        result = _run("selfie", "selfie.py", ["--prompt", "at a desk", "--output", "../outside.png"], selfie_env)
+        assert result.returncode == 1
+        assert "output path must be inside WORKSPACE" in result.stderr
+        assert list(workspace.iterdir()) == []
+        assert not (tmp_path / "outside.png").exists()
+        assert not (tmp_path / "edit-args.json").exists()
+
+    @pytest.mark.parametrize(("prompt", "default", "override", "clothing"), [
+        ("at a desk, wearing a yellow raincoat", "casual everyday clothes", None, "a yellow raincoat"),
+        ("at a desk", "casual everyday clothes", None, "casual everyday clothes"),
+        ("at a desk", "", None, None),
+        ("at a desk", None, None, None),
+        ("at a desk, wearing a yellow raincoat", "casual everyday clothes", "a blue suit", "a blue suit"),
+    ])
+    def test_clothing_precedence(self, tmp_path, selfie_env, prompt, default, override, clothing):
+        """Explicit clothing wins, then prompt clothing, then the usual outfit."""
+        config_path = Path(selfie_env["WORKSPACE"]) / "skills-data" / "selfie" / "selfie-config.json"
+        config = json.loads(config_path.read_text())
+        if default is None:
+            del config["appearance"]["defaultClothing"]
+        else:
+            config["appearance"]["defaultClothing"] = default
+        config_path.write_text(json.dumps(config))
+        command = ["--prompt", prompt]
+        if override:
+            command.extend(["--clothing", override])
+        result = _run("selfie", "selfie.py", command, selfie_env)
+        assert result.returncode == 0, result.stderr
+        edit = json.loads((tmp_path / "edit-args.json").read_text())["prompt"]
+        expected = "same face with round glasses. same broad build and proportions. "
+        if clothing:
+            expected += f"{clothing}. "
+        expected += prompt
+        assert edit.startswith(expected)
+
+    def test_uses_selfie_config_with_another_skill_data(self, tmp_path, selfie_env):
+        """A caller's SKILL_DATA cannot replace selfie's identity configuration."""
+        other_data = Path(selfie_env["WORKSPACE"]) / "skills-data" / "dreaming"
+        other_data.mkdir()
+        selfie_env["SKILL_DATA"] = str(other_data)
+        result = _run("selfie", "selfie.py", ["--prompt", "at a desk"], selfie_env)
+        assert result.returncode == 0, result.stderr
+        args = json.loads((tmp_path / "edit-args.json").read_text())
+        assert args["input"] == str(Path(selfie_env["WORKSPACE"]) / "reference.png")
+        assert "same broad build and proportions" in args["prompt"]
+        assert list(other_data.iterdir()) == []
+
+    def test_missing_references_refused_without_output(self, tmp_path, selfie_env):
+        """Missing configured references cannot run the editor or create shared output."""
+        workspace = Path(selfie_env["WORKSPACE"])
+        config_path = workspace / "skills-data" / "selfie" / "selfie-config.json"
+        config = json.loads(config_path.read_text())
+        config["referenceImages"] = {}
+        config_path.write_text(json.dumps(config))
+        result = _run("selfie", "selfie.py", ["--prompt", "at a desk"], selfie_env)
+        assert result.returncode == 1
+        assert "no reference image found" in result.stderr
+        assert not (tmp_path / "edit-args.json").exists()
+        assert not (workspace / "shared").exists()
+
+    @pytest.mark.parametrize(("shot", "missing", "chosen"), [
+        (None, None, "portrait"),
+        ("close-up", None, "portrait"),
+        ("full-body", None, "body"),
+        ("wide", None, "body"),
+        (None, "portrait", "body"),
+        ("close-up", "portrait", "body"),
+        ("full-body", "body", "portrait"),
+        ("wide", "body", "portrait"),
+    ])
+    def test_reference_selection_and_fallback(self, tmp_path, selfie_env, shot, missing, chosen):
+        """Shots choose the matching reference and fall back to the other existing photo."""
+        workspace = Path(selfie_env["WORKSPACE"])
+        config_path = workspace / "skills-data" / "selfie" / "selfie-config.json"
+        config = json.loads(config_path.read_text())
+        for kind in ("portrait", "body"):
+            photo = workspace / f"{kind}.png"
+            if kind != missing:
+                photo.write_bytes(b"\x89PNG\r\n\x1a\n")
+            config["referenceImages"][kind] = str(photo)
+        config_path.write_text(json.dumps(config))
+        command = ["--prompt", "at a desk"]
+        if shot:
+            command.extend(["--shot", shot])
+        result = _run("selfie", "selfie.py", command, selfie_env)
+        assert result.returncode == 0, result.stderr
+        args = json.loads((tmp_path / "edit-args.json").read_text())
+        assert args["input"] == str(workspace / f"{chosen}.png")
+
+    @pytest.mark.parametrize(("mood", "default", "expression"), [
+        ("quietly hopeful", "relaxed, natural smile", "quietly hopeful expression"),
+        ("focused but cheerful", None, "focused but cheerful expression"),
+        (None, "  a crooked smile  ", "  a crooked smile  "),
+        ("", "relaxed, natural smile", "relaxed, natural smile"),
+        (" \t ", "relaxed, natural smile", "relaxed, natural smile"),
+        (None, "", ""),
+        (None, None, ""),
+        ("", None, ""),
+        (" \t ", "", ""),
+    ])
+    def test_expression_uses_mood_or_config_without_scene_guessing(
+        self, tmp_path, selfie_env, mood, default, expression,
+    ):
+        """Only explicit mood text or the configured default adds an expression."""
+        config_path = Path(selfie_env["WORKSPACE"]) / "skills-data" / "selfie" / "selfie-config.json"
+        config = json.loads(config_path.read_text())
+        if default is None:
+            del config["appearance"]["defaultExpression"]
+        else:
+            config["appearance"]["defaultExpression"] = default
+        config_path.write_text(json.dumps(config))
+        command = ["--prompt", "sitting by a window, warm light"]
+        if mood is not None:
+            command.extend(["--mood", mood])
+        result = _run("selfie", "selfie.py", command, selfie_env)
+        assert result.returncode == 0, result.stderr
+        edit = json.loads((tmp_path / "edit-args.json").read_text())["prompt"]
+        expected = (
+            "same face with round glasses. same broad build and proportions. "
+            "casual everyday clothes. sitting by a window, warm light"
+        )
+        if expression:
+            expected += f", {expression}"
+        expected += ". close-up, head and shoulders. Only one person"
+        assert edit == expected
+        assert f"generating selfie (close-up, {expression or 'no expression'})" in result.stderr
+
+    @pytest.mark.parametrize(("shot", "fragment"), [
+        (None, "close-up, head and shoulders"),
+        ("close-up", "close-up, head and shoulders"),
+        ("full-body", "full-body shot, whole figure in frame"),
+        ("wide", "wide shot, figure small within the surroundings"),
+    ])
+    def test_shot_framing_reaches_edit_prompt(self, tmp_path, selfie_env, shot, fragment):
+        """The requested framing follows the scene and expression in the edit prompt."""
+        command = ["--prompt", "at a desk"]
+        if shot:
+            command.extend(["--shot", shot])
+        result = _run("selfie", "selfie.py", command, selfie_env)
+        assert result.returncode == 0, result.stderr
+        edit = json.loads((tmp_path / "edit-args.json").read_text())["prompt"]
+        assert f"at a desk, relaxed, natural smile. {fragment}. Only one person" in edit
+        assert f"generating selfie ({shot or 'close-up'}, relaxed, natural smile)" in result.stderr
+
+    @pytest.mark.parametrize(("mood", "default"), [("tired", ""), (None, "")])
+    def test_scene_written_as_a_sentence_joins_cleanly(self, tmp_path, selfie_env, mood, default):
+        """A scene ending in a full stop joins the next fragment without doubled punctuation."""
+        config_path = Path(selfie_env["WORKSPACE"]) / "skills-data" / "selfie" / "selfie-config.json"
+        config = json.loads(config_path.read_text())
+        config["appearance"]["defaultExpression"] = default
+        config_path.write_text(json.dumps(config))
+        command = ["--prompt", "Gravity turns turquoise."]
+        if mood:
+            command.extend(["--mood", mood])
+        result = _run("selfie", "selfie.py", command, selfie_env)
+        assert result.returncode == 0, result.stderr
+        edit = json.loads((tmp_path / "edit-args.json").read_text())["prompt"]
+        assert "Gravity turns turquoise" in edit
+        assert ".." not in edit
+        assert ".," not in edit
+
+
 class TestOpenrouterImageOutput:
     """Image generation without an explicit output path uses timestamped
     PNG names under shared/media/openrouter/."""

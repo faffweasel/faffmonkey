@@ -1,0 +1,22 @@
+{
+  "appearance": {
+    "faceAnchor": "same person: keep exact face, same features, same skin tone, do not change the face",
+    "bodyAnchor": "natural build: do not alter body type or proportions",
+    "defaultClothing": "casual everyday clothes",
+    "defaultExpression": "relaxed, natural smile"
+  },
+  "settings": {
+    "home": "warm interior, personal space, soft furnishings, lived-in feeling",
+    "cafe": "coffee shop, ambient background noise, warm lighting, table with drink",
+    "market": "night market, string lights, vendor stalls, bustling atmosphere",
+    "nature": "outdoors, natural landscape, minimal architecture, sky and earth",
+    "city": "urban street scene, warm evening light, architectural context",
+    "beach": "sandy shore, ocean, warm light, breeze",
+    "rain": "rainy street, reflections on wet pavement, soft ambient glow"
+  },
+  "photoStyle": "sharp phone photo, wide lens, bright even exposure, crisp detail",
+  "referenceImages": {
+    "portrait": "",
+    "body": ""
+  }
+}
