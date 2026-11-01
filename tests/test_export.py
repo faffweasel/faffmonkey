@@ -410,19 +410,31 @@ def test_list_and_session_are_mutually_exclusive(capsys):
 
 @pytest.mark.parametrize("fmt", ["json", "openai"])
 def test_export_includes_compacted_messages(tmp_path, capsys, fmt):
-    """Both export formats preserve compacted history from retired sessions."""
+    """Both formats preserve every row; only json exposes boolean compaction flags."""
     conn = _init_db(tmp_path / "sessions.db")
     _seed_session(conn, active=0)
     _seed_messages(conn, "sess-1", [
+        {"role": "system", "content": "earlier summary", "compacted": 1},
         {"role": "user", "content": "compacted text", "compacted": 1},
+        {"role": "tool", "content": "orphaned result", "tool_call_id": "missing-call", "compacted": 1},
+        {"role": "system", "content": "current summary"},
+        {"role": "user", "content": "later question"},
         {"role": "assistant", "content": "remaining text"},
     ])
     conn.close()
 
     assert run_export(tmp_path, "sess-1", fmt, None) == 0
     data = json.loads(capsys.readouterr().out)
-    assert [msg["content"] for msg in data] == ["compacted text", "remaining text"]
-    assert [msg["role"] for msg in data] == ["user", "assistant"]
+    assert [msg["content"] for msg in data] == [
+        "earlier summary", "compacted text", "orphaned result",
+        "current summary", "later question", "remaining text",
+    ]
+    assert [msg["role"] for msg in data] == ["system", "user", "tool", "system", "user", "assistant"]
+    if fmt == "json":
+        for msg, compacted in zip(data, (True, True, True, False, False, False), strict=True):
+            assert msg["compacted"] is compacted
+    else:
+        assert all("compacted" not in msg for msg in data)
 
 
 def test_plain_export_needs_no_config(tmp_path, capsys):

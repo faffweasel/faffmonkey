@@ -65,6 +65,13 @@ and run `docker compose up -d`.
 | `faff update` | Snapshot, schema check, template and skill sync, stale-extension report |
 | `./bin/faff update-extension <name>` | Refresh one extension from `contrib/` (host only) |
 
+In a `json` export, a `system` row is a compaction summary, and
+`"compacted": true` marks a row no longer sent to the model: one a
+summary replaced (an earlier summary included), or a tool result whose
+call was not kept, which compaction drops without summarising. Compacted
+rows are deleted after [`memory.retain_days`](configuration.md#memory).
+The `openai` format has no such field.
+
 `faff --debug <command>` shows a traceback instead of the one-line
 error.
 

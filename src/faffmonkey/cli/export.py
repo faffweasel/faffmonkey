@@ -21,7 +21,7 @@ def _fetch_messages(conn: sqlite3.Connection, session_id: str) -> list[dict]:
     rows = conn.execute(
         # images is part of a message; without it the json export is a
         # lossy backup of a conversation containing photos.
-        "SELECT role, content, tool_calls, tool_call_id, timestamp, images "
+        "SELECT role, content, tool_calls, tool_call_id, timestamp, images, compacted "
         "FROM messages WHERE session_id = ? ORDER BY timestamp ASC",
         (session_id,),
     ).fetchall()
@@ -34,6 +34,7 @@ def _fetch_messages(conn: sqlite3.Connection, session_id: str) -> list[dict]:
             "tool_call_id": row[3],
             "timestamp": row[4],
             "images": row[5],
+            "compacted": bool(row[6]),
         }
         if msg["tool_calls"] is not None:
             msg["tool_calls"] = json.loads(msg["tool_calls"])
