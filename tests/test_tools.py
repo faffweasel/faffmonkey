@@ -217,6 +217,47 @@ class TestBlocklist:
 
 
 class TestPreApproval:
+    @pytest.mark.parametrize("command", [
+        "ls x; id", "ls && id", "ls || id", "ls x | grep y", "ls & id",
+        "ls `id`", "ls $(id)", "ls > out", "ls < in", "ls x\nid",
+    ])
+    def test_shell_syntax_never_preapproved(self, ws: Path, command: str) -> None:
+        """A pre-approval pattern never authorises a chained or redirected command."""
+        registry = _registry(ws, {"shell_exec": "ask"}, shell_preapproved=["ls *"])
+        handler = MagicMock()
+        with patch.dict(registry._handlers, {"shell_exec": handler}):
+            result = registry.dispatch(ToolCall(
+                id="tc1", name="shell_exec", arguments={"command": command},
+            ))
+        assert result.is_error
+        handler.assert_not_called()
+
+    def test_plain_command_runs_unattended(self, ws: Path) -> None:
+        """A matching plain command needs no prompt to run."""
+        (ws / "docs").mkdir()
+        (ws / "docs" / "marker.txt").write_text("x")
+        registry = _registry(ws, {"shell_exec": "ask"}, shell_preapproved=["ls *"])
+        result = registry.dispatch(ToolCall(
+            id="tc1", name="shell_exec", arguments={"command": "ls -la docs"},
+        ))
+        assert not result.is_error
+        assert "marker.txt" in result.content
+
+    def test_compound_command_needs_prompt(self, ws: Path) -> None:
+        """A matching compound command requires the person's approval."""
+        prompt = MagicMock(return_value=False)
+        registry = _registry(
+            ws, {"shell_exec": "ask"}, shell_preapproved=["ls *"], prompt_fn=prompt,
+        )
+        handler = MagicMock()
+        with patch.dict(registry._handlers, {"shell_exec": handler}):
+            result = registry.dispatch(ToolCall(
+                id="tc1", name="shell_exec", arguments={"command": "ls && id"},
+            ))
+        assert result.is_error
+        prompt.assert_called_once_with("shell_exec: ls && id")
+        handler.assert_not_called()
+
     def test_preapproved_pattern_matches(self, ws):
         """A pre-approved command runs unprompted and its output comes back.
 
@@ -250,15 +291,21 @@ class TestPreApproval:
         assert len(prompted) == 1
 
     def test_blocklist_overrides_preapproval(self, ws):
+        """The blocklist refuses a matching plain command before asking approval."""
+        prompt = MagicMock(return_value=True)
         registry = _registry(
             ws, {"shell_exec": "ask"},
             shell_preapproved=["*"],
-            prompt_fn=lambda _: True,
+            prompt_fn=prompt,
         )
         call = ToolCall(id="tc1", name="shell_exec", arguments={"command": "rm -rf /"})
-        result = registry.dispatch(call)
+        handler = MagicMock()
+        with patch.dict(registry._handlers, {"shell_exec": handler}):
+            result = registry.dispatch(call)
         assert result.is_error
         assert "blocked" in result.content.lower() or "denied" in result.content.lower()
+        prompt.assert_not_called()
+        handler.assert_not_called()
 
 
 class TestCanonicalBinding:
@@ -3302,7 +3349,7 @@ class TestUnattendedDenial:
         assert result.content == "tool execution denied by user"
 
     def test_preapproved_commands_are_the_unattended_limit(self, ws):
-        """Unattended shell calls either match a named pattern or do not run."""
+        """Unattended refusals name the patterns and the single-command restriction."""
         registry = _registry(
             ws, {"shell_exec": "ask"},
             shell_preapproved=["echo allowed", "ls *"], wrap=False,
@@ -3312,7 +3359,8 @@ class TestUnattendedDenial:
         ))
         assert refused.is_error
         assert refused.content == (
-            "shell_exec here runs only pre-approved commands (`echo allowed`, `ls *`); "
+            "shell_exec here runs only single commands matching `echo allowed`, `ls *`; "
+            "no ; & | ` $( > < or newlines; "
             "this command was not run."
         )
         assert "denied by user" not in refused.content
@@ -3382,11 +3430,15 @@ class TestAdvertisedSchemas:
             assert "offer-marker" in result.content
 
     def test_unattended_shell_offers_every_preapproved_pattern(self, ws):
+        """The tool offer names the patterns and the single-command restriction."""
         registry = _registry(
             ws, {"shell_exec": "ask"}, shell_preapproved=["git status", "ls *"],
         )
         assert registry.offered() == {
-            "shell_exec": "only commands matching `git status`, `ls *`",
+            "shell_exec": (
+                "only single commands matching `git status`, `ls *`; "
+                "no ; & | ` $( > < or newlines"
+            ),
         }
         assert [s["function"]["name"] for s in registry.schemas()] == ["shell_exec"]
 

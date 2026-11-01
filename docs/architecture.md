@@ -890,8 +890,9 @@ Defence in depth, from the outside in:
    on every channel, cron included. An approval in `faff chat` is bound
    to the exact command hash with 300s expiry and TOCTOU hash
    verification of referenced files. A hardline blocklist is checked
-   before pre-approval and approval, with no override. Commands are
-   decomposed across pipes, chains, and substitutions before matching.
+   before pre-approval and approval, with no override. After sanitisation,
+   a command containing any of `;`, `&`, `|`, a backtick, `$(`, `>`, `<`,
+   or a newline never matches a pre-approval pattern and needs approval.
    At its default `always`, skill_invoke runs any script under `skills/<name>/scripts/`,
    including one the agent has just written, with no approval and
    no blocklist, on every channel; at `ask` each call needs approval,

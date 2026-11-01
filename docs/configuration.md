@@ -165,8 +165,10 @@ commands, and the prompt names them.
 
 `shell_preapproved` inside the same block is a list of glob patterns
 (`fnmatch` against the whole command) that `shell_exec` runs without
-asking. The hardline blocklist still applies first and cannot be
-overridden.
+asking. After sanitisation, a command containing any of `;`, `&`, `|`,
+a backtick, `$(`, `>`, `<`, or a newline never matches a pre-approval
+pattern and needs approval. The hardline blocklist still applies first
+and cannot be overridden.
 
 <!-- Keep defaults aligned with DEFAULT_TOOL_PERMISSIONS in src/faffmonkey/config.py and the tools table in docs/architecture.md. -->
 

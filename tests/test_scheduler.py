@@ -3059,7 +3059,10 @@ class TestAgentSession:
         assert schema_names == prompt_names == expected
         assert "skill_invoke" not in schema_names
         if patterns:
-            assert "shell_exec: only commands matching `git status`, `ls *`" in section
+            assert (
+                "shell_exec: only single commands matching `git status`, `ls *`; "
+                "no ; & | ` $( > < or newlines"
+            ) in section
 
     def test_main_session_has_no_tool_summary(self, tmp_path):
         """A main cron completion has no tools or tool summary."""

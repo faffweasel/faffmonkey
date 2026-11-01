@@ -811,7 +811,8 @@ class ToolRegistry:
             # with a variant, each one a full round-trip.
             if self._prompt_fn is None and call.name == "shell_exec" and self._shell_preapproved:
                 content = (
-                    f"shell_exec here runs only pre-approved commands ({self._shell_preapproved_text}); "
+                    f"shell_exec here runs only single commands matching {self._shell_preapproved_text}; "
+                    "no ; & | ` $( > < or newlines; "
                     "this command was not run."
                 )
             elif self._prompt_fn is None:
@@ -843,7 +844,10 @@ class ToolRegistry:
                 if self._prompt_fn is not None:
                     tools[name] = "ask"
                 elif name == "shell_exec" and self._shell_preapproved:
-                    tools[name] = f"only commands matching {self._shell_preapproved_text}"
+                    tools[name] = (
+                        f"only single commands matching {self._shell_preapproved_text}; "
+                        "no ; & | ` $( > < or newlines"
+                    )
         return tools
 
     def schemas(self) -> list[dict]:
@@ -865,9 +869,10 @@ class ToolRegistry:
                 logger.warning("blocklisted command: %s", command)
                 return False
 
-            for pattern in self._shell_preapproved:
-                if fnmatch.fnmatch(command, pattern):
-                    return True
+            if not any(token in command for token in (";", "&", "|", "`", "$(", ">", "<", "\n")):
+                for pattern in self._shell_preapproved:
+                    if fnmatch.fnmatch(command, pattern):
+                        return True
 
             cwd = str(self._workspace)
             key = _approval_key(command, cwd)
