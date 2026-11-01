@@ -159,6 +159,82 @@ class TestBackup:
             assert entry.suffix == ".gz"
 
 
+@pytest.mark.parametrize(
+    ("link_name", "target_kind"),
+    [
+        pytest.param("workspace/notes/deep/x", "file", id="workspace-file"),
+        pytest.param("workspace/notes/deep/x", "directory", id="workspace-directory"),
+        pytest.param("state/logs/deep/x", "file", id="state-file"),
+        pytest.param("extensions/package/deep/x", "file", id="extensions-file"),
+        pytest.param("workspace/notes/deep/x", "dangling", id="workspace-dangling"),
+        pytest.param("workspace/notes/deep/x", "loop", id="workspace-loop"),
+    ],
+)
+def test_snapshot_skips_symlinks_and_restores(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], link_name: str, target_kind: str,
+) -> None:
+    """Snapshots contain only files and directories inside the data root and restore."""
+    root = tmp_path / "data"
+    state_dir = root / "state"
+    state_dir.mkdir(parents=True)
+    (state_dir / "config.json").write_text("{}")
+    outside = tmp_path / "host-only"
+    outside.mkdir()
+    secret = outside / "secret.txt"
+    marker = b"host-only-secret-must-not-enter-snapshots"
+    secret.write_bytes(marker)
+
+    link = root / link_name
+    link.parent.mkdir(parents=True)
+    regular = link.with_name("regular.txt")
+    regular.write_text("inside the data root")
+    target = secret
+    if target_kind == "directory":
+        target = outside
+    elif target_kind == "dangling":
+        target = outside / "missing"
+    elif target_kind == "loop":
+        target = link.parent
+    link.symlink_to(target, target_is_directory=target_kind in {"directory", "loop"})
+
+    tar_path = snapshot_data(root, root / "backups")
+
+    with tarfile.open(tar_path, "r:gz") as tar:
+        members = tar.getmembers()
+        assert all(member.isfile() or member.isdir() for member in members)
+        assert not any(member.issym() or member.islnk() for member in members)
+        assert not any(
+            member.name == link_name or member.name.startswith(f"{link_name}/")
+            for member in members
+        )
+        assert regular.relative_to(root).as_posix() in tar.getnames()
+        assert "state/config.json" in tar.getnames()
+        for member in members:
+            if member.isfile():
+                with tar.extractfile(member) as content:
+                    assert marker not in content.read()
+    assert f"  skipped symlink: {link_name}" in capsys.readouterr().out.splitlines()
+
+    assert run_restore(root, tar_path.name) == 0
+    assert regular.read_text() == "inside the data root"
+    assert not link.exists() and not link.is_symlink()
+    assert secret.read_bytes() == marker
+
+
+@pytest.mark.parametrize("directory", ["state/logs", "workspace/notes", "extensions/package"])
+def test_snapshot_preserves_cache_exclusions(tmp_path: Path, directory: str) -> None:
+    """Only workspace and extension bytecode caches are excluded from snapshots."""
+    (tmp_path / "state").mkdir()
+    cache = tmp_path / directory / "__pycache__" / "module.pyc"
+    cache.parent.mkdir(parents=True)
+    cache.write_bytes(b"bytecode")
+
+    tar_path = snapshot_data(tmp_path, tmp_path / "backups")
+
+    with tarfile.open(tar_path, "r:gz") as tar:
+        assert (cache.relative_to(tmp_path).as_posix() in tar.getnames()) == directory.startswith("state/")
+
+
 class TestUnownedBackupsDir:
     """A backups/ mount that Docker created as root makes os.chmod fail;
     that has to surface as a message, not a traceback."""

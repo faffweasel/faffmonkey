@@ -384,8 +384,10 @@ docker compose up -d
 
 `faff backup` writes `$FAFF_HOME/backups/<timestamp>.tar.gz` (0600)
 covering the whole data root: a safe copy of `sessions.db`, the rest of
-`state/`, `workspace/`, `extensions/` and `requirements.extra.txt`. It
-is never deleted by faff. `faff update` keeps the newest five
+`state/`, `workspace/`, `extensions/` and `requirements.extra.txt`.
+Symlinks anywhere in the data root are skipped, neither followed nor
+stored, and listed in the output. The backup is never deleted by faff.
+`faff update` keeps the newest five
 `update-<timestamp>.tar.gz` and `pre-restore-<timestamp>.tar.gz` tarballs
 together, ordered by timestamp, and deletes older ones. Tarballs from
 before this version have no prefix and are never pruned. `backups/`

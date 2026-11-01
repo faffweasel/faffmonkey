@@ -41,6 +41,19 @@ def snapshot_data(root: Path, backups_dir: Path, prefix: str = "") -> Path:
     staging = backups_dir / snapshot_name
     staging.mkdir(mode=0o700)
 
+    def _ignore(directory: str, names: list[str]) -> set[str]:
+        parent = Path(directory)
+        skip_cache = parent.is_relative_to(root / "workspace") or parent.is_relative_to(root / "extensions")
+        ignored = set()
+        for name in names:
+            item = parent / name
+            if item.is_symlink():
+                print(f"  skipped symlink: {item.relative_to(root)}")
+                ignored.add(name)
+            elif skip_cache and name == "__pycache__":
+                ignored.add(name)
+        return ignored
+
     state_dir = root / "state"
     (staging / "state").mkdir(mode=0o700)
     db_path = state_dir / "sessions.db"
@@ -60,25 +73,32 @@ def snapshot_data(root: Path, backups_dir: Path, prefix: str = "") -> Path:
     # -wal and -shm, which are meaningless on their own).
     skip_names = {"backups", "sessions.db", "sessions.db-wal", "sessions.db-shm"}
     for item in sorted(state_dir.iterdir()):
-        if item.name in skip_names or item.is_symlink():
+        if item.is_symlink():
+            print(f"  skipped symlink: {item.relative_to(root)}")
+            continue
+        if item.name in skip_names:
             continue
         if item.is_dir():
-            shutil.copytree(item, staging / "state" / item.name)
+            shutil.copytree(item, staging / "state" / item.name, ignore=_ignore)
         else:
             shutil.copy2(item, staging / "state" / item.name)
         print(f"  backed up: state/{item.name}")
 
     for name in ("workspace", "extensions"):
         src_dir = root / name
-        if src_dir.is_dir() and not src_dir.is_symlink():
+        if src_dir.is_symlink():
+            print(f"  skipped symlink: {name}")
+        elif src_dir.is_dir():
             shutil.copytree(
                 src_dir, staging / name,
-                ignore=shutil.ignore_patterns("__pycache__"),
+                ignore=_ignore,
             )
             print(f"  backed up: {name}/")
     for name in _ROOT_FILES:
         f = root / name
-        if f.is_file() and not f.is_symlink():
+        if f.is_symlink():
+            print(f"  skipped symlink: {name}")
+        elif f.is_file():
             shutil.copy2(f, staging / name)
             print(f"  backed up: {name}")
 
@@ -95,8 +115,8 @@ def snapshot_data(root: Path, backups_dir: Path, prefix: str = "") -> Path:
 
 def run_backup(base: Path) -> int:
     state_dir = base / "state"
-    # base/backups, outside everything the snapshot covers, so a command
-    # that deletes the data cannot take the backups with it.
+    # base/backups is outside everything a snapshot covers, so a snapshot
+    # never contains its predecessors.
     backups_dir = base / "backups"
 
     if not state_dir.is_dir():
