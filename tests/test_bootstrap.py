@@ -132,13 +132,13 @@ class TestReadLocation:
         (config / "location.json").write_text(json.dumps(
             {"current": {"city": "Lisbon", "lat": 38.722, "lng": -9.139}}
         ))
-        assert _read_location(tmp_path) == "Location: Lisbon"
+        assert _read_location(tmp_path) == "User's location: Lisbon"
 
     def test_reads_flat_city(self, tmp_path):
         config = tmp_path / "config"
         config.mkdir()
         (config / "location.json").write_text(json.dumps({"city": "Lisbon"}))
-        assert _read_location(tmp_path) == "Location: Lisbon"
+        assert _read_location(tmp_path) == "User's location: Lisbon"
 
     def test_missing_file(self, tmp_path):
         assert _read_location(tmp_path) == ""
@@ -204,7 +204,7 @@ class TestCoordinateProblem:
             {"current": {"city": "Hanoi", "lat": 0, "lng": 0}}
         ))
         with caplog.at_level(logging.WARNING, logger="faffmonkey.runtime.bootstrap"):
-            assert _read_location(tmp_path) == "Location: Hanoi"
+            assert _read_location(tmp_path) == "User's location: Hanoi"
         assert "placeholder" in caplog.text
 
     def test_read_location_is_quiet_without_coordinates(self, tmp_path, caplog):
@@ -212,7 +212,7 @@ class TestCoordinateProblem:
         config.mkdir()
         (config / "location.json").write_text(json.dumps({"city": "Lisbon"}))
         with caplog.at_level(logging.WARNING, logger="faffmonkey.runtime.bootstrap"):
-            assert _read_location(tmp_path) == "Location: Lisbon"
+            assert _read_location(tmp_path) == "User's location: Lisbon"
         assert caplog.text == ""
 
 
@@ -374,7 +374,8 @@ class TestLoadBootstrapFullMode:
         config = _make_config()
         with patch("faffmonkey.runtime.bootstrap._find_template_dir", return_value=None):
             result = load_bootstrap(workspace, config, mode="full")
-        assert "Location: Lisbon" in result.text
+        assert "User's location: Lisbon" in result.text
+        assert not any(line.startswith("Location:") for line in result.text.splitlines())
 
     def test_includes_daily_logs(self, tmp_path):
         workspace = tmp_path / "workspace"

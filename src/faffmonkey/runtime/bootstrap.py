@@ -343,7 +343,7 @@ def _read_location(workspace: Path) -> str:
             logger.warning(
                 "config/location.json: %s; the weather and aqi skills refuse it", problem,
             )
-        return f"Location: {city}" if city else ""
+        return f"User's location: {city}" if city else ""
     except (json.JSONDecodeError, OSError) as e:
         logger.warning("failed to read %s: %s", loc_path, e)
         return ""

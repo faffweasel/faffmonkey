@@ -198,7 +198,7 @@ USER.md, AGENTS.md, tool summary (exactly the tools that loop offers the
 model), voice note (when a transcriber or
 synthesiser is configured), skill catalog (names and descriptions
 only), instruction-source policy, workspace guidance (the agent works
-in the workspace root and stays in it), current time and location, MEMORY.md,
+in the workspace root and stays in it), current time and the user's location, MEMORY.md,
 LEARNINGS.md, today and yesterday's daily logs (memory/daily/YYYY-MM-DD.md),
 pending carry-over items, and the preconscious buffer. Isolated cron
 sessions load a reduced subset: SOUL.md, IDENTITY.md, USER.md, AGENTS.md,
