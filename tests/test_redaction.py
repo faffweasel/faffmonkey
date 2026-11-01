@@ -2,7 +2,30 @@ from unittest.mock import patch
 
 import pytest
 
-from faffmonkey.runtime.redaction import redact
+from faffmonkey.runtime.redaction import contains_secret, redact
+
+
+class TestContainsSecret:
+    @pytest.mark.parametrize("text", [
+        "before fake-api-key-value after",
+        "sk-" + "a1B2" * 6,
+        "https://user:hunter2hunter2@example.com/",
+        "before fake-api-\u200bkey-value after",
+    ])
+    def test_detects_secrets(self, monkeypatch, text):
+        """Secrets remain detectable inside surrounding text and invisible characters."""
+        monkeypatch.setenv("FAKE_API_KEY", "fake-api-key-value")
+        assert contains_secret(text)
+
+    @pytest.mark.parametrize("text", [
+        "ordinary text",
+        "https://example.com/path?query=ordinary",
+        "https://example.com/pa\u200bth?query=ordinary",
+    ])
+    def test_accepts_text_without_secrets(self, monkeypatch, text):
+        """Invisible characters alone do not make ordinary text a secret."""
+        monkeypatch.setenv("FAKE_API_KEY", "fake-api-key-value")
+        assert not contains_secret(text)
 
 
 class TestTokenPatterns:

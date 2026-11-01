@@ -1,5 +1,7 @@
 from pathlib import Path
+from unittest.mock import patch
 
+import pytest
 
 from faffmonkey.runtime.tools import ToolRegistry
 from faffmonkey.seams.search_provider import NoopSearchProvider, SearchProvider
@@ -31,6 +33,23 @@ def _make_registry(ws: Path, search_provider: SearchProvider | None = None) -> T
 
 
 class TestWebSearchWithProvider:
+    @pytest.mark.parametrize("key", ["fake-api-key-value", "sk-" + "a1B2" * 6])
+    def test_secret_query_refused(self, ws, monkeypatch, key):
+        """A secret in a model-written query never reaches the search provider."""
+        monkeypatch.setenv("FAKE_API_KEY", "fake-api-key-value")
+        provider = FakeSearchProvider()
+        registry = _make_registry(ws, search_provider=provider)
+        query = f"look up {key} documentation"
+        with patch.object(provider, "search", wraps=provider.search) as search:
+            result = registry.dispatch(ToolCall(id="tc1", name="web_search", arguments={"query": query}))
+        search.assert_not_called()
+        assert result.is_error
+        assert result.content == (
+            "web_search refused: the query contains a secret (a key, token or password). Leave it out."
+        )
+        assert key not in result.content
+        assert query not in result.content
+
     def test_no_provider_returns_error(self, ws):
         registry = _make_registry(ws, search_provider=None)
         call = ToolCall(id="tc1", name="web_search", arguments={"query": "test"})

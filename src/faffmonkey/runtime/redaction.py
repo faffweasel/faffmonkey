@@ -180,3 +180,8 @@ def redact(text: str) -> str:
     text = _redact_whitespace_wrapped(text)
     text = _redact_url_credentials(text)
     return _redact_secret_values(text)
+
+
+def contains_secret(text: str) -> bool:
+    """Detect secrets without treating invisible characters alone as secrets."""
+    return redact(text) != _INVISIBLE.sub("", text)

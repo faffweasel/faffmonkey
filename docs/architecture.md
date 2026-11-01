@@ -943,7 +943,11 @@ Defence in depth, from the outside in:
    `SECRET`, `PASSWORD` or `_KEY` (8 characters or longer), known
    key, token and JWT formats, and passwords in URLs, including
    copies broken across lines or disguised with invisible or
-   lookalike characters. It cannot catch a key that has been
+   lookalike characters. web_fetch refuses a URL and web_search a query
+   containing anything redaction would remove, rather than sending it.
+   Invisible characters alone do not trigger refusal; server-chosen
+   redirect targets are not checked for secrets.
+   It cannot catch a key that has been
    encoded or otherwise transformed, a value under any other name or
    from `state/commands.json`, or a key that code sends out itself.
 10. **Permissions and access control**: known tools omitted from config
@@ -968,8 +972,8 @@ restrict the container's network.
 | file_read / file_list / file_write / file_edit | always | workspace-only; file_read takes a negative offset to read from the end; file_list lists one directory or, with recursive=true, the tree below it (5000-entry walk cap), with an optional name glob; symlinks skipped, with size and modified time, sortable by name or newest first; file_write has mode=append; post-write lint (.py/.json/.toml/.yaml, informational). Each path component reuses an unambiguous case-insensitive match to an existing non-symlink entry. file_write reports the actual written path |
 | file_search / file_copy / file_move / file_delete | always | the grep/cp/mv/rm the agent would otherwise need a shell for, under the same workspace-only, symlink and protected-path guards; search is recursive, case-insensitive, capped at 100 matches and 5000 files; copy and move refuse an existing destination; delete needs recursive=true for a non-empty directory and refuses the workspace root or a directory holding a protected file |
 | archive_extract | always | zip and tar (gz, bz2, xz), detected by content; destination must not exist; files and directories only, links and special files skipped; every member checked for traversal, duplicates and protected paths before anything is written; 5000 entries, 100 MB counted on bytes written; extracted to a hidden sibling and renamed on success; files 0644, archive modes not applied; list=true lists without extracting |
-| web_search | always | via SearchProvider seam; errors if unconfigured |
-| web_fetch | always | text returned up to 50KB, binary not shown inline; save_to writes the raw response (10 MB cap) to a workspace path under file_write's guards; 30s timeout, SSRF-guarded, follows up to 5 redirects, each hop SSRF-checked |
+| web_search | always | via SearchProvider seam; errors if unconfigured; refuses a query containing a secret |
+| web_fetch | always | refuses a URL containing a secret; text returned up to 50KB, binary not shown inline; save_to writes the raw response (10 MB cap) to a workspace path under file_write's guards; 30s timeout, SSRF-guarded, follows up to 5 redirects, each hop SSRF-checked |
 | shell_exec | ask | 600s timeout, cwd=workspace, blocklist first |
 | skill_invoke | always | loads SKILL.md, optionally runs an action script; at always, no approval, on every channel; at ask, approved per call in faff chat and not offered elsewhere; scripts inherit the full environment |
 

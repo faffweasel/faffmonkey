@@ -35,6 +35,7 @@ from zoneinfo import ZoneInfo
 from faffmonkey import __version__
 from faffmonkey.runtime.blocklist import check_blocklist
 from faffmonkey.runtime.ingest import ingest as ingest_content
+from faffmonkey.runtime.redaction import contains_secret
 from faffmonkey.runtime.retry import run_with_timeout
 from faffmonkey.runtime.lint import lint_file
 from faffmonkey.runtime.skills import (
@@ -1641,6 +1642,12 @@ class ToolRegistry:
         query = args.get("query")
         if not isinstance(query, str) or not query:
             return ToolResult(id=call_id, content="missing or invalid 'query' argument", is_error=True)
+        if contains_secret(query):
+            return ToolResult(
+                id=call_id,
+                content="web_search refused: the query contains a secret (a key, token or password). Leave it out.",
+                is_error=True,
+            )
         max_results = args.get("max_results", 5)
         if not isinstance(max_results, int) or isinstance(max_results, bool):
             max_results = 5
@@ -1716,6 +1723,12 @@ class ToolRegistry:
         url = args.get("url")
         if not isinstance(url, str) or not url:
             return ToolResult(id=call_id, content="missing or invalid 'url' argument", is_error=True)
+        if contains_secret(url):
+            return ToolResult(
+                id=call_id,
+                content="web_fetch refused: the URL contains a secret (a key, token or password). Leave it out.",
+                is_error=True,
+            )
 
         resolved = None
         if "save_to" in args:

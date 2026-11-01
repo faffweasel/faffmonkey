@@ -1204,6 +1204,45 @@ def fetch_server():
     return serve
 
 
+class TestWebFetchSecrets:
+    @pytest.mark.parametrize("secret_location", ["query", "password"])
+    @pytest.mark.parametrize("save_to", [None, "downloads/response"])
+    def test_secret_url_refused(self, ws, fetch_server, monkeypatch, secret_location, save_to):
+        """A secret URL never reaches the server or creates a saved response."""
+        key = "fake-api-key-value"
+        password = "hunter2hunter2"
+        monkeypatch.setenv("FAKE_API_KEY", key)
+        registry = _registry(ws, {"web_fetch": "always"}, wrap=False)
+        with fetch_server(b"plain response", "text/plain") as (url, requests):
+            if secret_location == "query":
+                secret_url = f"{url}?key={key}"
+            else:
+                secret_url = url.replace("://", f"://user:{password}@")
+            args = {"url": secret_url}
+            if save_to is not None:
+                args["save_to"] = save_to
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments=args))
+        assert requests == []
+        assert not (ws / "downloads").exists()
+        assert result.is_error
+        assert result.content == (
+            "web_fetch refused: the URL contains a secret (a key, token or password). Leave it out."
+        )
+        assert key not in result.content
+        assert password not in result.content
+        assert secret_url not in result.content
+
+    def test_plain_url_fetches(self, ws, fetch_server, monkeypatch):
+        """A URL without a secret still reaches the server and returns its response."""
+        monkeypatch.setenv("FAKE_API_KEY", "fake-api-key-value")
+        registry = _registry(ws, {"web_fetch": "always"}, wrap=False)
+        with fetch_server(b"plain response", "text/plain") as (url, requests):
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={"url": url}))
+        assert requests == ["/response"]
+        assert not result.is_error
+        assert result.content == "plain response"
+
+
 class TestWebFetchSave:
     @pytest.mark.parametrize("body, content_type", [
         (b"\x00\xff\x80binary\x00", "image/png"),
