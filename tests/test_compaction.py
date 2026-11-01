@@ -1078,6 +1078,31 @@ class TestDailyNote:
             "name": "daily_note", "arguments": {"content": content},
         }])
 
+    def test_capture_redacts_conversation_without_changing_stored_text(self, tmp_path, monkeypatch):
+        """A key in pending conversation never reaches the memory model; stored text stays exact."""
+        from faffmonkey.runtime.compaction import daily_note
+        key = "fake-capture-secret-value"
+        monkeypatch.setenv("FAKE_API_KEY", key)
+        workspace, store, session, config = self._session(tmp_path)
+        original = f"My API key is {key}."
+        message_id = store.append_message(session.id, "user", original)
+        provider = FauxProvider([
+            faux_response(text="There is a note to save."),
+            self._note_response("The user provided an API key."),
+        ])
+        try:
+            assert daily_note(store, session.id, workspace, lambda _: provider, config)
+            provider.assert_exhausted()
+            with sqlite3.connect(tmp_path / "state" / "sessions.db") as connection:
+                assert connection.execute(
+                    "SELECT content FROM messages WHERE id = ?", (message_id,),
+                ).fetchone() == (original,)
+            contents = [message.content or "" for call in provider.calls for message in call.messages]
+            assert all(key not in content for content in contents)
+            assert any("[REDACTED]" in content for content in contents)
+        finally:
+            store.close()
+
     def test_capture_sees_conversation_compacted_before_the_note(self, tmp_path):
         """Compaction before capture preserves all pending conversation text for the note."""
         from faffmonkey.runtime.compaction import daily_note, daily_note_due

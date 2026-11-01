@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from faffmonkey.config import CompactionConfig, Config, ConfigError, DailyNoteConfig, ModelConfig
+from faffmonkey.runtime.redaction import redact
 from faffmonkey.runtime.session import SessionStore
 from faffmonkey.runtime.skills import invoke as skill_invoke
 from faffmonkey.runtime.tokens import count_tokens
@@ -282,7 +283,7 @@ def daily_note(
     date = now.date().isoformat()
     messages = [
         Message(role="system", content=_daily_note_prompt(date)),
-        *[Message(role=m.role, content=m.content) for m in pending],
+        *[Message(role=m.role, content=redact(m.content)) for m in pending],
     ]
     tool_schema = {
         "type": "function",

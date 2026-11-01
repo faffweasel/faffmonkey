@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from faffmonkey.config import Config, ModelConfig
 from faffmonkey.runtime.compaction import refresh_memory_index
 from faffmonkey.runtime.loop import _provider_complete_with_timeout
+from faffmonkey.runtime.redaction import redact
 from faffmonkey.runtime.retry import retry_with_fallback
 from faffmonkey.runtime.scheduler import MEMORY_BACKUP_PATTERN, _retire_main_session, main_session_lock, write_trigger
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
@@ -469,7 +470,7 @@ def settle_chunk(
     messages = [
         Message(role="system", content=system),
         Message(role="user", content=(
-            f"Messages:\n{chunk.text}\n\nCurrent log ({log_path}):\n{log.content}\n\n"
+            f"Messages:\n{redact(chunk.text)}\n\nCurrent log ({log_path}):\n{redact(log.content)}\n\n"
             "Person and project files:\n" + "\n".join(files)
         )),
     ]
@@ -500,7 +501,7 @@ def settle_chunk(
                     changed.add(path)
                 messages.append(Message(
                     role="tool", tool_call_id=call.id,
-                    content=f"Error: {result.content}" if result.is_error else result.content,
+                    content=redact(f"Error: {result.content}" if result.is_error else result.content),
                 ))
             continue
         if "ROLLOVER_DONE" in response.text:

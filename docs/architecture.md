@@ -935,7 +935,10 @@ Defence in depth, from the outside in:
 9. **Redaction** (`runtime/redaction.py`): every tool result is
    redacted before it is stored or sent to the model, and every
    message before it reaches a channel (replies, goal updates, cron
-   deliveries). It replaces with `[REDACTED]` the exact value of
+   deliveries). Everything capture and rollover send to the memory
+   model, including the conversation and the logs and files they read,
+   is redacted, so a key pasted into chat does not reach memory files.
+   It replaces with `[REDACTED]` the exact value of
    every environment variable whose name ends in `API_KEY`, `TOKEN`,
    `SECRET`, `PASSWORD` or `_KEY` (8 characters or longer), known
    key, token and JWT formats, and passwords in URLs, including

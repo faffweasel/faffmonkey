@@ -180,6 +180,89 @@ def _seed_log(workspace, date):
     log.write_text(f"# {date}\nConversation recorded.\n")
 
 
+def test_settle_redacts_conversation(tmp_path, rollover_config, monkeypatch):
+    """A key in a conversation chunk never reaches the memory model."""
+    key = "fake-rollover-secret-value"
+    monkeypatch.setenv("FAKE_API_KEY", key)
+    original = f"My API key is {key}."
+    chunks = build_chunks([
+        Message(role="user", content=original, timestamp="2026-10-19T09:00:00+00:00"),
+    ], rollover_config.timezone, 1000)
+    _seed_log(tmp_path, chunks[0].date)
+    provider = FauxProvider([faux_response(text="ROLLOVER_DONE")])
+
+    assert settle_chunk(chunks[0], tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == set()
+    provider.assert_exhausted()
+    assert original in chunks[0].text
+    contents = [message.content or "" for call in provider.calls for message in call.messages]
+    assert all(key not in content for content in contents)
+    assert any("[REDACTED]" in content for content in contents)
+
+
+def test_settle_redacts_existing_log(chunk, tmp_path, rollover_config, monkeypatch):
+    """A key already in the day's log never reaches the memory model."""
+    key = "fake-rollover-secret-value"
+    monkeypatch.setenv("FAKE_API_KEY", key)
+    _seed_log(tmp_path, chunk.date)
+    log = tmp_path / f"memory/daily/{chunk.date}.md"
+    original = f"# {chunk.date}\nAPI key: {key}\n"
+    log.write_text(original)
+    provider = FauxProvider([faux_response(text="ROLLOVER_DONE")])
+
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == set()
+    provider.assert_exhausted()
+    assert log.read_text() == original
+    contents = [message.content or "" for call in provider.calls for message in call.messages]
+    assert all(key not in content for content in contents)
+    assert any("[REDACTED]" in content for content in contents)
+
+
+def test_settle_redacts_memory_file_reads(chunk, tmp_path, rollover_config, monkeypatch):
+    """A key in a memory file read by the model never reaches any model request."""
+    key = "fake-rollover-secret-value"
+    monkeypatch.setenv("FAKE_API_KEY", key)
+    _seed_log(tmp_path, chunk.date)
+    path = "memory/people/Alex.md"
+    person = tmp_path / path
+    person.parent.mkdir(parents=True)
+    original = f"# Alex\nAPI key: {key}\n"
+    person.write_text(original)
+    provider = FauxProvider([
+        faux_response(tool_calls=[{"id": "read", "name": "read_file", "arguments": {"path": path}}]),
+        faux_response(text="ROLLOVER_DONE"),
+    ])
+
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == set()
+    provider.assert_exhausted()
+    assert person.read_text() == original
+    result = next(message for message in provider.calls[-1].messages if message.role == "tool")
+    assert result.tool_call_id == "read" and "[REDACTED]" in result.content
+    contents = [message.content or "" for call in provider.calls for message in call.messages]
+    assert all(key not in content for content in contents)
+    assert any("[REDACTED]" in content for content in contents)
+
+
+def test_settle_redacts_tool_errors(chunk, tmp_path, rollover_config, monkeypatch):
+    """A key in a memory read error never reaches the memory model."""
+    key = "fake-rollover-secret-value"
+    monkeypatch.setenv("FAKE_API_KEY", key)
+    _seed_log(tmp_path, chunk.date)
+    provider = FauxProvider([
+        faux_response(tool_calls=[{
+            "id": "read", "name": "read_file", "arguments": {"path": f"memory/people/{key}.md"},
+        }]),
+        faux_response(text="ROLLOVER_DONE"),
+    ])
+
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == set()
+    provider.assert_exhausted()
+    result = next(message for message in provider.calls[-1].messages if message.role == "tool")
+    assert result.tool_call_id == "read" and result.content.startswith("Error:")
+    contents = [message.content or "" for call in provider.calls for message in call.messages]
+    assert all(key not in content for content in contents)
+    assert any("[REDACTED]" in content for content in contents)
+
+
 def test_memory_backups_capture_only_written_files(chunk, tmp_path, rollover_config):
     """Backups preserve old bytes, record new logs and omit files only read."""
     person_path = "memory/people/Ana.md"
