@@ -367,7 +367,7 @@ TOOL_SCHEMAS: list[dict] = [
         "type": "function",
         "function": {
             "name": "file_write",
-            "description": "Write a file, creating directories as needed. Paths are relative to the workspace root (no workspace/ prefix); files for the user go in documents/. mode=append adds to the end instead of replacing. Post-write lint checks syntax.",
+            "description": "Write a file, creating directories as needed. Paths are relative to the workspace root (no workspace/ prefix); files for the user go in documents/. To change part of an existing file, use file_edit: overwrite replaces the whole file with the content you send, so every other line is retyped. mode=append adds to the end instead of replacing. Post-write lint checks syntax.",
             "parameters": {
                 "type": "object",
                 "properties": {

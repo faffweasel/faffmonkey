@@ -318,6 +318,18 @@ class TestLoadBootstrapFullMode:
         }
         assert entries == tools
 
+    def test_file_write_line_directs_partial_changes_to_file_edit(self, tmp_path: Path) -> None:
+        """The system prompt's file_write line directs partial changes to file_edit."""
+        workspace = tmp_path / "workspace"
+        _make_workspace(tmp_path, {})
+        with patch("faffmonkey.runtime.bootstrap._find_template_dir", return_value=None):
+            result = load_bootstrap(
+                workspace, _make_config(), mode="full",
+                tools={"file_write": "always", "file_edit": "always"},
+            )
+        line = next(line for line in result.text.splitlines() if line.startswith("  - file_write:"))
+        assert "to change part of an existing file use file_edit" in line
+
     def test_no_offered_tools_omits_summary_despite_config(self, tmp_path):
         """Only the caller's offered tools belong in the system prompt."""
         workspace = tmp_path / "workspace"

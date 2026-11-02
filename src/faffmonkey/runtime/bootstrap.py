@@ -95,7 +95,7 @@ def _format_skills(skills: list[tuple[str, str]]) -> str:
 _TOOL_HINTS = {
     "file_read": "read a workspace file",
     "file_list": "list workspace files and directories, no shell needed",
-    "file_write": "create or overwrite a workspace file, creating directories as needed; mode=append adds to the end",
+    "file_write": "create a new workspace file or replace one whole, creating directories as needed; mode=append adds to the end; to change part of an existing file use file_edit",
     "file_edit": "replace an exact string in a workspace file",
     "file_search": "find text across workspace files, recursively; no grep or find needed",
     "file_copy": "copy a file or directory; no cp needed",

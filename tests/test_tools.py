@@ -3444,6 +3444,12 @@ class TestUnattendedDenial:
 class TestAdvertisedSchemas:
     """Schemas and prompt summaries offer exactly the tools usable here."""
 
+    def test_file_write_directs_partial_changes_to_file_edit(self, ws: Path) -> None:
+        """The offered file_write description directs partial changes to file_edit."""
+        registry = _registry(ws, {"file_write": "always", "file_edit": "always"})
+        schema = next(s["function"] for s in registry.schemas() if s["function"]["name"] == "file_write")
+        assert "To change part of an existing file, use file_edit" in schema["description"]
+
     def test_never_tools_are_not_offered(self, ws):
         registry = _registry(ws, {"file_read": "always", "shell_exec": "never"})
         names = [s["function"]["name"] for s in registry.schemas()]
