@@ -196,6 +196,7 @@ mode, so `"cron_default": "cheap"` covers every job without a `model`.
 `runtime/bootstrap.py` assembles, in order: SOUL.md, IDENTITY.md,
 WORLD.md (when present, fixed guidance then file content as data),
 NOW.md (when it or WORLD.md exists, state guidance then file content as data),
+CORE.md (when it or WORLD.md exists, core guidance then file content as data),
 USER.md, AGENTS.md, tool summary (exactly the tools that loop offers the
 model), voice note (when a transcriber or
 synthesiser is configured), skill catalog (names and descriptions
@@ -206,6 +207,7 @@ pending carry-over items, and the preconscious buffer. Isolated cron
 sessions load a reduced subset: SOUL.md, IDENTITY.md, WORLD.md (when
 present, the same fixed guidance then file content as data), NOW.md (when
 it or WORLD.md exists, the same state guidance then file content as data),
+CORE.md (when it or WORLD.md exists, the same core guidance then file content as data),
 USER.md, AGENTS.md, the time and MEMORY.md. Main and agent cron sessions use the full
 bootstrap; main jobs include conversation history but have no tools.
 The heartbeat runs the watchdog first. When triggered, it starts an
@@ -240,6 +242,30 @@ When NOW.md is absent or has only blank lines, the guidance is
 `Your current state (NOW.md, yours to create): not written yet. It holds `,
 then D, then ` Create it with file_write; after that, change single lines
 with file_edit. At most 10 lines.` No content section is added.
+
+Immediately after NOW.md, both modes add a CORE.md guidance section
+when CORE.md or WORLD.md exists, then CORE.md's content through the same
+trust check and untrusted wrapping as MEMORY.md. Neither CORE.md nor
+WORLD.md present means no CORE.md guidance, even when NOW.md exists.
+NOW.md and CORE.md share the same file read and non-blank-line count
+helper. The two CORE.md forms use this description:
+
+> the moments you and the user would both still recognise in a year, one dated line each, in the first person, as `YYYY-MM-DD: what happened`; for example `2026-09-12: we brought Biscuit home from the shelter and named him in the car`.
+
+With at least one non-blank line, the guidance is
+`Your core memories (CORE.md): `, then the description, then
+` Add or retire a line only when the user agrees: propose it, and write
+it with file_edit once they say yes. At most 30 lines; when it is full,
+ask the user which line to retire, append that line to memory/core-archive.md
+and remove it here.` When more than 30 non-blank lines exist, it appends
+` It has <n> lines; ask the user which to retire.` The content is not
+trimmed or archived by bootstrap.
+
+When CORE.md is absent or has only blank lines, the guidance is
+`Your core memories (CORE.md): none yet. It holds `, then the description,
+then ` Add a line only when the user agrees: propose it, and once they
+say yes create the file with file_write; after that, add lines with
+file_edit. At most 30 lines.` No content section is added.
 
 Bootstrap tokens are counted (len/3.5 heuristic) against a hard 60%
 cap of the model's context window; overflow refuses to start with a
@@ -906,6 +932,11 @@ saw them.
   turn after WORLD.md as data, with when it was last updated. Shown as
   "not written yet" when only WORLD.md exists or NOW.md is blank. The
   runtime never clears it.
+- **CORE.md**: shared moments in dated first-person lines, loaded every
+  turn after NOW.md as data. Lines are added or retired only when the
+  user agrees; the guidance asks for agreement, but code cannot enforce
+  it. Retired lines go to `memory/core-archive.md`, which is not loaded
+  into bootstrap and is found by memory-search.
 - **MEMORY.md**: condensed index with a 2,000-token budget, agent-written
   into the template's skeleton (key facts, active projects, key
   people, lessons). Rollover keeps the active projects and key people

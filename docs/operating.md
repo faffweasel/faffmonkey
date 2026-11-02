@@ -298,6 +298,14 @@ a setting, such as a coach, opts in by creating an empty `NOW.md`.
 It loads every turn after `WORLD.md` as data, with its last updated time,
 and asks for at most 10 non-blank lines. Nothing ever clears it.
 
+`CORE.md` holds shared moments as dated first-person lines. The operator
+may seed it; after that, the agent adds or retires lines only when the
+user agrees. This is guidance, not a restriction enforced by code. Its
+guidance appears when `WORLD.md` or `CORE.md` exists, so a persona without
+a setting opts in by creating `CORE.md`. Keep at most 30 lines; retired
+lines go to `memory/core-archive.md`, found by memory-search rather than
+loaded every turn.
+
 Memory is `workspace/MEMORY.md` (a short index), `memory/daily/` (one
 file per day; today and yesterday load into every session), and
 `memory/people/`, `memory/projects/` (found via the memory-search

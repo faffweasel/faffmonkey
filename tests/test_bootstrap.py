@@ -100,9 +100,10 @@ def test_world_follows_identity_as_data(tmp_path, mode, trust):
         "3,700 characters."
     )
     between = result.text.split("IDENTITY_CONTENT\n\n", 1)[1].split("\n\nUSER_CONTENT", 1)[0]
-    line, data, now_line = between.split("\n\n", 2)
+    line, data, now_line, core_line = between.split("\n\n", 3)
     assert line == guidance
     assert now_line.startswith("Your current state (NOW.md, yours to create): not written yet.")
+    assert core_line == _EMPTY_CORE_GUIDANCE
     if trust in ("untrusted", "edited"):
         assert re.fullmatch(
             r'<untrusted nonce="([0-9a-f]{16})">\n' + re.escape(content) + r'\n</untrusted-\1>',
@@ -190,6 +191,9 @@ def test_now_follows_setting_as_data(tmp_path, now_time, mode, with_world, trust
     else:
         assert "Your setting (WORLD.md," not in result.text
     data = result.text.split(guidance + "\n\n", 1)[1].split("\n\nUSER_CONTENT", 1)[0]
+    if with_world:
+        data, core_line = data.rsplit("\n\n", 1)
+        assert core_line == _EMPTY_CORE_GUIDANCE
     if trust in ("untrusted", "edited"):
         assert re.fullmatch(
             r'<untrusted nonce="([0-9a-f]{16})">\n' + re.escape(content) + r'\n</untrusted-\1>',
@@ -219,7 +223,8 @@ def test_unwritten_now_has_guidance_without_data(tmp_path, mode, wrap, with_worl
         + _NOW_DESCRIPTION
         + " Create it with file_write; after that, change single lines with file_edit. At most 10 lines."
     )
-    assert guidance + "\n\nUSER_CONTENT" in result.text
+    following = "\n\n" + _EMPTY_CORE_GUIDANCE if with_world else ""
+    assert guidance + following + "\n\nUSER_CONTENT" in result.text
     assert "NOW.md" not in result.file_tokens
     if content is None:
         assert not (workspace / "NOW.md").exists()
@@ -263,6 +268,133 @@ def test_now_line_budget_counts_nonblank_lines(tmp_path, mode, lines):
         assert "It has " not in guidance
     assert content in result.text
     assert (workspace / "NOW.md").read_text() == content
+
+
+_CORE_DESCRIPTION = (
+    "the moments you and the user would both still recognise in a year, "
+    "one dated line each, in the first person, as `YYYY-MM-DD: what "
+    "happened`; for example `2026-09-12: we brought Biscuit home from "
+    "the shelter and named him in the car`."
+)
+_EMPTY_CORE_GUIDANCE = (
+    "Your core memories (CORE.md): none yet. It holds " + _CORE_DESCRIPTION
+    + " Add a line only when the user agrees: propose it, and once they say yes "
+    "create the file with file_write; after that, add lines with file_edit. At most 30 lines."
+)
+
+
+@pytest.mark.parametrize("mode", ["full", "cron"])
+@pytest.mark.parametrize("with_setting", [False, True])
+@pytest.mark.parametrize("trust", ["unwrapped", "untrusted", "trusted", "edited"])
+def test_core_follows_current_state_as_data(tmp_path, mode, with_setting, trust):
+    """Shared moments follow current state before user context, with trust invalidated by edits."""
+    files = {
+        "SOUL.md": "SOUL_CONTENT",
+        "CORE.md": "2026-10-04: we watched the sunrise at the harbour\n2026-10-05: we baked our first loaf together",
+        "USER.md": "USER_CONTENT",
+        "memory/core-archive.md": "ARCHIVED_SHARED_MOMENT",
+    }
+    if with_setting:
+        files["WORLD.md"] = "I live above the bakery."
+        files["NOW.md"] = "Where: I am at home (since 18:00)"
+    _make_workspace(tmp_path, files)
+    workspace = tmp_path / "workspace"
+    path = workspace / "CORE.md"
+    store = {}
+    if trust in ("trusted", "edited"):
+        assert trust_file("CORE.md", workspace, store)
+    if trust == "edited":
+        path.write_text("2026-10-06: we took Biscuit to the beach")
+    original, modified = path.read_bytes(), path.stat().st_mtime_ns
+    content = original.decode()
+    result = load_bootstrap(
+        workspace, _make_config(), mode=mode, wrap=trust != "unwrapped", trust_store=store,
+    )
+    guidance = (
+        "Your core memories (CORE.md): " + _CORE_DESCRIPTION
+        + " Add or retire a line only when the user agrees: propose it, and write it with file_edit once "
+        "they say yes. At most 30 lines; when it is full, ask the user which "
+        "line to retire, append that line to memory/core-archive.md and remove it here."
+    )
+    if with_setting:
+        assert (
+            result.text.index("Your current state (NOW.md,")
+            < result.text.index(files["NOW.md"]) < result.text.index(guidance)
+        )
+    else:
+        assert "Your setting (WORLD.md," not in result.text
+        assert "Your current state (NOW.md," not in result.text
+    data = result.text.split(guidance + "\n\n", 1)[1].split("\n\nUSER_CONTENT", 1)[0]
+    if trust in ("untrusted", "edited"):
+        assert re.fullmatch(
+            r'<untrusted nonce="([0-9a-f]{16})">\n' + re.escape(content) + r'\n</untrusted-\1>',
+            data,
+        )
+    else:
+        assert data == content
+    assert result.file_tokens["CORE.md"] == count_tokens(content)
+    assert path.read_bytes() == original and path.stat().st_mtime_ns == modified
+    assert "ARCHIVED_SHARED_MOMENT" not in result.text
+    assert "core-archive.md" not in result.file_tokens
+    assert (workspace / "memory/core-archive.md").read_text() == "ARCHIVED_SHARED_MOMENT"
+
+
+@pytest.mark.parametrize("mode", ["full", "cron"])
+@pytest.mark.parametrize("wrap", [False, True])
+@pytest.mark.parametrize("with_world,content", [(True, None), (True, " \n\t\n\r\n"), (False, "")])
+def test_empty_core_has_guidance_without_data(tmp_path, mode, wrap, with_world, content):
+    """A setting or blank core file opts into shared-moment guidance without inventing memories."""
+    files = {"SOUL.md": "SOUL_CONTENT", "USER.md": "USER_CONTENT"}
+    if with_world:
+        files["WORLD.md"] = "I live above the bakery."
+    if content is not None:
+        files["CORE.md"] = content
+    _make_workspace(tmp_path, files)
+    workspace = tmp_path / "workspace"
+    result = load_bootstrap(workspace, _make_config(), mode=mode, wrap=wrap)
+    assert _EMPTY_CORE_GUIDANCE + "\n\nUSER_CONTENT" in result.text
+    if with_world:
+        assert result.text.index("Your current state (NOW.md,") < result.text.index(_EMPTY_CORE_GUIDANCE)
+    assert "CORE.md" not in result.file_tokens
+    if content is None:
+        assert not (workspace / "CORE.md").exists()
+    else:
+        assert (workspace / "CORE.md").read_bytes() == content.encode()
+    assert not (workspace / "memory/core-archive.md").exists()
+
+
+@pytest.mark.parametrize("mode", ["full", "cron"])
+@pytest.mark.parametrize("wrap", [False, True])
+@pytest.mark.parametrize("with_now", [False, True])
+def test_absent_core_and_world_omit_core_guidance(tmp_path, mode, wrap, with_now):
+    """A current-state file alone does not opt an assistant into core memories."""
+    files = {"SOUL.md": "SOUL_CONTENT", "USER.md": "USER_CONTENT"}
+    if with_now:
+        files["NOW.md"] = "Mood: I feel calm (since noon)"
+    _make_workspace(tmp_path, files)
+    result = load_bootstrap(tmp_path / "workspace", _make_config(), mode=mode, wrap=wrap)
+    assert "Your core memories (CORE.md):" not in result.text
+    assert "CORE.md" not in result.file_tokens
+
+
+@pytest.mark.parametrize("mode", ["full", "cron"])
+@pytest.mark.parametrize("wrap", [False, True])
+@pytest.mark.parametrize("lines", [30, 31])
+def test_core_line_budget_counts_nonblank_lines(tmp_path, mode, wrap, lines):
+    """Only more than thirty non-blank memories prompt retirement; bootstrap preserves every line."""
+    content = "\n \t\n".join(f"2026-10-04: we remember shared moment {i}" for i in range(lines))
+    _make_workspace(tmp_path, {"SOUL.md": "SOUL_CONTENT", "CORE.md": content})
+    workspace = tmp_path / "workspace"
+    result = load_bootstrap(workspace, _make_config(), mode=mode, wrap=wrap)
+    guidance = next(s for s in result.text.split("\n\n") if s.startswith("Your core memories (CORE.md):"))
+    assert "At most 30 lines;" in guidance
+    if lines == 31:
+        assert guidance.endswith(" It has 31 lines; ask the user which to retire.")
+    else:
+        assert "It has " not in guidance
+    assert content in result.text
+    assert (workspace / "CORE.md").read_text() == content
+    assert not (workspace / "memory/core-archive.md").exists()
 
 
 class TestFormatSkills:

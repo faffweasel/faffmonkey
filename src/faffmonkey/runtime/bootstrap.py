@@ -64,6 +64,13 @@ _NOW_DESCRIPTION = (
     "(since 20:00)`."
 )
 
+_CORE_DESCRIPTION = (
+    "the moments you and the user would both still recognise in a year, "
+    "one dated line each, in the first person, as `YYYY-MM-DD: what "
+    "happened`; for example `2026-09-12: we brought Biscuit home from "
+    "the shelter and named him in the car`."
+)
+
 
 @dataclass
 class BootstrapResult:
@@ -159,9 +166,13 @@ def _format_time(tz: ZoneInfo) -> str:
     return f"Current local time: {now.strftime('%Y-%m-%d %H:%M %Z')}"
 
 
+def _count_nonblank_lines(workspace: Path, filename: str) -> int:
+    result = read_and_check_trust(filename, workspace, {})
+    return sum(bool(line.strip()) for line in result.content.splitlines()) if result else 0
+
+
 def _format_now(workspace: Path, tz: ZoneInfo) -> str:
-    result = read_and_check_trust("NOW.md", workspace, {})
-    lines = sum(bool(line.strip()) for line in result.content.splitlines()) if result else 0
+    lines = _count_nonblank_lines(workspace, "NOW.md")
     if not lines:
         return (
             "Your current state (NOW.md, yours to create): not written yet. It "
@@ -183,6 +194,27 @@ def _format_now(workspace: Path, tz: ZoneInfo) -> str:
     )
     if lines > 10:
         text += f" It has {lines} lines; remove the ones that no longer hold."
+    return text
+
+
+def _format_core(workspace: Path) -> str:
+    lines = _count_nonblank_lines(workspace, "CORE.md")
+    if not lines:
+        return (
+            f"Your core memories (CORE.md): none yet. It holds {_CORE_DESCRIPTION} "
+            "Add a line only when the user agrees: propose it, and once they say yes "
+            "create the file with file_write; after that, add lines with "
+            "file_edit. At most 30 lines."
+        )
+    text = (
+        f"Your core memories (CORE.md): {_CORE_DESCRIPTION} "
+        "Add or retire a line only when the user agrees: propose it, and write it with file_edit once "
+        "they say yes. At most 30 lines; when it is full, ask the user which "
+        "line to retire, append that line to memory/core-archive.md and "
+        "remove it here."
+    )
+    if lines > 30:
+        text += f" It has {lines} lines; ask the user which to retire."
     return text
 
 
@@ -509,6 +541,9 @@ def load_bootstrap(
         if (workspace / "NOW.md").exists() or (workspace / "WORLD.md").exists():
             sections.append(_format_now(workspace, config.timezone))
             _add_untrusted(workspace / "NOW.md")
+        if (workspace / "CORE.md").exists() or (workspace / "WORLD.md").exists():
+            sections.append(_format_core(workspace))
+            _add_untrusted(workspace / "CORE.md")
         _add_file(workspace / "USER.md")
         _add_file(workspace / "AGENTS.md")
         sections.append(_format_time(config.timezone))
@@ -523,6 +558,9 @@ def load_bootstrap(
         if (workspace / "NOW.md").exists() or (workspace / "WORLD.md").exists():
             sections.append(_format_now(workspace, config.timezone))
             _add_untrusted(workspace / "NOW.md")
+        if (workspace / "CORE.md").exists() or (workspace / "WORLD.md").exists():
+            sections.append(_format_core(workspace))
+            _add_untrusted(workspace / "CORE.md")
         _add_file(workspace / "USER.md")
         _add_file(workspace / "AGENTS.md")
 
