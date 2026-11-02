@@ -699,8 +699,14 @@ class TestSessionSlashCommands:
         assert loop._session_id is not None
         assert loop._session_id != old_session_id
 
-    def test_new_captures_once_without_waiting_for_due(self, tmp_path):
+    @pytest.mark.parametrize("state_path", [None, "operator-state"])
+    def test_new_captures_once_without_waiting_for_due(self, tmp_path, state_path):
         """A successful /new notes the ended conversation only once."""
+        state_dir = tmp_path / state_path if state_path else None
+        rules_dir = state_dir or (tmp_path / "state")
+        rules_dir.mkdir()
+        rules = "Keep the mood and quoted lines.\n"
+        (rules_dir / "memory-rules.md").write_text(rules)
         provider = FauxProvider([
             faux_response("reply"),
             faux_response(tool_calls=[{
@@ -713,6 +719,7 @@ class TestSessionSlashCommands:
             config=_make_config(daily_note=DailyNoteConfig(every_turns=10)),
             channel=NoopChannel(), db_path=tmp_path / "sessions.db", channel_id="cli",
             session_key=MAIN_SESSION_KEY, workspace=tmp_path / "workspace",
+            state_dir=state_dir,
         )
         loop.handle_message("Tuesday works")
         old_id = loop._session_id
@@ -720,6 +727,7 @@ class TestSessionSlashCommands:
         assert loop._session_id != old_id
         assert loop.handle_message("hello again") == "new reply"
         assert len(provider.calls) == 3
+        assert provider.calls[1].messages[0].content.endswith("\n\nMemory rules:\n" + rules)
         assert [m.content for m in provider.calls[1].messages if m.role != "system"] == [
             "Tuesday works", "reply",
         ]
@@ -2940,14 +2948,17 @@ class TestDailyNoteFromTheLoop:
         assert [call.args[1] for call in capture.call_args_list] == [today]
         assert loop._store.daily_note_at(yesterday) is None
 
+    @pytest.mark.parametrize("state_path", [None, "operator-state"])
     @pytest.mark.parametrize("failure", [False, RuntimeError("cannot append")])
-    def test_failed_catch_up_continues_oldest_first_and_captures_current(self, tmp_path, failure):
+    def test_failed_catch_up_continues_oldest_first_and_captures_current(self, tmp_path, failure, state_path):
         """A failed retired session does not block later or current captures."""
+        state_dir = tmp_path / state_path if state_path else None
         loop = AgentLoop(
             resolve_provider=lambda m: _make_provider("reply"),
             config=_make_config(daily_note=DailyNoteConfig(every_turns=1)),
             channel=NoopChannel(), db_path=tmp_path / "sessions.db", channel_id="cli",
             session_key=MAIN_SESSION_KEY, workspace=tmp_path / "workspace",
+            state_dir=state_dir,
         )
         loop._ensure_db()
         retired = []
@@ -2967,6 +2978,10 @@ class TestDailyNoteFromTheLoop:
         assert [call.args[1] for call in capture.call_args_list] == [
             retired[1], retired[0], loop._session_id,
         ]
+        assert all(
+            call.args[3] == (state_dir or (tmp_path / "state"))
+            for call in capture.call_args_list
+        )
 
     def test_note_is_requested_after_every_turns(self, tmp_path):
         from faffmonkey.config import DailyNoteConfig

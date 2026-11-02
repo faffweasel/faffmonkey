@@ -279,6 +279,8 @@ so it survives restarts and is shared by every loop on the session).
 When `every_turns` have accumulated or `every_minutes` have passed
 since the last capture, whichever first, `daily_note` sends the user and
 assistant text since the cursor with a single tool, `daily_note(content)`.
+The request uses a fixed prompt plus the rules from `state/memory-rules.md`,
+falling back to the shipped default when that file is absent.
 The request is kept within 40% of each route's model's context window,
 counting the system prompt and redacted message content. The oldest pending
 messages are left out first. A single message still too big is cut, keeping
@@ -292,6 +294,8 @@ the configured timezone. The prompt, tool description and
 `memory/daily/<date>.md` file use that message's local date, fixed before
 the request so a response crossing midnight still goes to the named file.
 It tries the compaction route first, then the conversation route.
+Each call's content is cut at 2,000 characters, with a warning in the log
+naming its original length and the limit.
 The runtime appends the content, prefixed with the local time, to
 the named file; the model never chooses the path and nothing is ever
 overwritten. The marker advances after a saved note or an explicit

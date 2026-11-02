@@ -1092,11 +1092,74 @@ class TestDailyNote:
             "name": "daily_note", "arguments": {"content": content},
         }])
 
+    @pytest.mark.parametrize("custom", [None, "", "Keep the mood and quoted lines.\n"])
+    def test_request_includes_memory_rules_and_matching_tool_guidance(self, tmp_path, custom):
+        """Capture follows operator rules, or the shipped rules when the file is absent."""
+        from faffmonkey.runtime.compaction import daily_note
+        workspace, store, session, config = self._session(tmp_path)
+        state_dir = tmp_path / "operator-state"
+        state_dir.mkdir()
+        if custom is not None:
+            (state_dir / "memory-rules.md").write_text(custom)
+        template = Path(__file__).resolve().parents[1] / "templates/state/memory-rules.md"
+        rules = template.read_text() if custom is None else custom
+        store.append_message(
+            session.id, "user", "Remember this conversation.",
+            timestamp="2026-08-24T17:20:00+00:00",
+        )
+        provider = FauxProvider([self._note_response("Kept the conversation.")])
+        try:
+            assert daily_note(store, session.id, workspace, state_dir, lambda _: provider, config)
+            provider.assert_exhausted()
+            request = provider.calls[0]
+            assert request.messages[0] == Message(role="system", content=(
+                "The current date is 2026-08-25. Below are the latest messages between "
+                "the user and the agent. Call daily_note with what is worth keeping "
+                "from them, following the memory rules below; the runtime adds it to "
+                "memory/daily/2026-08-25.md. If nothing is worth keeping, reply with "
+                "exactly NOTHING_TO_SAVE.\n\nMemory rules:\n" + rules
+            ))
+            content = request.tools[0]["function"]["parameters"]["properties"]["content"]
+            assert content["description"] == "Short lines for today's log, following the memory rules."
+        finally:
+            store.close()
+
+    @pytest.mark.parametrize("length", [30, 2000, 2001, 3000])
+    def test_note_length_limit_warns_only_when_content_is_cut(self, tmp_path, caplog, length):
+        """Each note is capped at the limit and only a cut note produces a warning."""
+        from faffmonkey.runtime.compaction import MAX_DAILY_NOTE_CHARS, daily_note
+        workspace, store, session, config = self._session(tmp_path)
+        store.append_message(
+            session.id, "user", "Remember this conversation.",
+            timestamp="2026-08-24T17:20:00+00:00",
+        )
+        content = "x" * length
+        provider = FauxProvider([self._note_response(content)])
+        try:
+            assert daily_note(
+                store, session.id, workspace, tmp_path / "state", lambda _: provider, config,
+            )
+            provider.assert_exhausted()
+            log = workspace / "memory" / "daily" / "2026-08-25.md"
+            assert log.read_text() == (
+                "# 2026-08-25\n\n- 00:20 " + content[:MAX_DAILY_NOTE_CHARS] + "\n"
+            )
+            warnings = [record for record in caplog.records if record.levelname == "WARNING"]
+            if length > MAX_DAILY_NOTE_CHARS:
+                assert len(warnings) == 1
+                assert str(length) in warnings[0].getMessage()
+                assert str(MAX_DAILY_NOTE_CHARS) in warnings[0].getMessage()
+            else:
+                assert warnings == []
+        finally:
+            store.close()
+
     def test_backlog_keeps_the_newest_pending_messages_within_the_route_budget(self, tmp_path, caplog):
         """Capture drops an oldest prefix, preserves order and advances through the newest message."""
         from faffmonkey.runtime.compaction import daily_note
         workspace, store, session, config = self._session(tmp_path)
         config.models["cheap"].context_window = 10000
+        (tmp_path / "state" / "memory-rules.md").write_text("Keep quoted lines.\n" * 100)
         for i in range(8):
             store.append_message(
                 session.id, "user" if i % 2 == 0 else "assistant",
@@ -1106,7 +1169,7 @@ class TestDailyNote:
         original = store.get_history(session.id)
         provider = FauxProvider([self._note_response("Kept the latest plans.")])
         try:
-            assert daily_note(store, session.id, workspace, lambda _: provider, config)
+            assert daily_note(store, session.id, workspace, tmp_path / "state", lambda _: provider, config)
             provider.assert_exhausted()
             request = provider.calls[0]
             budget = int(config.models["cheap"].context_window * 0.4)
@@ -1147,7 +1210,7 @@ class TestDailyNote:
             self._note_response("Kept the plans."),
         ])
         try:
-            assert daily_note(store, session.id, workspace, lambda _: provider, config)
+            assert daily_note(store, session.id, workspace, tmp_path / "state", lambda _: provider, config)
             provider.assert_exhausted()
             assert [r.model for r in provider.calls] == ["faux-cheap", "faux-cheap", "faux-main"]
             windows = {model.model: model.context_window for model in config.models.values()}
@@ -1177,7 +1240,7 @@ class TestDailyNote:
         message_id = store.append_message(session.id, "user", content, timestamp=timestamp)
         provider = FauxProvider([self._note_response("Kept the plan.")])
         try:
-            assert daily_note(store, session.id, workspace, lambda _: provider, config)
+            assert daily_note(store, session.id, workspace, tmp_path / "state", lambda _: provider, config)
             request = provider.calls[0]
             assert sum(count_tokens(m.content or "") for m in request.messages) <= 4000
             assert len(request.messages) == 2
@@ -1209,7 +1272,7 @@ class TestDailyNote:
             self._note_response("The user provided an API key."),
         ])
         try:
-            assert daily_note(store, session.id, workspace, lambda _: provider, config)
+            assert daily_note(store, session.id, workspace, tmp_path / "state", lambda _: provider, config)
             provider.assert_exhausted()
             with sqlite3.connect(tmp_path / "state" / "sessions.db") as connection:
                 assert connection.execute(
@@ -1241,7 +1304,7 @@ class TestDailyNote:
         assert daily_note_due(store, session.id, config.daily_note)
         provider = FauxProvider([self._note_response("Kept the conversation.")])
 
-        assert daily_note(store, session.id, workspace, lambda mc: provider, config)
+        assert daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, config)
         provider.assert_exhausted()
 
         assert [(m.role, m.content) for m in provider.calls[0].messages[1:]] == [
@@ -1263,7 +1326,7 @@ class TestDailyNote:
         )
         provider = FauxProvider([self._note_response("Deadline moved to Friday.")])
 
-        assert daily_note(store, session.id, workspace, lambda mc: provider, config)
+        assert daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, config)
 
         daily = workspace / "memory" / "daily"
         assert sorted(p.name for p in daily.iterdir()) == ["2026-08-25.md"]
@@ -1289,7 +1352,7 @@ class TestDailyNote:
             return self._note_response("The user's deadline moved to Friday.")
 
         provider.complete.side_effect = respond
-        assert daily_note(store, session.id, workspace, lambda mc: provider, config)
+        assert daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, config)
         request = provider.complete.call_args.args[0]
         for text in (
             request.messages[0].content, request.tools[0]["function"]["description"],
@@ -1311,7 +1374,7 @@ class TestDailyNote:
             {"name": "daily_note", "arguments": {"content": "kept"}},
         ])])
 
-        assert daily_note(store, session.id, workspace, lambda mc: provider, config)
+        assert daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, config)
 
         assert not (workspace / "MEMORY.md").exists()
         assert not (workspace / "memory" / "daily" / "2026-08-24.md").exists()
@@ -1328,7 +1391,7 @@ class TestDailyNote:
         store.append_message(session.id, "user", "hello")
         provider = FauxProvider([self._note_response("Said hello.")])
 
-        daily_note(store, session.id, workspace, lambda mc: provider, config)
+        daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, config)
 
         text = log.read_text()
         assert text.startswith(f"# {today}\n\nMorning message sent 07:30\n")
@@ -1342,7 +1405,7 @@ class TestDailyNote:
         assert daily_note_due(store, session.id, config.daily_note)
         provider = FauxProvider([faux_response(text="NOTHING_TO_SAVE")])
 
-        assert daily_note(store, session.id, workspace, lambda mc: provider, config)
+        assert daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, config)
 
         assert not (workspace / "memory").exists()
         assert store.daily_note_at(session.id) is not None
@@ -1363,7 +1426,7 @@ class TestDailyNote:
         provider = MagicMock()
         provider.complete.return_value = faux_response(text="The user has new plans.")
 
-        assert daily_note(store, session.id, workspace, lambda mc: provider, config) is False
+        assert daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, config) is False
 
         assert store.daily_note_at(session.id) == cursor
         assert not (workspace / "memory").exists()
@@ -1385,7 +1448,7 @@ class TestDailyNote:
             first, self._note_response("The user's deadline moved to Friday."),
         ])
 
-        assert daily_note(store, session.id, workspace, lambda mc: provider, config)
+        assert daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, config)
         provider.assert_exhausted()
 
         assert store.daily_note_at(session.id) == store.get_history(session.id)[-1].timestamp
@@ -1402,7 +1465,7 @@ class TestDailyNote:
         failing = MagicMock()
         failing.complete.side_effect = RuntimeError("connection error")
 
-        assert daily_note(store, session.id, workspace, lambda mc: failing, config) is False
+        assert daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: failing, config) is False
         assert store.daily_note_at(session.id) is None
 
     def test_idle_session_is_never_due(self, tmp_path):
@@ -1438,13 +1501,13 @@ class TestDailyNote:
         provider = FauxProvider([
             faux_response(text="NOTHING_TO_SAVE"), faux_response(text="NOTHING_TO_SAVE"),
         ])
-        daily_note(store, session.id, workspace, lambda mc: provider, config)
+        daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, config)
         store.append_message(session.id, "user", "second hour")
         store.append_message(
             session.id, "tool", "tool output", tool_call_id="c1",
         )
 
-        daily_note(store, session.id, workspace, lambda mc: provider, config)
+        daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, config)
 
         sent = [m.content for m in provider.calls[1].messages if m.role != "system"]
         assert sent == ["second hour"]
@@ -1491,7 +1554,7 @@ class TestMemoryIndexRefresh:
         provider = FauxProvider([self._note("Deadline moved to Friday.")])
         config = _make_config()
 
-        assert daily_note(store, session.id, workspace, lambda mc: provider, config)
+        assert daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, config)
 
         today = datetime.now(config.timezone).date().isoformat()
         assert self._indexed(workspace) == {f"memory/daily/{today}.md"}
@@ -1502,7 +1565,7 @@ class TestMemoryIndexRefresh:
         store.append_message(session.id, "user", "small talk")
         provider = FauxProvider([faux_response(text="NOTHING_TO_SAVE")])
 
-        assert daily_note(store, session.id, workspace, lambda mc: provider, _make_config())
+        assert daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, _make_config())
 
         assert self._indexed(workspace) is None
 
@@ -1512,7 +1575,7 @@ class TestMemoryIndexRefresh:
         store.append_message(session.id, "user", "remember this")
         provider = FauxProvider([self._note("Remembered.")])
 
-        assert daily_note(store, session.id, workspace, lambda mc: provider, _make_config())
+        assert daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, _make_config())
 
         assert len(list((workspace / "memory" / "daily").iterdir())) == 1
         assert not (workspace / "skills-data").exists()
@@ -1528,7 +1591,7 @@ class TestMemoryIndexRefresh:
         provider = FauxProvider([self._note("Remembered.")])
 
         with caplog.at_level("WARNING"):
-            result = daily_note(store, session.id, workspace, lambda mc: provider, _make_config())
+            result = daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, _make_config())
 
         assert result
         notes = list((workspace / "memory" / "daily").glob("*.md"))

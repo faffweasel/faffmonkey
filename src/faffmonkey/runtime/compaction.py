@@ -174,11 +174,9 @@ MAX_DAILY_NOTE_CHARS = 2000
 def _daily_note_prompt(date: str) -> str:
     return (
         f"The current date is {date}. Below are the latest messages "
-        "between the user and their assistant. Note what the assistant's "
-        f"background jobs need to know for the rest of {date}: plans, "
-        "commitments, decisions and changes. Call daily_note with short "
-        "lines in the third person; the runtime adds them to "
-        f"memory/daily/{date}.md. If nothing qualifies, reply with "
+        "between the user and the agent. Call daily_note with what is worth "
+        "keeping from them, following the memory rules below; the runtime "
+        f"adds it to memory/daily/{date}.md. If nothing is worth keeping, reply with "
         f"exactly {_NOTHING_TO_SAVE}."
     )
 
@@ -275,6 +273,7 @@ def daily_note(
     session_store: SessionStore,
     session_id: str,
     workspace: Path,
+    state_dir: Path,
     provider_fn: Callable[[ModelConfig], Provider],
     config: Config,
 ) -> bool:
@@ -293,7 +292,10 @@ def daily_note(
     latest = max(m.timestamp for m in pending if m.timestamp is not None)
     now = datetime.fromisoformat(latest).astimezone(config.timezone)
     date = now.date().isoformat()
-    system = Message(role="system", content=_daily_note_prompt(date))
+    system = Message(
+        role="system",
+        content=_daily_note_prompt(date) + "\n\nMemory rules:\n" + load_memory_rules(state_dir),
+    )
     conversation = [Message(role=m.role, content=redact(m.content)) for m in pending]
     tool_schema = {
         "type": "function",
@@ -305,7 +307,7 @@ def daily_note(
                 "properties": {
                     "content": {
                         "type": "string",
-                        "description": "One or two short lines worth keeping.",
+                        "description": "Short lines for today's log, following the memory rules.",
                     },
                 },
                 "required": ["content"],
@@ -362,6 +364,10 @@ def daily_note(
         if not isinstance(content, str) or not content.strip():
             continue
         if len(content) > MAX_DAILY_NOTE_CHARS:
+            logger.warning(
+                "daily_note: cutting content of %d characters to the %d character limit",
+                len(content), MAX_DAILY_NOTE_CHARS,
+            )
             content = content[:MAX_DAILY_NOTE_CHARS]
         path = _append_daily_note(workspace, content, now)
         logger.info("daily_note: appended to %s", path.name)

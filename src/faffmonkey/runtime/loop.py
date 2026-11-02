@@ -760,6 +760,7 @@ class AgentLoop:
             try:
                 daily_note(
                     self._store, session_id, self._workspace,
+                    self._state_dir or (self._workspace.parent / "state"),
                     self.resolve_provider, self.config,
                 )
             except Exception:
@@ -769,6 +770,7 @@ class AgentLoop:
             if daily_note_due(self._store, self._session_id, self.config.daily_note):
                 daily_note(
                     self._store, self._session_id, self._workspace,
+                    self._state_dir or (self._workspace.parent / "state"),
                     self.resolve_provider, self.config,
                 )
         except Exception:
@@ -1075,6 +1077,7 @@ class AgentLoop:
 
         return daily_note(
             self._store, self._session_id, self._workspace,
+            self._state_dir or (self._workspace.parent / "state"),
             self.resolve_provider, self.config,
         )
 

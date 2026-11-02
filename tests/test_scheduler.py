@@ -4325,7 +4325,10 @@ class TestNightlyRollover:
             assert scheduler.tick(self._time())[0].status == "success"
             for session in (retired, live):
                 assert store.daily_note_at(session.id) == "2026-10-19T20:00:00+00:00"
-                assert daily_note(store, session.id, scheduler.workspace, scheduler.resolve_provider, scheduler.config)
+                assert daily_note(
+                    store, session.id, scheduler.workspace, scheduler.state_dir,
+                    scheduler.resolve_provider, scheduler.config,
+                )
             provider.assert_exhausted()
             assert len(provider.calls) == 2
             assert "After midnight" in provider.calls[1].messages[1].content
