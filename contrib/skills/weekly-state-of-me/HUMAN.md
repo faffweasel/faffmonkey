@@ -12,7 +12,9 @@ happens only through proposals you review; never by direct edits.
 - Ask your agent: "Schedule weekly-state-of-me for Sundays at 08:00 using
   a capable model slot; use cron-manager and reuse an existing job if present."
 - Or add the job yourself using the setup instructions in HUMAN.md.
-- Optional visual journal: configure an image provider and IMAGE_GEN_CMD.
+- Optional visual journal: off by default. Set `"journalImages": true` in
+  `workspace/skills-data/weekly-state-of-me/state-of-me-config.json` and
+  configure IMAGE_GEN_CMD in `state/commands.json`.
 
 ## Setup
 
@@ -62,8 +64,20 @@ All soft; the skill skips whatever is absent:
 
 - **dreams**: if you have a dreaming system, dream files should go in `memory/dreams/`
 - **preconscious** built-in: buffer is read as an input
-- **IMAGE_GEN_CMD** in `state/commands.json`: enables the visual journal
-  (venice-ai-media or openrouter-image-simple provide it)
+- **IMAGE_GEN_CMD** in `state/commands.json`: provides image generation
+  (venice-ai-media or openrouter-image-simple provide it). The visual journal
+  is off by default and also needs `"journalImages": true` in
+  `workspace/skills-data/weekly-state-of-me/state-of-me-config.json`.
+
+The first `image` call creates the config from the skill's `seed/` without
+overwriting an existing file. To configure it before that call:
+
+```bash
+mkdir -p workspace/skills-data/weekly-state-of-me
+cp -n workspace/skills/weekly-state-of-me/seed/state-of-me-config.json workspace/skills-data/weekly-state-of-me/
+```
+
+Then edit the copied config to enable images.
 
 ## Output
 

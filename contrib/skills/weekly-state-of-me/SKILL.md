@@ -2,7 +2,7 @@
 name: weekly-state-of-me
 description: Weekly self-reflection integrating memory, dreams, and learnings, with soul evolution proposals under velocity limits and optional visual journaling. Cron-triggered, silent delivery unless a proposal was written.
 metadata: '{"faffmonkey":{"requires":{"bins":["python3"]}}}'
-actions: generate
+actions: generate, image
 ---
 
 ## When to use
@@ -31,7 +31,7 @@ Only when the weekly cron job fires, or when the user explicitly asks for a stat
 
 7. Fill Part 5, Learnings Health: is LEARNINGS.md accumulating, is anything ready to promote via a proposal, is it noisy enough to warrant a self-review consolidation.
 
-8. Part 6, Visual Journal: only if `IMAGE_GEN_CMD` is set in the environment. Distill the week's emotional arc into one abstract image prompt (colours, textures, movement, weather; never illustrative scenes of people). Run the command with `--prompt` and `--output memory/state-of-me/images/YYYY-MM-DD.png`. If unset, write "Visual journal skipped."
+8. Part 6, Visual Journal: distill the week's emotional arc into one abstract image prompt (colours, textures, movement, weather; never illustrative scenes of people). Invoke the `image` action with `--prompt` and that prompt. It checks the operator's image settings and writes to `memory/state-of-me/images/YYYY-MM-DD.png`. A skip line means write "Visual journal skipped." A failure means write "Visual journal failed." and the reason.
 
 9. Finish: if a soul proposal was written, reply with one short message telling the user a proposal is waiting in `memory/soul-proposals/`. Otherwise reply with exactly `NO_REPLY` so nothing is delivered.
 
@@ -39,4 +39,4 @@ Only when the weekly cron job fires, or when the user explicitly asks for a stat
 
 - Missing optional sources (dreams, preconscious, relationship.md): skip that input, not an error.
 - No previous reflection: first-reflection framing in Part 2.
-- Image command absent: skip Part 6.
+- Images off or IMAGE_GEN_CMD unset: skip Part 6.

@@ -365,7 +365,7 @@ class TestInstallSetupChecklist:
         ("word-daily", ["learning language", "Required for automatic daily delivery"]),
         ("digest-engine", ["separate cron job for each digest", "alone does not run anything"]),
         ("github-deps", ["public repositories", "On-demand checks do not need a job"]),
-        ("weekly-state-of-me", ["Sundays at 08:00", "capable model slot"]),
+        ("weekly-state-of-me", ["Sundays at 08:00", "capable model slot", "journalImages"]),
         ("dreaming", ["after the nightly rollover", "Optional dream images"]),
         ("selfie", ["one or two reference photos inside the workspace", "No cron job is needed"]),
         ("aqi", ["Optional automation", "watch_threshold", "On-demand queries need no job"]),

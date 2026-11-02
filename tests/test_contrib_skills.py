@@ -2241,6 +2241,115 @@ class TestDreaming:
 
 
 class TestWeeklyStateOfMe:
+    @pytest.fixture
+    def image_env(self, tmp_path: Path) -> dict[str, str]:
+        fake = tmp_path / "fake image.py"
+        fake.write_text(
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "Path('image-args.json').write_text(json.dumps(sys.argv[1:]))\n"
+            "Path(sys.argv[sys.argv.index('--output') + 1]).write_bytes(b'fake png')\n"
+        )
+        return {
+            "WORKSPACE": str(tmp_path),
+            "TZ": "UTC",
+            "SKILL_DATA": str(tmp_path / "skills-data" / "weekly-state-of-me"),
+            "IMAGE_GEN_CMD": shlex.join([sys.executable, str(fake)]),
+        }
+
+    def test_image_seeds_disabled_config(
+        self, tmp_path: Path, image_env: dict[str, str],
+    ) -> None:
+        """Configuring chat images does not opt into paid weekly images."""
+        result = _run("weekly-state-of-me", "image.py", ["--prompt", "Blue rain"], image_env)
+
+        config = Path(image_env["SKILL_DATA"]) / "state-of-me-config.json"
+        seed = _CONTRIB_SKILLS / "weekly-state-of-me" / "seed" / config.name
+        assert result.returncode == 0, result.stderr
+        assert config.read_bytes() == seed.read_bytes()
+        assert json.loads(config.read_text()) == {"journalImages": False}
+        assert f"Visual journal skipped: journalImages is off in {config}" in result.stdout
+        assert not (tmp_path / "image-args.json").exists()
+
+    @pytest.mark.parametrize("media_line", ["", "MEDIA: provider-image.png"])
+    def test_image_passes_prompt_and_dated_output(
+        self, tmp_path: Path, image_env: dict[str, str], media_line: str,
+    ) -> None:
+        """Opted-in images receive the prompt and the reflection's local date."""
+        config = Path(image_env["SKILL_DATA"]) / "state-of-me-config.json"
+        config.parent.mkdir(parents=True)
+        config.write_text('{"journalImages": true}\n')
+        if media_line:
+            fake = tmp_path / "fake image.py"
+            with fake.open("a") as stream:
+                stream.write(f"print({media_line!r})\n")
+        prompt = "Blue rain; amber light, 'quiet' $(weather)"
+        today = datetime.now(ZoneInfo("UTC")).strftime("%Y-%m-%d")
+
+        result = _run("weekly-state-of-me", "image.py", ["--prompt", prompt], image_env)
+
+        output = tmp_path / "memory" / "state-of-me" / "images" / f"{today}.png"
+        assert result.returncode == 0, result.stderr
+        assert json.loads((tmp_path / "image-args.json").read_text()) == [
+            "--prompt", prompt, "--output", str(output),
+        ]
+        assert output.read_bytes() == b"fake png"
+        assert result.stdout.strip() == (media_line or f"MEDIA: {output}")
+
+    @pytest.mark.parametrize("command", [None, "", " \t "])
+    def test_image_without_command_skips(
+        self, tmp_path: Path, image_env: dict[str, str], command: str | None,
+    ) -> None:
+        """An enabled visual journal still skips when no command is configured."""
+        config = Path(image_env["SKILL_DATA"]) / "state-of-me-config.json"
+        config.parent.mkdir(parents=True)
+        config.write_text('{"journalImages": true}\n')
+        if command is None:
+            image_env.pop("IMAGE_GEN_CMD")
+        else:
+            image_env["IMAGE_GEN_CMD"] = command
+
+        result = _run("weekly-state-of-me", "image.py", ["--prompt", "Blue rain"], image_env)
+
+        assert result.returncode == 0, result.stderr
+        assert "Visual journal skipped: IMAGE_GEN_CMD not set" in result.stdout
+        assert not (tmp_path / "image-args.json").exists()
+
+    @pytest.mark.parametrize("setting", ["true", "false", "null", '"true"', "1"])
+    def test_image_preserves_existing_config(
+        self, tmp_path: Path, image_env: dict[str, str], setting: str,
+    ) -> None:
+        """Operator configuration is preserved and only JSON true opts in."""
+        config = Path(image_env["SKILL_DATA"]) / "state-of-me-config.json"
+        config.parent.mkdir(parents=True)
+        original = f'{{ "journalImages": {setting}, "operatorNote": "keep" }}\n'.encode()
+        config.write_bytes(original)
+
+        result = _run("weekly-state-of-me", "image.py", ["--prompt", "Blue rain"], image_env)
+
+        assert result.returncode == 0, result.stderr
+        assert config.read_bytes() == original
+        assert (tmp_path / "image-args.json").exists() == (setting == "true")
+        if setting != "true":
+            assert "journalImages is off" in result.stdout
+
+    def test_image_command_failure_is_reported(
+        self, tmp_path: Path, image_env: dict[str, str],
+    ) -> None:
+        """A failed image command must not report a successful image."""
+        config = Path(image_env["SKILL_DATA"]) / "state-of-me-config.json"
+        config.parent.mkdir(parents=True)
+        config.write_text('{"journalImages": true}\n')
+        with (tmp_path / "fake image.py").open("a") as stream:
+            stream.write("print('provider failed', file=sys.stderr)\nsys.exit(1)\n")
+
+        result = _run("weekly-state-of-me", "image.py", ["--prompt", "Blue rain"], image_env)
+
+        assert result.returncode == 1
+        assert "image command exited 1" in result.stderr
+        assert "provider failed" in result.stderr
+        assert "MEDIA:" not in result.stdout
+
     def _run_generate(self, tmp_path):
         return _run(
             "weekly-state-of-me", "generate.py", [],

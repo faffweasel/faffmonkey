@@ -130,8 +130,9 @@ asking self-review to consolidate)?]
 
 ## Part 6: Visual Journal (Optional)
 
-[If IMAGE_GEN_CMD is available, distill the week's emotional arc into one
-abstract image per SKILL.md. Otherwise write "Visual journal skipped."]
+[Invoke the image action with an abstract prompt per SKILL.md. A skip line
+means write "Visual journal skipped." A failure means write
+"Visual journal failed." and the reason.]
 
 ---
 
