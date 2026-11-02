@@ -308,9 +308,11 @@ set in `state/memory-rules.md`. A backlog bigger than
 The runtime appends a timestamped entry if the model returns something
 to keep, choosing today's file itself. Idle sessions make no calls.
 The prompt names the date and file; the capture marker moves only after
-a saved note or `NOTHING_TO_SAVE`, with other answers corrected once
-before trying the next route, and if none succeeds the next due turn
-retries the same messages.
+a saved note or a reply of exactly `NOTHING_TO_SAVE`, allowing surrounding
+whitespace, backticks and one trailing full stop. A `daily_note` call with
+missing, blank or non-string content is a wrong answer. Wrong answers are
+corrected once before trying the next route, and if none succeeds the
+next due turn retries the same messages.
 
 The `morning` job reads carry-over and memory for the greeting.
 Capture and nightly rollover write daily logs when there is something

@@ -99,7 +99,8 @@ def _find_existing_summary(messages: list[Message]) -> str | None:
 
 
 def _is_nothing_to_save(text: str) -> bool:
-    return _NOTHING_TO_SAVE in text
+    normalized = text.strip().strip("`").removesuffix(".").strip("`").strip()
+    return normalized == _NOTHING_TO_SAVE
 
 
 def refresh_memory_index(workspace: Path, tz: str) -> None:
@@ -125,7 +126,8 @@ def _save_attempt(
 ) -> list[ToolCall] | None:
     """One model's attempt to save a daily note: the request and one nudge.
 
-    The reply must call the offered tool or give the nothing-to-save marker.
+    The reply must call the offered tool with nonblank string content or
+    give the nothing-to-save marker.
     Anything else is corrected once, naming the offered tool and any
     unoffered tools the model called. None means failure; an empty batch
     means the model explicitly had nothing to save.
@@ -137,13 +139,21 @@ def _save_attempt(
     response = provider.complete(request)
     for nudged in (False, True):
         tool_calls = response.tool_calls or []
-        if any(tc.name == name for tc in tool_calls):
-            return [tc for tc in tool_calls if tc.name == name]
+        note_calls = [tc for tc in tool_calls if tc.name == name]
+        valid_calls = [
+            tc for tc in note_calls
+            if isinstance(tc.arguments.get("content"), str) and tc.arguments["content"].strip()
+        ]
+        if valid_calls:
+            return valid_calls
         if not tool_calls and _is_nothing_to_save(response.text):
             return []
         if nudged:
             return None
-        if tool_calls:
+        if note_calls:
+            logger.warning("%s: %s call had no content", name, model_config.model)
+            did = f"Your {name} call had no content."
+        elif tool_calls:
             names = ", ".join(sorted({tc.name for tc in tool_calls}))
             logger.warning("%s: %s called %s instead of %s", name, model_config.model, names, name)
             did = f"You called {names}, which does not exist in this step."
@@ -360,9 +370,7 @@ def daily_note(
 
     appended = False
     for tc in calls:
-        content = tc.arguments.get("content", "")
-        if not isinstance(content, str) or not content.strip():
-            continue
+        content = tc.arguments["content"]
         if len(content) > MAX_DAILY_NOTE_CHARS:
             logger.warning(
                 "daily_note: cutting content of %d characters to the %d character limit",

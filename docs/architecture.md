@@ -298,9 +298,11 @@ Each call's content is cut at 2,000 characters, with a warning in the log
 naming its original length and the limit.
 The runtime appends the content, prefixed with the local time, to
 the named file; the model never chooses the path and nothing is ever
-overwritten. The marker advances after a saved note or an explicit
-`NOTHING_TO_SAVE`. Any other answer is corrected once, then the next
-route is tried. A model that answers wrongly twice is not asked again
+overwritten. The marker advances after a saved note or a reply of exactly
+`NOTHING_TO_SAVE`, allowing surrounding whitespace, backticks and one
+trailing full stop. A `daily_note` call with missing, blank or non-string
+content is a wrong answer. Any wrong answer is corrected once, then the
+next route is tried. A model that answers wrongly twice is not asked again
 under another route; a model whose call raises can be retried there.
 If no route gives an accepted answer, the marker stays and the next
 due turn retries the same messages. Nothing else changes:

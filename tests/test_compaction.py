@@ -1397,19 +1397,179 @@ class TestDailyNote:
         assert text.startswith(f"# {today}\n\nMorning message sent 07:30\n")
         assert text.rstrip().endswith("Said hello.")
 
-    def test_nothing_worth_keeping_advances_the_cursor_without_writing(self, tmp_path):
+    @pytest.mark.parametrize("reply", [
+        "NOTHING_TO_SAVE", " NOTHING_TO_SAVE.\n", "`NOTHING_TO_SAVE`",
+        "`NOTHING_TO_SAVE`.", "`NOTHING_TO_SAVE.`",
+    ])
+    def test_nothing_worth_keeping_advances_the_cursor_without_writing(self, tmp_path, reply):
         from faffmonkey.runtime.compaction import daily_note, daily_note_due
         workspace, store, session, config = self._session(tmp_path)
         for i in range(3):
             store.append_message(session.id, "user", f"small talk {i}")
         assert daily_note_due(store, session.id, config.daily_note)
-        provider = FauxProvider([faux_response(text="NOTHING_TO_SAVE")])
+        provider = FauxProvider([faux_response(text=reply)])
 
         assert daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, config)
+        provider.assert_exhausted()
 
         assert not (workspace / "memory").exists()
-        assert store.daily_note_at(session.id) is not None
+        assert store.daily_note_at(session.id) == store.get_history(session.id)[-1].timestamp
         assert not daily_note_due(store, session.id, config.daily_note)
+
+    @pytest.mark.parametrize("content", ["", " \n\t", None, 42, False, [], {}])
+    def test_empty_note_is_corrected_before_capture_is_saved(self, tmp_path, caplog, content):
+        """Invalid note content gets one correction before a real note advances capture."""
+        from faffmonkey.runtime.compaction import daily_note
+        workspace, store, session, config = self._session(tmp_path)
+        store.append_message(session.id, "user", "Keep the unfinished thread.")
+        latest = store.get_history(session.id)[-1].timestamp
+        today = datetime.fromisoformat(latest).astimezone(config.timezone).date().isoformat()
+        provider = FauxProvider([
+            self._note_response(content), self._note_response("The thread is unfinished."),
+        ])
+        try:
+            assert daily_note(store, session.id, workspace, tmp_path / "state", lambda _: provider, config)
+            assert store.daily_note_at(session.id) == latest
+            log = workspace / "memory" / "daily" / f"{today}.md"
+            assert log.read_text().count("The thread is unfinished.") == 1
+            provider.assert_exhausted()
+            assert [request.model for request in provider.calls] == ["faux-cheap"] * 2
+            assert "Your daily_note call had no content." in provider.calls[1].messages[-1].content
+            assert any(
+                record.levelname == "WARNING" and "daily_note" in record.getMessage()
+                and "no content" in record.getMessage()
+                for record in caplog.records
+            )
+        finally:
+            store.close()
+
+    def test_empty_note_falls_back_after_one_correction(self, tmp_path):
+        """Two empty answers exhaust the first model before the conversation route saves."""
+        from faffmonkey.runtime.compaction import daily_note
+        workspace, store, session, config = self._session(tmp_path)
+        store.append_message(session.id, "user", "Keep the unfinished thread.")
+        latest = store.get_history(session.id)[-1].timestamp
+        today = datetime.fromisoformat(latest).astimezone(config.timezone).date().isoformat()
+        provider = FauxProvider([
+            self._note_response(""), self._note_response(""),
+            self._note_response("The thread is unfinished."),
+        ])
+        try:
+            assert daily_note(store, session.id, workspace, tmp_path / "state", lambda _: provider, config)
+            assert store.daily_note_at(session.id) == latest
+            log = workspace / "memory" / "daily" / f"{today}.md"
+            assert log.read_text().count("The thread is unfinished.") == 1
+            provider.assert_exhausted()
+            assert [request.model for request in provider.calls] == [
+                "faux-cheap", "faux-cheap", "faux-main",
+            ]
+        finally:
+            store.close()
+
+    @pytest.mark.parametrize("arguments", [
+        {}, {"content": ""}, {"content": " \n\t"}, {"content": None},
+        {"content": 42}, {"content": False}, {"content": []}, {"content": {}},
+    ])
+    def test_empty_notes_on_every_route_preserve_capture_cursor(self, tmp_path, arguments):
+        """Invalid notes on all routes preserve the saved cursor and existing daily log."""
+        from faffmonkey.runtime.compaction import daily_note
+        workspace, store, session, config = self._session(tmp_path)
+        store.append_message(session.id, "user", "Already captured.")
+        cursor = store.get_history(session.id)[-1].timestamp
+        store.set_daily_note_at(session.id, cursor)
+        store.append_message(session.id, "user", "Keep the unfinished thread.")
+        latest = store.get_history(session.id)[-1].timestamp
+        today = datetime.fromisoformat(latest).astimezone(config.timezone).date().isoformat()
+        log = workspace / "memory" / "daily" / f"{today}.md"
+        log.parent.mkdir(parents=True)
+        original = f"# {today}\n\n- 00:00 Already captured.\n"
+        log.write_text(original)
+        provider = FauxProvider([
+            faux_response(tool_calls=[{"name": "daily_note", "arguments": arguments}])
+            for _ in range(4)
+        ])
+        try:
+            assert daily_note(
+                store, session.id, workspace, tmp_path / "state", lambda _: provider, config,
+            ) is False
+            assert store.daily_note_at(session.id) == cursor
+            assert log.read_text() == original
+            provider.assert_exhausted()
+            assert [request.model for request in provider.calls] == [
+                "faux-cheap", "faux-cheap", "faux-main", "faux-main",
+            ]
+        finally:
+            store.close()
+
+    def test_mixed_note_calls_write_only_real_content(self, tmp_path):
+        """Invalid calls beside a real note cannot prevent or duplicate its capture."""
+        from faffmonkey.runtime.compaction import daily_note
+        workspace, store, session, config = self._session(tmp_path)
+        store.append_message(session.id, "user", "Keep the unfinished thread.")
+        latest = store.get_history(session.id)[-1].timestamp
+        local = datetime.fromisoformat(latest).astimezone(config.timezone)
+        provider = FauxProvider([faux_response(tool_calls=[
+            {"name": "daily_note", "arguments": {"content": ""}},
+            {"name": "daily_note", "arguments": {"content": "The thread is unfinished."}},
+            {"name": "daily_note", "arguments": {"content": 42}},
+        ])])
+        try:
+            assert daily_note(store, session.id, workspace, tmp_path / "state", lambda _: provider, config)
+            assert store.daily_note_at(session.id) == latest
+            log = workspace / "memory" / "daily" / f"{local.date().isoformat()}.md"
+            assert log.read_text() == (
+                f"# {local.date().isoformat()}\n\n- {local.strftime('%H:%M')} The thread is unfinished.\n"
+            )
+            provider.assert_exhausted()
+            assert len(provider.calls) == 1
+        finally:
+            store.close()
+
+    @pytest.mark.parametrize("reply", [
+        "Nothing new today. NOTHING_TO_SAVE", "NOTHING_TO_SAVE, nothing happened",
+        "nothing_to_save", "NOTHING_TO_SAVE..", "`NOTHING_TO_SAVE..`",
+    ])
+    def test_inexact_marker_is_corrected_and_cannot_advance_capture(self, tmp_path, reply):
+        """A marker embedded in prose or spelled differently never settles pending text."""
+        from faffmonkey.runtime.compaction import daily_note
+        workspace, store, session, config = self._session(tmp_path)
+        store.append_message(session.id, "user", "Keep the unfinished thread.")
+        cursor = store.daily_note_at(session.id)
+        provider = FauxProvider([faux_response(text=reply) for _ in range(4)])
+        try:
+            assert daily_note(
+                store, session.id, workspace, tmp_path / "state", lambda _: provider, config,
+            ) is False
+            assert store.daily_note_at(session.id) == cursor
+            assert not (workspace / "memory").exists()
+            provider.assert_exhausted()
+            assert [request.model for request in provider.calls] == [
+                "faux-cheap", "faux-cheap", "faux-main", "faux-main",
+            ]
+            for request in (provider.calls[1], provider.calls[3]):
+                assert "You answered in prose." in request.messages[-1].content
+                assert "reply with exactly NOTHING_TO_SAVE." in request.messages[-1].content
+        finally:
+            store.close()
+
+    def test_prose_then_exact_marker_settles_capture_without_writing(self, tmp_path):
+        """An exact nothing-to-save reply after correction advances the cursor without a note."""
+        from faffmonkey.runtime.compaction import daily_note
+        workspace, store, session, config = self._session(tmp_path)
+        store.append_message(session.id, "user", "Small talk.")
+        provider = FauxProvider([
+            faux_response(text="Nothing new today. NOTHING_TO_SAVE"),
+            faux_response(text="NOTHING_TO_SAVE"),
+        ])
+        try:
+            assert daily_note(store, session.id, workspace, tmp_path / "state", lambda _: provider, config)
+            assert store.daily_note_at(session.id) == store.get_history(session.id)[-1].timestamp
+            assert not (workspace / "memory").exists()
+            provider.assert_exhausted()
+            assert len(provider.calls) == 2
+            assert "You answered in prose." in provider.calls[1].messages[-1].content
+        finally:
+            store.close()
 
     @pytest.mark.parametrize("same_model", [False, True])
     def test_prose_on_every_route_leaves_the_cursor_for_a_retry(self, tmp_path, same_model):
