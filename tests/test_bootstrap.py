@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import re
 import threading
 from datetime import UTC, datetime, timedelta
@@ -99,8 +100,9 @@ def test_world_follows_identity_as_data(tmp_path, mode, trust):
         "3,700 characters."
     )
     between = result.text.split("IDENTITY_CONTENT\n\n", 1)[1].split("\n\nUSER_CONTENT", 1)[0]
-    line, data = between.split("\n\n", 1)
+    line, data, now_line = between.split("\n\n", 2)
     assert line == guidance
+    assert now_line.startswith("Your current state (NOW.md, yours to create): not written yet.")
     if trust in ("untrusted", "edited"):
         assert re.fullmatch(
             r'<untrusted nonce="([0-9a-f]{16})">\n' + re.escape(content) + r'\n</untrusted-\1>',
@@ -124,6 +126,143 @@ def test_absent_world_omits_setting_sections(tmp_path, mode, wrap):
     assert "IDENTITY_CONTENT\n\nUSER_CONTENT" in result.text
     assert "Your setting (WORLD.md, yours to edit):" not in result.text
     assert "WORLD.md" not in result.file_tokens
+    assert "Your current state (NOW.md," not in result.text
+    assert "NOW.md" not in result.file_tokens
+
+
+_NOW_DESCRIPTION = (
+    "where you are, what you are doing, what you are wearing, your "
+    "mood, how things are between you and the user, and anything ongoing "
+    "such as a cold. One line each, in the first person, as `Label: "
+    "value (since when)` with the labels Where, Doing, Wearing, Mood, "
+    "Between us, Ongoing; for example `Where: the pub on Leith Walk "
+    "(since 20:00)`."
+)
+
+
+@pytest.fixture
+def now_time():
+    now = datetime(2026, 11, 2, 0, 15, tzinfo=UTC)
+    with patch("faffmonkey.runtime.bootstrap.datetime", wraps=datetime) as clock:
+        clock.now.side_effect = lambda tz=None: now.astimezone(tz)
+        yield now
+
+
+@pytest.mark.parametrize("mode", ["full", "cron"])
+@pytest.mark.parametrize("with_world", [False, True])
+@pytest.mark.parametrize("trust", ["unwrapped", "untrusted", "trusted", "edited"])
+def test_now_follows_setting_as_data(tmp_path, now_time, mode, with_world, trust):
+    """Current state follows the setting before user context, with trust tied to its content."""
+    files = {
+        "SOUL.md": "SOUL_CONTENT",
+        "IDENTITY.md": "IDENTITY_CONTENT",
+        "NOW.md": "Where: I am at home (since 18:00)\nMood: I feel calm (since noon)",
+        "USER.md": "USER_CONTENT",
+    }
+    if with_world:
+        files["WORLD.md"] = "I live above the bakery."
+    _make_workspace(tmp_path, files)
+    workspace = tmp_path / "workspace"
+    path = workspace / "NOW.md"
+    store = {}
+    if trust in ("trusted", "edited"):
+        assert trust_file("NOW.md", workspace, store)
+    if trust == "edited":
+        path.write_text("Where: I am at the pub (since 20:00)")
+    os.utime(path, (now_time.timestamp(), now_time.timestamp()))
+    original, modified = path.read_bytes(), path.stat().st_mtime_ns
+    content = original.decode()
+    result = load_bootstrap(
+        workspace, _make_config(timezone=ZoneInfo("Asia/Bangkok")), mode=mode,
+        wrap=trust != "unwrapped", trust_store=store,
+    )
+    guidance = (
+        "Your current state (NOW.md, yours to edit), last updated today 07:15: "
+        + _NOW_DESCRIPTION
+        + " When any of it changes, change that line with file_edit. At most 10 lines."
+    )
+    assert result.text.index("IDENTITY_CONTENT") < result.text.index(guidance)
+    if with_world:
+        assert (
+            result.text.index("Your setting (WORLD.md,")
+            < result.text.index(files["WORLD.md"]) < result.text.index(guidance)
+        )
+    else:
+        assert "Your setting (WORLD.md," not in result.text
+    data = result.text.split(guidance + "\n\n", 1)[1].split("\n\nUSER_CONTENT", 1)[0]
+    if trust in ("untrusted", "edited"):
+        assert re.fullmatch(
+            r'<untrusted nonce="([0-9a-f]{16})">\n' + re.escape(content) + r'\n</untrusted-\1>',
+            data,
+        )
+    else:
+        assert data == content
+    assert result.file_tokens["NOW.md"] == count_tokens(content)
+    assert path.read_bytes() == original and path.stat().st_mtime_ns == modified
+
+
+@pytest.mark.parametrize("mode", ["full", "cron"])
+@pytest.mark.parametrize("wrap", [False, True])
+@pytest.mark.parametrize("with_world,content", [(True, None), (True, " \n\t\n\r\n"), (False, "")])
+def test_unwritten_now_has_guidance_without_data(tmp_path, mode, wrap, with_world, content):
+    """A setting or empty state file opts into creation guidance without inventing state."""
+    files = {"SOUL.md": "SOUL_CONTENT", "USER.md": "USER_CONTENT"}
+    if with_world:
+        files["WORLD.md"] = "I live above the bakery."
+    if content is not None:
+        files["NOW.md"] = content
+    _make_workspace(tmp_path, files)
+    workspace = tmp_path / "workspace"
+    result = load_bootstrap(workspace, _make_config(), mode=mode, wrap=wrap)
+    guidance = (
+        "Your current state (NOW.md, yours to create): not written yet. It holds "
+        + _NOW_DESCRIPTION
+        + " Create it with file_write; after that, change single lines with file_edit. At most 10 lines."
+    )
+    assert guidance + "\n\nUSER_CONTENT" in result.text
+    assert "NOW.md" not in result.file_tokens
+    if content is None:
+        assert not (workspace / "NOW.md").exists()
+    else:
+        assert (workspace / "NOW.md").read_bytes() == content.encode()
+
+
+@pytest.mark.parametrize("mode", ["full", "cron"])
+@pytest.mark.parametrize("zone,age,expected", [
+    ("Asia/Bangkok", timedelta(), "today 07:15"),
+    ("Asia/Bangkok", timedelta(days=1), "yesterday 07:15"),
+    ("Asia/Bangkok", timedelta(days=3), "on 2026-10-30 07:15"),
+    ("America/Los_Angeles", timedelta(), "today 16:15"),
+    ("America/Los_Angeles", timedelta(days=1), "yesterday 17:15"),
+    ("America/Los_Angeles", timedelta(days=3), "on 2026-10-29 17:15"),
+    ("Asia/Bangkok", timedelta(hours=7, minutes=16), "yesterday 23:59"),
+])
+def test_now_timestamp_uses_local_calendar(tmp_path, now_time, mode, zone, age, expected):
+    """State age uses local dates and modification time, including midnight and DST boundaries."""
+    _make_workspace(tmp_path, {"SOUL.md": "SOUL_CONTENT", "NOW.md": "Mood: I feel calm (since noon)"})
+    workspace = tmp_path / "workspace"
+    stamp = (now_time - age).timestamp()
+    os.utime(workspace / "NOW.md", (stamp, stamp))
+    result = load_bootstrap(workspace, _make_config(timezone=ZoneInfo(zone)), mode=mode)
+    assert f"Your current state (NOW.md, yours to edit), last updated {expected}: " in result.text
+
+
+@pytest.mark.parametrize("mode", ["full", "cron"])
+@pytest.mark.parametrize("lines", [10, 11])
+def test_now_line_budget_counts_nonblank_lines(tmp_path, mode, lines):
+    """Only more than ten non-blank state lines prompt removal, without trimming the file."""
+    content = "\n \t\n".join(f"Ongoing: I am on task {i} (since noon)" for i in range(lines))
+    _make_workspace(tmp_path, {"SOUL.md": "SOUL_CONTENT", "NOW.md": content})
+    workspace = tmp_path / "workspace"
+    result = load_bootstrap(workspace, _make_config(), mode=mode)
+    guidance = next(s for s in result.text.split("\n\n") if s.startswith("Your current state (NOW.md,"))
+    assert "At most 10 lines." in guidance
+    if lines == 11:
+        assert guidance.endswith(" It has 11 lines; remove the ones that no longer hold.")
+    else:
+        assert "It has " not in guidance
+    assert content in result.text
+    assert (workspace / "NOW.md").read_text() == content
 
 
 class TestFormatSkills:

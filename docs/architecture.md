@@ -195,6 +195,7 @@ mode, so `"cron_default": "cheap"` covers every job without a `model`.
 
 `runtime/bootstrap.py` assembles, in order: SOUL.md, IDENTITY.md,
 WORLD.md (when present, fixed guidance then file content as data),
+NOW.md (when it or WORLD.md exists, state guidance then file content as data),
 USER.md, AGENTS.md, tool summary (exactly the tools that loop offers the
 model), voice note (when a transcriber or
 synthesiser is configured), skill catalog (names and descriptions
@@ -203,8 +204,9 @@ in the workspace root and stays in it), current time and the user's location, ME
 LEARNINGS.md, today and yesterday's daily logs (memory/daily/YYYY-MM-DD.md),
 pending carry-over items, and the preconscious buffer. Isolated cron
 sessions load a reduced subset: SOUL.md, IDENTITY.md, WORLD.md (when
-present, the same fixed guidance then file content as data), USER.md,
-AGENTS.md, the time and MEMORY.md. Main and agent cron sessions use the full
+present, the same fixed guidance then file content as data), NOW.md (when
+it or WORLD.md exists, the same state guidance then file content as data),
+USER.md, AGENTS.md, the time and MEMORY.md. Main and agent cron sessions use the full
 bootstrap; main jobs include conversation history but have no tools.
 The heartbeat runs the watchdog first. When triggered, it starts an
 agent turn with the full bootstrap and adds the triggers, readings,
@@ -217,6 +219,27 @@ and untrusted wrapping as MEMORY.md:
 > Your setting (WORLD.md, yours to edit): your home, job, places, the people around you and your routine, written in the first person. It changes only when your life does; where you are and how you feel right now go in NOW.md. When your life changes, change the lines that differ with file_edit. Keep it under 1,500 tokens, about 3,700 characters.
 
 When WORLD.md is absent, neither the line nor the file section is added.
+
+Immediately after WORLD.md, both modes add a NOW.md guidance section
+when either file exists, then NOW.md's content through the same trust
+check and untrusted wrapping as MEMORY.md. Neither file present means
+no NOW.md guidance. The two forms share this description, D:
+
+> where you are, what you are doing, what you are wearing, your mood, how things are between you and the user, and anything ongoing such as a cold. One line each, in the first person, as `Label: value (since when)` with the labels Where, Doing, Wearing, Mood, Between us, Ongoing; for example `Where: the pub on Leith Walk (since 20:00)`.
+
+With at least one non-blank line, the guidance is
+`Your current state (NOW.md, yours to edit), last updated <when>: `,
+then D, then ` When any of it changes, change that line with file_edit.
+At most 10 lines.` When more than 10 non-blank lines exist, it appends
+` It has <n> lines; remove the ones that no longer hold.` The content is
+not trimmed. `<when>` is the file's modified time in `config.timezone`:
+`today HH:MM` or `yesterday HH:MM` against the current local date,
+otherwise `on YYYY-MM-DD HH:MM`.
+
+When NOW.md is absent or has only blank lines, the guidance is
+`Your current state (NOW.md, yours to create): not written yet. It holds `,
+then D, then ` Create it with file_write; after that, change single lines
+with file_edit. At most 10 lines.` No content section is added.
 
 Bootstrap tokens are counted (len/3.5 heuristic) against a hard 60%
 cap of the model's context window; overflow refuses to start with a
@@ -878,6 +901,11 @@ saw them.
   the character and the operator. Optional; loaded every turn after
   IDENTITY.md as data. Rollover never edits it or sends it to its model,
   and flags it over 1,500 tokens.
+- **NOW.md**: the character's current state, written in the first person
+  as labelled lines by the character and the operator. Loaded every
+  turn after WORLD.md as data, with when it was last updated. Shown as
+  "not written yet" when only WORLD.md exists or NOW.md is blank. The
+  runtime never clears it.
 - **MEMORY.md**: condensed index with a 2,000-token budget, agent-written
   into the template's skeleton (key facts, active projects, key
   people, lessons). Rollover keeps the active projects and key people

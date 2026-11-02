@@ -55,6 +55,15 @@ _WORLD_GUIDANCE = (
     "3,700 characters."
 )
 
+_NOW_DESCRIPTION = (
+    "where you are, what you are doing, what you are wearing, your "
+    "mood, how things are between you and the user, and anything ongoing "
+    "such as a cold. One line each, in the first person, as `Label: "
+    "value (since when)` with the labels Where, Doing, Wearing, Mood, "
+    "Between us, Ongoing; for example `Where: the pub on Leith Walk "
+    "(since 20:00)`."
+)
+
 
 @dataclass
 class BootstrapResult:
@@ -148,6 +157,33 @@ def _format_voice(config: Config) -> str:
 def _format_time(tz: ZoneInfo) -> str:
     now = datetime.now(tz)
     return f"Current local time: {now.strftime('%Y-%m-%d %H:%M %Z')}"
+
+
+def _format_now(workspace: Path, tz: ZoneInfo) -> str:
+    result = read_and_check_trust("NOW.md", workspace, {})
+    lines = sum(bool(line.strip()) for line in result.content.splitlines()) if result else 0
+    if not lines:
+        return (
+            "Your current state (NOW.md, yours to create): not written yet. It "
+            f"holds {_NOW_DESCRIPTION} Create it with file_write; after that, change "
+            "single lines with file_edit. At most 10 lines."
+        )
+    updated = datetime.fromtimestamp((workspace / "NOW.md").stat().st_mtime, tz)
+    today = datetime.now(tz).date()
+    if updated.date() == today:
+        when = f"today {updated:%H:%M}"
+    elif updated.date() == today - timedelta(days=1):
+        when = f"yesterday {updated:%H:%M}"
+    else:
+        when = f"on {updated:%Y-%m-%d %H:%M}"
+    text = (
+        f"Your current state (NOW.md, yours to edit), last updated {when}: "
+        f"{_NOW_DESCRIPTION} When any of it changes, change that line with file_edit. "
+        "At most 10 lines."
+    )
+    if lines > 10:
+        text += f" It has {lines} lines; remove the ones that no longer hold."
+    return text
 
 
 def _promote_simmering(queue: list[dict]) -> bool:
@@ -470,6 +506,9 @@ def load_bootstrap(
         if (workspace / "WORLD.md").exists():
             sections.append(_WORLD_GUIDANCE)
             _add_untrusted(workspace / "WORLD.md")
+        if (workspace / "NOW.md").exists() or (workspace / "WORLD.md").exists():
+            sections.append(_format_now(workspace, config.timezone))
+            _add_untrusted(workspace / "NOW.md")
         _add_file(workspace / "USER.md")
         _add_file(workspace / "AGENTS.md")
         sections.append(_format_time(config.timezone))
@@ -481,6 +520,9 @@ def load_bootstrap(
         if (workspace / "WORLD.md").exists():
             sections.append(_WORLD_GUIDANCE)
             _add_untrusted(workspace / "WORLD.md")
+        if (workspace / "NOW.md").exists() or (workspace / "WORLD.md").exists():
+            sections.append(_format_now(workspace, config.timezone))
+            _add_untrusted(workspace / "NOW.md")
         _add_file(workspace / "USER.md")
         _add_file(workspace / "AGENTS.md")
 
