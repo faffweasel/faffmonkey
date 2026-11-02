@@ -194,6 +194,7 @@ mode, so `"cron_default": "cheap"` covers every job without a `model`.
 ### Bootstrap (system prompt assembly)
 
 `runtime/bootstrap.py` assembles, in order: SOUL.md, IDENTITY.md,
+WORLD.md (when present, fixed guidance then file content as data),
 USER.md, AGENTS.md, tool summary (exactly the tools that loop offers the
 model), voice note (when a transcriber or
 synthesiser is configured), skill catalog (names and descriptions
@@ -201,12 +202,21 @@ only), instruction-source policy, workspace guidance (the agent works
 in the workspace root and stays in it), current time and the user's location, MEMORY.md,
 LEARNINGS.md, today and yesterday's daily logs (memory/daily/YYYY-MM-DD.md),
 pending carry-over items, and the preconscious buffer. Isolated cron
-sessions load a reduced subset: SOUL.md, IDENTITY.md, USER.md, AGENTS.md,
-the time and MEMORY.md. Main and agent cron sessions use the full
+sessions load a reduced subset: SOUL.md, IDENTITY.md, WORLD.md (when
+present, the same fixed guidance then file content as data), USER.md,
+AGENTS.md, the time and MEMORY.md. Main and agent cron sessions use the full
 bootstrap; main jobs include conversation history but have no tools.
 The heartbeat runs the watchdog first. When triggered, it starts an
 agent turn with the full bootstrap and adds the triggers, readings,
 HEARTBEAT.md and recent announcements to the job prompt.
+
+When WORLD.md exists, both modes insert this fixed line as its own
+section immediately before the file, which uses the same trust check
+and untrusted wrapping as MEMORY.md:
+
+> Your setting (WORLD.md, yours to edit): your home, job, places, the people around you and your routine, written in the first person. It changes only when your life does; where you are and how you feel right now go in NOW.md. When your life changes, change the lines that differ with file_edit. Keep it under 1,500 tokens, about 3,700 characters.
+
+When WORLD.md is absent, neither the line nor the file section is added.
 
 Bootstrap tokens are counted (len/3.5 heuristic) against a hard 60%
 cap of the model's context window; overflow refuses to start with a
@@ -494,7 +504,13 @@ budget. Excess writes a `memory-budget.json` alert through the same
 trigger mechanism, naming the count and limit and saying `left as it is`.
 The budget check does not trim content or ask the model to retry.
 
-Once cleanup and the budget check finish, a live main session containing
+Immediately after list maintenance, rollover also checks WORLD.md when
+present against a fixed 1,500-token budget. Excess appends an alert through
+the same `memory-budget.json` mechanism, naming WORLD.md, its token count
+and the limit, and saying `left as it is`. Rollover never writes WORLD.md
+or sends it to its model.
+
+Once cleanup and the budget checks finish, a live main session containing
 any messages is retired and replaced in one transaction. A
 successful run with no settled-through timestamp sets it to the current
 UTC time in the same ISO format as stored messages, while still holding
@@ -858,6 +874,10 @@ saw them.
 
 ## Memory
 
+- **WORLD.md**: the character's setting, written in the first person by
+  the character and the operator. Optional; loaded every turn after
+  IDENTITY.md as data. Rollover never edits it or sends it to its model,
+  and flags it over 1,500 tokens.
 - **MEMORY.md**: condensed index with a 2,000-token budget, agent-written
   into the template's skeleton (key facts, active projects, key
   people, lessons). Rollover keeps the active projects and key people

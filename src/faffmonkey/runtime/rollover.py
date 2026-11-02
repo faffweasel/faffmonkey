@@ -27,6 +27,7 @@ MAX_ROLLOVER_ROUNDS = 25
 MIN_LOG_BODY_RATIO = 0.4
 MAX_LOG_BYTES = 10_240
 MAX_MEMORY_TOKENS = 2_000
+MAX_WORLD_TOKENS = 1_500
 MEMORY_LIST_MAX_AGE_DAYS = 30
 _MEMORY_PATH = re.compile(
     r"(?<![\w./])memory/(?:people|projects)/[^\s/<>\[\]()'\"`]+\.md(?![\w./])"
@@ -128,6 +129,13 @@ def run_rollover(
             if stop_event.is_set():
                 raise RuntimeError("shutdown requested; rollover deferred")
             _maintain_memory_lists(workspace, backup_dir, str(config.timezone))
+            world = workspace / "WORLD.md"
+            if world.exists():
+                tokens = count_tokens(world.read_text(encoding="utf-8"))
+                if tokens > MAX_WORLD_TOKENS:
+                    _flag_memory_failure(workspace, _CheckFailure(
+                        "budget", "WORLD.md", f"{tokens} tokens, over {MAX_WORLD_TOKENS} tokens",
+                    ), "left as it is")
             if store.message_count(live.id, include_compacted=True):
                 _retire_main_session(store, MAIN_SESSION_KEY, live.id)
             if settled_through is None:

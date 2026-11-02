@@ -506,6 +506,7 @@ def test_settle_includes_redacted_user_before_messages(
     ("edit_file", "memory/people/../projects/faff.md"),
     ("edit_file", "memory/projects/faff.txt"),
     ("read_file", "SOUL.md"), ("read_file", "memory/../SOUL.md"),
+    ("read_file", "WORLD.md"), ("edit_file", "WORLD.md"),
 ])
 def test_settle_rejects_paths_outside_tool_scope(
     chunk, tmp_path, rollover_config, name, path,
@@ -513,7 +514,7 @@ def test_settle_rejects_paths_outside_tool_scope(
     """Forbidden paths return an error to the model and leave all files untouched."""
     _seed_log(tmp_path, chunk.date)
     for relative in (
-        "AGENTS.md", "ROLLOVER.md", "SOUL.md", "memory/daily/2026-10-18.md",
+        "AGENTS.md", "ROLLOVER.md", "SOUL.md", "WORLD.md", "memory/daily/2026-10-18.md",
         "memory/people/a/b.md", "memory/projects/faff.md", "memory/projects/faff.txt",
     ):
         target = tmp_path / relative
@@ -1487,4 +1488,43 @@ def test_rollover_flags_budget_only_after_cleanup(rollover_workspace, rollover_c
     assert index.read_text() == over and index.stat().st_mtime_ns == before
     text = _flag(workspace, "budget")
     assert all(part in text for part in ("MEMORY.md", str(count_tokens(over)), "2000", "left as it is"))
+    provider.assert_exhausted()
+
+
+@pytest.mark.parametrize("tokens", [None, 1500, 1501])
+@pytest.mark.parametrize("with_chunk", [False, True])
+def test_rollover_world_budget_is_alert_only(
+    rollover_workspace, rollover_config, tokens, with_chunk,
+):
+    """Only excess setting tokens raise an alert; rollover preserves the file and model privacy."""
+    workspace, state, store, live = rollover_workspace
+    world = workspace / "WORLD.md"
+    if tokens is not None:
+        prefix = b"I live above the bakery.\n"
+        original = prefix + b"x" * ((tokens * 5 + 1) // 2 - len(prefix))
+        assert count_tokens(original.decode()) == tokens
+        world.write_bytes(original)
+        before = world.stat().st_mtime_ns
+    if with_chunk:
+        store.append_message(live.id, "user", "A quiet day.", timestamp="2026-10-19T10:00:00+00:00")
+        _seed_log(workspace, "2026-10-19")
+    provider = FauxProvider([faux_response(text="ROLLOVER_DONE")] if with_chunk else [])
+    backup = state / "backups/memory-test"
+    run_rollover(
+        rollover_config, lambda _: provider, workspace, state, None, lambda _: None,
+        Event(), backup,
+    )
+    if tokens is not None and tokens > 1500:
+        assert _flag(workspace, "budget") == "WORLD.md: 1501 tokens, over 1500 tokens; left as it is"
+    else:
+        assert not (workspace / "skills-data/heartbeat/triggers.d/memory-budget.json").exists()
+    if tokens is None:
+        assert not world.exists()
+    else:
+        assert world.read_bytes() == original and world.stat().st_mtime_ns == before
+    assert not (backup / "WORLD.md").exists()
+    assert all(
+        "WORLD.md" not in message.content and "I live above the bakery." not in message.content
+        for request in provider.calls for message in request.messages
+    )
     provider.assert_exhausted()
