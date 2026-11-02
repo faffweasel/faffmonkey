@@ -77,7 +77,7 @@ ENV_TEMPLATE = """\
 
 _AGENT_NAME_PLACEHOLDER = "<!-- Your agent's name -->"
 _AGENT_ROLE_PLACEHOLDER = (
-    '<!-- e.g. "personal assistant", "research aide", "ops monitor" -->'
+    '<!-- e.g. "research aide", "chief of staff", "coach", "companion" -->'
 )
 _AGENT_PRESENTATION_PLACEHOLDER = (
     "<!-- How the agent introduces itself. One sentence. -->"
