@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from faffmonkey.cli.backup import snapshot_data
-from faffmonkey.cli.init import _check_no_symlink_components, _find_project_root
+from faffmonkey.cli.init import _check_no_symlink_components, _copy_if_missing, _find_project_root
 
 
 MAX_SNAPSHOTS = 5
@@ -113,6 +113,9 @@ def _sync_templates(workspace: Path) -> None:
 
     root = workspace.parent
     count = 0
+    rules = template_dir / "state" / "memory-rules.md"
+    if rules.is_file():
+        count += _copy_if_missing(rules, root / "state" / rules.name, root=root)
     for src in sorted(template_workspace.iterdir()):
         if src.is_file():
             if src.name.startswith("."):
@@ -210,7 +213,7 @@ def _remove_rotate_session_jobs(workspace: Path) -> None:
         "  Nightly rollover settles memory and starts a new session at "
         "memory.rollover_at (04:00 by default); it is not moved to the old job's time."
     )
-    print("  Standing guidance goes in workspace/ROLLOVER.md.")
+    print("  Standing guidance goes in state/memory-rules.md.")
     print("  To keep an evening job, re-add it with the cron-manager skill.")
 
 

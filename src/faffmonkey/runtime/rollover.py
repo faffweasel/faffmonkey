@@ -10,7 +10,7 @@ from threading import Event
 from zoneinfo import ZoneInfo
 
 from faffmonkey.config import Config, ModelConfig
-from faffmonkey.runtime.compaction import refresh_memory_index
+from faffmonkey.runtime.compaction import load_memory_rules, refresh_memory_index
 from faffmonkey.runtime.loop import _provider_complete_with_timeout
 from faffmonkey.runtime.redaction import redact
 from faffmonkey.runtime.retry import retry_with_fallback
@@ -18,7 +18,6 @@ from faffmonkey.runtime.scheduler import MEMORY_BACKUP_PATTERN, _retire_main_ses
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 from faffmonkey.runtime.tokens import count_tokens, cut_to_budget
 from faffmonkey.runtime.tools import ToolRegistry, validate_workspace_path
-from faffmonkey.runtime.trust import read_and_check_trust
 from faffmonkey.seams.provider import Provider
 from faffmonkey.types import CompletionRequest, CompletionResponse, Message, ToolCall, ToolResult
 
@@ -119,7 +118,7 @@ def run_rollover(
             for chunk in chunks:
                 if stop_event.is_set():
                     raise RuntimeError("shutdown requested; rollover deferred")
-                if settle_chunk(chunk, workspace, resolve_provider, config, backup_dir) is None:
+                if settle_chunk(chunk, workspace, resolve_provider, config, backup_dir, state_dir) is None:
                     raise RuntimeError(f"rollover chunk through {chunk.through} did not settle")
                 save_progress(chunk.through)
                 store.advance_daily_note_at(
@@ -157,11 +156,13 @@ def run_rollover(
 
 def _system_prompt(date: str) -> str:
     return (
-        f"Below are messages between the user and their assistant from {date}, "
-        f"the current content of memory/daily/{date}.md, and the names of the "
-        f"person and project files. Make the log a correct, useful record of {date}: "
+        f"Below are USER.md, messages between the user and the agent from {date}, "
+        f"the current content of memory/daily/{date}.md, and the "
+        "names of the person and project files. Rewrite the log as the "
+        f"record of {date}, following the memory rules below: "
         "merge, dedupe and fix the notes already there and add what the messages show, "
-        "staying under 10 KB. Then update each person and project file the messages touch. "
+        "staying under 10 KB. Then update each person and project file the "
+        "messages touch, following the same rules. "
         "Read it first. A person or project file without `## Current` "
         "must be converted with convert_file before editing: give only what "
         "is true now; the runtime keeps the old text under `## History`. "
@@ -170,9 +171,7 @@ def _system_prompt(date: str) -> str:
         "Never remove a History line. "
         "When you change a person or project file that MEMORY.md does not "
         "list under `## Active projects` or `## Key people`, add one line for "
-        "it there with its path. The latest statement in the messages wins. "
-        "If the user asked to forget something, leave it out everywhere and do not "
-        "note that it was forgotten. When finished, reply with exactly ROLLOVER_DONE."
+        "it there with its path. When finished, reply with exactly ROLLOVER_DONE."
     )
 
 
@@ -411,7 +410,7 @@ def _run_tool(
 
 def settle_chunk(
     chunk: Chunk, workspace: Path, resolve_provider: Callable[[ModelConfig], Provider],
-    config: Config, backup_dir: Path,
+    config: Config, backup_dir: Path, state_dir: Path,
 ) -> set[str] | None:
     """Settle one dated chunk, retaining partial writes if it cannot finish."""
     registry = ToolRegistry(
@@ -455,10 +454,7 @@ def settle_chunk(
             "type": "object", "properties": {"content": {"type": "string"}}, "required": ["content"],
         },
     }})
-    system = _system_prompt(chunk.date)
-    standing = read_and_check_trust("ROLLOVER.md", workspace, {})
-    if standing is not None and standing.trusted:
-        system += f"\n\nStanding instructions (ROLLOVER.md):\n{standing.content.strip()}"
+    system = _system_prompt(chunk.date) + "\n\nMemory rules:\n" + load_memory_rules(state_dir)
     log_path = f"memory/daily/{chunk.date}.md"
     log, _ = _run_tool(
         ToolCall("log", "read_file", {"path": log_path}), registry, workspace, log_path, backup_dir,
@@ -470,10 +466,15 @@ def settle_chunk(
         for directory in ("people", "projects")
         for path in (workspace / "memory" / directory).glob("*.md") if path.is_file()
     )
+    user_path = workspace / "USER.md"
+    about_user = (
+        f"About the user (USER.md):\n{redact(user_path.read_text(encoding='utf-8'))}\n\n"
+        if user_path.exists() else ""
+    )
     messages = [
         Message(role="system", content=system),
         Message(role="user", content=(
-            f"Messages:\n{redact(chunk.text)}\n\nCurrent log ({log_path}):\n{redact(log.content)}\n\n"
+            f"{about_user}Messages:\n{redact(chunk.text)}\n\nCurrent log ({log_path}):\n{redact(log.content)}\n\n"
             "Person and project files:\n" + "\n".join(files)
         )),
     ]

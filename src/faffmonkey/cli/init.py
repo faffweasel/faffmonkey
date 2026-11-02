@@ -493,6 +493,11 @@ def run_init(base_path: Path) -> None:
     if _write_if_missing(env_path, ENV_TEMPLATE, root=base_path):
         os.chmod(env_path, 0o600)
     _write_if_missing(base_path / "state" / "commands.json", "{}\n", root=base_path)
+    _write_if_missing(
+        base_path / "state" / "memory-rules.md",
+        (template_workspace.parent / "state" / "memory-rules.md").read_text(encoding="utf-8"),
+        root=base_path,
+    )
     _write_if_missing(base_path / "workspace" / "config" / "jobs.json", "[]\n", root=base_path)
     _write_if_missing(base_path / "requirements.extra.txt", "")
     _write_if_missing(base_path / "extensions" / ".origin.json", "{}\n", root=base_path)

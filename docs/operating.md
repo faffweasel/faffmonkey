@@ -320,9 +320,9 @@ Memory files are loaded as untrusted data unless you vouch for them:
 `faff trust MEMORY.md` (paths are workspace-relative; a trailing `/`
 trusts a directory) records a hash, `faff trust status`
 shows the state, and a trusted file that changes goes back to
-untrusted. The identity files and `ROLLOVER.md` are always trusted and
-never tracked by hash. Only the operator writes `ROLLOVER.md`; file
-tools protect it because it steers the nightly memory writer.
+untrusted. The identity files are always trusted and never tracked by hash.
+What memory keeps is set in `state/memory-rules.md`, edited by the operator
+and unreachable by the file tools.
 
 ## Configuration recovery
 

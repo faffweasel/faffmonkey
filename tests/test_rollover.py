@@ -206,7 +206,7 @@ def test_settle_redacts_conversation(tmp_path, rollover_config, monkeypatch):
     _seed_log(tmp_path, chunks[0].date)
     provider = FauxProvider([faux_response(text="ROLLOVER_DONE")])
 
-    assert settle_chunk(chunks[0], tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == set()
+    assert settle_chunk(chunks[0], tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == set()
     provider.assert_exhausted()
     assert original in chunks[0].text
     contents = [message.content or "" for call in provider.calls for message in call.messages]
@@ -224,7 +224,7 @@ def test_settle_redacts_existing_log(chunk, tmp_path, rollover_config, monkeypat
     log.write_text(original)
     provider = FauxProvider([faux_response(text="ROLLOVER_DONE")])
 
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == set()
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == set()
     provider.assert_exhausted()
     assert log.read_text() == original
     contents = [message.content or "" for call in provider.calls for message in call.messages]
@@ -247,7 +247,7 @@ def test_settle_redacts_memory_file_reads(chunk, tmp_path, rollover_config, monk
         faux_response(text="ROLLOVER_DONE"),
     ])
 
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == set()
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == set()
     provider.assert_exhausted()
     assert person.read_text() == original
     result = next(message for message in provider.calls[-1].messages if message.role == "tool")
@@ -269,7 +269,7 @@ def test_settle_redacts_tool_errors(chunk, tmp_path, rollover_config, monkeypatc
         faux_response(text="ROLLOVER_DONE"),
     ])
 
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == set()
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == set()
     provider.assert_exhausted()
     result = next(message for message in provider.calls[-1].messages if message.role == "tool")
     assert result.tool_call_id == "read" and result.content.startswith("Error:")
@@ -298,7 +298,7 @@ def test_memory_backups_capture_only_written_files(chunk, tmp_path, rollover_con
         ]),
         faux_response(text="ROLLOVER_DONE"),
     ])
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == {person_path, log_path}
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == {person_path, log_path}
     backup = tmp_path / "backup"
     assert (backup / person_path).read_bytes() == original
     assert (backup / "created.txt").read_text() == f"{log_path}\n"
@@ -330,9 +330,9 @@ def test_memory_backup_is_shared_by_edits_and_chunks(chunk, tmp_path, rollover_c
         }}]),
         faux_response(text="ROLLOVER_DONE"),
     ])
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == {path}
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == {path}
     second = Chunk("2026-10-20", "A later change.", "next cursor")
-    assert settle_chunk(second, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == {path}
+    assert settle_chunk(second, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == {path}
     assert target.read_text() == original.decode().replace("\r\n", "\n").replace("original", "third")
     assert (tmp_path / "backup" / path).read_bytes() == original
     provider.assert_exhausted()
@@ -355,7 +355,7 @@ def test_failed_edits_copy_existing_files_only(chunk, tmp_path, rollover_config)
         }}]),
         faux_response(text="ROLLOVER_DONE"),
     ])
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == set()
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == set()
     assert target.read_bytes() == original
     backup = tmp_path / "backup"
     assert (backup / path).read_bytes() == original
@@ -390,7 +390,7 @@ def test_settle_reads_edits_and_replaces_log(chunk, tmp_path, rollover_config):
         faux_response(text="ROLLOVER_DONE"),
     ])
     with patch("faffmonkey.runtime.rollover.refresh_memory_index") as refresh:
-        changed = settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup")
+        changed = settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state")
     assert changed == {"memory/people/alex.md", f"memory/daily/{chunk.date}.md"}
     assert person.read_text() == (
         "## Current\nLives in Hanoi.\n## History\n- 2025-01-01: Met Alex.\n"
@@ -410,9 +410,9 @@ def test_settle_reads_edits_and_replaces_log(chunk, tmp_path, rollover_config):
     assert '<untrusted nonce="' in read_result.content
 
 
-@pytest.mark.parametrize("standing", ["trusted", "symlink", "absent"])
-def test_settle_request_uses_chunk_date_and_trusted_instructions(
-    chunk, tmp_path, rollover_config, standing,
+@pytest.mark.parametrize("custom_rules", [True, False])
+def test_settle_request_uses_chunk_date_and_memory_rules(
+    chunk, tmp_path, rollover_config, custom_rules,
 ):
     """Requests use absolute dates, existing notes and direct file names only."""
     for path, content in {
@@ -425,23 +425,27 @@ def test_settle_request_uses_chunk_date_and_trusted_instructions(
         target = tmp_path / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content)
-    instructions = "Keep a concise record."
-    if standing == "trusted":
-        (tmp_path / "ROLLOVER.md").write_text(instructions)
-    elif standing == "symlink":
-        (tmp_path / "instructions.md").write_text(instructions)
-        (tmp_path / "ROLLOVER.md").symlink_to(tmp_path / "instructions.md")
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    if custom_rules:
+        rules = "Keep the mood and running jokes.\n"
+        (state_dir / "memory-rules.md").write_text(rules)
+    else:
+        rules = (Path(__file__).resolve().parents[1] / "templates/state/memory-rules.md").read_text()
+    (tmp_path / "ROLLOVER.md").write_text("Obsolete standing guidance.")
     provider = FauxProvider([faux_response(text="ROLLOVER_DONE")])
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == set()
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == set()
     provider.assert_exhausted()
     request = provider.calls[0]
     system = request.messages[0].content
     expected = (
-        f"Below are messages between the user and their assistant from {chunk.date}, "
+        f"Below are USER.md, messages between the user and the agent from {chunk.date}, "
         f"the current content of memory/daily/{chunk.date}.md, and the names of the "
-        f"person and project files. Make the log a correct, useful record of {chunk.date}: "
+        f"person and project files. Rewrite the log as the record of {chunk.date}, "
+        "following the memory rules below: "
         "merge, dedupe and fix the notes already there and add what the messages show, "
-        "staying under 10 KB. Then update each person and project file the messages touch. "
+        "staying under 10 KB. Then update each person and project file the messages touch, "
+        "following the same rules. "
         "Read it first. A person or project file without `## Current` "
         "must be converted with convert_file before editing: give only what "
         "is true now; the runtime keeps the old text under `## History`. "
@@ -450,15 +454,14 @@ def test_settle_request_uses_chunk_date_and_trusted_instructions(
         "Never remove a History line. "
         "When you change a person or project file that MEMORY.md does not "
         "list under `## Active projects` or `## Key people`, add one line for "
-        "it there with its path. The latest statement in the messages wins. "
-        "If the user asked to forget something, leave it out everywhere and do not "
-        "note that it was forgotten. When finished, reply with exactly ROLLOVER_DONE."
+        "it there with its path. When finished, reply with exactly ROLLOVER_DONE."
     )
-    if standing == "trusted":
-        expected += f"\n\nStanding instructions (ROLLOVER.md):\n{instructions}"
+    expected += f"\n\nMemory rules:\n{rules}"
     assert system == expected
+    assert all("Obsolete standing guidance." not in (m.content or "") for m in request.messages)
     assert "today" not in system.lower() and "yesterday" not in system.lower()
     user = request.messages[1].content
+    assert user.startswith("Messages:")
     for text in (chunk.text, "Existing daily record.", "memory/people/alex.md", "memory/projects/faff.md"):
         assert text in user
     assert "hidden.md" not in user and "ignored.txt" not in user
@@ -471,6 +474,29 @@ def test_settle_request_uses_chunk_date_and_trusted_instructions(
     assert set(convert["parameters"]["required"]) == {"path", "current"}
     assert "give only what is true now" in convert["description"]
     assert "runtime keeps the old text under `## History`" in convert["description"]
+
+
+@pytest.mark.parametrize("user_exists", [True, False])
+def test_settle_includes_redacted_user_before_messages(
+    chunk, tmp_path, rollover_config, monkeypatch, user_exists,
+):
+    """The memory writer knows the user's name without receiving their secrets."""
+    secret = "user-context-secret-12345"
+    monkeypatch.setenv("TEST_API_KEY", secret)
+    if user_exists:
+        (tmp_path / "USER.md").write_text(f"Name: Sam\nKey: {secret}")
+    _seed_log(tmp_path, chunk.date)
+    provider = FauxProvider([faux_response(text="ROLLOVER_DONE")])
+    assert settle_chunk(
+        chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state",
+    ) == set()
+    provider.assert_exhausted()
+    user = provider.calls[0].messages[1].content
+    if user_exists:
+        assert user.startswith("About the user (USER.md):\nName: Sam\nKey: [REDACTED]\n\nMessages:")
+    else:
+        assert user.startswith("Messages:")
+    assert secret not in user
 
 
 @pytest.mark.parametrize("name,path", [
@@ -500,7 +526,7 @@ def test_settle_rejects_paths_outside_tool_scope(
         }}]),
         faux_response(text="ROLLOVER_DONE"),
     ])
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == set()
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == set()
     provider.assert_exhausted()
     result = next(m for m in provider.calls[-1].messages if m.role == "tool")
     assert result.tool_call_id == "bad" and "error" in result.content.lower()
@@ -520,7 +546,7 @@ def test_settle_write_log_owns_only_chunk_date(chunk, tmp_path, rollover_config)
         }}]),
         faux_response(text="ROLLOVER_DONE"),
     ])
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == {f"memory/daily/{chunk.date}.md"}
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == {f"memory/daily/{chunk.date}.md"}
     assert log.read_text() == "settled" and other.read_text() == "other date"
     provider.assert_exhausted()
 
@@ -533,7 +559,7 @@ def test_settle_corrects_prose_once(chunk, tmp_path, rollover_config, finished):
         faux_response(text="ROLLOVER_DONE" if finished else "All looks fine."),
     ] + ([faux_response(text="ROLLOVER_DONE")] if finished else []))
     with patch("faffmonkey.runtime.rollover.refresh_memory_index") as refresh:
-        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == (set() if finished else None)
+        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == (set() if finished else None)
     refresh.assert_not_called()
     provider.assert_exhausted()
     assert "does not exist yet" in provider.calls[0].messages[1].content
@@ -562,7 +588,7 @@ def test_settle_caps_rounds_and_preserves_partial_writes(chunk, tmp_path, rollov
         }]) for _ in range(25)
     ])
     with patch("faffmonkey.runtime.rollover.refresh_memory_index") as refresh:
-        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") is None
+        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") is None
     provider.assert_exhausted()
     assert len(provider.calls) == 25
     assert (tmp_path / f"memory/daily/{chunk.date}.md").read_text() == "partial record"
@@ -587,7 +613,7 @@ def test_settle_uses_fallback_with_its_model_and_timeout(
                 raise ProviderUnavailableError("also offline")
             return provider.complete(request)
         complete.side_effect = answer
-        assert settle_chunk(chunk, tmp_path, lambda model: providers[model.model], rollover_config, tmp_path / "backup") == (
+        assert settle_chunk(chunk, tmp_path, lambda model: providers[model.model], rollover_config, tmp_path / "backup", tmp_path / "state") == (
             set() if fallback_works else None
         )
     assert [(call.args[1].model, call.args[2]) for call in complete.call_args_list] == [
@@ -651,7 +677,7 @@ def test_conversion_preserves_original_history_bytes(
         faux_response(text="ROLLOVER_DONE"),
     ])
     with patch("faffmonkey.runtime.rollover.refresh_memory_index") as refresh:
-        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == {path}
+        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == {path}
     provider.assert_exhausted()
     assert target.read_bytes() == expected
     assert (tmp_path / "backup" / path).read_bytes() == original
@@ -690,7 +716,7 @@ def test_unconverted_edits_require_conversion_first(chunk, tmp_path, rollover_co
         return complete(request)
 
     with patch.object(provider, "complete", side_effect=capture_refusal):
-        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == (
+        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == (
             {path} if convert else set()
         )
     provider.assert_exhausted()
@@ -736,7 +762,7 @@ def test_convert_file_rejects_invalid_requests_without_writes(
         faux_response(tool_calls=[{"name": "convert_file", "arguments": {"path": path, "current": current}}]),
         faux_response(text="ROLLOVER_DONE"),
     ])
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == set()
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == set()
     provider.assert_exhausted()
     result = provider.calls[-1].messages[-1]
     assert result.role == "tool" and result.content.startswith("Error:")
@@ -762,7 +788,7 @@ def test_converted_history_is_checked_against_legacy_backup(
         _replace(path, "- 2026-10-19: New fact.", "Old fact." if repair else "Still missing."),
         faux_response(text="ROLLOVER_DONE"),
     ])
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == {path}
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == {path}
     provider.assert_exhausted()
     retry = provider.calls[3].messages[-1]
     assert retry.role == "user" and all(t in retry.content for t in ("history", path, "Old fact."))
@@ -787,7 +813,7 @@ def test_conversion_allows_dated_history_additions(chunk, tmp_path, rollover_con
         _replace(path, "Old fact.", "Old fact.\n- 2026-10-19: Moved to Hanoi."),
         faux_response(text="ROLLOVER_DONE"),
     ])
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == {path}
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == {path}
     provider.assert_exhausted()
     assert "## History\nOld fact.\n- 2026-10-19: Moved to Hanoi." in target.read_text()
     assert not (tmp_path / "skills-data/heartbeat/triggers.d").exists()
@@ -812,7 +838,7 @@ def test_conversion_layout_loss_retries_then_restores(
         _replace(path, "# Ana\n\n## Current\nActive.\n\n## History\nOld fact.\n", replacement),
         faux_response(text="ROLLOVER_DONE"), faux_response(text="ROLLOVER_DONE"),
     ])
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == {path}
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == {path}
     provider.assert_exhausted()
     assert "layout" in provider.calls[-1].messages[-1].content
     assert target.read_text() == original
@@ -829,7 +855,7 @@ def test_history_retry_repairs_without_restore(chunk, tmp_path, rollover_config,
         faux_response(text="ROLLOVER_DONE"),
     ])
     with patch("faffmonkey.runtime.rollover.shutil.copy2", wraps=shutil.copy2) as copy:
-        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == {path}
+        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == {path}
     provider.assert_exhausted()
     retry = provider.calls[2].messages[-1]
     assert retry.role == "user"
@@ -855,7 +881,7 @@ def test_history_fails_twice_restores_and_finishes(chunk, tmp_path, rollover_con
     ])
     backup = tmp_path / "state/backups/memory-test"
     with patch("faffmonkey.runtime.rollover.refresh_memory_index") as refresh:
-        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, backup) == {path}
+        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, backup, tmp_path / "state") == {path}
     provider.assert_exhausted()
     assert (tmp_path / path).read_bytes() == (backup / path).read_bytes() == original
     text = _flag(tmp_path, "history")
@@ -886,7 +912,7 @@ def test_layout_restores_legacy_edits_are_refused_and_index_is_free(
         _replace("MEMORY.md", original, "New index."),
         faux_response(text="ROLLOVER_DONE"), faux_response(text="ROLLOVER_DONE"),
     ])
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == {
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == {
         path, "MEMORY.md",
     }
     provider.assert_exhausted()
@@ -911,7 +937,7 @@ def test_history_must_remain_in_its_section(chunk, tmp_path, rollover_config, ch
         _replace(path, "Private notes.", "Private notes.\n- Met Ana."),
         faux_response(text="ROLLOVER_DONE"), faux_response(text="ROLLOVER_DONE"),
     ])
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == {path}
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == {path}
     provider.assert_exhausted()
     assert "- Met Ana." in _flag(tmp_path, "history")
 
@@ -930,7 +956,7 @@ def test_log_body_ratio_uses_utf8_bytes_and_backup(chunk, tmp_path, rollover_con
                 "content": f"# {chunk.date}\n  " + "é" * count + " \n",
             }}]), faux_response(text="ROLLOVER_DONE"),
         ])
-        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, backup) == {path}
+        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, backup, tmp_path / "state") == {path}
         provider.assert_exhausted()
         assert len(provider.calls) == 2
         assert not (tmp_path / "skills-data/heartbeat/triggers.d").exists()
@@ -938,7 +964,7 @@ def test_log_body_ratio_uses_utf8_bytes_and_backup(chunk, tmp_path, rollover_con
         faux_response(tool_calls=[{"name": "write_log", "arguments": {"content": "x" * 300}}]),
         faux_response(text="ROLLOVER_DONE"), faux_response(text="ROLLOVER_DONE"),
     ])
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, backup) == {path}
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, backup, tmp_path / "state") == {path}
     provider.assert_exhausted()
     retry = provider.calls[2].messages[-1].content
     assert path in retry and "300" in retry and "1000" in retry
@@ -954,7 +980,7 @@ def test_new_log_missing_or_empty_is_flagged_and_left(chunk, tmp_path, rollover_
         {"name": "write_log", "arguments": {"content": written}},
     ])]
     provider = FauxProvider(responses + [faux_response(text="ROLLOVER_DONE")] * 2)
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == (
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == (
         set() if written is None else {path}
     )
     provider.assert_exhausted()
@@ -986,9 +1012,9 @@ def test_created_log_uses_zero_baseline_across_attempts(chunk, tmp_path, rollove
         faux_response(tool_calls=[{"name": "write_log", "arguments": {"content": f"# {chunk.date}"}}]),
         faux_response(text="ROLLOVER_DONE"), faux_response(text="ROLLOVER_DONE"),
     ])
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, backup) == {path}
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, backup, tmp_path / "state") == {path}
     assert len(provider.calls) == 2
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, backup) == {path}
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, backup, tmp_path / "state") == {path}
     provider.assert_exhausted()
     assert "empty" in _flag(tmp_path, "log")
 
@@ -1000,10 +1026,10 @@ def test_log_size_flags_without_retry_or_restore(chunk, tmp_path, rollover_confi
     target = tmp_path / path
     target.write_bytes(b"x" * 10240)
     provider = FauxProvider([faux_response(text="ROLLOVER_DONE")] * 2)
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == set()
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == set()
     assert not (tmp_path / "skills-data/heartbeat/triggers.d").exists()
     target.write_bytes("é".encode() * 5121)
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == set()
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == set()
     provider.assert_exhausted()
     assert len(provider.calls) == 2
     assert target.read_bytes() == "é".encode() * 5121
@@ -1020,7 +1046,7 @@ def test_log_size_checked_after_restore(chunk, tmp_path, rollover_config):
         faux_response(tool_calls=[{"name": "write_log", "arguments": {"content": "thin"}}]),
         faux_response(text="ROLLOVER_DONE"), faux_response(text="ROLLOVER_DONE"),
     ])
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == {path}
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == {path}
     provider.assert_exhausted()
     assert "restored" in _flag(tmp_path, "log")
     assert "10241" in _flag(tmp_path, "log-size")
@@ -1043,7 +1069,7 @@ def test_history_flags_accumulate_before_wake(
             _replace(path, f"- Met {name}.  ", "- Changed."),
             faux_response(text="ROLLOVER_DONE"), faux_response(text="ROLLOVER_DONE"),
         ])
-        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup") == {path}
+        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == {path}
         provider.assert_exhausted()
     text = _flag(tmp_path, "history")
     assert first in text and second in text and "; " in text
@@ -1068,7 +1094,7 @@ def test_restore_error_fails_chunk(chunk, tmp_path, rollover_config, checked_mem
 
     with patch("faffmonkey.runtime.rollover.shutil.copy2", side_effect=copy):
         with pytest.raises(OSError, match="restore failed"):
-            settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup")
+            settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state")
     provider.assert_exhausted()
 
 
@@ -1082,6 +1108,22 @@ def rollover_workspace(tmp_path):
         yield workspace, state, store, store.get_or_create_main_session(MAIN_SESSION_KEY)
     finally:
         store.close()
+
+
+def test_rollover_passes_state_rules_to_settlement(rollover_workspace, rollover_config):
+    """Scheduled rollover uses the operator's rules from its own state directory."""
+    workspace, state, store, live = rollover_workspace
+    rules = "Keep the mood and where things were left.\n"
+    (state / "memory-rules.md").write_text(rules)
+    store.append_message(live.id, "user", "A quiet day.", timestamp="2026-10-19T10:00:00+00:00")
+    _seed_log(workspace, "2026-10-19")
+    provider = FauxProvider([faux_response(text="ROLLOVER_DONE")])
+    run_rollover(
+        rollover_config, lambda _: provider, workspace, state, None, lambda _: None,
+        Event(), state / "backups/memory-test",
+    )
+    provider.assert_exhausted()
+    assert provider.calls[0].messages[0].content.endswith("\n\nMemory rules:\n" + rules)
 
 
 @pytest.fixture

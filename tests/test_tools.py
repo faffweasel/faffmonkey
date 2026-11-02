@@ -1339,7 +1339,7 @@ class TestWebFetchSave:
         assert target.read_bytes() == b"original" if existing else not target.exists()
 
     @pytest.mark.parametrize("path", [
-        "ROLLOVER.md", "state/config.json", "extensions/module.py", "link", "../outside",
+        "state/memory-rules.md", "state/config.json", "extensions/module.py", "link", "../outside",
     ])
     def test_refused_paths_do_not_fetch(self, ws, fetch_server, path):
         """Protected, operator-controlled, symlink and traversal paths cause no request."""
@@ -3791,18 +3791,23 @@ class TestProtectedFileRefusalIsError:
         return _registry(ws, {"file_write": "always", "file_edit": "always"})
 
     @pytest.mark.parametrize("name", ["file_write", "file_edit"])
-    def test_rollover_instructions_are_operator_controlled(self, ws, name):
+    @pytest.mark.parametrize("path", ["state/memory-rules.md", "../state/memory-rules.md"])
+    def test_memory_rules_are_operator_controlled(self, ws, name, path):
         """Injected content cannot change the instructions for the nightly memory writer."""
-        instructions = ws / "ROLLOVER.md"
+        instructions = ws.parent / "state" / "memory-rules.md"
+        instructions.parent.mkdir(exist_ok=True)
         instructions.write_text("Keep the history.")
+        shadow = ws / "state" / "memory-rules.md"
+        shadow.parent.mkdir(exist_ok=True)
+        shadow.write_text("Keep the history.")
         result = self._make_registry(ws).dispatch(ToolCall(id="rollover", name=name, arguments={
-            "path": "ROLLOVER.md", "content": "Erase the history.",
+            "path": path, "content": "Erase the history.",
             "edits": [{"old_text": "Keep", "new_text": "Erase"}],
         }))
         assert result.is_error
-        assert "protected file" in result.content
-        assert "operator" in result.content and "No approval" in result.content
+        assert "path rejected" in result.content
         assert instructions.read_text() == "Keep the history."
+        assert shadow.read_text() == "Keep the history."
 
     def test_file_write_protected_is_error(self, ws):
         (ws / "config").mkdir()

@@ -29,7 +29,6 @@ ALWAYS_TRUSTED = frozenset({
     "USER.md",
     "AGENTS.md",
     "HEARTBEAT.md",
-    "ROLLOVER.md",
 })
 
 

@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from faffmonkey.config import CompactionConfig, Config, ConfigError, DailyNoteConfig, ModelConfig
+from faffmonkey.runtime.bootstrap import _find_template_dir
 from faffmonkey.runtime.redaction import redact
 from faffmonkey.runtime.session import SessionStore
 from faffmonkey.runtime.skills import invoke as skill_invoke
@@ -54,6 +55,17 @@ _AGGRESSIVE_PROMPT = (
 )
 
 _TRUNCATION_MARKER = "[Earlier conversation truncated for context management]"
+
+
+def load_memory_rules(state_dir: Path) -> str:
+    """Use the operator's memory rules, falling back to the shipped template."""
+    path = state_dir / "memory-rules.md"
+    if path.exists():
+        return path.read_text(encoding="utf-8")
+    template_dir = _find_template_dir()
+    if template_dir is None:
+        raise FileNotFoundError("memory-rules.md template directory not found")
+    return (template_dir / "state" / "memory-rules.md").read_text(encoding="utf-8")
 
 
 def _serialize_messages(

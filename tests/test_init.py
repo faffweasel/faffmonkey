@@ -584,6 +584,17 @@ class TestInitIdentity:
 
 
 class TestInitCommandsFile:
+    def test_memory_rules_are_created_once(self, project_dir):
+        """Initialisation supplies memory rules without replacing operator edits."""
+        project_dir.mkdir()
+        _run_init_noninteractive(project_dir)
+        template = _find_project_root() / "templates/state/memory-rules.md"
+        rules = project_dir / "state/memory-rules.md"
+        assert rules.read_bytes() == template.read_bytes()
+        rules.write_text("Keep the mood.\n")
+        _run_init_noninteractive(project_dir)
+        assert rules.read_text() == "Keep the mood.\n"
+
     def test_creates_empty_commands_json(self, project_dir):
         project_dir.mkdir()
         _run_init_noninteractive(project_dir)

@@ -56,7 +56,7 @@ is a second checkout with its own .env and data root.
   tmp/ (scratch; the runtime saves long shell output there).
   General scratch files are not cleaned automatically. Runtime output
   dumps retain at most 10 files.
-- **state/** holds config.json, .env (secrets), commands.json,
+- **state/** holds config.json, .env (secrets), commands.json, memory-rules.md,
   sessions.db, main-session.lock, trusted.json, cron-state.json, logs/,
   backups/ (memory backups). File tools cannot reach it; shell_exec
   and skill scripts can, because the container, not the path check,
@@ -339,9 +339,10 @@ its content's start and end around a `[... N characters cut ...]` marker.
 sessions.db and exports keep it whole.
 
 Each chunk is settled in order through the `memory` route. The model
-receives the chunk, its dated daily log, person and project filenames,
-fixed rules and always-trusted standing instructions from `ROLLOVER.md`
-when present. Only the operator writes this protected file. Four
+receives USER.md, the chunk, its dated daily log, person and project filenames,
+and memory rules from `state/memory-rules.md`. The shipped default in
+`templates/state/` is used when the state file is absent. Only the operator
+edits this file; file tools cannot reach it. Four
 tools are available: `read_file` reads MEMORY.md or memory/;
 `edit_file` edits existing MEMORY.md or direct Markdown files in
 memory/people/ and memory/projects/ by exact match; `convert_file`
@@ -353,8 +354,8 @@ appending dated changes to `## History` without removing History lines.
 When changing a person or project file that MEMORY.md does not list
 under `## Active projects` or `## Key people`, the model must add one
 line there with its path.
-The latest user statement wins; forgotten information is omitted
-without recording the request to forget it. Completion requires
+The rules file says the latest statement wins and forgotten information
+is omitted without recording the request to forget it. Completion requires
 `ROLLOVER_DONE`, with one correction for an unfinished prose answer and
 at most 25 model rounds. Partial writes remain if settlement fails,
 and the backup holds each file as it was before the fire.
@@ -923,14 +924,10 @@ Defence in depth, from the outside in:
    daily note, and the owner's `/skill` command run skill scripts
    whatever those permissions say. The agent can edit those scripts,
    so `never` does not stop agent-written code from running.
-5. **Protected paths**: writes to `state/.env`, `state/config.json`,
-   `config/jobs.json` and `ROLLOVER.md` are refused by the file tools,
-   with a result naming the route instead: the cron-manager skill for jobs.json, the
-   operator by hand for `state/` and `ROLLOVER.md`. ROLLOVER.md steers
-   the nightly writer that rewrites the day's log and edits MEMORY.md
-   and the person and project files under memory/. Injected
-   content can steer the agent, so only the operator edits it by hand.
-   The result states that there is no file-tool approval override.
+5. **Protected paths**: writes to `state/` and `config/jobs.json` are
+   refused by the file tools, with a result naming the route instead:
+   the cron-manager skill for jobs.json, the operator by hand for `state/`.
+   The jobs.json result states that there is no file-tool approval override.
    The identity files (SOUL.md,
    IDENTITY.md, USER.md, AGENTS.md, HEARTBEAT.md) and `skills/` are the
    agent's own and are writable: it creates skills with skill-writer
@@ -953,7 +950,7 @@ Defence in depth, from the outside in:
    replaces it.
 6. **Trust system**: workspace files loaded into context are verified
    against SHA-256 hashes in `state/trusted.json` (`faff trust`).
-   Identity files and `ROLLOVER.md` are always-trusted and loaded
+   Identity files are always-trusted and loaded
    verbatim; everything else is untrusted by default and wrapped
    (item 7) until the operator trusts it, except the skill catalog
    (each SKILL.md's name and description) and the location line (the
@@ -961,8 +958,7 @@ Defence in depth, from the outside in:
    unwrapped and without a trust check. Trust covers what is loaded
    into context, not what runs: skill scripts are never trust-checked.
    The agent and operator can write identity files under AGENTS.md's
-   rules. `ROLLOVER.md` is
-   protected (item 5), so only the operator writes it.
+   rules.
 7. **Injection pipeline** (`runtime/ingest.py`): untrusted content is
    stripped of invisible characters, homoglyph-normalised, scanned for
    injection patterns (blocked with a reason on match), and wrapped in

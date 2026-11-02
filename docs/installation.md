@@ -234,6 +234,7 @@ backups/                Snapshots from faff backup, faff update and restore (070
 | `state/config.json` | generated | Defaults with your timezone and active hours |
 | `state/.env` | generated | API key template (0600) |
 | `state/commands.json` | generated | `{}`, the command seam between skills; not for secrets, keys go in `state/.env` |
+| `state/memory-rules.md` | template | What memory keeps, for rollover and capture |
 | `extensions/.origin.json` | generated | `{}` |
 | `requirements.extra.txt` | generated | Empty, for extension pip dependencies |
 

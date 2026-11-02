@@ -387,6 +387,20 @@ class TestMigrations:
 
 
 class TestSyncTemplates:
+    def test_memory_rules_are_copied_once(self, tmp_path):
+        """Template sync supplies memory rules without replacing operator edits."""
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        (tmp_path / "state").mkdir()
+        template = Path(__file__).resolve().parents[1] / "templates/state/memory-rules.md"
+        rules = tmp_path / "state/memory-rules.md"
+
+        _sync_templates(workspace)
+        assert rules.read_bytes() == template.read_bytes()
+        rules.write_text("Keep the mood.\n")
+        _sync_templates(workspace)
+        assert rules.read_text() == "Keep the mood.\n"
+
     def test_copies_missing_files(self, tmp_path, capsys, monkeypatch):
         workspace = tmp_path / "workspace"
         workspace.mkdir()
@@ -1131,7 +1145,7 @@ class TestRemoveRotateSessionJobs:
                 all(job[key] in line for key in ("id", "schedule", "prompt"))
                 for line in out.splitlines()
             )
-        for text in ("rollover_at", "ROLLOVER.md", "cron-manager"):
+        for text in ("rollover_at", "state/memory-rules.md", "cron-manager"):
             assert out.count(text) == 1
         assert "memory flush" in out
         assert "04:00" in out

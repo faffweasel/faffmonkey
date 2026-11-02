@@ -22,6 +22,7 @@ from faffmonkey.runtime.compaction import (
     _strip_orphaned_tool_messages,
     _summarise,
     compact,
+    load_memory_rules,
     should_compact,
 )
 from faffmonkey.runtime.session import SessionStore
@@ -34,6 +35,18 @@ from faffmonkey.types import (
 )
 
 from tests.faux_provider import FauxProvider, faux_response
+
+
+@pytest.mark.parametrize("custom", [None, "", "Keep the mood and quoted lines.\n"])
+def test_memory_rules_use_operator_file_or_shipped_template(tmp_path, custom):
+    """Even an empty operator file takes precedence over the shipped rules."""
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    template = Path(__file__).resolve().parents[1] / "templates/state/memory-rules.md"
+    if custom is not None:
+        (state_dir / "memory-rules.md").write_text(custom)
+    expected = template.read_text() if custom is None else custom
+    assert load_memory_rules(state_dir) == expected
 
 
 def _make_config(**overrides) -> Config:
