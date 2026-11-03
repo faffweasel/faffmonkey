@@ -93,11 +93,12 @@ def test_world_follows_identity_as_data(tmp_path, mode, trust):
     )
     guidance = (
         "Your setting (WORLD.md, yours to edit): your home, job, places, "
-        "the people around you and your routine, written in the first "
-        "person. It changes only when your life does; where you are and how "
-        "you feel right now go in NOW.md. When your life changes, change the "
-        "lines that differ with file_edit. Keep it under 1,500 tokens, about "
-        "3,700 characters."
+        "the people around you, your routine, and the running jokes, nicknames "
+        "and phrases that have stuck between you and the user, written in the "
+        "first person. It changes only when your life does or something new "
+        "sticks; where you are and how you feel right now go in NOW.md. When "
+        "either happens, change or add the lines with file_edit. Keep it under "
+        "1,500 tokens, about 3,700 characters."
     )
     between = result.text.split("IDENTITY_CONTENT\n\n", 1)[1].split("\n\nUSER_CONTENT", 1)[0]
     line, data, now_line, core_line = between.split("\n\n", 3)

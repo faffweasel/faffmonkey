@@ -284,11 +284,13 @@ the container runs as the files' owner, so this is a speed bump, not a
 wall.
 
 `WORLD.md` is optional, for character agents. The operator creates it in
-`workspace/`, in the first person: home, job, places, people and routine.
-The agent keeps it up as its life changes. It loads every turn after
-`IDENTITY.md` as data, using the same trust check as memory files, so
-`faff trust WORLD.md` lasts only until the next edit. Keep it under
-1,500 tokens; rollover flags excess but never edits it.
+`workspace/`, in the first person: home, job, places, people, routine,
+and the running jokes, nicknames and phrases shared with the user.
+The agent keeps it up as its life changes and as new shorthand sticks.
+It loads every turn after `IDENTITY.md` as data, using the same trust
+check as memory files, so `faff trust WORLD.md` lasts only until the
+next edit. Keep it under 1,500 tokens; rollover flags excess but never
+edits it.
 
 `NOW.md` holds the character's current state. The character creates and
 keeps it in the first person, using labelled lines for Where, Doing,

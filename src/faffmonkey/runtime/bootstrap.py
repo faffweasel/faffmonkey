@@ -48,11 +48,12 @@ WORKSPACE_POLICY = (
 
 _WORLD_GUIDANCE = (
     "Your setting (WORLD.md, yours to edit): your home, job, places, "
-    "the people around you and your routine, written in the first "
-    "person. It changes only when your life does; where you are and how "
-    "you feel right now go in NOW.md. When your life changes, change the "
-    "lines that differ with file_edit. Keep it under 1,500 tokens, about "
-    "3,700 characters."
+    "the people around you, your routine, and the running jokes, nicknames "
+    "and phrases that have stuck between you and the user, written in the "
+    "first person. It changes only when your life does or something new "
+    "sticks; where you are and how you feel right now go in NOW.md. When "
+    "either happens, change or add the lines with file_edit. Keep it under "
+    "1,500 tokens, about 3,700 characters."
 )
 
 _NOW_DESCRIPTION = (
