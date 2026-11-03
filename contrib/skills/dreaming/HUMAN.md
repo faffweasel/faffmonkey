@@ -145,7 +145,9 @@ Routing follows the agent's `--with-character` choice:
 - With it: the **selfie** skill receives the image prompt as `--prompt`, the
   medium's description as `--style`, the dream's mood as `--mood` and the chosen
   `--shot`. Selfie uses `IMAGE_EDIT_CMD` and configured reference photos to
-  preserve the character's likeness. Framing defaults to `full-body`;
+  preserve the character's likeness. Every call also passes `--no-now`, so
+  selfie ignores NOW.md: clothing comes from the dream scene or the usual
+  outfit, and the mood comes from the dream. Framing defaults to `full-body`;
   `close-up` and `wide` are also available.
 - Without it: `IMAGE_GEN_CMD` receives the image prompt and medium description.
 - With the character but no selfie skill installed: falls back to

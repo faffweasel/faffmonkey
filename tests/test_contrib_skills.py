@@ -301,6 +301,155 @@ class TestSelfie:
         assert ".." not in edit
         assert ".," not in edit
 
+    def test_clothing_sources_override_current_state(self, tmp_path, selfie_env):
+        """Clothing follows explicit choice, scene, current outfit, then the usual outfit."""
+        workspace = Path(selfie_env["WORKSPACE"])
+        (workspace / "NOW.md").write_text(
+            "Where: the kitchen (since noon)\n"
+            "Wearing: a moss-green cardigan (wool) (since breakfast)\n"
+        )
+        for prompt, clothing, expected in [
+            ("at a desk", None, "a moss-green cardigan (wool)"),
+            ("at a desk, wearing a yellow raincoat", None, "a yellow raincoat"),
+            ("at a desk, wearing a yellow raincoat", "a blue suit", "a blue suit"),
+            ("at a desk, wearing a yellow raincoat", "", "a yellow raincoat"),
+            ("at a desk, wearing a yellow raincoat", " \t ", "a yellow raincoat"),
+            ("at a desk", "", "a moss-green cardigan (wool)"),
+            ("at a desk", " \t ", "a moss-green cardigan (wool)"),
+            ("at a desk, wearing   , reading", None, "a moss-green cardigan (wool)"),
+        ]:
+            command = ["--prompt", prompt]
+            if clothing is not None:
+                command.extend(["--clothing", clothing])
+            result = _run("selfie", "selfie.py", command, selfie_env)
+            assert result.returncode == 0, result.stderr
+            edit = json.loads((tmp_path / "edit-args.json").read_text())["prompt"]
+            assert edit.startswith(
+                "same face with round glasses. same broad build and proportions. "
+                f"{expected}. {prompt}"
+            )
+            assert "since breakfast" not in edit
+
+    def test_mood_sources_override_current_state_without_changing_filename_source(self, tmp_path, selfie_env):
+        """Current mood supplies the expression, while only an explicit mood enters the filename."""
+        (Path(selfie_env["WORKSPACE"]) / "NOW.md").write_text(
+            "Mood: quietly hopeful (after tea) (since morning)\n"
+        )
+        for mood, expression, suffix in [
+            (None, "quietly hopeful (after tea) expression", "-at-a-desk.png"),
+            ("", "quietly hopeful (after tea) expression", "-at-a-desk.png"),
+            (" \t ", "quietly hopeful (after tea) expression", "-at-a-desk.png"),
+            ("delighted but sleepy", "delighted but sleepy expression", "-delighted-but-sleepy-at-a-desk.png"),
+        ]:
+            command = ["--prompt", "at a desk"]
+            if mood is not None:
+                command.extend(["--mood", mood])
+            result = _run("selfie", "selfie.py", command, selfie_env)
+            assert result.returncode == 0, result.stderr
+            args = json.loads((tmp_path / "edit-args.json").read_text())
+            assert f"at a desk, {expression}. close-up, head and shoulders" in args["prompt"]
+            assert "since morning" not in args["prompt"]
+            assert Path(args["output"]).name[10:] == suffix
+            assert f"generating selfie (close-up, {expression})" in result.stderr
+
+    @pytest.mark.parametrize("default_clothing,default_expression", [
+        ("casual everyday clothes", "  a crooked smile  "), ("", ""), (None, None),
+    ])
+    def test_current_state_falls_back_when_file_lines_or_values_disappear(
+        self, tmp_path, selfie_env, default_clothing, default_expression,
+    ):
+        """Missing or empty state values fall through independently to optional configured defaults."""
+        workspace = Path(selfie_env["WORKSPACE"])
+        config_path = workspace / "skills-data" / "selfie" / "selfie-config.json"
+        config = json.loads(config_path.read_text())
+        for key, value in (("defaultClothing", default_clothing), ("defaultExpression", default_expression)):
+            if value is None:
+                del config["appearance"][key]
+            else:
+                config["appearance"][key] = value
+        config_path.write_text(json.dumps(config))
+        now = workspace / "NOW.md"
+        for content, clothing, expression in [
+            ("Wearing: a red scarf (since dawn)\nMood: wistful (since noon)\n", "a red scarf", "wistful expression"),
+            ("Mood: wistful (since noon)\n", default_clothing, "wistful expression"),
+            ("Wearing: a red scarf (since dawn)\n", "a red scarf", default_expression),
+            (None, default_clothing, default_expression),
+            ("", default_clothing, default_expression),
+            ("Where: the kitchen (since noon)\n", default_clothing, default_expression),
+            ("Wearing:\nMood:\n", default_clothing, default_expression),
+            ("Wearing: \t \nMood: \t \n", default_clothing, default_expression),
+            ("Wearing: (since dawn)\nMood: (since noon)\n", default_clothing, default_expression),
+        ]:
+            if content is None:
+                now.unlink()
+            else:
+                now.write_text(content)
+            result = _run("selfie", "selfie.py", ["--prompt", "at a desk"], selfie_env)
+            assert result.returncode == 0, result.stderr
+            edit = json.loads((tmp_path / "edit-args.json").read_text())["prompt"]
+            expected = "same face with round glasses. same broad build and proportions. "
+            if clothing:
+                expected += f"{clothing}. "
+            expected += "at a desk"
+            if expression:
+                expected += f", {expression}"
+            expected += ". close-up, head and shoulders. Only one person"
+            assert edit == expected
+
+    @pytest.mark.parametrize("prompt,mood,clothing,expression", [
+        ("at a desk", None, "casual everyday clothes", "relaxed, natural smile"),
+        ("at a desk, wearing a blue coat", "reflective", "a blue coat", "reflective expression"),
+    ])
+    def test_no_now_ignores_outfit_and_mood(self, tmp_path, selfie_env, prompt, mood, clothing, expression):
+        """Ignoring current state leaves explicit choices, scene clothing and configured defaults."""
+        (Path(selfie_env["WORKSPACE"]) / "NOW.md").write_text(
+            "Wearing: a red scarf (since dawn)\nMood: wistful (since noon)\n"
+        )
+        command = ["--prompt", prompt, "--no-now"]
+        if mood:
+            command.extend(["--mood", mood])
+        result = _run("selfie", "selfie.py", command, selfie_env)
+        assert result.returncode == 0, result.stderr
+        edit = json.loads((tmp_path / "edit-args.json").read_text())["prompt"]
+        assert edit == (
+            "same face with round glasses. same broad build and proportions. "
+            f"{clothing}. {prompt}, {expression}. close-up, head and shoulders. Only one person"
+        )
+
+    @pytest.mark.parametrize("no_now", [False, True])
+    def test_current_state_is_read_once_unless_disabled(self, tmp_path, selfie_env, monkeypatch, no_now):
+        """Both current-state fields share one file read, and --no-now performs none."""
+        import runpy
+        from unittest.mock import patch
+
+        now = Path(selfie_env["WORKSPACE"]) / "NOW.md"
+        now.write_text("Wearing: a red scarf (since dawn)\nMood: wistful (since noon)\n")
+        for key, value in selfie_env.items():
+            monkeypatch.setenv(key, value)
+        command = ["selfie.py", "--prompt", "at a desk"]
+        if no_now:
+            command.append("--no-now")
+        monkeypatch.setattr(sys, "argv", command)
+        reads = []
+        original_read = Path.read_text
+
+        def read_text(path, *args, **kwargs):
+            if path == now:
+                reads.append(path)
+            return original_read(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", autospec=True, side_effect=read_text), patch(
+            "subprocess.run", return_value=subprocess.CompletedProcess([], 0, "", ""),
+        ) as edit, pytest.raises(SystemExit) as exited:
+            runpy.run_path(str(_CONTRIB_SKILLS / "selfie" / "scripts" / "selfie.py"), run_name="__main__")
+
+        assert exited.value.code == 0
+        assert len(reads) == (0 if no_now else 1)
+        arguments = edit.call_args.args[0]
+        prompt = arguments[arguments.index("--prompt") + 1]
+        if not no_now:
+            assert "a red scarf. at a desk, wistful expression" in prompt
+
 
 class TestOpenrouterImageOutput:
     """Image generation without an explicit output path uses timestamped
@@ -2086,6 +2235,8 @@ class TestDreaming:
         invocation = json.loads((tmp_path / "image-args.json").read_text())
         assert invocation["script"] == "selfie.py"
         arguments = invocation["args"]
+        assert arguments.count("--no-now") == 1
+        arguments.remove("--no-now")
         assert dict(zip(arguments[::2], arguments[1::2])) == {
             "--prompt": prompt, "--style": description, "--mood": "reflective",
             "--shot": shot or "full-body", "--output": str(output),

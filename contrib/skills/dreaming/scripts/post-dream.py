@@ -161,6 +161,7 @@ def generate_image(
             "--mood", mood,
             "--shot", shot,
             "--output", str(out_path),
+            "--no-now",
         ]
         # Selfie's own edit subprocess is allowed 180s; give the wrapper
         # headroom so the outer kill cannot fire first.

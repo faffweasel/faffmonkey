@@ -58,7 +58,7 @@ If an image is worth making:
 
 - `--image-prompt`: describe the dream's strongest image in prose. The script uses this text, never a scene guessed from the dream or its summary.
 - `--medium <name>`: pick from the supplied `mediums` what fits the dream first. A vivid chaotic dream is never a photo; a funny dream is never black and white. Use `recentMediums` only to choose between mediums that fit equally, favouring variety then.
-- `--with-character`: include the character when they belong in that image; omit it when they do not. With the character, selfie receives the image prompt, the medium's description as `--style`, and the dream's mood as `--mood`. Without the character, generation receives the image prompt and medium description. If selfie is not installed, character images fall back to generation with a stderr note.
+- `--with-character`: include the character when they belong in that image; omit it when they do not. With the character, selfie receives the image prompt, the medium's description as `--style`, and the dream's mood as `--mood`. Every selfie call passes `--no-now` to ignore NOW.md: clothing comes from the dream scene or the usual outfit, and the mood comes from the dream. Without the character, generation receives the image prompt and medium description. If selfie is not installed, character images fall back to generation with a stderr note.
 - `--shot`: framing for selfie, chosen by you. `close-up` gives head and shoulders, `full-body` (default) keeps the whole figure in frame, and `wide` makes the figure small within the surroundings. It has no effect without selfie.
 
 Invoke `post-dream` once for this dream. An invocation with an image:

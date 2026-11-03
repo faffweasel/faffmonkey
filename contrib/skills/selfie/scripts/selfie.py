@@ -1,12 +1,13 @@
 """Generate consistent character images via IMAGE_EDIT_CMD.
 
 Uses a reference image and a natural-language edit prompt built from mood,
-shot, setting, and clothing. Prints a MEDIA: line on success.
+shot, setting, and clothing, with current state from NOW.md unless disabled.
+Prints a MEDIA: line on success.
 
 Usage:
     selfie.py --prompt "at a night market, neon lights" --shot full-body
     selfie.py --prompt "reading on the sofa" --mood tired --shot close-up
-    selfie.py --prompt "in a forest clearing" --shot wide --output memory/dreams/images/dream1.png
+    selfie.py --prompt "in a forest clearing" --shot wide --no-now --output memory/dreams/images/dream1.png
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ import re
 import shlex
 import subprocess
 import sys
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -36,6 +38,30 @@ SHOT_HINTS = {
     "full-body": "full-body shot, whole figure in frame",
     "wide": "wide shot, figure small within the surroundings",
 }
+
+
+@dataclass
+class CurrentState:
+    clothing: str = ""
+    mood: str = ""
+
+
+def load_now() -> CurrentState:
+    state = CurrentState()
+    try:
+        lines = (WORKSPACE / "NOW.md").read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return state
+    for line in lines:
+        label, separator, value = line.partition(":")
+        if not separator or label not in ("Wearing", "Mood"):
+            continue
+        value = re.sub(r"\s*\(since\b[^()]*\)\s*$", "", value).strip()
+        if label == "Wearing":
+            state.clothing = value
+        else:
+            state.mood = value
+    return state
 
 
 def load_seed() -> dict:
@@ -106,6 +132,7 @@ def build_prompt(
     setting: str | None,
     clothing_override: str | None,
     style_override: str | None,
+    current_clothing: str = "",
 ) -> str:
     """Assemble character anchors, clothing, scene, expression, framing and style."""
     appearance = config.get("appearance", {})
@@ -116,8 +143,8 @@ def build_prompt(
     )
 
     body_anchor = appearance.get("bodyAnchor", "")
-    clothing = clothing_override or extract_clothing_from_prompt(user_prompt) \
-        or appearance.get("defaultClothing", "")
+    clothing = (clothing_override or "").strip() or extract_clothing_from_prompt(user_prompt) \
+        or current_clothing or appearance.get("defaultClothing", "")
 
     clean_prompt = sanitize_prompt(user_prompt).rstrip(" .")
     settings = config.get("settings", {})
@@ -167,6 +194,7 @@ def generate_selfie(
     clothing: str | None,
     style: str | None,
     output: str | None,
+    no_now: bool = False,
 ) -> str | None:
     if not IMAGE_EDIT_CMD:
         print("error: IMAGE_EDIT_CMD not configured (see HUMAN.md)", file=sys.stderr)
@@ -201,12 +229,15 @@ def generate_selfie(
         print("configure referenceImages in selfie-config.json", file=sys.stderr)
         return None
 
+    current_state = CurrentState() if no_now else load_now()
+    selected_mood = (mood or "").strip() or current_state.mood
     expression = (
-        f"{mood.strip()} expression" if mood and mood.strip()
+        f"{selected_mood} expression" if selected_mood
         else config.get("appearance", {}).get("defaultExpression", "")
     )
     edit_prompt = build_prompt(
         config, user_prompt, shot, expression, setting, clothing, style,
+        current_clothing=current_state.clothing,
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -245,10 +276,11 @@ def main() -> int:
     )
     ap.add_argument("--prompt", required=True, help="Scene description")
     ap.add_argument("--shot", choices=list(SHOT_HINTS), default="close-up", help="Framing (default: close-up)")
-    ap.add_argument("--mood", help="Expression in any words (default: appearance.defaultExpression)")
+    ap.add_argument("--mood", help="Expression in any words (default: NOW.md Mood, then appearance.defaultExpression)")
     ap.add_argument("--setting", help="Named setting from selfie-config.json")
     ap.add_argument("--clothing", help="Override clothing description")
     ap.add_argument("--style", help="Override photo style")
+    ap.add_argument("--no-now", action="store_true", help="Ignore NOW.md clothing and mood")
     ap.add_argument("--output", "-o", help="Output path (default: shared/selfies/)")
     args = ap.parse_args()
 
@@ -260,6 +292,7 @@ def main() -> int:
         clothing=args.clothing,
         style=args.style,
         output=args.output,
+        no_now=args.no_now,
     )
     return 0 if result else 1
 

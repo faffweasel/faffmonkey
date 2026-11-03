@@ -73,13 +73,14 @@ Everything in `selfie-config.json` besides the paths has a working default:
 - `appearance.faceAnchor` and `appearance.bodyAnchor`: describe the character's
   face and build to the image model. Keep them in step with the character's
   appearance in `IDENTITY.md`.
-- `appearance.defaultClothing`: the usual outfit, used when the prompt names
-  none. Keep it in step with `IDENTITY.md` too. `--clothing` overrides both
-  prompt clothing and this default; leave the default empty for no added
-  clothing phrase when the prompt names none.
-- `appearance.defaultExpression`: the expression used as written when no
-  `--mood` is passed, or it is blank. Match it to the character in `IDENTITY.md`,
-  as with `defaultClothing`. Leave it empty for no added expression.
+- `appearance.defaultClothing`: the usual outfit, used when NOW.md has no
+  `Wearing:` value and neither `--clothing` nor scene clothing is given.
+  Keep it in step with `IDENTITY.md` too. Leave it empty for no added
+  clothing phrase when the other sources are empty.
+- `appearance.defaultExpression`: the expression used as written when NOW.md
+  has no `Mood:` value and `--mood` is absent or blank. Match it to the
+  character in `IDENTITY.md`, as with `defaultClothing`. Leave it empty for
+  no added expression when the other sources are empty.
 - `settings`: named scene descriptions usable via `--setting`.
 - `photoStyle`: style text appended to the image prompt, controlling the
   photographic look, lighting and detail. `--style` overrides it.
@@ -87,11 +88,21 @@ Everything in `selfie-config.json` besides the paths has a working default:
 Configuration always comes from `workspace/skills-data/selfie/`, including
 when dreaming invokes the skill.
 
+Selfies read `workspace/NOW.md` once for the character's current outfit and
+mood, from lines written as `Wearing: value (since when)` and
+`Mood: value (since when)`. The trailing `(since ...)` is removed; missing
+files, missing lines and empty values fall through to the configured defaults.
+`--clothing` overrides scene clothing, which overrides the current outfit.
+`--mood` overrides the current mood. Current and explicit moods become
+`<mood> expression`. `--no-now` ignores both current-state values; dreaming
+passes it on every selfie call so waking state does not enter dream images.
+
 ## Output
 
 Defaults to `workspace/shared/selfies/DATE-<slugified mood>-<slugified prompt>.png`
 when `--mood` is given, or `DATE-<slugified prompt>.png` otherwise, so channels
 can deliver it. Other skills (dreaming) pass explicit `--output` paths.
+NOW.md's mood does not enter the filename.
 All output paths must resolve inside the workspace, including symlink targets.
 Relative paths start at the workspace root; an outside path is refused before
 the edit command runs or any files are written.
