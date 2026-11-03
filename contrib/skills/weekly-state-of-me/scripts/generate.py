@@ -113,7 +113,7 @@ What feels different, what stayed constant, any surprising shifts?]
 ## Part 3: Relationship
 
 [To be written: trust, depth, initiative balance, conflict/repair, shared
-references. Then update memory/relationship.md per SKILL.md.]
+references.]
 
 ## Part 4: Soul Evolution Proposal
 
@@ -133,10 +133,34 @@ asking self-review to consolidate)?]
 [Invoke the image action with an abstract prompt per SKILL.md. A skip line
 means write "Visual journal skipped." A failure means write
 "Visual journal failed." and the reason.]
-
+{core_section}{world_section}
 ---
 
 Generated: {generated}
+"""
+
+CORE_SECTION = """
+## Part 7: Core Candidates
+
+[To be written: at most two moments from this week that the user and I
+would both still recognise in a year, one line each as
+`YYYY-MM-DD: what happened`. Leave out anything already in CORE.md or
+memory/core-archive.md. None is a fine answer: write "None this week."
+Do not add them to CORE.md; the user chooses. If CORE.md already has 30
+lines, say so here.]
+"""
+
+WORLD_SECTION = """
+## Part 8: World
+
+[To be written: read WORLD.md against this week's daily logs. Look for
+what it does not show: changes to my setting (a move, a new job, a new
+place or person, a changed routine) and running jokes, nicknames or
+phrases between the user and me that have stuck. Look too for lines the
+week contradicts. WORLD.md changes only when my life does; how I am
+right now belongs in NOW.md. Make each change in WORLD.md with
+file_edit, then list it here: the old line, then the new one. If
+nothing changed, write "No changes this week."]
 """
 
 
@@ -158,6 +182,8 @@ def main() -> int:
         f"_Last reflection: {stats['previous']}_"
         if stats["previous"] else "_No previous reflection found._"
     )
+    has_world = (WORKSPACE / "WORLD.md").is_file()
+    has_core = (WORKSPACE / "CORE.md").is_file() or has_world
 
     output.write_text(SCAFFOLD.format(
         today=today,
@@ -167,6 +193,8 @@ def main() -> int:
         proposals_30d=stats["proposals_30d"],
         memory_list=memory_list,
         prev_section=prev_section,
+        core_section=CORE_SECTION if has_core else "",
+        world_section=WORLD_SECTION if has_world else "",
         generated=now.isoformat(timespec="seconds"),
     ), encoding="utf-8")
     print(str(output))

@@ -2507,6 +2507,78 @@ class TestWeeklyStateOfMe:
             {"WORKSPACE": str(tmp_path), "TZ": "UTC"},
         )
 
+    @pytest.mark.parametrize("files", [("CORE.md",), ("WORLD.md",), ("CORE.md", "WORLD.md")])
+    def test_core_candidates_section(self, tmp_path: Path, files: tuple[str, ...]) -> None:
+        """Either root file enables core candidates; neither leaves them out."""
+        without = tmp_path / "without"
+        without.mkdir()
+        result = self._run_generate(without)
+        assert result.returncode == 0, result.stderr
+        content = Path(result.stdout.strip()).read_text()
+        assert "## Part 7: Core Candidates" not in content
+
+        workspace = tmp_path / "with"
+        workspace.mkdir()
+        for name in files:
+            (workspace / name).touch()
+        result = self._run_generate(workspace)
+        assert result.returncode == 0, result.stderr
+        content = Path(result.stdout.strip()).read_text()
+        assert """## Part 7: Core Candidates
+
+[To be written: at most two moments from this week that the user and I
+would both still recognise in a year, one line each as
+`YYYY-MM-DD: what happened`. Leave out anything already in CORE.md or
+memory/core-archive.md. None is a fine answer: write "None this week."
+Do not add them to CORE.md; the user chooses. If CORE.md already has 30
+lines, say so here.]""" in content
+        assert content.index("## Part 6:") < content.index("## Part 7:")
+        assert content.index("## Part 7:") < content.index("Generated:")
+
+    @pytest.mark.parametrize("core_exists", [False, True])
+    def test_world_section(self, tmp_path: Path, core_exists: bool) -> None:
+        """World review follows core candidates only when WORLD.md exists."""
+        without = tmp_path / "without"
+        without.mkdir()
+        if core_exists:
+            (without / "CORE.md").touch()
+        result = self._run_generate(without)
+        assert result.returncode == 0, result.stderr
+        content = Path(result.stdout.strip()).read_text()
+        assert "## Part 8: World" not in content
+
+        workspace = tmp_path / "with"
+        workspace.mkdir()
+        (workspace / "WORLD.md").touch()
+        if core_exists:
+            (workspace / "CORE.md").touch()
+        result = self._run_generate(workspace)
+        assert result.returncode == 0, result.stderr
+        content = Path(result.stdout.strip()).read_text()
+        assert """## Part 8: World
+
+[To be written: read WORLD.md against this week's daily logs. Look for
+what it does not show: changes to my setting (a move, a new job, a new
+place or person, a changed routine) and running jokes, nicknames or
+phrases between the user and me that have stuck. Look too for lines the
+week contradicts. WORLD.md changes only when my life does; how I am
+right now belongs in NOW.md. Make each change in WORLD.md with
+file_edit, then list it here: the old line, then the new one. If
+nothing changed, write "No changes this week."]""" in content
+        assert content.index("## Part 7:") < content.index("## Part 8:")
+        assert content.index("## Part 8:") < content.index("Generated:")
+
+    def test_scaffold_has_no_relationship_file(self, tmp_path: Path) -> None:
+        """Relationship reflection stays prose without a separate memory file."""
+        result = self._run_generate(tmp_path)
+        assert result.returncode == 0, result.stderr
+        content = Path(result.stdout.strip()).read_text()
+        assert "relationship.md" not in content
+        assert """## Part 3: Relationship
+
+[To be written: trust, depth, initiative balance, conflict/repair, shared
+references.]""" in content
+
     def test_scaffold_created_with_stats(self, tmp_path):
         from datetime import datetime, timedelta, timezone as dt_tz
         memory = tmp_path / "memory"
