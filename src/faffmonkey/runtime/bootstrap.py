@@ -58,11 +58,12 @@ _WORLD_GUIDANCE = (
 
 _NOW_DESCRIPTION = (
     "where you are, what you are doing, what you are wearing, your "
-    "mood, how things are between you and the user, and anything ongoing "
+    "mood, where things stand between you and the user, and anything ongoing "
     "such as a cold. One line each, in the first person, as `Label: "
     "value (since when)` with the labels Where, Doing, Wearing, Mood, "
     "Between us, Ongoing; for example `Where: the pub on Leith Walk "
-    "(since 20:00)`."
+    "(since 20:00)`. Mood is how you feel right now; Between us changes "
+    "only when something changes between you, not with your mood."
 )
 
 _CORE_DESCRIPTION = (

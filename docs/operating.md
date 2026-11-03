@@ -294,9 +294,12 @@ edits it.
 
 `NOW.md` holds the character's current state. The character creates and
 keeps it in the first person, using labelled lines for Where, Doing,
-Wearing, Mood, Between us and Ongoing, with when each became true. Its
-guidance appears when `WORLD.md` or `NOW.md` exists, so a persona without
-a setting, such as a coach, opts in by creating an empty `NOW.md`.
+Wearing, Mood, Between us and Ongoing, with when each became true.
+Mood is how the character feels right now; Between us is where the
+relationship stands, and changes only when something between them
+changes, not with the mood. Its guidance appears when `WORLD.md` or
+`NOW.md` exists, so a persona without a setting, such as a coach, opts
+in by creating an empty `NOW.md`.
 It loads every turn after `WORLD.md` as data, with its last updated time,
 and asks for at most 10 non-blank lines. Nothing ever clears it.
 

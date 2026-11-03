@@ -227,7 +227,7 @@ when either file exists, then NOW.md's content through the same trust
 check and untrusted wrapping as MEMORY.md. Neither file present means
 no NOW.md guidance. The two forms share this description, D:
 
-> where you are, what you are doing, what you are wearing, your mood, how things are between you and the user, and anything ongoing such as a cold. One line each, in the first person, as `Label: value (since when)` with the labels Where, Doing, Wearing, Mood, Between us, Ongoing; for example `Where: the pub on Leith Walk (since 20:00)`.
+> where you are, what you are doing, what you are wearing, your mood, where things stand between you and the user, and anything ongoing such as a cold. One line each, in the first person, as `Label: value (since when)` with the labels Where, Doing, Wearing, Mood, Between us, Ongoing; for example `Where: the pub on Leith Walk (since 20:00)`. Mood is how you feel right now; Between us changes only when something changes between you, not with your mood.
 
 With at least one non-blank line, the guidance is
 `Your current state (NOW.md, yours to edit), last updated <when>: `,
