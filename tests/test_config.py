@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 
@@ -1233,6 +1234,28 @@ class TestGroupPolicy:
         })
         with pytest.raises(ConfigError, match="group_policy must be one of"):
             load_config(path)
+
+
+class TestGapMarkerConfig:
+    def test_missing_key_defaults_to_thirty_minutes(self, tmp_path: Path) -> None:
+        """Existing configurations enable markers after thirty minutes."""
+        assert load_config(_write_config(tmp_path)).gap_marker_minutes == 30
+
+    @pytest.mark.parametrize("minutes", [0, 1, 35])
+    def test_non_negative_integers_are_known_settings(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, minutes: int,
+    ) -> None:
+        """Zero and positive integer thresholds load without unknown-key warnings."""
+        config = load_config(_write_config(tmp_path, gap_marker_minutes=minutes))
+        assert config.gap_marker_minutes == minutes
+        assert validate_config_schema({"gap_marker_minutes": minutes}) == []
+        assert "unknown config key" not in caplog.text
+
+    @pytest.mark.parametrize("value", [True, False, 0.0, 30.0, 1.5, "30", -1, None, [], {}])
+    def test_invalid_threshold_is_a_config_error(self, tmp_path: Path, value: object) -> None:
+        """Only non-negative JSON integers are accepted as thresholds."""
+        with pytest.raises(ConfigError, match="gap_marker_minutes"):
+            load_config(_write_config(tmp_path, gap_marker_minutes=value))
 
 
 class TestDailyNoteConfig:

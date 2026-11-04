@@ -238,6 +238,7 @@ class Config:
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     search: SearchConfig = field(default_factory=SearchConfig)
     voice: VoiceConfig = field(default_factory=VoiceConfig)
+    gap_marker_minutes: int = 30
 
     def resolve_model(self, task: str, override: str | None = None) -> ModelConfig:
         slot = override or self.routing.get(task)
@@ -473,7 +474,7 @@ def _parse_channels(raw: dict | None) -> dict[str, ChannelConfig]:
 _KNOWN_CONFIG_KEYS = frozenset({
     "models", "routing", "fallback_models", "timezone",
     "heartbeat", "compaction", "channels", "tools", "search", "voice",
-    "daily_note", "memory",
+    "daily_note", "memory", "gap_marker_minutes",
 })
 
 _HARD_ERROR_UNKNOWN_KEYS = frozenset({
@@ -605,6 +606,14 @@ def load_config(path: Path) -> Config:
     ):
         raise ConfigError("tools.shell_preapproved must be a list of strings")
 
+    gap_marker_minutes = raw.get("gap_marker_minutes", 30)
+    if (
+        not isinstance(gap_marker_minutes, int)
+        or isinstance(gap_marker_minutes, bool)
+        or gap_marker_minutes < 0
+    ):
+        raise ConfigError("gap_marker_minutes must be a non-negative integer")
+
     return Config(
         models=models,
         routing=routing,
@@ -622,4 +631,5 @@ def load_config(path: Path) -> Config:
         voice=voice,
         daily_note=_parse_daily_note(raw.get("daily_note")),
         memory=_parse_memory(raw.get("memory")),
+        gap_marker_minutes=gap_marker_minutes,
     )

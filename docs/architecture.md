@@ -122,6 +122,14 @@ providers on every later turn. On the wire every message carries a
 with tool calls: an empty string is valid on every OpenAI-compatible
 endpoint, a missing key is rejected by Ollama's compat layer.
 
+Requests prefix only the latest user message with a marker such as
+`[4 hours later] ` when the gap from the preceding message's timestamp
+(any role) to the user's arrival reaches `gap_marker_minutes` (default
+30; `0` disables it), omitting the marker without a preceding timestamp.
+The gap stays fixed across provider calls in the turn, rounds down to
+whole minutes under an hour, hours under a day, then days (singular for
+one), and the marker is never stored or added to in-memory history.
+
 A failing turn does not take the channel with it. `run()` contains
 errors per message, replies with the failure, and keeps listening, so
 a provider outage is visible in the conversation rather than killing

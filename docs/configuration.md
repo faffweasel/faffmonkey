@@ -14,6 +14,7 @@ traceback. `faff doctor` validates the whole file.
 ```json
 {
   "timezone": "Asia/Ho_Chi_Minh",
+  "gap_marker_minutes": 30,
   "models": { "main": {...}, "cheap": {...}, "vision": {...} },
   "routing": { "conversation": "main", "compaction": "cheap", "heartbeat": "cheap",
                "cron_default": "main", "image_understanding": "vision", "memory": "main" },
@@ -42,6 +43,21 @@ To change the scheduling timezone, edit `timezone` in `state/config.json`
 and run `docker compose restart`. A `TZ=` entry in `state/.env` does not
 select the scheduler's timezone. Updating `workspace/config/location.json`
 changes location-aware skill behaviour, not cron timing.
+
+### gap_marker_minutes
+
+Minimum gap in minutes before a conversation request prefixes only its
+latest user message, for example `[4 hours later] I'm back`. The marker
+exists only in the request; stored messages and in-memory history are
+unchanged. Defaults to `30` when missing; `0` turns markers off. The value
+must be a non-negative integer; booleans, floats and strings are errors.
+
+The gap runs from the timestamp of the preceding message in the request,
+of any role, to the latest user message's arrival time. It stays the same
+across provider calls within the turn. No marker is added without a
+preceding timestamped message. Wording rounds down to whole minutes under
+an hour, whole hours under a day, then whole days, using singular for one:
+`[1 minute later]`, `[1 hour later]`, `[1 day later]`.
 
 ### models
 

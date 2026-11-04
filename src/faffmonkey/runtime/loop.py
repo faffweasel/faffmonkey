@@ -529,6 +529,7 @@ class AgentLoop:
         self._workspace = workspace
         self._context_window = context_window
         self.history: list[Message] = []
+        self._turn_arrived_at: datetime | None = None
         self._db_path = db_path
         self._state_dir = state_dir
         self._store: SessionStore | None = None
@@ -804,6 +805,26 @@ class AgentLoop:
                 content=f"{m.content}\n[earlier images, not resent: {refs}]".strip(),
                 images=keep,
             )
+        if (
+            self.config.gap_marker_minutes > 0
+            and 0 < cutoff < len(messages)
+            and self._turn_arrived_at is not None
+        ):
+            previous = parse_timestamp(messages[cutoff - 1].timestamp or "", timezone.utc)
+            if previous is not None:
+                minutes = int((self._turn_arrived_at - previous).total_seconds() // 60)
+                if minutes >= self.config.gap_marker_minutes:
+                    if minutes < 60:
+                        amount, unit = minutes, "minute"
+                    elif minutes < 1440:
+                        amount, unit = minutes // 60, "hour"
+                    else:
+                        amount, unit = minutes // 1440, "day"
+                    suffix = "" if amount == 1 else "s"
+                    messages[cutoff] = dataclasses.replace(
+                        messages[cutoff],
+                        content=f"[{amount} {unit}{suffix} later] {messages[cutoff].content}",
+                    )
         if self.system_prompt:
             messages.insert(0, Message(role="system", content=self.system_prompt))
         return messages
@@ -1132,6 +1153,7 @@ class AgentLoop:
                 f"Goal was: {self._goal.text}"
             )
 
+        self._turn_arrived_at = datetime.now(timezone.utc)
         self._refresh_history()
         prompt = make_continuation_prompt(self._goal.text)
         self.history.append(Message(role="user", content=prompt))
@@ -1177,7 +1199,11 @@ class AgentLoop:
             # previous prompt is stale but usable.
             logger.exception("could not rebuild system prompt, keeping previous")
 
-    def handle_message(self, text: str, images: list[str] | None = None) -> str:
+    def handle_message(
+        self, text: str, images: list[str] | None = None,
+        *, arrived_at: datetime | None = None,
+    ) -> str:
+        self._turn_arrived_at = (arrived_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
         self.last_response_empty = False
         self._ensure_db()
         self._refresh_system_prompt()
@@ -1271,6 +1297,7 @@ class AgentLoop:
         run() kills this channel's thread for the lifetime of the process
         while the others carry on, so Docker's restart policy never fires.
         """
+        arrived_at = msg.timestamp or datetime.now(timezone.utc)
         text, was_voice = self._resolve_inbound_text(msg)
         if text is not None and was_voice:
             # Mark the transcript, or it reads as typed text and the agent
@@ -1306,7 +1333,7 @@ class AgentLoop:
                 self._switch_session(key)
                 if self._on_activity is not None and not msg.group_id:
                     self._on_activity(self._channel_id)
-                response_text = self.handle_message(text, images=images)
+                response_text = self.handle_message(text, images=images, arrived_at=arrived_at)
         except Exception as e:
             logger.exception("turn failed on channel %s", self._channel_id)
             response_text = f"Sorry, that turn failed: {e}"
