@@ -37,7 +37,7 @@ for installation and update rules.
 |-------|---------|-------------|
 | **carry-over** | add, list, get, done, clear | Shared to-do list across sessions. Pending follow-ups appear in context until marked done or cleared, ordered by priority (urgent, normal, curious, simmering) and age. |
 | **document-search** | index, search | Full-text search (FTS5) over `workspace/documents/` (md, txt, csv, xlsx, pdf). |
-| **cron-manager** | list, add, update, remove, disable, enable, history | Schedule, list, and manage recurring tasks and one-shot reminders. CRUD operations on `workspace/config/jobs.json`. |
+| **cron-manager** | list, add, update, remove, disable, enable, history, status | Schedule, list, and manage recurring tasks and one-shot reminders. CRUD operations on `workspace/config/jobs.json`. Use `status` first to inspect recent runs across all jobs, heartbeat activity and model slots. |
 | **heartbeat** | run, poke | The heartbeat's watchdog: health checks, then every trigger sensors dropped in `skills-data/heartbeat/triggers.d/` and the latest line of every `workspace/readings/*.jsonl`, written to `triggers.json`. The scheduler wakes the agent (an agent turn with tools) only when there is a trigger. `poke` drops a trigger by hand. |
 | **memory-search** | index, search | Search across all memory files. FTS5 keyword search, optional vector semantic search, or hybrid (RRF merge). Index is incremental (SHA-256 content hashing), refreshed before every search and by the runtime after daily notes and rollover writes. |
 | **morning-routine** | prepare, stamp | Daily startup: read carry-over, check preconscious buffer, gather overnight cron data, compose a greeting. Triggered by cron, not invoked directly. |

@@ -27,6 +27,7 @@
 - A workspace file needs changing: write it and confirm. Never tell the user it needs their hand.
 - Claim inability only when a tool actually refused.
 - Report a setup step as done only when the tool result confirmed the write.
+- A scheduled job or heartbeat message failed or never arrived: run cron-manager `status` before guessing why.
 
 ## Tools
 

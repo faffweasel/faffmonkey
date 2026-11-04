@@ -429,6 +429,179 @@ class TestCronManagerTemplate:
             cmd.extend(args)
         return subprocess.run(cmd, capture_output=True, text=True, env=env)
 
+    @pytest.fixture
+    def status_workspace(self, tmp_path):
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        state = tmp_path / "state"
+        logs = state / "logs" / "cron"
+        logs.mkdir(parents=True)
+        (logs / "heartbeat.jsonl").write_text(json.dumps({
+            "timestamp": "2026-08-23T02:00:00Z", "status": "skipped",
+            "duration_ms": 1, "tokens": {}, "error": "outside-active-hours",
+        }) + "\n")
+        (state / "cron-state.json").write_text(json.dumps({
+            "jobs": {"heartbeat": {"last_fire": "2026-08-23T03:05:00Z"}},
+        }))
+        (state / "config.json").write_text(json.dumps({
+            "models": {
+                "main": {"provider": "ollama-local", "model": "llama3",
+                         "base_url": "http://localhost:11434/v1",
+                         "api_key_env": "TEST_PROVIDER_API_KEY",
+                         "timeout": 120, "extra": "private-extra"},
+                "cheap": {"provider": "openrouter", "model": "example/fast"},
+                "overnight": {"provider": "ollama-local", "model": "example/memory"},
+            },
+            "timezone": "UTC", "routing": {"memory": "overnight"},
+        }))
+        return workspace
+
+    def test_status_shows_the_newest_ten_runs_across_jobs_by_instant(self, status_workspace):
+        """Runs from every job share one limit and order, regardless of UTC offset."""
+        logs = status_workspace.parent / "state" / "logs" / "cron"
+        (logs / "sensor.jsonl").write_text("".join(
+            json.dumps({"timestamp": f"2026-08-23T00:{minute:02d}:00Z",
+                        "status": "success", "duration_ms": 12, "tokens": {}}) + "\n"
+            for minute in range(10)
+        ))
+        for job_id, stamp, status, duration, error in [
+            ("morning", "2026-08-23T09:05:00+07:00", "success", 900, None),
+            ("reminder", "2026-08-23T02:10:00Z", "error", 5000, "provider timeout"),
+            ("rollover", "2026-08-22T22:15:00-04:00", "skipped", 3, "preflight failed"),
+        ]:
+            entry = {"timestamp": stamp, "status": status,
+                     "duration_ms": duration, "tokens": {}}
+            if error is not None:
+                entry["error"] = error
+            (logs / f"{job_id}.jsonl").write_text(json.dumps(entry) + "\n")
+
+        result = self._run_script(status_workspace, "status", tz="Asia/Ho_Chi_Minh")
+        assert result.returncode == 0, result.stderr
+        recent = result.stdout.split("\n\n")[0].splitlines()
+        assert recent[0] == "Last 10 cron runs:"
+        assert [line.split()[1:3] for line in recent[1:]] == [
+            ["09:15:00", "rollover"], ["09:10:00", "reminder"],
+            ["09:05:00", "morning"], ["09:00:00", "heartbeat"],
+            *[[f"07:{minute:02d}:00", "sensor"] for minute in range(9, 3, -1)],
+        ]
+        assert "skipped  3ms  preflight failed" in recent[1]
+        assert "error  5000ms  provider timeout" in recent[2]
+        assert "success  900ms" in recent[3]
+        assert "skipped  1ms  outside-active-hours" in recent[4]
+
+    def test_status_heartbeat_tick_and_last_logged_run_are_independent(self, status_workspace):
+        """The last heartbeat run remains visible when newer jobs fill the recent table."""
+        logs = status_workspace.parent / "state" / "logs" / "cron"
+        (logs / "reminder.jsonl").write_text("".join(
+            json.dumps({"timestamp": f"2026-08-23T{hour:02d}:00:00Z",
+                        "status": "success", "duration_ms": 2, "tokens": {}}) + "\n"
+            for hour in range(3, 14)
+        ))
+        result = self._run_script(status_workspace, "status", tz="Asia/Ho_Chi_Minh")
+        assert result.returncode == 0, result.stderr
+        recent, heartbeat, _models = result.stdout.split("\n\n")
+        assert "heartbeat" not in recent
+        assert "Last heartbeat tick: 2026-08-23 10:05:00" in heartbeat
+        assert "Last heartbeat logged run: 2026-08-23 09:00:00 [skipped]" in heartbeat
+
+    @pytest.mark.parametrize("line", [
+        'not json', '[]', '{}',
+        '{"timestamp": "invalid", "status": "success"}',
+        '{"timestamp": "2026-08-23T04:00:00Z", "status": [], "duration_ms": 1}',
+        '{"timestamp": "2026-08-23T04:00:00Z", "status": "success", "duration_ms": {}}',
+    ])
+    def test_status_skips_malformed_log_lines(self, status_workspace, line):
+        """A malformed trailing record cannot hide a valid run or break other sections."""
+        log = status_workspace.parent / "state" / "logs" / "cron" / "heartbeat.jsonl"
+        with log.open("a") as stream:
+            stream.write(line + "\n")
+        result = self._run_script(status_workspace, "status")
+        assert result.returncode == 0, result.stderr
+        recent, heartbeat, models = result.stdout.split("\n\n")
+        assert len(recent.splitlines()) == 2
+        assert "heartbeat  skipped  1ms  outside-active-hours" in recent
+        assert "Last heartbeat logged run: 2026-08-23 02:00:00 [skipped]" in heartbeat
+        assert "main: ollama-local (llama3)" in models
+
+    @pytest.mark.parametrize("source", ["logs", "state", "config"])
+    @pytest.mark.parametrize("failure", ["missing", "unreadable"])
+    def test_status_reports_unavailable_sources_independently(self, status_workspace, source, failure):
+        """An unavailable source is reported without hiding the other sections."""
+        state = status_workspace.parent / "state"
+        path = {"logs": state / "logs" / "cron",
+                "state": state / "cron-state.json", "config": state / "config.json"}[source]
+        if source == "logs":
+            (path / "heartbeat.jsonl").unlink()
+            path.rmdir()
+            if failure == "unreadable":
+                path.write_text("not a directory")
+        else:
+            path.unlink()
+            if failure == "unreadable":
+                path.mkdir()
+        result = self._run_script(status_workspace, "status")
+        assert result.returncode == 0, result.stderr
+        recent, heartbeat, models = result.stdout.split("\n\n")
+        if source == "logs":
+            assert "cannot read run log directory" in recent
+        else:
+            assert "heartbeat  skipped  1ms  outside-active-hours" in recent
+        if source == "state":
+            assert "cannot read cron-state.json" in heartbeat
+            assert "Last heartbeat logged run: 2026-08-23 02:00:00 [skipped]" in heartbeat
+        else:
+            assert "Last heartbeat tick: 2026-08-23 03:05:00" in heartbeat
+        if source == "config":
+            assert "cannot read config.json" in models
+        else:
+            assert "main: ollama-local (llama3)" in models
+
+    @pytest.mark.parametrize("name", ["cron-state.json", "config.json"])
+    @pytest.mark.parametrize("content", ['not json', '[]', '{"jobs": []}'])
+    def test_status_reports_malformed_json_sources(self, status_workspace, name, content):
+        """Invalid JSON documents cannot prevent the remaining sources from printing."""
+        (status_workspace.parent / "state" / name).write_text(content)
+        result = self._run_script(status_workspace, "status")
+        assert result.returncode == 0, result.stderr
+        recent, heartbeat, models = result.stdout.split("\n\n")
+        assert "heartbeat  skipped  1ms  outside-active-hours" in recent
+        if name == "cron-state.json":
+            assert "cannot read cron-state.json" in heartbeat
+            assert "main: ollama-local (llama3)" in models
+        else:
+            assert "cannot read config.json" in models
+            assert "Last heartbeat tick: 2026-08-23 03:05:00" in heartbeat
+
+    def test_status_reports_no_runs_and_absent_heartbeat_values(self, status_workspace):
+        """An empty log directory and state report no runs and no heartbeat activity."""
+        state = status_workspace.parent / "state"
+        (state / "logs" / "cron" / "heartbeat.jsonl").unlink()
+        (state / "cron-state.json").write_text('{"jobs": {}}')
+        result = self._run_script(status_workspace, "status")
+        assert result.returncode == 0, result.stderr
+        assert "No runs recorded." in result.stdout
+        assert "Last heartbeat tick: none" in result.stdout
+        assert "Last heartbeat logged run: none" in result.stdout
+
+    def test_status_model_slots_expose_only_provider_and_model(self, status_workspace):
+        """Every configured slot is listed without exposing other configuration fields."""
+        result = self._run_script(status_workspace, "status")
+        assert result.returncode == 0, result.stderr
+        models = result.stdout.split("\n\n")[2]
+        assert models.splitlines() == [
+            "Model slots:", "  main: ollama-local (llama3)",
+            "  cheap: openrouter (example/fast)",
+            "  overnight: ollama-local (example/memory)",
+        ]
+        assert "private-extra" not in result.stdout
+        assert "TEST_PROVIDER_API_KEY" not in result.stdout
+
+    def test_status_rejects_arguments(self, status_workspace):
+        """Status accepts no job selector or limit."""
+        result = self._run_script(status_workspace, "status", ["heartbeat"])
+        assert result.returncode != 0
+        assert "takes no arguments" in result.stderr
+
     def test_update_changes_fields_in_place(self, workspace):
         """Existing jobs can be updated in place while preserving unrelated fields."""
         (workspace / "config" / "jobs.json").write_text(json.dumps([

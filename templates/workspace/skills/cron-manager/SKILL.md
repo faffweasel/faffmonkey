@@ -1,12 +1,12 @@
 ---
 name: cron-manager
 description: Schedule, list, and manage recurring tasks, one-shot reminders and watches. Use when the user says 'every morning', 'remind me on Tuesday', 'check X daily', 'tell me if X goes above Y', or wants to automate any periodic task. Also use to list, change, disable, re-enable, or remove existing jobs, and to check whether a job has been running.
-actions: list, add, update, remove, disable, enable, history
+actions: list, add, update, remove, disable, enable, history, status
 ---
 
 ## When to use
 
-Use when the user expresses scheduling intent: "every morning", "remind me on Tuesday", "check X daily", "run this weekly". Also use to list, change, disable, re-enable, or remove existing jobs, and `history` when the user asks whether a job fired, why nothing arrived, or what went wrong.
+Use when the user expresses scheduling intent: "every morning", "remind me on Tuesday", "check X daily", "run this weekly". Also use to list, change, disable, re-enable, or remove existing jobs, and `status` and `history` when the user asks whether a job fired, why nothing arrived, or what went wrong.
 
 Do not use for running jobs manually; the user runs `docker compose exec faffmonkey faff cron run <jobId>`.
 
@@ -57,6 +57,12 @@ args: ["enable", "daily-summary"]
 ```
 args: ["history", "heartbeat"]
 args: ["history", "heartbeat", "25"]
+```
+
+**status**, what has been happening across all jobs: the last 10 runs of any job, newest first, with status, duration and the reason for any skip or error; when the heartbeat last ticked and its last logged run; and the provider and model of each model slot. Use it first when something scheduled failed or never arrived; then `history` for the job it points to. Nightly rollover's runs appear under the id `rollover`. It reads the same logs as `history`:
+
+```
+args: ["status"]
 ```
 
 ## Job fields

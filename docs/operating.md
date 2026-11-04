@@ -171,8 +171,12 @@ missing defaults and leave existing jobs unchanged.
 
 Three ways to manage jobs: ask the agent (it uses the cron-manager
 skill: `list`, `add`, `update`, `remove`, `enable`, `disable`,
-`history`), run the skill yourself with `/skill cron-manager ...`, or
-edit the file. `faff doctor` reports jobs the scheduler would refuse.
+`history`, `status`), run the skill yourself with
+`/skill cron-manager ...`, or edit the file. `faff doctor` reports jobs
+the scheduler would refuse.
+When something scheduled fails or never arrives, use `status` first
+for the last ten runs across all jobs (including rollover), heartbeat
+activity and model slots, then `history` for the job it points to.
 
 Behaviour worth knowing:
 
