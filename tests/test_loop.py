@@ -176,12 +176,12 @@ class TestSlashCommands:
     def test_skill_no_args(self):
         config = _make_config()
         result = handle_slash_command("/skill", config, lambda: None)
-        assert "usage" in result.lower()
+        assert "usage" in result.text.lower()
 
     def test_skill_no_workspace(self):
         config = _make_config()
         result = handle_slash_command("/skill weather", config, lambda: None)
-        assert "no workspace" in result.lower()
+        assert "no workspace" in result.text.lower()
 
     def test_unknown_command(self):
         config = _make_config()
@@ -2716,6 +2716,157 @@ class TestVisionRouting:
 
 class TestMediaAttachmentsReachTheChannel:
     """Media on an OutboundMessage has to reach the channel's send path."""
+
+    @pytest.fixture
+    def media_skill(self, tmp_path: Path) -> None:
+        skill_dir = tmp_path / "skills" / "image"
+        scripts = skill_dir / "scripts"
+        scripts.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: image\ndescription: Make an image\n---\n"
+            "Print MEDIA: lines to send files.\nMEDIA: example.png\n"
+        )
+        (scripts / "run.py").write_text(
+            "import sys\n"
+            "from pathlib import Path\n"
+            "path = Path(sys.argv[1])\n"
+            "path.write_bytes(b'image')\n"
+            "print('made a picture')\n"
+            "print(f'MEDIA: {path}')\n"
+            "sys.exit(int(sys.argv[2]) if len(sys.argv) > 2 else 0)\n"
+        )
+
+    @pytest.mark.parametrize("exit_code", [0, 1])
+    def test_slash_skill_files_are_attached_to_the_reply(
+        self, tmp_path: Path, media_skill: None, exit_code: int,
+    ) -> None:
+        """A direct skill run sends its MEDIA files even on non-zero exit."""
+        provider = _make_provider()
+        channel = FakeChannel(allow_all=True, inbound_queue=[
+            InboundMessage(
+                sender_id="u1", text=f"/skill image run slash.png {exit_code}",
+                channel_id="t", timestamp=None,
+            ),
+        ])
+
+        AgentLoop(
+            resolve_provider=lambda m: provider, config=_make_config(),
+            channel=channel, workspace=tmp_path,
+        ).run()
+
+        assert len(channel.sent) == 1
+        sent = channel.sent[0]
+        assert sent.attachments == [tmp_path / "slash.png"]
+        assert sent.attachments[0].read_bytes() == b"image"
+        assert "made a picture" in sent.text
+        assert "MEDIA:" not in sent.text
+        assert "Attachments:" not in sent.text
+        expected = "made a picture\n"
+        if exit_code:
+            expected += f"\n[exit code: {exit_code}]"
+        assert sent.text == expected
+        provider.complete.assert_not_called()
+
+    def test_slash_skill_with_only_media_output_sends_only_the_file(self, tmp_path: Path) -> None:
+        """MEDIA-only output reaches the channel as a file without reply text."""
+        scripts = tmp_path / "skills" / "image" / "scripts"
+        scripts.mkdir(parents=True)
+        (scripts.parent / "SKILL.md").write_text("---\nname: image\n---\n")
+        (scripts / "run.py").write_text(
+            "from pathlib import Path\n"
+            "Path('photo.png').write_bytes(b'image')\n"
+            "print('  MEDIA: photo.png')\n"
+        )
+        provider = _make_provider()
+        channel = FakeChannel(allow_all=True, inbound_queue=[
+            InboundMessage(
+                sender_id="u1", text="/skill image run",
+                channel_id="t", timestamp=None,
+            ),
+        ])
+
+        AgentLoop(
+            resolve_provider=lambda m: provider, config=_make_config(),
+            channel=channel, workspace=tmp_path,
+        ).run()
+
+        assert len(channel.sent) == 1
+        assert channel.sent[0].text == ""
+        assert channel.sent[0].attachments == [tmp_path / "photo.png"]
+        assert channel.sent[0].attachments[0].read_bytes() == b"image"
+        provider.complete.assert_not_called()
+
+    @pytest.mark.parametrize("command", [
+        "/help", "/status", "/goal status", "/skill", "/skill image",
+        "/skill missing", "/skill image missing", "/skill 'image",
+    ])
+    def test_slash_replies_do_not_resend_the_previous_turns_files(
+        self, tmp_path: Path, media_skill: None, command: str,
+    ) -> None:
+        """Slash replies carry no files from the preceding tool-using turn."""
+        provider = FauxProvider([
+            faux_response(tool_calls=[{
+                "name": "skill_invoke",
+                "arguments": {"name": "image", "input": "run turn.png"},
+            }]),
+            faux_response("here you go"),
+        ])
+        channel = FakeChannel(allow_all=True, inbound_queue=[
+            InboundMessage(sender_id="u1", text="draw", channel_id="t", timestamp=None),
+            InboundMessage(sender_id="u1", text=command, channel_id="t", timestamp=None),
+        ])
+        registry = ToolRegistry(
+            workspace=tmp_path, permissions={"skill_invoke": "always"},
+            shell_preapproved=[],
+        )
+
+        AgentLoop(
+            resolve_provider=lambda m: provider, config=_make_config(),
+            channel=channel, tool_registry=registry, workspace=tmp_path,
+        ).run()
+
+        assert len(channel.sent) == 2
+        assert channel.sent[0].attachments == [tmp_path / "turn.png"]
+        assert channel.sent[1].attachments == []
+        if command == "/skill image":
+            content = (tmp_path / "skills" / "image" / "SKILL.md").read_text()
+            assert channel.sent[1].text == f"[SKILL.md for image]\n\n{content}"
+        provider.assert_exhausted()
+
+    @pytest.mark.parametrize("makes_file", [False, True])
+    def test_turn_after_slash_skill_carries_only_its_own_files(
+        self, tmp_path: Path, media_skill: None, makes_file: bool,
+    ) -> None:
+        """A model turn cannot inherit attachments from a direct skill run."""
+        responses = []
+        if makes_file:
+            responses.append(faux_response(tool_calls=[{
+                "name": "skill_invoke",
+                "arguments": {"name": "image", "input": "run turn.png"},
+            }]))
+        responses.append(faux_response("here you go"))
+        provider = FauxProvider(responses)
+        channel = FakeChannel(allow_all=True, inbound_queue=[
+            InboundMessage(
+                sender_id="u1", text="/skill image run slash.png",
+                channel_id="t", timestamp=None,
+            ),
+            InboundMessage(sender_id="u1", text="draw", channel_id="t", timestamp=None),
+        ])
+        registry = ToolRegistry(
+            workspace=tmp_path, permissions={"skill_invoke": "always"},
+            shell_preapproved=[],
+        )
+
+        AgentLoop(
+            resolve_provider=lambda m: provider, config=_make_config(),
+            channel=channel, tool_registry=registry, workspace=tmp_path,
+        ).run()
+
+        assert len(channel.sent) == 2
+        assert channel.sent[0].attachments == [tmp_path / "slash.png"]
+        assert channel.sent[1].attachments == ([tmp_path / "turn.png"] if makes_file else [])
+        provider.assert_exhausted()
 
     def test_skill_media_files_are_attached_to_the_reply(self, tmp_path):
         registry = MagicMock(spec=ToolRegistry)

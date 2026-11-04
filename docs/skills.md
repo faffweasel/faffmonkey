@@ -21,7 +21,7 @@ workspace/skills-data/<name>/
 Skills can be used in three ways:
 
 - **The agent decides to.** `skill_invoke` is the tool the agent calls; you never type it. Saying "remind me on Friday" or "what's the weather" is enough.
-- **You run it directly** with `/skill <name> [action] [args]` in Telegram, Discord or `faff chat`, without a model call.
+- **You run it directly** with `/skill <name> [action] [args]` in Telegram, Discord or `faff chat`, without a model call. A run sends the files named on its script's `MEDIA:` lines with the reply.
 - **Cron** runs a skill's `run.py` on a schedule with `session: "none"`. `run.py` is the skill's unattended entry point: it takes no arguments, keeps its settings and state in `SKILL_DATA`, and prints either `NO_REPLY` or a message. With `deliver: announce` the message goes straight to the channel and `NO_REPLY` sends nothing, so a skill can watch something (a threshold, a change, a due reminder) at zero token cost. Empty output is recorded as a failed run, so print `NO_REPLY` rather than nothing. The contrib `reminders` skill is the worked example.
 
 For both `skill_invoke` and `/skill`, omitting the action returns the full
@@ -244,7 +244,7 @@ actions: my-action
 
 Scripts receive action arguments as `sys.argv[1:]`. Read `WORKSPACE` and `SKILL_DATA` from environment variables. Write persistent state to `SKILL_DATA`. Print output to stdout. Exit 0 on success, non-zero on error.
 
-To attach files to the response, print `MEDIA:<path>` lines to stdout. The runtime parses these and includes the files as attachments.
+To attach files to the response, print `MEDIA:<path>` lines to stdout. The runtime parses these and sends the files with the reply, for both `skill_invoke` and `/skill` runs, even when the script exits non-zero. A `/skill` reply leaves the `MEDIA:` lines out of its text.
 
 ### Packaging for distribution
 

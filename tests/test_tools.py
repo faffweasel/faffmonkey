@@ -2622,7 +2622,8 @@ class TestSkillPathTraversal:
     def test_slash_command_skill_traversal(self, tmp_path):
         from faffmonkey.runtime.loop import _handle_skill
         result = _handle_skill("../../state", workspace=tmp_path)
-        assert "skill not found" in result
+        assert "skill not found" in result.text
+        assert result.attachments == []
 
 
 class TestSkillTimeoutClamp:

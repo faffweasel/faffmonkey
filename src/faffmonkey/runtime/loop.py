@@ -345,42 +345,43 @@ def _handle_skill(
     workspace: Path | None = None,
     tz: str = "UTC",
     state_dir: Path | None = None,
-) -> str:
+) -> OutboundMessage:
     # shlex, not str.split: the same quoting rule the skill_invoke tool
     # follows, so /skill and the tool behave identically.
     try:
         parts = shlex.split(args.strip())
     except ValueError as e:
-        return f"could not parse skill input: {e}"
+        return OutboundMessage(text=f"could not parse skill input: {e}")
     if not parts:
-        return "Usage: /skill <name> [action] [args...]"
+        return OutboundMessage(text="Usage: /skill <name> [action] [args...]")
 
     name = parts[0]
 
     if workspace is None:
-        return f"error: no workspace configured for skill invocation"
+        return OutboundMessage(text="error: no workspace configured for skill invocation")
 
     full_md = skill_load_full(workspace, name)
     if full_md is None:
         available = scan_skills(workspace, state_dir)
         if available:
             names = ", ".join(n for n, _ in available)
-            return f"skill not found: {name}. Available: {names}"
-        return f"skill not found: {name}. No skills installed."
+            return OutboundMessage(text=f"skill not found: {name}. Available: {names}")
+        return OutboundMessage(text=f"skill not found: {name}. No skills installed.")
 
     if len(parts) < 2:
-        return f"[SKILL.md for {name}]\n\n{full_md}"
+        return OutboundMessage(text=f"[SKILL.md for {name}]\n\n{full_md}")
 
     action = parts[1]
     action_args = parts[2:] if len(parts) > 2 else []
 
-    output, attachments, is_error = skill_invoke(
+    output, attachments, _ = skill_invoke(
         workspace, name, action, action_args, tz=tz, state_dir=state_dir,
     )
-    result_parts = [output]
-    if attachments:
-        result_parts.append("Attachments: " + ", ".join(str(a) for a in attachments))
-    return "\n".join(result_parts)
+    text = "".join(
+        line for line in output.splitlines(keepends=True)
+        if not line.lstrip().startswith("MEDIA:")
+    )
+    return OutboundMessage(text=text, attachments=attachments)
 
 
 def _handle_cron(args: str, workspace: Path | None = None, state_dir: Path | None = None) -> str:
@@ -423,7 +424,7 @@ def handle_slash_command(
     status_fn: Callable[[], str] | None = None,
     state_dir: Path | None = None,
     delete_fn: Callable[[], None] | None = None,
-) -> str | None:
+) -> str | OutboundMessage | None:
     text = text.strip()
     if not text.startswith("/"):
         return None
@@ -934,7 +935,6 @@ class AgentLoop:
     def _complete(self, model_config: ModelConfig) -> str:
         self._turn_start = time.monotonic()
         self._last_activity = self._turn_start
-        self._turn_attachments = []
         self._abandoned_threads = 0
         tool_call_count = 0
         llm_call_count = 0
@@ -1232,6 +1232,9 @@ class AgentLoop:
             state_dir=None if self._config_readonly else self._state_dir,
             delete_fn=self._delete_conversation,
         )
+        if isinstance(slash_result, OutboundMessage):
+            self._turn_attachments.extend(slash_result.attachments)
+            return slash_result.text
         if slash_result is not None:
             return slash_result
 
@@ -1297,6 +1300,7 @@ class AgentLoop:
         run() kills this channel's thread for the lifetime of the process
         while the others carry on, so Docker's restart policy never fires.
         """
+        self._turn_attachments = []
         arrived_at = msg.timestamp or datetime.now(timezone.utc)
         text, was_voice = self._resolve_inbound_text(msg)
         if text is not None and was_voice:

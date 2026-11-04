@@ -355,9 +355,10 @@ class TestToolRegistrySkillInvoke:
         assert result.is_error
         assert "not found" in result.content
 
-    def test_skill_invoke_with_attachments(self, tmp_path):
+    @pytest.mark.parametrize("exit_code", [0, 1])
+    def test_skill_invoke_with_attachments(self, tmp_path, exit_code):
         media_path = tmp_path / "shared" / "out.csv"
-        script = f"print('data'); print('MEDIA: {media_path}')"
+        script = f"import sys; print('data'); print('MEDIA: {media_path}'); sys.exit({exit_code})"
         _setup_skill(tmp_path, "media", "---\nname: media\n---\n", "export.py", script)
         reg = ToolRegistry(
             workspace=tmp_path,
@@ -367,42 +368,65 @@ class TestToolRegistrySkillInvoke:
         call = ToolCall(id="4", name="skill_invoke", arguments={"name": "media", "input": "export"})
         result = reg.dispatch(call)
         assert "Attachments:" in result.content
+        assert f"MEDIA: {media_path}" in result.content
         assert "out.csv" in result.content
+        assert result.attachments == [media_path.resolve()]
+        assert result.is_error == bool(exit_code)
 
 
 class TestSlashSkillCommand:
+    @pytest.mark.parametrize(("output", "expected"), [
+        (" before  \nMEDIA: first.png\n\n\tMEDIA: second.png\nAfter\n", " before  \n\nAfter\n"),
+        ("MEDIA: first.png\nnote MEDIA: stays\nMEDIA: second.png", "note MEDIA: stays\n"),
+        ("MEDIA: first.png\n  MEDIA: second.png\nend without newline", "end without newline"),
+    ])
+    def test_media_lines_are_omitted_and_other_output_is_preserved(
+        self, tmp_path: Path, output: str, expected: str,
+    ) -> None:
+        """Removing MEDIA lines preserves every other line and its whitespace."""
+        script = f"import sys; sys.stdout.write({output!r})"
+        _setup_skill(tmp_path, "media", "---\nname: media\n---\n", "run.py", script)
+
+        result = handle_slash_command(
+            "/skill media run", _make_config(), lambda: None, workspace=tmp_path,
+        )
+
+        assert result.text == expected
+        assert result.attachments == [tmp_path / "first.png", tmp_path / "second.png"]
+
     def test_skill_loads_md(self, tmp_path):
         content = "---\nname: weather\ndescription: Check weather\n---\n\n# Full docs"
         _setup_skill(tmp_path, "weather", content)
         config = _make_config()
         result = handle_slash_command("/skill weather", config, lambda: None, workspace=tmp_path)
-        assert "SKILL.md for weather" in result
-        assert "# Full docs" in result
+        assert result.text == f"[SKILL.md for weather]\n\n{content}"
+        assert result.attachments == []
 
     def test_skill_runs_action(self, tmp_path):
         script = "print('from slash')"
         _setup_skill(tmp_path, "runner", "---\nname: runner\n---\n", "go.py", script)
         config = _make_config()
         result = handle_slash_command("/skill runner go", config, lambda: None, workspace=tmp_path)
-        assert "from slash" in result
+        assert "from slash" in result.text
+        assert result.attachments == []
 
     def test_skill_not_found_lists_available(self, tmp_path):
         _setup_skill(tmp_path, "real-skill", "---\nname: real-skill\ndescription: exists\n---\n")
         config = _make_config()
         result = handle_slash_command("/skill bogus", config, lambda: None, workspace=tmp_path)
-        assert "not found" in result
-        assert "real-skill" in result
+        assert "not found" in result.text
+        assert "real-skill" in result.text
 
     def test_skill_not_found_no_skills(self, tmp_path):
         config = _make_config()
         result = handle_slash_command("/skill bogus", config, lambda: None, workspace=tmp_path)
-        assert "not found" in result
-        assert "No skills installed" in result
+        assert "not found" in result.text
+        assert "No skills installed" in result.text
 
     def test_skill_no_args(self):
         config = _make_config()
         result = handle_slash_command("/skill", config, lambda: None)
-        assert "usage" in result.lower()
+        assert "usage" in result.text.lower()
 
 
 class TestCronManagerTemplate:

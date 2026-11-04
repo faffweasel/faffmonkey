@@ -723,8 +723,11 @@ command as capability-not-available and skip gracefully. Media
 commands take `--prompt`/`--output` (edit adds `--input`) and print
 `MEDIA: <path>`. Those paths ride the `ToolResult` out to the reply as
 channel attachments, so a generated image is sent rather than merely
-named. Skills declaring a `requires` block (env vars, binaries) are
-filtered out of the catalog when the host does not satisfy it, instead
+named. A direct `/skill <name> <action>` run sends the same files with
+its reply, even when the script exits non-zero, and leaves the `MEDIA:`
+lines out of the reply text. Skills declaring a `requires` block (env
+vars, binaries) are filtered out of the catalog when the host does not
+satisfy it, instead
 of being offered and then failing. A required env var counts as
 satisfied when either the process environment or `commands.json`
 supplies it, since the latter is merged into every skill subprocess.
