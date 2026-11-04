@@ -812,8 +812,9 @@ class TestDigestEngine:
     def test_seen_persistence_under_skill_data(self, monkeypatch, tmp_path):
         monkeypatch.setenv("SKILL_DATA", str(tmp_path / "sd"))
         ff = self._import(monkeypatch, tmp_path)
+        today = datetime.now().date().isoformat()
         ff.save_seen("My Digest", {"h1": {
-            "title": "x", "first_seen": "2026-08-01", "last_seen": "2026-08-05",
+            "title": "x", "first_seen": today, "last_seen": today,
         }})
         assert (tmp_path / "sd" / "seen" / "my_digest.json").is_file()
         assert "h1" in ff.load_seen("My Digest")
