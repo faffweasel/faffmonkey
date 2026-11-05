@@ -303,19 +303,6 @@ def ensure_config(skill_data: Path) -> None:
         "max_chunk_chars": 1600,
         "search_top_k": 10,
         "recency_half_life_days": 30,
-        # Embeddings are off by default: memory content is personal data
-        # and goes only where the operator explicitly points it.
-        "embedding": {
-            "provider": "none",
-            "providers": {
-                "ollama": {
-                    "endpoint": "http://host.docker.internal:11434/api/embed",
-                    "model": "nomic-embed-text",
-                    "apiKeyEnvVar": "",
-                    "format": "ollama",
-                },
-            },
-        },
     }
     config_path.write_text(json.dumps(default, indent=2) + "\n")
 
@@ -333,9 +320,7 @@ def run_index(workspace: Path, skill_data: Path, force: bool = False) -> str:
         config = load_skill_config(skill_data)
         index_paths = config.get("index_paths", ["memory/", "LEARNINGS.md"])
         max_chars = config.get("max_chunk_chars", 1600)
-        embedding_config = config.get("embedding")
-        if embedding_config and embedding_config.get("provider") in ("none", "off", "disabled"):
-            embedding_config = None
+        embedding_config = load_config(workspace)
 
         files = collect_files(workspace, index_paths)
         if not files:

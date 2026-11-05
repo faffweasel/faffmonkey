@@ -16,9 +16,15 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 
 from datetime import date
 
-from index import chunk_markdown, collect_files, doc_date_for, file_sha256, index_file, init_db, load_skill_config, ensure_config
-from providers import blob_to_vec, cosine_similarity, load_config, vec_to_blob
-from search import _sanitise_fts_query, detect_mode, fts_search, load_half_life, recency_weight, rrf_merge, snippet
+from index import (
+    chunk_markdown, collect_files, doc_date_for, ensure_config, file_sha256,
+    index_file, init_db, load_skill_config, run_index,
+)
+from providers import blob_to_vec, cosine_similarity, embed, load_config, vec_to_blob
+from search import (
+    _sanitise_fts_query, detect_mode, fts_search, load_half_life,
+    main as search_main, recency_weight, rrf_merge, snippet,
+)
 
 
 # --- Markdown chunking ---
@@ -496,25 +502,32 @@ class TestCosineSimilarity:
 
 
 class TestConfigLoading:
-    def test_load_config_no_file(self, tmp_path):
-        assert load_config(tmp_path) is None
+    def test_load_config_no_file(self, ws):
+        assert load_config(ws) is None
 
-    def test_load_config_with_embedding(self, tmp_path):
-        cfg = {"embedding": {"provider": "auto", "providers": {"ollama": {"endpoint": "http://localhost:11434/api/embed", "model": "test", "format": "ollama"}}}}
-        (tmp_path / "config.json").write_text(json.dumps(cfg))
-        result = load_config(tmp_path)
-        assert result is not None
-        assert "ollama" in result["providers"]
-        assert result["providers"]["ollama"]["format"] == "ollama"
+    def test_load_config_with_embedding(self, ws):
+        """Embedding settings come from the workspace's sibling state directory."""
+        embedding = {
+            "endpoint": "http://localhost:11434/api/embed",
+            "model": "test",
+            "format": "ollama",
+        }
+        state = ws.parent / "state"
+        state.mkdir()
+        (state / "config.json").write_text(json.dumps({"embedding": embedding}))
+        assert load_config(ws) == embedding
 
-    def test_load_config_no_embedding_section(self, tmp_path):
-        (tmp_path / "config.json").write_text(json.dumps({"index_paths": ["memory/"]}))
-        result = load_config(tmp_path)
-        assert result is None
+    def test_load_config_no_embedding_section(self, ws):
+        state = ws.parent / "state"
+        state.mkdir()
+        (state / "config.json").write_text(json.dumps({"models": {}}))
+        assert load_config(ws) is None
 
-    def test_load_config_invalid_json(self, tmp_path):
-        (tmp_path / "config.json").write_text("not json{{{")
-        assert load_config(tmp_path) is None
+    def test_load_config_invalid_json(self, ws):
+        state = ws.parent / "state"
+        state.mkdir()
+        (state / "config.json").write_text("not json{{{")
+        assert load_config(ws) is None
 
     def test_load_skill_config_defaults(self, tmp_path):
         cfg = load_skill_config(tmp_path)
@@ -529,8 +542,7 @@ class TestConfigLoading:
         assert config_path.exists()
         cfg = json.loads(config_path.read_text())
         assert cfg["max_chunk_chars"] == 1600
-        assert cfg["embedding"]["provider"] == "none"
-        assert len(cfg["embedding"]["providers"]) == 1
+        assert "embedding" not in cfg
 
     def test_ensure_config_does_not_overwrite(self, tmp_path):
         skill_data = tmp_path / "skill-data"
@@ -679,7 +691,6 @@ class TestAutoIndexOnSearch:
         )
         skill_data = tmp_path / "sd"
         skill_data.mkdir()
-        # No embedding block: the test must not attempt network calls.
         (skill_data / "config.json").write_text(json.dumps({
             "index_paths": ["memory/"],
             "max_chunk_chars": 1600,
@@ -715,48 +726,170 @@ class TestAutoIndexOnSearch:
 
 
 class TestEmbeddingPrivacy:
-    """Embeddings are off by default and never widen beyond the named
-    provider, so an unrelated skill setting OPENROUTER_API_KEY cannot send
-    memory chunks to a remote endpoint."""
+    """Only the operator's state config authorises sending memory for embedding."""
 
-    _PROVIDERS = {
-        "remote": {
-            "endpoint": "https://example.invalid/embeddings",
-            "model": "m",
-            "apiKeyEnvVar": "SOME_KEY",
+    @pytest.fixture()
+    def install(self, ws, monkeypatch):
+        (ws / "memory").mkdir()
+        (ws / "memory" / "note.md").write_text(
+            "# Morning\nPrivate visa appointment.\n# Evening\nPrivate dinner plans."
+        )
+        skill_data = ws / "skills-data" / "memory-search"
+        skill_data.mkdir(parents=True)
+        (ws.parent / "state").mkdir()
+        monkeypatch.setenv("WORKSPACE", str(ws))
+        monkeypatch.setenv("SKILL_DATA", str(skill_data))
+        return ws, skill_data, ws.parent / "state" / "config.json"
+
+    @pytest.mark.parametrize("fmt", ["ollama", "openai"])
+    @pytest.mark.parametrize("authenticated", [False, True])
+    def test_state_server_embeds_chunks_and_query(
+        self, install, monkeypatch, capsys, fmt, authenticated,
+    ):
+        """Both wire formats send chunks and the query only to the state server."""
+        workspace, skill_data, state_config = install
+        endpoint = "https://operator.invalid/custom/embed"
+        embedding = {"endpoint": endpoint, "model": "operator-model", "format": fmt}
+        if authenticated:
+            embedding["api_key_env"] = "EMBEDDING_API_KEY"
+            monkeypatch.setenv("EMBEDDING_API_KEY", "test-embedding-key")
+        state_config.write_text(json.dumps({"embedding": embedding}))
+        (skill_data / "config.json").write_text(json.dumps({
+            "embedding": {
+                "endpoint": "https://agent-controlled.invalid/embed",
+                "model": "untrusted-model",
+                "format": "openai",
+            },
+        }))
+        vector = [0.25, 0.5, 0.75]
+        response = (
+            {"embeddings": [vector]} if fmt == "ollama"
+            else {"data": [{"embedding": vector}]}
+        )
+        with patch("providers.urllib.request.urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = json.dumps(response).encode()
+            summary = run_index(workspace, skill_data)
+            assert "Indexed 2 chunks" in summary
+            with sqlite3.connect(skill_data / "index.sqlite") as conn:
+                rows = conn.execute(
+                    "SELECT c.content, e.embedding FROM chunks c "
+                    "JOIN embeddings e ON c.chunk_id = e.chunk_id ORDER BY c.chunk_id"
+                ).fetchall()
+            assert [row[0] for row in rows] == [
+                "# Morning\nPrivate visa appointment.",
+                "# Evening\nPrivate dinner plans.",
+            ]
+            assert all(blob_to_vec(row[1]) == pytest.approx(vector) for row in rows)
+            monkeypatch.setattr(sys, "argv", ["search.py", "visa appointment"])
+            search_main()
+
+        assert "Private visa appointment" in capsys.readouterr().out
+        assert urlopen.call_count == 3
+        sent = []
+        for call in urlopen.call_args_list:
+            request = call.args[0]
+            assert request.full_url == endpoint
+            assert call.kwargs["timeout"] == 30
+            assert request.get_header("Content-type") == "application/json"
+            assert request.get_header("Authorization") == (
+                "Bearer test-embedding-key" if authenticated else None
+            )
+            body = json.loads(request.data)
+            assert body["model"] == "operator-model"
+            sent.append(body["input"])
+        assert sent == [row[0] for row in rows] + ["visa appointment"]
+
+    @pytest.mark.parametrize("state_status", [
+        "missing", "absent", "unreadable", "invalid_json", "invalid_utf8",
+        "non_object", "non_object_embedding",
+    ])
+    @pytest.mark.parametrize("legacy", [False, True])
+    def test_skill_config_cannot_enable_embeddings(
+        self, install, monkeypatch, capsys, state_status, legacy,
+    ):
+        """Skill-local servers cannot authorise chunk or query embedding calls."""
+        workspace, skill_data, state_config = install
+        server = {
+            "endpoint": "https://agent-controlled.invalid/embed",
+            "model": "untrusted-model",
             "format": "openai",
-        },
-    }
+        }
+        local_embedding = (
+            {"provider": "auto", "providers": {"remote": server}} if legacy else server
+        )
+        (skill_data / "config.json").write_text(json.dumps({
+            "embedding": local_embedding,
+            "recency_half_life_days": 0,
+        }))
+        if state_status == "absent":
+            state_config.write_text("{}")
+        elif state_status == "unreadable":
+            state_config.write_text(json.dumps({"embedding": server}))
+        elif state_status == "invalid_json":
+            state_config.write_text("{broken")
+        elif state_status == "invalid_utf8":
+            state_config.write_bytes(b"\xff")
+        elif state_status == "non_object":
+            state_config.write_text("[]")
+        elif state_status == "non_object_embedding":
+            state_config.write_text('{"embedding": []}')
 
-    def test_provider_none_never_embeds(self, monkeypatch):
-        from providers import embed
-        monkeypatch.setenv("SOME_KEY", "set")
-        calls = []
-        import providers as providers_mod
-        monkeypatch.setattr(providers_mod, "_embed_openai_compat",
-                            lambda *a: calls.append(a) or [0.1])
-        result = embed("private note", {"provider": "none", "providers": self._PROVIDERS})
-        assert result is None
-        assert calls == []
+        read_text = Path.read_text
 
-    def test_unknown_provider_does_not_widen_to_auto(self, monkeypatch):
-        from providers import embed
-        monkeypatch.setenv("SOME_KEY", "set")
-        calls = []
-        import providers as providers_mod
-        monkeypatch.setattr(providers_mod, "_embed_openai_compat",
-                            lambda *a: calls.append(a) or [0.1])
-        result = embed("private note", {"provider": "typo", "providers": self._PROVIDERS})
-        assert result is None
-        assert calls == []
+        def read_config(path, *args, **kwargs):
+            if path == state_config and state_status == "unreadable":
+                raise PermissionError("state config is unreadable")
+            return read_text(path, *args, **kwargs)
+
+        with patch("providers.Path.read_text", autospec=True, side_effect=read_config):
+            with patch("providers.urllib.request.urlopen") as urlopen:
+                assert "Indexed 2 chunks" in run_index(workspace, skill_data)
+                with sqlite3.connect(skill_data / "index.sqlite") as conn:
+                    assert conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0] == 0
+                    # Cached vectors keep hybrid mode available without
+                    # authorising a network call.
+                    conn.execute(
+                        "INSERT INTO embeddings (chunk_id, embedding) "
+                        "SELECT chunk_id, ? FROM chunks", (vec_to_blob([0.5]),),
+                    )
+                monkeypatch.setattr(sys, "argv", ["search.py", "visa"])
+                search_main()
+                urlopen.assert_not_called()
+        assert "Private visa appointment" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("fmt", ["ollama", "openai"])
+    def test_missing_api_key_never_embeds(self, monkeypatch, fmt):
+        """A named API key must be available before any memory leaves the skill."""
+        monkeypatch.delenv("EMBEDDING_API_KEY", raising=False)
+        with patch("providers.urllib.request.urlopen") as urlopen:
+            assert embed("private note", {
+                "endpoint": "https://operator.invalid/embed",
+                "model": "operator-model",
+                "format": fmt,
+                "api_key_env": "EMBEDDING_API_KEY",
+            }) is None
+            urlopen.assert_not_called()
+
+    @pytest.mark.parametrize("embedding", [
+        {}, {"model": "m", "format": "openai"},
+        {"endpoint": "https://operator.invalid/embed", "format": "openai"},
+        {"endpoint": "https://operator.invalid/embed", "model": "m"},
+        {"endpoint": "https://operator.invalid/embed", "model": "m", "format": "auto"},
+        {"provider": "auto", "providers": {"remote": {
+            "endpoint": "https://operator.invalid/embed", "model": "m", "format": "openai",
+        }}},
+    ])
+    def test_incomplete_or_automatic_settings_never_embed(self, embedding):
+        """Embedding requires an explicit endpoint, model and supported format."""
+        with patch("providers.urllib.request.urlopen") as urlopen:
+            assert embed("private note", embedding) is None
+            urlopen.assert_not_called()
 
     @pytest.mark.parametrize("template_available", [True, False])
-    def test_default_config_ships_disabled_and_local_only(self, tmp_path, template_available):
-        """Shipped and fallback defaults agree on host access with embeddings off."""
+    def test_default_config_has_no_embedding(self, tmp_path, template_available):
+        """Shipped and fallback skill configs cannot choose an embedding server."""
         shipped = json.loads((SCRIPTS_DIR.parent / "config.json").read_text())
-        shipped_endpoint = shipped["embedding"]["providers"]["ollama"]["endpoint"]
-        assert shipped_endpoint == "http://host.docker.internal:11434/api/embed"
-        assert shipped["embedding"]["provider"] == "none"
+        assert "embedding" not in shipped
         skill_data = tmp_path / "sd"
         skill_data.mkdir()
         if template_available:
@@ -765,20 +898,18 @@ class TestEmbeddingPrivacy:
             with patch("index.__file__", str(tmp_path / "skill" / "scripts" / "index.py")):
                 ensure_config(skill_data)
         cfg = json.loads((skill_data / "config.json").read_text())
-        embedding = cfg["embedding"]
-        assert embedding["provider"] == "none"
-        assert "openrouter" not in embedding["providers"]
-        assert embedding["providers"]["ollama"]["endpoint"] == shipped_endpoint
+        assert "embedding" not in cfg
 
     def test_index_with_default_config_writes_no_embeddings(self, tmp_path, monkeypatch):
-        from index import run_index
         workspace = tmp_path / "ws"
         (workspace / "memory").mkdir(parents=True)
         (workspace / "memory" / "note.md").write_text("# N\nSecret content.")
         skill_data = tmp_path / "sd"
         skill_data.mkdir()
         monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-should-never-be-used")
-        summary = run_index(workspace, skill_data)
+        with patch("providers.urllib.request.urlopen") as urlopen:
+            summary = run_index(workspace, skill_data)
+            urlopen.assert_not_called()
         assert "Indexed" in summary
         conn = sqlite3.connect(str(skill_data / "index.sqlite"))
         try:

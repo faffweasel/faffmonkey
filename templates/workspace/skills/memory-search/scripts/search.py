@@ -278,7 +278,7 @@ def main() -> None:
         fts_results = fts_search(conn, query, top_k, today=today, half_life_days=half_life)
 
     if effective_mode in ("vector", "hybrid"):
-        embedding_config = load_config(skill_data)
+        embedding_config = load_config(workspace)
         if embedding_config:
             query_vec = embed(query, embedding_config)
             if query_vec:

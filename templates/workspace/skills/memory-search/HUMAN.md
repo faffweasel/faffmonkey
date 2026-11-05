@@ -38,18 +38,7 @@ first search builds it):
   "index_paths": ["memory/", "LEARNINGS.md"],
   "max_chunk_chars": 1600,
   "search_top_k": 10,
-  "recency_half_life_days": 30,
-  "embedding": {
-    "provider": "none",
-    "providers": {
-      "ollama": {
-        "endpoint": "http://host.docker.internal:11434/api/embed",
-        "model": "nomic-embed-text",
-        "apiKeyEnvVar": "",
-        "format": "ollama"
-      }
-    }
-  }
+  "recency_half_life_days": 30
 }
 ```
 
@@ -57,13 +46,17 @@ first search builds it):
   individual files. `MEMORY.md` at workspace root is always included.
 - `recency_half_life_days`: age in days at which a result's score is
   halved. 0 disables recency weighting entirely.
-- `embedding.provider`: `"none"` (the default) disables embeddings;
-  keyword FTS still works fully. Set it to a provider name from
-  `providers` to enable semantic search.
 
-The Ollama endpoint reaches Ollama running on the Docker host through
-`host.docker.internal`. For the host's listen address and firewall setup,
-see `docs/configuration.md`, "Local Ollama".
+Embeddings are set only in `state/config.json`, in the embedding block
+(see `docs/configuration.md`, "embedding"). This keeps the server choice
+outside the workspace and out of reach of the agent's file tools. The
+block names one endpoint, model and format (`ollama` or `openai`), with
+an optional `api_key_env`. Absent means keyword search only.
+
+For local Ollama on the Docker host, use
+`http://host.docker.internal:11434/api/embed` as the endpoint. For the
+host's listen address and firewall setup, see `docs/configuration.md`,
+"Local Ollama".
 
 **Embeddings send indexed memory content to the configured endpoint.**
 Use a local endpoint unless you deliberately choose to send that memory

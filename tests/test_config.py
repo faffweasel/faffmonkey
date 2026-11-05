@@ -646,6 +646,24 @@ class TestValidateConfigSchema:
     def test_empty_config_no_warnings(self):
         assert validate_config_schema({}) == []
 
+    def test_embedding_is_known(self, tmp_path, caplog):
+        """Operator embedding settings are accepted without unknown-key warnings."""
+        embedding = {
+            "endpoint": "http://host.docker.internal:11434/api/embed",
+            "model": "nomic-embed-text",
+            "format": "ollama",
+        }
+        assert validate_config_schema({"embedding": embedding}) == []
+        load_config(_write_config(tmp_path, embedding=embedding))
+        assert "unknown config key" not in caplog.text
+
+    @pytest.mark.parametrize("value", [None, [], "ollama", 1, False])
+    def test_non_object_embedding_warned(self, value):
+        """Embedding settings must be a JSON object."""
+        assert validate_config_schema({"embedding": value}) == [
+            "'embedding' must be a JSON object",
+        ]
+
 
 class TestAllowInsecureStringRejected:
     def test_string_false_rejected(self, tmp_path):

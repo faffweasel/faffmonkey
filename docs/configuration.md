@@ -23,6 +23,7 @@ traceback. `faff doctor` validates the whole file.
   "compaction": { "threshold": 0.5, "target_ratio": 0.2, "protect_last_n": 20, "hard_message_limit": 400 },
   "daily_note": { "every_turns": 10, "every_minutes": 60 },
   "memory": { "rollover_at": "04:00", "retain_days": 7 },
+  "embedding": { "endpoint": "http://host.docker.internal:11434/api/embed", "model": "nomic-embed-text", "format": "ollama" },
   "channels": { "telegram": { "enabled": true, "allowed_users": ["123456"] } },
   "tools": { "file_read": "always", "file_list": "always", "file_write": "always", "file_edit": "always",
              "file_search": "always", "file_copy": "always", "file_move": "always", "file_delete": "always",
@@ -156,6 +157,23 @@ persistence.
 |---|---|---|
 | `rollover_at` | `"04:00"` | When the nightly rollover runs: local time in `timezone`, zero-padded 24-hour `HH:MM` |
 | `retain_days` | `7` | Days to keep retired sessions, compacted messages and memory backups; `0` never deletes them |
+
+### embedding
+
+One server for memory-search's chunk and query embeddings. This block
+is operator-controlled in `state/config.json`, outside the agent's file
+tools. When absent, memory-search uses keyword search only.
+
+| Field | Default | Description |
+|---|---|---|
+| `endpoint` | required | Full embedding URL, including the API path |
+| `model` | required | Embedding model identifier |
+| `format` | required | `ollama` (`/api/embed` response) or `openai` (OpenAI-compatible embeddings response) |
+| `api_key_env` | `""` | Environment variable holding a Bearer API key; omit for a keyless server. If named but unset or empty, no embedding call is made |
+
+**Indexed memory content is sent to `endpoint`, as are search queries.**
+Use a local endpoint unless you deliberately choose to send that memory
+to a remote provider.
 
 ### channels
 
@@ -347,9 +365,10 @@ host's `ollama` command needs the listen address too:
 OLLAMA_HOST=172.17.0.1:11434 ollama pull <model>
 ```
 
-Memory-search's default embedding endpoint is
-`http://host.docker.internal:11434/api/embed`; embeddings remain off
-until enabled in its settings.
+For a local Ollama embedding server, set `endpoint` to
+`http://host.docker.internal:11434/api/embed` in the embedding block of
+`state/config.json`, with `format: "ollama"` and your embedding model.
+Embeddings remain off when that block is absent.
 
 ### Adding a preset
 
