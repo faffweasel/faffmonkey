@@ -3,6 +3,7 @@ import os
 import stat
 import urllib.error
 import urllib.request
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -19,6 +20,7 @@ from faffmonkey.cli.setup_provider import (
     detect_context_window,
     run_setup_provider,
 )
+from faffmonkey.config import validate_base_url
 
 
 class _FakeResp:
@@ -59,7 +61,7 @@ def provider_dir(tmp_path):
     (d / "ollama-local.json").write_text(json.dumps({
         "name": "Ollama (local)",
         "provider_key": "ollama-local",
-        "base_url": "http://localhost:11434/v1",
+        "base_url": "http://host.docker.internal:11434/v1",
         "api_key_env": "",
         "default_model": "llama3",
         "notes": "Local Ollama instance.",
@@ -133,6 +135,14 @@ class TestAppendEnvVar:
 
 
 class TestLoadProviders:
+    def test_shipped_ollama_preset_reaches_docker_host(self):
+        """The bundled local preset reaches the host without allow_insecure."""
+        provider_dir = Path(__file__).parents[1] / "contrib" / "providers" / "openai-compatible"
+        providers = _load_providers(provider_dir)
+        preset = next(p for p in providers if p["provider_key"] == "ollama-local")
+        assert preset["base_url"] == "http://host.docker.internal:11434/v1"
+        assert validate_base_url(preset["base_url"]) is None
+
     def test_loads_from_json_files(self, provider_dir):
         providers = _load_providers(provider_dir)
         names = [p["name"] for p in providers]
@@ -404,7 +414,19 @@ class TestWizardWritesContextWindow:
 
 
 class TestOllamaModelListing:
-    def test_lists_models_when_ollama_running(self, tmp_path, provider_dir, monkeypatch):
+    @pytest.mark.parametrize(("base_url", "tags_url"), [
+        ("http://host.docker.internal:11434/v1", "http://host.docker.internal:11434/api/tags"),
+        ("http://host.docker.internal:21434/ollama/v1/", "http://host.docker.internal:21434/ollama/api/tags"),
+        ("http://host.docker.internal:11434", "http://host.docker.internal:11434/api/tags"),
+    ])
+    def test_lists_models_when_ollama_running(
+        self, tmp_path, provider_dir, monkeypatch, capsys, base_url, tags_url,
+    ):
+        """Model discovery and selection use the chosen preset's server."""
+        preset_path = provider_dir / "ollama-local.json"
+        preset = json.loads(preset_path.read_text())
+        preset["base_url"] = base_url
+        preset_path.write_text(json.dumps(preset))
         state_dir = tmp_path / "state"
         state_dir.mkdir()
         (state_dir / "config.json").write_text(json.dumps({"timezone": "UTC"}))
@@ -426,33 +448,26 @@ class TestOllamaModelListing:
         monkeypatch.setattr("builtins.input", lambda prompt: next(inputs))
 
         def fake_urlopen(req, timeout=None):
-
-            class FakeResp:
-                def __init__(self, data):
-                    self._data = data
-
-                def read(self):
-                    return self._data
-
-                def __enter__(self):
-                    return self
-
-                def __exit__(self, *args):
-                    pass
-
-            return FakeResp(tags_response)
+            assert req.full_url == tags_url
+            assert req.get_method() == "GET"
+            return _FakeResp(tags_response)
 
         with patch(
             "faffmonkey.cli.setup_provider._test_connection", return_value=True
-        ), patch(
+        ) as connection, patch(
             "faffmonkey.cli.setup_provider.urllib.request.urlopen", side_effect=fake_urlopen
         ), patch(
             "faffmonkey.cli.setup_provider.detect_context_window", return_value=8192
         ):
             run_setup_provider(state_dir, provider_dir=provider_dir)
 
+        output = capsys.readouterr().out
+        for choice in ("1) llama3:latest", "2) phi3:latest", "3) llava:latest"):
+            assert choice in output
+        connection.assert_called_once_with(base_url, "", "phi3:latest")
         config = json.loads((state_dir / "config.json").read_text())
         assert config["models"]["main"]["model"] == "phi3:latest"
+        assert config["models"]["main"]["base_url"] == base_url
 
     def test_fallback_when_ollama_not_running(self, tmp_path, provider_dir, monkeypatch):
         state_dir = tmp_path / "state"

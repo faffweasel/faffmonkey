@@ -13,6 +13,7 @@
 services:
   faffmonkey:
     build: .
+    extra_hosts: ["host.docker.internal:host-gateway"]
     # Files written to the bind mounts are owned by this uid/gid on the
     # host. Set FAFF_UID/FAFF_GID (in the shell or a .env next to this
     # file) if your user is not 1000:1000.

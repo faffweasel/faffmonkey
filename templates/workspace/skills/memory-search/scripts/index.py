@@ -309,7 +309,7 @@ def ensure_config(skill_data: Path) -> None:
             "provider": "none",
             "providers": {
                 "ollama": {
-                    "endpoint": "http://localhost:11434/api/embed",
+                    "endpoint": "http://host.docker.internal:11434/api/embed",
                     "model": "nomic-embed-text",
                     "apiKeyEnvVar": "",
                     "format": "ollama",

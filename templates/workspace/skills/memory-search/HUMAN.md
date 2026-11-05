@@ -43,7 +43,7 @@ first search builds it):
     "provider": "none",
     "providers": {
       "ollama": {
-        "endpoint": "http://localhost:11434/api/embed",
+        "endpoint": "http://host.docker.internal:11434/api/embed",
         "model": "nomic-embed-text",
         "apiKeyEnvVar": "",
         "format": "ollama"
@@ -60,6 +60,10 @@ first search builds it):
 - `embedding.provider`: `"none"` (the default) disables embeddings;
   keyword FTS still works fully. Set it to a provider name from
   `providers` to enable semantic search.
+
+The Ollama endpoint reaches Ollama running on the Docker host through
+`host.docker.internal`. For the host's listen address and firewall setup,
+see `docs/configuration.md`, "Local Ollama".
 
 **Embeddings send indexed memory content to the configured endpoint.**
 Use a local endpoint unless you deliberately choose to send that memory

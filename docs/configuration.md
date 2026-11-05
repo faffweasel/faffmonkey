@@ -270,8 +270,8 @@ The first setup, before the agent has ever started, uses
    set. Skipped for keyless presets such as local Ollama. The key is
    written to `state/.env` only after the connection test in step 5
    passes.
-4. Asks for the model. For local Ollama it lists what
-   `localhost:11434` has.
+4. Asks for the model. For local Ollama it lists the models at the
+   preset's base URL, using native `/api/tags` with the `/v1` suffix removed.
 5. Sends a one-word test request to `{base_url}/chat/completions`.
 6. Asks whether `cheap` and `vision` should use the same model; if
    not, asks for each.
@@ -289,7 +289,7 @@ The first setup, before the agent has ever started, uses
 
 | Key | Base URL | Default model | Key env |
 |---|---|---|---|
-| `ollama-local` | `http://localhost:11434/v1` | `llama3` | none |
+| `ollama-local` | `http://host.docker.internal:11434/v1` | `llama3` | none |
 | `ollama-cloud` | `https://ollama.com/v1` | `kimi-k3:cloud` | `OLLAMA_API_KEY` |
 | `openrouter` | `https://openrouter.ai/api/v1` | `google/gemini-3.6-flash` | `OPENROUTER_API_KEY` |
 | `venice` | `https://api.venice.ai/api/v1` | `qwen-3-8-27b` | `VENICE_API_KEY` |
@@ -297,6 +297,59 @@ The first setup, before the agent has ever started, uses
 A preset may also carry `cheap_model`: setup offers it as the default for
 the cheap slot instead of asking whether to reuse the main model
 (`ollama-cloud` suggests `kimi-k2.6:cloud` alongside `kimi-k3:cloud`).
+
+### Local Ollama
+
+Ollama runs on the host. The container reaches it as
+`host.docker.internal`, mapped to the host gateway by Compose. Several
+agents on one box can use the same Ollama server.
+
+Ollama listens on `127.0.0.1:11434` by default, which the container cannot
+reach. On Linux, bind it to the Docker bridge address. Find that address
+on the host:
+
+```bash
+ip -4 addr show docker0
+```
+
+It is usually `172.17.0.1`. Run `sudo systemctl edit ollama.service` to
+create a drop-in at `/etc/systemd/system/ollama.service.d/override.conf`:
+
+```ini
+[Unit]
+After=docker.service
+
+[Service]
+Environment="OLLAMA_HOST=172.17.0.1:11434"
+```
+
+Use your bridge address if it differs, then reload and restart:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl restart ollama.service
+```
+
+Do not use `0.0.0.0`: Ollama has no authentication, and binding every
+interface exposes it to the network.
+
+A host firewall that drops incoming traffic, such as ufw's default,
+also needs a rule allowing Docker's networks to reach that address:
+
+```bash
+sudo ufw allow from 172.16.0.0/12 to 172.17.0.1 port 11434 proto tcp
+```
+
+Substitute your bridge address and Docker subnets if they differ. The
+host's `ollama` command needs the listen address too:
+
+```bash
+OLLAMA_HOST=172.17.0.1:11434 ollama pull <model>
+```
+
+Memory-search's default embedding endpoint is
+`http://host.docker.internal:11434/api/embed`; embeddings remain off
+until enabled in its settings.
 
 ### Adding a preset
 

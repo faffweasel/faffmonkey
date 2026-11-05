@@ -140,9 +140,10 @@ def _test_connection(base_url: str, api_key: str, model: str) -> bool:
         return False
 
 
-def _list_ollama_models() -> list[str] | None:
+def _list_ollama_models(base_url: str) -> list[str] | None:
+    root = base_url.rstrip("/").removesuffix("/v1")
     req = urllib.request.Request(
-        "http://localhost:11434/api/tags", method="GET",
+        f"{root}/api/tags", method="GET",
     )
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
@@ -567,8 +568,8 @@ def _update_config_models(
         merge_config(config_path, "models", entry(name), subkey=slot)
 
 
-def _pick_ollama_model(default_model: str) -> str:
-    models = _list_ollama_models()
+def _pick_ollama_model(base_url: str, default_model: str) -> str:
+    models = _list_ollama_models(base_url)
     if models:
         print("\n  Available models:")
         for i, name in enumerate(models, 1):
@@ -651,7 +652,7 @@ def run_setup_provider(state_dir: Path, provider_dir: Path | None = None) -> Non
             raise SystemExit(1)
 
     if provider_key == "ollama-local":
-        model = _pick_ollama_model(provider["default_model"])
+        model = _pick_ollama_model(base_url, provider["default_model"])
     else:
         model = _read_input("Model name", provider["default_model"])
     if not model:

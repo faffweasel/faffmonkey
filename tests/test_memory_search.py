@@ -7,6 +7,7 @@ import sqlite3
 import struct
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -534,11 +535,20 @@ class TestConfigLoading:
     def test_ensure_config_does_not_overwrite(self, tmp_path):
         skill_data = tmp_path / "skill-data"
         skill_data.mkdir()
-        existing = {"index_paths": ["custom/"], "max_chunk_chars": 800}
+        existing = {
+            "index_paths": ["custom/"],
+            "max_chunk_chars": 800,
+            "embedding": {
+                "provider": "ollama",
+                "providers": {
+                    "ollama": {"endpoint": "http://localhost:11434/api/embed"},
+                },
+            },
+        }
         (skill_data / "config.json").write_text(json.dumps(existing))
         ensure_config(skill_data)
         cfg = json.loads((skill_data / "config.json").read_text())
-        assert cfg["max_chunk_chars"] == 800
+        assert cfg == existing
 
 
 # --- Collect files ---
@@ -740,16 +750,25 @@ class TestEmbeddingPrivacy:
         assert result is None
         assert calls == []
 
-    def test_default_config_ships_disabled_and_local_only(self, tmp_path):
+    @pytest.mark.parametrize("template_available", [True, False])
+    def test_default_config_ships_disabled_and_local_only(self, tmp_path, template_available):
+        """Shipped and fallback defaults agree on host access with embeddings off."""
+        shipped = json.loads((SCRIPTS_DIR.parent / "config.json").read_text())
+        shipped_endpoint = shipped["embedding"]["providers"]["ollama"]["endpoint"]
+        assert shipped_endpoint == "http://host.docker.internal:11434/api/embed"
+        assert shipped["embedding"]["provider"] == "none"
         skill_data = tmp_path / "sd"
         skill_data.mkdir()
-        ensure_config(skill_data)
+        if template_available:
+            ensure_config(skill_data)
+        else:
+            with patch("index.__file__", str(tmp_path / "skill" / "scripts" / "index.py")):
+                ensure_config(skill_data)
         cfg = json.loads((skill_data / "config.json").read_text())
         embedding = cfg["embedding"]
         assert embedding["provider"] == "none"
         assert "openrouter" not in embedding["providers"]
-        for pcfg in embedding["providers"].values():
-            assert pcfg["endpoint"].startswith("http://localhost")
+        assert embedding["providers"]["ollama"]["endpoint"] == shipped_endpoint
 
     def test_index_with_default_config_writes_no_embeddings(self, tmp_path, monkeypatch):
         from index import run_index
