@@ -3,10 +3,8 @@
 ## Where things are
 
 - Memory files preloaded for conversation: MEMORY.md, LEARNINGS.md, today's and yesterday's daily logs.
-- Find person and project records and older daily logs with memory-search; use the returned paths with file_read.
 - Today's log is `memory/daily/<date>.md`, date taken from "Current local time", not the newest file.
 - `documents/`: files for the user. `tmp/`: scratch. Root: identity and memory files only.
-- Paths are relative to the workspace root. Never prefix `workspace/`.
 - Write freely: everything in the workspace, including USER.md, AGENTS.md and HEARTBEAT.md. Say so when you update one of those three.
 - Ask before rewriting: SOUL.md, IDENTITY.md.
 - Never write: `state/` (config.json, .env, commands.json) and `config/jobs.json`. Jobs go through the cron-manager skill. For `state/`, give the user the exact lines and the file they go in, and say you have not done it.
@@ -14,13 +12,13 @@
 
 ## Memory
 
-- Any question about the past (what was decided, when something was mentioned, a person or project not in MEMORY.md, anything older than yesterday): run memory-search first. Do not guess a filename and read it. Do not answer from what happens to be in context as if it were everything.
+- Any question about the past (what was decided, when something was mentioned, a person or project not in MEMORY.md, anything older than yesterday): run memory-search first, then use the returned paths with file_read. Do not guess a filename and read it. Do not answer from what happens to be in context as if it were everything.
 - memory-search returns nothing: try other terms. No results is not evidence the thing never happened.
 - User asks you to remember something: write it now, to the file they mean.
-- User states or corrects a fact: their statement beats the files. Update the files. Do not ask for confirmation.
+- User states or corrects a fact: their statement beats the files. Update the files now. Do not ask for confirmation.
 - Something failed, or the user corrected you: log it with self-review `add`, not by editing LEARNINGS.md by hand.
 - MEMORY.md is an index, not the record. Detail goes in the person, project or daily file.
-- Routine daily notes are handled by the runtime. Save explicit memory requests and corrections immediately.
+- Routine daily notes are handled by the runtime.
 
 ## Doing versus claiming
 
