@@ -3,6 +3,7 @@ import shutil
 import sqlite3
 import threading
 import time
+from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import DEFAULT, MagicMock, patch
@@ -21,6 +22,7 @@ from faffmonkey.runtime.loop import (
     _provider_complete_with_timeout,
     handle_slash_command,
 )
+from faffmonkey.runtime.scheduler import _cron_origin_marker
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 from faffmonkey.runtime.tools import ToolRegistry
 from faffmonkey.seams.channel_noop import NoopChannel
@@ -78,6 +80,7 @@ class TestSlashCommands:
         assert "/model" in result
         assert "/new" in result
         assert "/clear" in result
+        assert "/retry" in result
         assert "/status" in result
         assert "/compact" in result
         assert "/skill" in result
@@ -479,6 +482,303 @@ class TestGapMarkers:
             loop._turn(message)
 
         assert provider.complete.call_args[0][0].messages[-1].content == "[4 hours later] I'm back"
+
+
+class TestRetryCommand:
+    @pytest.fixture
+    def retry_turn(self, tmp_path: Path) -> Iterator[tuple[AgentLoop, MagicMock]]:
+        provider = _make_provider("New answer")
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider, config=_make_config(), channel=FakeChannel(),
+            db_path=tmp_path / "sessions.db", channel_id="telegram", session_key=MAIN_SESSION_KEY,
+        )
+        loop._ensure_db()
+        try:
+            yield loop, provider
+        finally:
+            loop._store.close()
+
+    def test_replaces_only_the_final_reply(self, retry_turn: tuple[AgentLoop, MagicMock]) -> None:
+        """Retry replaces the stored final reply without duplicating the user or its images."""
+        loop, provider = retry_turn
+        images = ["shared/inbox/photo.png"]
+        loop.handle_message("Describe this", images=images)
+        before = loop._store.get_history(loop._session_id)
+        provider.complete.reset_mock()
+        provider.complete.return_value = CompletionResponse(text="Better answer", model="llama3")
+
+        assert loop.handle_message("/retry", images=["ignored.png"]) == "Better answer"
+
+        stored = loop._store.get_history(loop._session_id)
+        assert [m.content for m in stored] == ["Describe this", "Better answer"]
+        assert stored[0].id == before[0].id
+        assert stored[0].timestamp == before[0].timestamp
+        assert stored[0].images == images
+        assert stored[1].id != before[1].id
+        request = provider.complete.call_args[0][0]
+        assert request.messages == before[:1]
+        assert provider.complete.call_count == 1
+        assert [m.content for m in loop.history] == ["Describe this", "Better answer"]
+
+    @pytest.mark.parametrize("has_reply", [False, True])
+    def test_tool_exchanges_stay_without_replaying_tools(
+        self, retry_turn: tuple[AgentLoop, MagicMock], has_reply: bool,
+    ) -> None:
+        """Completed tool batches remain in context and storage without being dispatched again."""
+        loop, provider = retry_turn
+        store, session = loop._store, loop._session_id
+        loop._tools = MagicMock(spec=ToolRegistry)
+        loop._tools.schemas.return_value = []
+        store.append_message(session, "user", "Look up the result")
+        store.append_message(session, "assistant", "Checking", tool_calls=[
+            ToolCall(id="read", name="file_read", arguments={"path": "notes.md"}),
+            ToolCall(id="search", name="web_search", arguments={"query": "result"}),
+        ])
+        store.append_message(session, "tool", "Notes", tool_call_id="read")
+        store.append_message(session, "tool", "Search result", tool_call_id="search")
+        store.append_message(session, "assistant", "Saving", tool_calls=[
+            ToolCall(id="write", name="file_write", arguments={"path": "result.md"}),
+        ])
+        store.append_message(session, "tool", "Saved", tool_call_id="write")
+        preserved = store.get_history(session)
+        if has_reply:
+            store.append_message(session, "assistant", "Bad answer")
+
+        with patch.object(store, "delete_messages", wraps=store.delete_messages) as delete:
+            assert loop.handle_message("/retry") == "New answer"
+
+        assert delete.call_count == int(has_reply)
+        assert provider.complete.call_count == 1
+        assert provider.complete.call_args[0][0].messages == preserved
+        loop._tools.dispatch.assert_not_called()
+        after = store.get_history(session)
+        assert [m.id for m in after[:-1]] == [m.id for m in preserved]
+        assert after[:-1] == preserved
+        assert after[-1].content == "New answer"
+
+    def test_unanswered_user_message_is_answered_without_deletion(
+        self, retry_turn: tuple[AgentLoop, MagicMock],
+    ) -> None:
+        """A failed turn with only its user message resumes without deleting anything."""
+        loop, provider = retry_turn
+        user = loop._store.append_message(loop._session_id, "user", "Answer this")
+        with patch.object(loop._store, "delete_messages", wraps=loop._store.delete_messages) as delete:
+            assert loop.handle_message("/retry") == "New answer"
+
+        delete.assert_not_called()
+        assert provider.complete.call_count == 1
+        stored = loop._store.get_history(loop._session_id)
+        assert [m.content for m in stored] == ["Answer this", "New answer"]
+        assert stored[0].id == user
+
+    @pytest.mark.parametrize("with_tools", [False, True])
+    def test_latest_cron_delivery_after_unanswered_turn_refuses(
+        self, retry_turn: tuple[AgentLoop, MagicMock], with_tools: bool,
+    ) -> None:
+        """A scheduled delivery after an unanswered turn is preserved without a model call."""
+        loop, provider = retry_turn
+        store, session = loop._store, loop._session_id
+        store.append_message(session, "user", "Question")
+        if with_tools:
+            store.append_message(session, "assistant", tool_calls=[
+                ToolCall(id="read", name="file_read", arguments={"path": "notes.md"}),
+            ])
+            store.append_message(session, "tool", "Notes", tool_call_id="read")
+        store.append_message(
+            session, "assistant", f"{_cron_origin_marker('briefing', 'Send the news')}\nNews",
+        )
+        before = store.get_history(session)
+
+        with patch.object(store, "delete_messages", wraps=store.delete_messages) as delete:
+            result = loop.handle_message("/retry")
+
+        assert result == "Cannot retry: the latest user turn contains other messages."
+        delete.assert_not_called()
+        provider.complete.assert_not_called()
+        assert store.get_history(session) == before
+        assert loop.history == before
+
+    @pytest.mark.parametrize("after_reply", [False, True])
+    @pytest.mark.parametrize("extra", [
+        Message(role="assistant", content=f"{_cron_origin_marker('briefing')}\nNews"),
+        Message(role="system", content="Other context"),
+        Message(role="tool", content="Unrelated result", tool_call_id="foreign"),
+    ])
+    def test_extra_messages_cause_refusal_without_deletion_or_model_call(
+        self, retry_turn: tuple[AgentLoop, MagicMock], extra: Message, after_reply: bool,
+    ) -> None:
+        """A delivery or other unrelated message makes retry leave the entire history alone."""
+        loop, provider = retry_turn
+        store, session = loop._store, loop._session_id
+        store.append_message(session, "user", "Question")
+        if after_reply:
+            store.append_message(session, "assistant", "Original answer")
+        store.append_message(session, extra.role, extra.content, tool_call_id=extra.tool_call_id)
+        if not after_reply:
+            store.append_message(session, "assistant", "Original answer")
+        before = store.get_history(session)
+
+        with patch.object(store, "delete_messages", wraps=store.delete_messages) as delete:
+            result = loop.handle_message("/retry")
+
+        assert result.startswith("Cannot retry:")
+        assert len(result.splitlines()) == 1
+        delete.assert_not_called()
+        provider.complete.assert_not_called()
+        after = store.get_history(session)
+        assert after == before
+        assert [m.id for m in after] == [m.id for m in before]
+
+    @pytest.mark.parametrize("assistant_only", [False, True])
+    def test_no_user_message_refuses(
+        self, retry_turn: tuple[AgentLoop, MagicMock], assistant_only: bool,
+    ) -> None:
+        """Without a stored user message retry cannot delete or ask a model anything."""
+        loop, provider = retry_turn
+        if assistant_only:
+            loop._store.append_message(loop._session_id, "assistant", "A delivery")
+        before = loop._store.get_history(loop._session_id)
+        with patch.object(loop._store, "delete_messages", wraps=loop._store.delete_messages) as delete:
+            result = loop.handle_message("/retry")
+
+        assert result == "Cannot retry: this conversation has no user message."
+        delete.assert_not_called()
+        provider.complete.assert_not_called()
+        assert loop._store.get_history(loop._session_id) == before
+
+    @pytest.mark.parametrize("group_id", [None, "room"])
+    def test_retry_only_changes_its_own_conversation(
+        self, retry_turn: tuple[AgentLoop, MagicMock], group_id: str | None,
+    ) -> None:
+        """Retry in either a group or a direct conversation leaves the other untouched."""
+        from tests.fakes import inbound
+
+        loop, provider = retry_turn
+        loop._turn(inbound("Direct question"))
+        direct = loop._session_id
+        loop._turn(inbound("Group question", group_id="room"))
+        group = loop._session_id
+        target, other = (direct, group) if group_id is None else (group, direct)
+        before_target = loop._store.get_history(target)
+        before_other = loop._store.get_history(other)
+        provider.complete.reset_mock()
+        provider.complete.return_value = CompletionResponse(text="Replacement", model="llama3")
+
+        loop._turn(inbound("/retry", group_id=group_id))
+
+        assert loop._session_id == target
+        assert loop._store.get_history(other) == before_other
+        assert [m.id for m in loop._store.get_history(other)] == [m.id for m in before_other]
+        after = loop._store.get_history(target)
+        assert after[0].id == before_target[0].id
+        assert [m.content for m in after] == [before_target[0].content, "Replacement"]
+        assert provider.complete.call_count == 1
+        assert provider.complete.call_args[0][0].messages == before_target[:1]
+        assert loop.channel.sent[-1].text == "Replacement"
+        assert loop.channel.sent[-1].group_id == group_id
+
+    def test_gap_uses_stored_user_time(
+        self, retry_turn: tuple[AgentLoop, MagicMock],
+    ) -> None:
+        """Waiting days to retry cannot change the gap before the original user message."""
+        loop, provider = retry_turn
+        store, session = loop._store, loop._session_id
+        store.append_message(session, "assistant", "Earlier", timestamp="2026-11-01T08:00:00+00:00")
+        store.append_message(session, "user", "Question", timestamp="2026-11-01T12:00:00+00:00")
+        store.append_message(session, "assistant", "Bad reply", timestamp="2026-11-01T12:01:00+00:00")
+
+        loop.handle_message("/retry", arrived_at=datetime(2026, 11, 4, 12, tzinfo=timezone.utc))
+
+        assert provider.complete.call_args[0][0].messages[-1].content == "[4 hours later] Question"
+        assert store.get_history(session)[1].content == "Question"
+        assert loop.history[1].content == "Question"
+
+    def test_after_reply_steps_run_in_order(
+        self, retry_turn: tuple[AgentLoop, MagicMock],
+    ) -> None:
+        """The replacement is stored before compaction and then the daily-note check."""
+        loop, provider = retry_turn
+        loop._store.append_message(loop._session_id, "user", "Question")
+        order = MagicMock()
+        order.attach_mock(provider.complete, "complete")
+
+        def check_stored_reply() -> None:
+            assert loop._store.get_history(loop._session_id)[-1].content == "New answer"
+
+        with (
+            patch.object(loop, "_maybe_compact") as compact,
+            patch.object(loop, "_maybe_daily_note") as note,
+        ):
+            order.attach_mock(compact, "compact")
+            order.attach_mock(note, "note")
+            compact.side_effect = check_stored_reply
+            loop.handle_message("/retry")
+
+        assert [call[0] for call in order.mock_calls] == ["complete", "compact", "note"]
+
+    @pytest.mark.parametrize("acknowledged", [False, True])
+    def test_main_cron_exchange_targets_the_latest_stored_user(
+        self, retry_turn: tuple[AgentLoop, MagicMock], acknowledged: bool,
+    ) -> None:
+        """Cron prompts and acknowledgement follow-ups are ordinary stored user messages."""
+        loop, provider = retry_turn
+        store, session = loop._store, loop._session_id
+        store.append_message(session, "user", "Check the weather")
+        if acknowledged:
+            store.append_message(session, "assistant", "On it!")
+            store.append_message(session, "user", "Please provide the actual result, not just an acknowledgement.")
+        preserved = store.get_history(session)
+        store.append_message(session, "assistant", "Bad weather answer")
+
+        loop.handle_message("/retry")
+
+        assert provider.complete.call_args[0][0].messages == preserved
+        after = store.get_history(session)
+        assert [m.id for m in after[:-1]] == [m.id for m in preserved]
+        assert after[-1].content == "New answer"
+
+    def test_compacted_user_and_tools_are_still_the_same_stored_turn(
+        self, retry_turn: tuple[AgentLoop, MagicMock],
+    ) -> None:
+        """Compaction cannot make retry lose the latest stored user message or its tools."""
+        loop, provider = retry_turn
+        store, session = loop._store, loop._session_id
+        user = store.append_message(session, "user", "Question")
+        call = store.append_message(session, "assistant", tool_calls=[
+            ToolCall(id="read", name="file_read", arguments={}),
+        ])
+        result = store.append_message(session, "tool", "Result", tool_call_id="read")
+        preserved = store.get_history(session)
+        store.append_message(session, "assistant", "Bad answer")
+        store.mark_compacted(session, [user, call, result])
+
+        loop.handle_message("/retry")
+
+        assert provider.complete.call_args[0][0].messages == preserved
+        after = store.get_history(session, include_compacted=True)
+        assert [m.id for m in after[:-1]] == [user, call, result]
+        assert after[-1].content == "New answer"
+
+    def test_existing_daily_note_stays(
+        self, retry_turn: tuple[AgentLoop, MagicMock], tmp_path: Path,
+    ) -> None:
+        """Replacing a reply does not retract a daily note already made about it."""
+        loop, provider = retry_turn
+        loop._workspace = tmp_path / "workspace"
+        log = loop._workspace / "memory" / "daily" / f"{datetime.now(timezone.utc).date()}.md"
+        log.parent.mkdir(parents=True)
+        log.write_text("# Daily log\nNote of the original answer.\n")
+        store, session = loop._store, loop._session_id
+        store.append_message(session, "user", "Question")
+        store.append_message(session, "assistant", "Bad answer")
+        noted_at = store.get_history(session)[-1].timestamp
+        store.set_daily_note_at(session, noted_at)
+
+        loop.handle_message("/retry")
+
+        assert log.read_text() == "# Daily log\nNote of the original answer.\n"
+        assert store.daily_note_at(session) == noted_at
+        assert provider.complete.call_count == 1
 
 
 class TestAgentLoop:

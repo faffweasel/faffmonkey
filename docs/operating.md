@@ -119,11 +119,19 @@ and Discord move to it too.
 | `/status` | Routing, the conversation model's context window and compaction threshold, session id and message count, token usage this process, cron health (runs in the last 24h, failures) |
 | `/new` | Note this conversation in today's log, then start a new session |
 | `/clear` | Delete this conversation and its notes in the daily log |
+| `/retry` | Replace the latest user message's final reply with a new answer |
 | `/model` | Show slots and routing, or change a slot's model or provider; changes are saved. See [Model switching](configuration.md#switching-models-at-runtime) for syntax and requirements |
 | `/compact` | Compact the context now |
 | `/skill <name> [action] [args]` | Read a SKILL.md, or run an action directly |
 | `/cron` | List cron jobs with status and next fire time; `/cron history <job-id>` shows recent runs. No model call, so it works even when the model is what you are debugging |
 | `/goal <text>` | Start an autonomous goal; `/goal status` checks, `/goal stop` ends it |
+
+`/retry` removes the final reply from the stored conversation and asks
+for a new answer; the old reply stays visible in the chat. The turn's
+tool calls and results stay, so they do not run again. It refuses when
+a message has arrived since the turn, such as a scheduled delivery.
+After a `session: "main"` cron job it redoes that job's reply. A daily-log
+note already made of the old reply stays.
 
 `/new` always starts a new session; if the note fails, the old
 conversation stays in sessions.db and the next capture notes it once

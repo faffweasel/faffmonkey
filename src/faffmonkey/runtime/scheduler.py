@@ -73,6 +73,10 @@ RECENT_DELIVERY_CHARS = 500
 # for indefinitely.
 MAX_RECORDED_PROMPT_CHARS = 200
 
+# Starts every cron delivery recorded in the conversation; /retry reads it
+# to tell a delivery from a reply.
+CRON_DELIVERY_PREFIX = "[delivered to you by cron job "
+
 _RUN_LOG_KEEP_DAYS = 14
 _RUN_LOG_KEEP_LINES = 2000
 _MAX_LOG_LINES_READ = 200
@@ -955,8 +959,8 @@ def _condense_prompt(prompt: str | None, limit: int = MAX_RECORDED_PROMPT_CHARS)
 def _cron_origin_marker(job_id: str, prompt: str | None = None) -> str:
     condensed = _condense_prompt(prompt)
     if condensed:
-        return f"[delivered to you by cron job {job_id!r}, which asked: {condensed}]"
-    return f"[delivered to you by cron job {job_id!r}]"
+        return f"{CRON_DELIVERY_PREFIX}{job_id!r}, which asked: {condensed}]"
+    return f"{CRON_DELIVERY_PREFIX}{job_id!r}]"
 
 
 def _record_delivery(

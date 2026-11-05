@@ -386,6 +386,23 @@ class SessionStore:
                 self.rollback()
             raise
 
+    def delete_messages(self, session_id: str, message_ids: list[str]) -> None:
+        """Delete only the named rows in this session, within the caller's transaction if any."""
+        own_transaction = not self._in_transaction
+        if own_transaction:
+            self.begin()
+        try:
+            self._conn.executemany(
+                "DELETE FROM messages WHERE session_id = ? AND id = ?",
+                ((session_id, message_id) for message_id in message_ids),
+            )
+            if own_transaction:
+                self.commit()
+        except Exception:
+            if own_transaction:
+                self.rollback()
+            raise
+
     def begin(self) -> None:
         self._conn.execute("BEGIN IMMEDIATE")
         self._in_transaction = True

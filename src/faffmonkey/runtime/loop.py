@@ -32,7 +32,7 @@ from faffmonkey.runtime.goal import (
 from faffmonkey.runtime.ingest import flag_response, scan_patterns, strip_invisible
 from faffmonkey.runtime.redaction import redact
 from faffmonkey.runtime.retry import retry_with_fallback, run_with_timeout
-from faffmonkey.runtime.scheduler import parse_timestamp, recent_cron_runs
+from faffmonkey.runtime.scheduler import CRON_DELIVERY_PREFIX, parse_timestamp, recent_cron_runs
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 from faffmonkey.runtime.skills import invoke as skill_invoke, load_full as skill_load_full, scan_skills
 from faffmonkey.runtime.tools import ToolRegistry
@@ -74,6 +74,7 @@ SLASH_COMMANDS = {
     "/status": "show runtime status",
     "/new": "note this conversation in today's log, then start a new session",
     "/clear": "delete this conversation and its notes in the daily log",
+    "/retry": "replace the latest user message's final reply with a new answer",
     "/model": "show model config, or /model <slot> [provider] <model> to switch",
     "/compact": "force compaction now",
     "/skill": "invoke a skill: /skill <name>",
@@ -1199,6 +1200,48 @@ class AgentLoop:
             # previous prompt is stale but usable.
             logger.exception("could not rebuild system prompt, keeping previous")
 
+    def _prepare_retry(self) -> str | None:
+        history = self.history
+        if self._store is not None and self._session_id is not None:
+            history = self._store.get_history(self._session_id, include_compacted=True)
+        user_index = next(
+            (i for i in range(len(history) - 1, -1, -1) if history[i].role == "user"),
+            None,
+        )
+        if user_index is None:
+            return "Cannot retry: this conversation has no user message."
+
+        pending: set[str] = set()
+        final_reply: Message | None = None
+        for i in range(user_index + 1, len(history)):
+            message = history[i]
+            if message.role == "assistant" and message.tool_calls:
+                pending.update(call.id for call in message.tool_calls)
+            elif (message.role == "tool" and message.tool_call_id is not None
+                    and message.tool_call_id in pending):
+                pending.remove(message.tool_call_id)
+            elif (
+                message.role == "assistant" and i == len(history) - 1
+                and not message.content.startswith(CRON_DELIVERY_PREFIX)
+            ):
+                final_reply = message
+            else:
+                return "Cannot retry: the latest user turn contains other messages."
+
+        if (
+            final_reply is not None and final_reply.id is not None
+            and self._store is not None and self._session_id is not None
+        ):
+            self._store.delete_messages(self._session_id, [final_reply.id])
+        # A long tool turn can have its user message compacted out of the
+        # active history. Restore that turn while keeping earlier history compacted.
+        active_ids = {message.id for message in self.history}
+        turn = history[user_index:-1] if final_reply is not None else history[user_index:]
+        self.history = [message for message in history[:user_index] if message.id in active_ids]
+        self.history.extend(turn)
+        self._turn_arrived_at = parse_timestamp(history[user_index].timestamp or "", timezone.utc)
+        return None
+
     def handle_message(
         self, text: str, images: list[str] | None = None,
         *, arrived_at: datetime | None = None,
@@ -1212,34 +1255,39 @@ class AgentLoop:
         if parts and parts[0].lower() == "/goal":
             return self._handle_goal(parts[1] if len(parts) > 1 else "")
 
-        compact_fn = (
-            self._do_compact
-            if (self._store and self._session_id)
-            else None
-        )
-        capture_fn = (
-            self._do_daily_note
-            if (self._active_key == MAIN_SESSION_KEY
-                and self._store and self._session_id and self._workspace)
-            else None
-        )
-        slash_result = handle_slash_command(
-            text, self.config, self.clear_history, self._new_session,
-            workspace=self._workspace,
-            compact_fn=compact_fn,
-            capture_fn=capture_fn,
-            status_fn=self._do_status,
-            state_dir=None if self._config_readonly else self._state_dir,
-            delete_fn=self._delete_conversation,
-        )
-        if isinstance(slash_result, OutboundMessage):
-            self._turn_attachments.extend(slash_result.attachments)
-            return slash_result.text
-        if slash_result is not None:
-            return slash_result
+        if parts and parts[0].lower() == "/retry":
+            refusal = self._prepare_retry()
+            if refusal is not None:
+                return refusal
+        else:
+            compact_fn = (
+                self._do_compact
+                if (self._store and self._session_id)
+                else None
+            )
+            capture_fn = (
+                self._do_daily_note
+                if (self._active_key == MAIN_SESSION_KEY
+                    and self._store and self._session_id and self._workspace)
+                else None
+            )
+            slash_result = handle_slash_command(
+                text, self.config, self.clear_history, self._new_session,
+                workspace=self._workspace,
+                compact_fn=compact_fn,
+                capture_fn=capture_fn,
+                status_fn=self._do_status,
+                state_dir=None if self._config_readonly else self._state_dir,
+                delete_fn=self._delete_conversation,
+            )
+            if isinstance(slash_result, OutboundMessage):
+                self._turn_attachments.extend(slash_result.attachments)
+                return slash_result.text
+            if slash_result is not None:
+                return slash_result
 
-        self.history.append(Message(role="user", content=text, images=images or []))
-        self._persist_message("user", text, images=images or None)
+            self.history.append(Message(role="user", content=text, images=images or []))
+            self._persist_message("user", text, images=images or None)
 
         try:
             model_config = self._resolve_turn_model(self._turn_task())

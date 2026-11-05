@@ -1,6 +1,7 @@
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -19,6 +20,51 @@ def store(tmp_path):
 @pytest.fixture
 def db_path(tmp_path):
     return tmp_path / "test.db"
+
+
+class TestDeleteMessages:
+    def test_only_named_rows_in_the_named_session_are_deleted(
+        self, store: SessionStore, db_path: Path,
+    ) -> None:
+        """Deletion preserves unnamed rows, foreign sessions and the session itself."""
+        session = store.get_or_create_main_session("main")
+        other = store.get_or_create_main_session("telegram:room")
+        user = store.append_message(session.id, "user", "Keep this")
+        compacted = store.append_message(session.id, "assistant", "Remove this too")
+        reply = store.append_message(session.id, "assistant", "Remove this")
+        foreign = store.append_message(other.id, "assistant", "Another conversation")
+        store.mark_compacted(session.id, [compacted])
+
+        store.delete_messages(session.id, [compacted, reply, foreign, "missing"])
+
+        assert [m.id for m in store.get_history(session.id, include_compacted=True)] == [user]
+        assert [m.id for m in store.get_history(other.id)] == [foreign]
+        assert store.get_or_create_main_session("main").id == session.id
+        with sqlite3.connect(db_path) as conn:
+            assert {row[0] for row in conn.execute("SELECT id FROM messages")} == {user, foreign}
+
+    def test_empty_selection_deletes_nothing(self, store: SessionStore) -> None:
+        """An empty selection preserves all messages."""
+        session = store.get_or_create_main_session("main")
+        store.append_message(session.id, "user", "Keep this")
+        before = store.get_history(session.id)
+
+        store.delete_messages(session.id, [])
+
+        assert store.get_history(session.id) == before
+
+    def test_deletion_participates_in_the_callers_transaction(self, store: SessionStore) -> None:
+        """Rolling back a caller's transaction restores its deleted messages."""
+        session = store.get_or_create_main_session("main")
+        message = store.append_message(session.id, "assistant", "Keep on rollback")
+        before = store.get_history(session.id)
+        store.begin()
+        store.delete_messages(session.id, [message])
+        assert store.get_history(session.id) == []
+
+        store.rollback()
+
+        assert store.get_history(session.id) == before
 
 
 class TestWALMode:

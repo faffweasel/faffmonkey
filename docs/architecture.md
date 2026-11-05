@@ -384,6 +384,13 @@ session. A log-removal failure leaves the session available for retry.
 Group conversations are deleted without touching the daily log. Anything
 saved to a person, project or MEMORY.md at the user's request stays.
 
+`/retry` deletes only a trailing assistant reply without tool calls after
+the latest stored user message, preserving that message and its tool
+exchanges; if no final reply exists, it resumes without deleting anything.
+It refuses without deleting or calling a model when there is no user
+message or other messages follow that turn. The new answer's gap marker
+uses the original user message's stored timestamp, not `/retry`'s arrival.
+
 ### Rollover
 
 The scheduler runs the built-in `rollover` nightly at
