@@ -13,15 +13,23 @@ import re
 import sqlite3
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from providers import embed, load_config, vec_to_blob
+from providers import EmbeddingError, embed, load_config, vec_to_blob
+
+
+@dataclass(frozen=True)
+class IndexResult:
+    summary: str
+    embedding_error: str | None = None
 
 
 def init_db(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path))
+    conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("""
         CREATE TABLE IF NOT EXISTS chunks (
@@ -71,6 +79,7 @@ def init_db(db_path: Path) -> sqlite3.Connection:
             embedding BLOB NOT NULL
         )
     """)
+    conn.execute("CREATE TABLE IF NOT EXISTS embedding_model (model TEXT NOT NULL)")
     conn.commit()
     return conn
 
@@ -211,7 +220,6 @@ def index_file(
     workspace: Path,
     path: Path,
     max_chars: int,
-    embedding_config: dict | None,
     force: bool,
 ) -> int:
     rel = str(path.relative_to(workspace))
@@ -235,20 +243,11 @@ def index_file(
     indexed = 0
     for chunk in chunks:
         chunk_hash = hashlib.sha256(chunk["content"].encode()).hexdigest()
-        cursor = conn.execute(
+        conn.execute(
             """INSERT INTO chunks (source_file, start_line, end_line, heading, content, content_hash, indexed_at, doc_date)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
             (rel, chunk["start_line"], chunk["end_line"], chunk["heading"], chunk["content"], chunk_hash, now, doc_date),
         )
-        chunk_id = cursor.lastrowid
-
-        if embedding_config:
-            vec = embed(chunk["content"], embedding_config)
-            if vec:
-                conn.execute(
-                    "INSERT INTO embeddings (chunk_id, embedding) VALUES (?, ?)",
-                    (chunk_id, vec_to_blob(vec)),
-                )
         indexed += 1
 
     conn.execute(
@@ -257,6 +256,50 @@ def index_file(
     )
     conn.commit()
     return indexed
+
+
+def embed_missing(conn: sqlite3.Connection, embedding_config: dict) -> IndexResult:
+    """Backfill vectors within one refresh budget and report progress."""
+    model = embedding_config.get("model", "")
+    if not isinstance(model, str):
+        model = ""
+    recorded = conn.execute("SELECT model FROM embedding_model").fetchone()
+    if recorded is None or recorded[0] != model:
+        conn.execute("DELETE FROM embeddings")
+        conn.execute("DELETE FROM embedding_model")
+        conn.execute("INSERT INTO embedding_model (model) VALUES (?)", (model,))
+        conn.commit()
+
+    pending = conn.execute(
+        """SELECT c.chunk_id, c.content FROM chunks c
+           LEFT JOIN embeddings e ON e.chunk_id = c.chunk_id
+           WHERE e.chunk_id IS NULL ORDER BY c.chunk_id"""
+    ).fetchall()
+    deadline = time.monotonic() + 60
+    embedded = 0
+    reason = ""
+    embedding_error = None
+    for chunk_id, content in pending:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            reason = " Embedding stopped after 60 seconds."
+            break
+        try:
+            vec = embed(content, embedding_config, timeout=min(30, remaining))
+        except EmbeddingError as exc:
+            embedding_error = str(exc)
+            reason = f" Embedding failed: {embedding_error}."
+            break
+        conn.execute(
+            "INSERT INTO embeddings (chunk_id, embedding) VALUES (?, ?)",
+            (chunk_id, vec_to_blob(vec)),
+        )
+        embedded += 1
+    conn.commit()
+    return IndexResult(
+        f" Embedded {embedded} chunks; {len(pending) - embedded} chunks without a vector.{reason}",
+        embedding_error,
+    )
 
 
 def show_stats(conn: sqlite3.Connection) -> None:
@@ -307,8 +350,8 @@ def ensure_config(skill_data: Path) -> None:
     config_path.write_text(json.dumps(default, indent=2) + "\n")
 
 
-def run_index(workspace: Path, skill_data: Path, force: bool = False) -> str:
-    """Build or refresh the index and return a one-line summary.
+def run_index(workspace: Path, skill_data: Path, force: bool = False) -> IndexResult:
+    """Refresh the index and return its summary and any embedding failure.
 
     Called by main() and by search.py before every query, so the index is
     self-maintaining: no cron job and no manual index step are required.
@@ -323,13 +366,10 @@ def run_index(workspace: Path, skill_data: Path, force: bool = False) -> str:
         embedding_config = load_config(workspace)
 
         files = collect_files(workspace, index_paths)
-        if not files:
-            return "No memory files found to index."
-
         total = 0
         skipped = 0
         for f in files:
-            count = index_file(conn, workspace, f, max_chars, embedding_config, force)
+            count = index_file(conn, workspace, f, max_chars, force)
             if count == 0 and not force:
                 skipped += 1
             else:
@@ -341,10 +381,17 @@ def run_index(workspace: Path, skill_data: Path, force: bool = False) -> str:
         for st in stale:
             conn.execute("DELETE FROM chunks WHERE source_file = ?", (st,))
             conn.execute("DELETE FROM file_hashes WHERE file_path = ?", (st,))
-        if stale:
-            conn.commit()
+        conn.execute("DELETE FROM embeddings WHERE chunk_id NOT IN (SELECT chunk_id FROM chunks)")
+        conn.commit()
 
-        return f"Indexed {total} chunks from {len(files) - skipped} files ({skipped} unchanged)."
+        summary = (
+            f"Indexed {total} chunks from {len(files) - skipped} files ({skipped} unchanged)."
+            if files else "No memory files found to index."
+        )
+        if embedding_config is not None:
+            embeddings = embed_missing(conn, embedding_config)
+            return IndexResult(summary + embeddings.summary, embeddings.embedding_error)
+        return IndexResult(summary)
     finally:
         conn.close()
 
@@ -381,7 +428,7 @@ def main() -> None:
         conn.close()
         return
 
-    print(run_index(workspace, skill_data, force=force))
+    print(run_index(workspace, skill_data, force=force).summary)
 
 
 if __name__ == "__main__":

@@ -6,8 +6,10 @@ import json
 import sqlite3
 import struct
 import sys
+import urllib.error
+from collections.abc import Iterator
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -17,10 +19,10 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 from datetime import date
 
 from index import (
-    chunk_markdown, collect_files, doc_date_for, ensure_config, file_sha256,
-    index_file, init_db, load_skill_config, run_index,
+    chunk_markdown, clear_all, collect_files, doc_date_for, ensure_config, file_sha256,
+    index_file, init_db, load_skill_config, main as index_main, run_index,
 )
-from providers import blob_to_vec, cosine_similarity, embed, load_config, vec_to_blob
+from providers import EmbeddingError, blob_to_vec, cosine_similarity, embed, load_config, vec_to_blob
 from search import (
     _sanitise_fts_query, detect_mode, fts_search, load_half_life,
     main as search_main, recency_weight, rrf_merge, snippet,
@@ -132,7 +134,7 @@ class TestFTS5:
         f = workspace / "memory" / "2024-01-01.md"
         f.write_text("# Morning\nDiscussed the new API design with Alice.")
 
-        index_file(db, workspace, f, 1600, None, force=False)
+        index_file(db, workspace, f, 1600, force=False)
 
         results = fts_search(db, "API design", 10)
         assert len(results) >= 1
@@ -144,8 +146,8 @@ class TestFTS5:
         f2 = workspace / "memory" / "2024-01-02.md"
         f2.write_text("# Tuesday\nFixed the authentication bug.")
 
-        index_file(db, workspace, f1, 1600, None, force=False)
-        index_file(db, workspace, f2, 1600, None, force=False)
+        index_file(db, workspace, f1, 1600, force=False)
+        index_file(db, workspace, f2, 1600, force=False)
 
         results = fts_search(db, "authentication", 10)
         assert len(results) >= 1
@@ -158,7 +160,7 @@ class TestFTS5:
     def test_search_no_results(self, db, workspace):
         f = workspace / "memory" / "2024-01-01.md"
         f.write_text("# Test\nNothing relevant here.")
-        index_file(db, workspace, f, 1600, None, force=False)
+        index_file(db, workspace, f, 1600, force=False)
         results = fts_search(db, "xyznonexistent", 10)
         assert results == []
 
@@ -171,7 +173,7 @@ class TestFTS5:
         for i, content in enumerate(contents):
             path = workspace / "memory" / f"{i}.md"
             path.write_text(content)
-            index_file(db, workspace, path, 1600, None, force=False)
+            index_file(db, workspace, path, 1600, force=False)
 
         results = fts_search(db, "alpha-beta", 10)
 
@@ -206,7 +208,7 @@ class TestFTS5:
         for i, content in enumerate(contents):
             path = workspace / "memory" / f"{i}.md"
             path.write_text(content)
-            index_file(db, workspace, path, 1600, None, force=False)
+            index_file(db, workspace, path, 1600, force=False)
 
         results = fts_search(db, query, 20)
 
@@ -242,7 +244,7 @@ class TestRecencyWeighting:
     def test_indexed_chunks_carry_doc_date(self, db, workspace):
         f = workspace / "memory" / "2026-05-01.md"
         f.write_text("# Note\nvisa appointment details")
-        index_file(db, workspace, f, 1600, None, force=False)
+        index_file(db, workspace, f, 1600, force=False)
         row = db.execute("SELECT doc_date FROM chunks").fetchone()
         assert row[0] == "2026-05-01"
 
@@ -264,8 +266,8 @@ class TestRecencyWeighting:
         )
         fresh = workspace / "memory" / "2026-08-05.md"
         fresh.write_text("# Deploy\ndeploy pipeline fixed")
-        index_file(db, workspace, stale, 1600, None, force=False)
-        index_file(db, workspace, fresh, 1600, None, force=False)
+        index_file(db, workspace, stale, 1600, force=False)
+        index_file(db, workspace, fresh, 1600, force=False)
 
         undecayed = fts_search(db, "deploy pipeline", 10)
         assert undecayed[0]["source_file"] == "memory/2026-02-01.md"
@@ -328,10 +330,10 @@ class TestIncrementalIndexing:
         f = ws / "memory" / "test.md"
         f.write_text("# Test\nSome content.")
 
-        count1 = index_file(conn, ws, f, 1600, None, force=False)
+        count1 = index_file(conn, ws, f, 1600, force=False)
         assert count1 == 1
 
-        count2 = index_file(conn, ws, f, 1600, None, force=False)
+        count2 = index_file(conn, ws, f, 1600, force=False)
         assert count2 == 0
 
     def test_changed_file_reindexed(self, setup):
@@ -339,12 +341,12 @@ class TestIncrementalIndexing:
         f = ws / "memory" / "test.md"
         f.write_text("# Test\nOriginal content.")
 
-        count1 = index_file(conn, ws, f, 1600, None, force=False)
+        count1 = index_file(conn, ws, f, 1600, force=False)
         assert count1 == 1
 
         f.write_text("# Test\nUpdated content with more words.")
 
-        count2 = index_file(conn, ws, f, 1600, None, force=False)
+        count2 = index_file(conn, ws, f, 1600, force=False)
         assert count2 == 1
 
         chunks = conn.execute("SELECT content FROM chunks WHERE source_file = ?",
@@ -357,8 +359,8 @@ class TestIncrementalIndexing:
         f = ws / "memory" / "test.md"
         f.write_text("# Test\nContent.")
 
-        index_file(conn, ws, f, 1600, None, force=False)
-        count = index_file(conn, ws, f, 1600, None, force=True)
+        index_file(conn, ws, f, 1600, force=False)
+        count = index_file(conn, ws, f, 1600, force=True)
         assert count == 1
 
 
@@ -379,7 +381,7 @@ class TestFileHashes:
 
         f = ws / "memory" / "test.md"
         f.write_text("# Test\nContent.")
-        index_file(conn, ws, f, 1600, None, force=False)
+        index_file(conn, ws, f, 1600, force=False)
 
         row = conn.execute("SELECT content_hash FROM file_hashes WHERE file_path = ?",
                            ("memory/test.md",)).fetchone()
@@ -725,21 +727,22 @@ class TestAutoIndexOnSearch:
         assert "dentist" in out.lower()
 
 
+@pytest.fixture()
+def install(ws, monkeypatch) -> tuple[Path, Path, Path]:
+    (ws / "memory").mkdir()
+    (ws / "memory" / "note.md").write_text(
+        "# Morning\nPrivate visa appointment.\n# Evening\nPrivate dinner plans."
+    )
+    skill_data = ws / "skills-data" / "memory-search"
+    skill_data.mkdir(parents=True)
+    (ws.parent / "state").mkdir()
+    monkeypatch.setenv("WORKSPACE", str(ws))
+    monkeypatch.setenv("SKILL_DATA", str(skill_data))
+    return ws, skill_data, ws.parent / "state" / "config.json"
+
+
 class TestEmbeddingPrivacy:
     """Only the operator's state config authorises sending memory for embedding."""
-
-    @pytest.fixture()
-    def install(self, ws, monkeypatch):
-        (ws / "memory").mkdir()
-        (ws / "memory" / "note.md").write_text(
-            "# Morning\nPrivate visa appointment.\n# Evening\nPrivate dinner plans."
-        )
-        skill_data = ws / "skills-data" / "memory-search"
-        skill_data.mkdir(parents=True)
-        (ws.parent / "state").mkdir()
-        monkeypatch.setenv("WORKSPACE", str(ws))
-        monkeypatch.setenv("SKILL_DATA", str(skill_data))
-        return ws, skill_data, ws.parent / "state" / "config.json"
 
     @pytest.mark.parametrize("fmt", ["ollama", "openai"])
     @pytest.mark.parametrize("authenticated", [False, True])
@@ -768,7 +771,7 @@ class TestEmbeddingPrivacy:
         )
         with patch("providers.urllib.request.urlopen") as urlopen:
             urlopen.return_value.__enter__.return_value.read.return_value = json.dumps(response).encode()
-            summary = run_index(workspace, skill_data)
+            summary = run_index(workspace, skill_data).summary
             assert "Indexed 2 chunks" in summary
             with sqlite3.connect(skill_data / "index.sqlite") as conn:
                 rows = conn.execute(
@@ -843,7 +846,7 @@ class TestEmbeddingPrivacy:
 
         with patch("providers.Path.read_text", autospec=True, side_effect=read_config):
             with patch("providers.urllib.request.urlopen") as urlopen:
-                assert "Indexed 2 chunks" in run_index(workspace, skill_data)
+                assert "Indexed 2 chunks" in run_index(workspace, skill_data).summary
                 with sqlite3.connect(skill_data / "index.sqlite") as conn:
                     assert conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0] == 0
                     # Cached vectors keep hybrid mode available without
@@ -862,12 +865,13 @@ class TestEmbeddingPrivacy:
         """A named API key must be available before any memory leaves the skill."""
         monkeypatch.delenv("EMBEDDING_API_KEY", raising=False)
         with patch("providers.urllib.request.urlopen") as urlopen:
-            assert embed("private note", {
-                "endpoint": "https://operator.invalid/embed",
-                "model": "operator-model",
-                "format": fmt,
-                "api_key_env": "EMBEDDING_API_KEY",
-            }) is None
+            with pytest.raises(EmbeddingError, match="API key variable is empty"):
+                embed("private note", {
+                    "endpoint": "https://operator.invalid/embed",
+                    "model": "operator-model",
+                    "format": fmt,
+                    "api_key_env": "EMBEDDING_API_KEY",
+                })
             urlopen.assert_not_called()
 
     @pytest.mark.parametrize("embedding", [
@@ -882,7 +886,8 @@ class TestEmbeddingPrivacy:
     def test_incomplete_or_automatic_settings_never_embed(self, embedding):
         """Embedding requires an explicit endpoint, model and supported format."""
         with patch("providers.urllib.request.urlopen") as urlopen:
-            assert embed("private note", embedding) is None
+            with pytest.raises(EmbeddingError):
+                embed("private note", embedding)
             urlopen.assert_not_called()
 
     @pytest.mark.parametrize("template_available", [True, False])
@@ -908,7 +913,7 @@ class TestEmbeddingPrivacy:
         skill_data.mkdir()
         monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-should-never-be-used")
         with patch("providers.urllib.request.urlopen") as urlopen:
-            summary = run_index(workspace, skill_data)
+            summary = run_index(workspace, skill_data).summary
             urlopen.assert_not_called()
         assert "Indexed" in summary
         conn = sqlite3.connect(str(skill_data / "index.sqlite"))
@@ -916,3 +921,429 @@ class TestEmbeddingPrivacy:
             assert conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0] == 0
         finally:
             conn.close()
+
+
+@pytest.fixture()
+def configured_embedding(install, monkeypatch) -> dict:
+    _, _, state_config = install
+    config = {
+        "endpoint": "https://operator.invalid/embed",
+        "model": "model-one",
+        "format": "openai",
+        "api_key_env": "EMBEDDING_API_KEY",
+    }
+    state_config.write_text(json.dumps({"embedding": config}))
+    monkeypatch.setenv("EMBEDDING_API_KEY", "test-embedding-key")
+    return config
+
+
+@pytest.fixture()
+def embedding_server() -> Iterator[MagicMock]:
+    with patch("providers.urllib.request.urlopen") as urlopen:
+        urlopen.return_value.__enter__.return_value.read.return_value = (
+            b'{"data": [{"embedding": [1.0, 0.0]}]}'
+        )
+        yield urlopen
+
+
+class TestEmbeddingRefresh:
+    def test_index_action_prints_the_summary_with_its_failure(
+        self, install, configured_embedding, embedding_server, monkeypatch, capsys,
+    ) -> None:
+        """The index action prints its one-line summary rather than its result object."""
+        embedding_server.side_effect = TimeoutError("test-embedding-key")
+        monkeypatch.setattr(sys, "argv", ["index.py"])
+
+        index_main()
+
+        captured = capsys.readouterr()
+        assert captured.out.startswith("Indexed 2 chunks")
+        assert "Embedded 0 chunks; 2 chunks without a vector" in captured.out
+        assert "Embedding failed: embedding server timed out" in captured.out
+        assert len(captured.out.splitlines()) == 1
+        assert "test-embedding-key" not in captured.out + captured.err
+
+    def test_enabling_embeddings_backfills_unchanged_files(
+        self, install, embedding_server,
+    ) -> None:
+        """Enabling embeddings covers every indexed file without re-indexing it."""
+        workspace, skill_data, state_config = install
+        (workspace / "memory" / "other.md").write_text("# Other\nTravel plans.")
+        run_index(workspace, skill_data)
+        with sqlite3.connect(skill_data / "index.sqlite") as conn:
+            chunks = conn.execute("SELECT chunk_id, indexed_at FROM chunks").fetchall()
+        embedding_server.assert_not_called()
+
+        state_config.write_text(json.dumps({"embedding": {
+            "endpoint": "https://operator.invalid/embed", "model": "m", "format": "openai",
+        }}))
+        summary = run_index(workspace, skill_data).summary
+
+        assert "Indexed 0 chunks" in summary
+        assert "Embedded 3 chunks; 0 chunks without a vector" in summary
+        assert embedding_server.call_count == 3
+        with sqlite3.connect(skill_data / "index.sqlite") as conn:
+            assert conn.execute("SELECT chunk_id, indexed_at FROM chunks").fetchall() == chunks
+            assert conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0] == 3
+        run_index(workspace, skill_data)
+        assert embedding_server.call_count == 3
+
+    def test_failure_stops_the_refresh_and_recovers_on_later_refresh(
+        self, install, configured_embedding, embedding_server,
+    ) -> None:
+        """An outage costs one call per refresh; unchanged chunks recover later."""
+        workspace, skill_data, _ = install
+        (workspace / "memory" / "other.md").write_text("# Other\nTravel plans.")
+        embedding_server.side_effect = urllib.error.URLError("test-embedding-key")
+        for expected_calls in (1, 2):
+            summary = run_index(workspace, skill_data).summary
+            assert embedding_server.call_count == expected_calls
+            assert "Embedded 0 chunks; 3 chunks without a vector" in summary
+            assert "Embedding failed: embedding server unreachable" in summary
+            assert "test-embedding-key" not in summary
+
+        embedding_server.side_effect = None
+        summary = run_index(workspace, skill_data).summary
+        assert embedding_server.call_count == 5
+        assert "Indexed 0 chunks" in summary
+        assert "Embedded 3 chunks; 0 chunks without a vector" in summary
+        with sqlite3.connect(skill_data / "index.sqlite") as conn:
+            assert conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0] == 3
+
+    def test_successes_before_failure_are_kept(
+        self, install, configured_embedding, embedding_server,
+    ) -> None:
+        """A failed call preserves completed vectors and leaves the rest retryable."""
+        workspace, skill_data, _ = install
+        (workspace / "memory" / "other.md").write_text("# Other\nTravel plans.")
+        embedding_server.side_effect = [
+            embedding_server.return_value, urllib.error.URLError("down"),
+        ]
+        summary = run_index(workspace, skill_data).summary
+        assert embedding_server.call_count == 2
+        assert "Embedded 1 chunks; 2 chunks without a vector" in summary
+        first_content = json.loads(embedding_server.call_args_list[0].args[0].data)["input"]
+
+        embedding_server.reset_mock()
+        embedding_server.side_effect = None
+        summary = run_index(workspace, skill_data).summary
+        assert "Embedded 2 chunks; 0 chunks without a vector" in summary
+        assert embedding_server.call_count == 2
+        assert all(
+            json.loads(call.args[0].data)["input"] != first_content
+            for call in embedding_server.call_args_list
+        )
+
+    @pytest.mark.parametrize("durations", [(30, 30), (45, 15)])
+    def test_budget_defers_remaining_chunks_until_the_next_refresh(
+        self, install, configured_embedding, embedding_server, durations,
+    ) -> None:
+        """The 60-second budget spans files and resets on the next refresh."""
+        workspace, skill_data, _ = install
+        (workspace / "memory" / "other.md").write_text("# Other\nTravel plans.")
+        now = [100.0]
+        elapsed = iter(durations)
+
+        def answer(*args, **kwargs):
+            now[0] += next(elapsed)
+            return embedding_server.return_value
+
+        embedding_server.side_effect = answer
+        with patch("index.time.monotonic", side_effect=lambda: now[0]):
+            summary = run_index(workspace, skill_data).summary
+            assert embedding_server.call_count == 2
+            assert "Embedded 2 chunks; 1 chunks without a vector" in summary
+            assert "stopped after 60 seconds" in summary
+            assert embedding_server.call_args_list[0].kwargs["timeout"] == 30
+            assert embedding_server.call_args_list[1].kwargs["timeout"] == min(30, durations[1])
+
+            embedding_server.side_effect = None
+            summary = run_index(workspace, skill_data).summary
+        assert embedding_server.call_count == 3
+        assert "Indexed 0 chunks" in summary
+        assert "Embedded 1 chunks; 0 chunks without a vector" in summary
+
+    @pytest.mark.parametrize("legacy", [False, True])
+    def test_model_change_discards_vectors_before_retrying(
+        self, install, configured_embedding, embedding_server, legacy,
+    ) -> None:
+        """A model switch cannot mix new queries with old or unlabelled vectors."""
+        workspace, skill_data, state_config = install
+        run_index(workspace, skill_data)
+        if legacy:
+            with sqlite3.connect(skill_data / "index.sqlite") as conn:
+                conn.execute("DROP TABLE embedding_model")
+        configured_embedding["model"] = "model-two"
+        state_config.write_text(json.dumps({"embedding": configured_embedding}))
+        embedding_server.reset_mock()
+
+        def fail_after_checking_vectors(*args, **kwargs):
+            with sqlite3.connect(skill_data / "index.sqlite") as conn:
+                assert conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0] == 0
+                assert conn.execute("SELECT model FROM embedding_model").fetchone()[0] == "model-two"
+            raise urllib.error.URLError("down")
+
+        embedding_server.side_effect = fail_after_checking_vectors
+        summary = run_index(workspace, skill_data).summary
+        assert embedding_server.call_count == 1
+        assert "Embedded 0 chunks; 2 chunks without a vector" in summary
+
+        embedding_server.side_effect = None
+        embedding_server.return_value.__enter__.return_value.read.return_value = (
+            b'{"data": [{"embedding": [0.0, 1.0]}]}'
+        )
+        summary = run_index(workspace, skill_data).summary
+        assert "Embedded 2 chunks; 0 chunks without a vector" in summary
+        assert all(
+            json.loads(call.args[0].data)["model"] == "model-two"
+            for call in embedding_server.call_args_list
+        )
+        with sqlite3.connect(skill_data / "index.sqlite") as conn:
+            vectors = conn.execute("SELECT embedding FROM embeddings").fetchall()
+        assert [blob_to_vec(row[0]) for row in vectors] == [[0.0, 1.0], [0.0, 1.0]]
+
+    @pytest.mark.parametrize("operation", ["change", "delete", "clear"])
+    def test_removing_chunks_removes_their_vectors(
+        self, install, configured_embedding, embedding_server, operation,
+    ) -> None:
+        """Re-indexing, pruning the last file and clearing leave no old vectors."""
+        workspace, skill_data, _ = install
+        run_index(workspace, skill_data)
+        with sqlite3.connect(skill_data / "index.sqlite") as conn:
+            old_ids = {row[0] for row in conn.execute("SELECT chunk_id FROM embeddings")}
+        assert len(old_ids) == 2
+
+        path = workspace / "memory" / "note.md"
+        if operation == "change":
+            path.write_text("# Updated\nCurrent visa appointment.")
+            # An outage makes any vector left behind unambiguously stale.
+            embedding_server.side_effect = urllib.error.URLError("down")
+            run_index(workspace, skill_data)
+        elif operation == "delete":
+            path.unlink()
+            summary = run_index(workspace, skill_data).summary
+            assert "0 chunks without a vector" in summary
+        else:
+            conn = init_db(skill_data / "index.sqlite")
+            try:
+                clear_all(conn)
+            finally:
+                conn.close()
+
+        with sqlite3.connect(skill_data / "index.sqlite") as conn:
+            assert conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == (
+                1 if operation == "change" else 0
+            )
+
+    @pytest.mark.parametrize("configured", [False, True])
+    def test_refresh_removes_orphans_from_an_existing_index(
+        self, install, configured_embedding, embedding_server, configured,
+    ) -> None:
+        """Refresh repairs vectors without chunks even when embeddings are off."""
+        workspace, skill_data, state_config = install
+        run_index(workspace, skill_data)
+        with sqlite3.connect(skill_data / "index.sqlite") as conn:
+            conn.execute(
+                "INSERT INTO embeddings (chunk_id, embedding) VALUES (?, ?)",
+                (999999, vec_to_blob([0.5, 0.5])),
+            )
+        if not configured:
+            state_config.write_text("{}")
+        run_index(workspace, skill_data)
+        with sqlite3.connect(skill_data / "index.sqlite") as conn:
+            assert conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0] == 2
+            assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+class TestEmbeddingDiagnostics:
+    @pytest.mark.parametrize("failure, reason", [
+        ("unreachable", "embedding server unreachable"),
+        ("http", "HTTP 503"),
+        ("no-vector", "embedding response has no valid vector"),
+        ("empty-key", "API key variable is empty"),
+        ("timeout", "embedding server timed out"),
+        ("bad-json", "JSON response"),
+    ])
+    @pytest.mark.parametrize("fmt", ["openai", "ollama"])
+    def test_index_and_search_explain_failures_without_the_key(
+        self, install, configured_embedding, embedding_server, monkeypatch,
+        capsys, failure, reason, fmt,
+    ) -> None:
+        """Failures expose a safe reason, backlog count and keyword-only fallback."""
+        workspace, skill_data, state_config = install
+        configured_embedding["format"] = fmt
+        state_config.write_text(json.dumps({"embedding": configured_embedding}))
+        key = "test-embedding-key"
+        if failure == "unreachable":
+            embedding_server.side_effect = urllib.error.URLError(key)
+        elif failure == "http":
+            embedding_server.side_effect = urllib.error.HTTPError(
+                f"https://operator.invalid/{key}", 503, key, {}, None,
+            )
+        elif failure == "no-vector":
+            embedding_server.return_value.__enter__.return_value.read.return_value = (
+                json.dumps({"error": key}).encode()
+            )
+        elif failure == "empty-key":
+            monkeypatch.setenv("EMBEDDING_API_KEY", " \t ")
+        elif failure == "timeout":
+            embedding_server.side_effect = TimeoutError(key)
+        else:
+            embedding_server.return_value.__enter__.return_value.read.return_value = key.encode()
+
+        summary = run_index(workspace, skill_data).summary
+        assert "Embedded 0 chunks; 2 chunks without a vector" in summary
+        assert "Embedding failed:" in summary
+        assert reason in summary
+        assert key not in summary
+
+        embedding_server.reset_mock()
+        monkeypatch.setattr(sys, "argv", ["search.py", "visa"])
+        search_main()
+        captured = capsys.readouterr()
+        assert "Semantic search unavailable:" in captured.out
+        assert reason in captured.out
+        assert "keyword results only" in captured.out
+        assert "Private visa appointment" in captured.out
+        assert captured.out.count("Semantic search unavailable:") == 1
+        assert key not in captured.out + captured.err
+        assert embedding_server.call_count == (0 if failure == "empty-key" else 1)
+
+    @pytest.mark.parametrize("cached_vectors", [False, True])
+    @pytest.mark.parametrize("as_json", [False, True])
+    @pytest.mark.parametrize("mode", ["", "hybrid", "vector", "fts"])
+    def test_refresh_failure_skips_query_embedding_and_reports_once(
+        self, install, configured_embedding, embedding_server, monkeypatch,
+        capsys, cached_vectors, as_json, mode,
+    ) -> None:
+        """A failed refresh supplies the search diagnostic without another call."""
+        workspace, skill_data, _ = install
+        if cached_vectors:
+            run_index(workspace, skill_data)
+            (workspace / "memory" / "later.md").write_text("# Later\nDinner plans.")
+        embedding_server.reset_mock()
+        embedding_server.side_effect = TimeoutError("test-embedding-key")
+        args = ["search.py", "visa"]
+        if as_json:
+            args += ["--json"]
+        if mode:
+            args += ["--mode", mode]
+        monkeypatch.setattr(sys, "argv", args)
+
+        with patch("search.embed", side_effect=EmbeddingError("query call failed")) as query_embed:
+            search_main()
+            query_embed.assert_not_called()
+
+        captured = capsys.readouterr()
+        assert embedding_server.call_count == 1
+        assert "Private visa appointment" in captured.out
+        message = captured.err if as_json else captured.out
+        assert message.count("Semantic search unavailable:") == 1
+        assert "embedding server timed out" in message
+        assert "keyword results only" in message
+        assert "query call failed" not in captured.out + captured.err
+        assert "test-embedding-key" not in captured.out + captured.err
+        if as_json:
+            assert len(json.loads(captured.out)) == 1
+
+    @pytest.mark.parametrize("mode", ["", "hybrid", "vector"])
+    @pytest.mark.parametrize("empty_index", [False, True])
+    def test_no_vectors_skips_query_embedding_without_a_message(
+        self, install, configured_embedding, embedding_server, monkeypatch,
+        capsys, mode, empty_index,
+    ) -> None:
+        """No vectors means no query call, whether the index is empty or deferred."""
+        workspace, skill_data, _ = install
+        if empty_index:
+            (workspace / "memory" / "note.md").unlink()
+        args = ["search.py", "visa"]
+        if mode:
+            args += ["--mode", mode]
+        monkeypatch.setattr(sys, "argv", args)
+
+        # Expiring the refresh budget leaves nonempty memory without vectors.
+        with patch("index.time.monotonic", side_effect=[0, 60]):
+            search_main()
+
+        captured = capsys.readouterr()
+        embedding_server.assert_not_called()
+        with sqlite3.connect(skill_data / "index.sqlite") as conn:
+            assert conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0] == 0
+        assert "Semantic search unavailable" not in captured.out
+        assert captured.err == ""
+        assert ("No results found." if empty_index else "Private visa appointment") in captured.out
+
+    @pytest.mark.parametrize("mode", ["", "hybrid", "vector"])
+    @pytest.mark.parametrize("as_json", [False, True])
+    @pytest.mark.parametrize("refresh_succeeds", [False, True])
+    def test_query_failure_reports_its_reason_after_a_healthy_refresh(
+        self, install, configured_embedding, embedding_server, monkeypatch,
+        capsys, mode, as_json, refresh_succeeds,
+    ) -> None:
+        """After a successful or idle refresh, a failed query reports its own reason."""
+        workspace, skill_data, _ = install
+        run_index(workspace, skill_data)
+        embedding_server.reset_mock()
+        failure = urllib.error.HTTPError(
+            "https://operator.invalid/embed", 502, "test-embedding-key", {}, None,
+        )
+        if refresh_succeeds:
+            (workspace / "memory" / "later.md").write_text("# Later\nDinner plans.")
+            embedding_server.side_effect = [embedding_server.return_value, failure]
+        else:
+            embedding_server.side_effect = failure
+        args = ["search.py", "visa"]
+        if mode:
+            args += ["--mode", mode]
+        if as_json:
+            args += ["--json"]
+        monkeypatch.setattr(sys, "argv", args)
+        search_main()
+        captured = capsys.readouterr()
+        assert embedding_server.call_count == (2 if refresh_succeeds else 1)
+        assert json.loads(embedding_server.call_args.args[0].data)["input"] == "visa"
+        assert "Private visa appointment" in captured.out
+        message = captured.err if as_json else captured.out
+        assert "Semantic search unavailable: embedding server returned HTTP 502" in message
+        assert message.count("Semantic search unavailable:") == 1
+        assert "keyword results only" in message
+        assert "test-embedding-key" not in captured.out + captured.err
+        if as_json:
+            assert len(json.loads(captured.out)) == 1
+
+    @pytest.mark.parametrize("configured", [False, True])
+    def test_keyword_search_has_no_semantic_availability_message(
+        self, install, configured_embedding, embedding_server, monkeypatch,
+        capsys, configured,
+    ) -> None:
+        """Unconfigured and explicitly keyword-only searches retain their output."""
+        workspace, skill_data, state_config = install
+        run_index(workspace, skill_data)
+        if not configured:
+            state_config.write_text("{}")
+        embedding_server.reset_mock()
+        args = ["search.py", "visa"]
+        if configured:
+            args += ["--mode", "fts"]
+        monkeypatch.setattr(sys, "argv", args)
+        search_main()
+        captured = capsys.readouterr()
+        embedding_server.assert_not_called()
+        assert captured.out.startswith("--- Result 1")
+        assert "Private visa appointment" in captured.out
+        assert "Semantic search unavailable" not in captured.out + captured.err
+
+    @pytest.mark.parametrize("vector", [[], None, "not-a-vector", [True], ["1"], [float("nan")], [1e300]])
+    @pytest.mark.parametrize("fmt", ["openai", "ollama"])
+    def test_missing_or_invalid_vectors_are_embedding_failures(
+        self, configured_embedding, embedding_server, vector, fmt,
+    ) -> None:
+        """Only nonempty finite numeric vectors can be stored or compared."""
+        configured_embedding["format"] = fmt
+        response = {"data": [{"embedding": vector}], "embeddings": [vector]}
+        embedding_server.return_value.__enter__.return_value.read.return_value = (
+            json.dumps(response).encode()
+        )
+        with pytest.raises(EmbeddingError, match="no valid vector"):
+            embed("visa", configured_embedding)

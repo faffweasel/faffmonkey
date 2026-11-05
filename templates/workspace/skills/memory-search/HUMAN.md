@@ -72,5 +72,25 @@ useful; semantic search is an upgrade, not a requirement.
   so it stays current even when the agent goes days without
   searching. Both are incremental and hash-based, so unchanged files
   cost one hash each. No cron job and no manual index step are needed.
+- With `embedding` configured in `state/config.json`, each refresh also
+  embeds every chunk without a vector, including chunks from unchanged
+  files. It stops at the first failed embedding call or after 60 seconds
+  of embedding; later refreshes continue with the remaining chunks.
+  The time budget leaves time for the query within the skill's
+  300-second limit.
+- The index records the embedding model. Changing `embedding.model`
+  deletes all vectors before re-embedding with the new model, within
+  the same per-refresh budget. Changed and deleted files lose their vectors with their
+  chunks; each refresh also removes any leftover vectors without chunks.
+- With embeddings configured, the refresh line in the runtime logs
+  reports how many chunks were embedded and how many still lack a
+  vector, plus the reason if embedding failed. A search whose refresh
+  failed to embed reports that failure without calling the server again.
+  If the refresh did not fail but left no vectors, search skips query
+  embedding without an availability message. Otherwise, a failed query
+  embedding reports its own reason. Failure messages say semantic search
+  is unavailable and results are keyword results only. With `--json`,
+  the message goes to stderr to preserve structured results. `--mode fts`
+  uses keywords without attempting query embedding.
 - The index is disposable: `index --clear` (or delete the sqlite file)
   and the next search rebuilds it.

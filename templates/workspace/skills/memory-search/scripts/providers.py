@@ -1,12 +1,13 @@
 """Embedding provider abstraction for memory-search skill.
 
 Reads the embedding block from state/config.json outside the workspace.
-Supports OpenAI-compatible and Ollama /api/embed formats. Returns None
-if embeddings are unconfigured or unavailable (FTS5-only mode).
+Supports OpenAI-compatible and Ollama /api/embed formats. Failures raise
+EmbeddingError with a reason safe to include in search and index output.
 """
 from __future__ import annotations
 
 import json
+import math
 import os
 import struct
 import urllib.error
@@ -14,6 +15,10 @@ import urllib.request
 from pathlib import Path
 
 USER_AGENT = "Mozilla/5.0 (faffmonkey memory-search)"
+
+
+class EmbeddingError(Exception):
+    """An embedding failure whose message contains no provider-supplied text."""
 
 
 def load_config(workspace: Path) -> dict | None:
@@ -28,60 +33,55 @@ def load_config(workspace: Path) -> dict | None:
     return embedding if isinstance(embedding, dict) else None
 
 
-def _embed_openai_compat(text: str, endpoint: str, api_key: str, model: str) -> list[float] | None:
-    body = json.dumps({"input": text, "model": model}).encode()
-    headers = {
-        "Content-Type": "application/json",
-        "User-Agent": USER_AGENT,
-    }
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-    req = urllib.request.Request(endpoint, data=body, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read())
-        return data["data"][0]["embedding"]
-    except (urllib.error.URLError, KeyError, IndexError, json.JSONDecodeError, OSError):
-        return None
-
-
-def _embed_ollama(text: str, endpoint: str, api_key: str, model: str) -> list[float] | None:
-    body = json.dumps({"input": text, "model": model}).encode()
-    headers = {
-        "Content-Type": "application/json",
-        "User-Agent": USER_AGENT,
-    }
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-    req = urllib.request.Request(endpoint, data=body, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read())
-        return data["embeddings"][0]
-    except (urllib.error.URLError, KeyError, IndexError, json.JSONDecodeError, OSError):
-        return None
-
-
-def embed(text: str, embedding_config: dict) -> list[float] | None:
+def embed(text: str, embedding_config: dict, timeout: float = 30) -> list[float]:
     endpoint = embedding_config.get("endpoint")
     model = embedding_config.get("model")
     fmt = embedding_config.get("format")
     env_var = embedding_config.get("api_key_env", "")
     if not isinstance(endpoint, str) or not endpoint.strip():
-        return None
+        raise EmbeddingError("embedding endpoint is missing")
     if not isinstance(model, str) or not model.strip():
-        return None
-    if fmt not in ("openai", "ollama") or not isinstance(env_var, str):
-        return None
+        raise EmbeddingError("embedding model is missing")
+    if fmt not in ("openai", "ollama"):
+        raise EmbeddingError("embedding format must be openai or ollama")
+    if not isinstance(env_var, str):
+        raise EmbeddingError("API key variable name is invalid")
 
     api_key = ""
     if env_var:
         api_key = os.environ.get(env_var, "").strip()
         if not api_key:
-            return None
-    if fmt == "openai":
-        return _embed_openai_compat(text, endpoint, api_key, model)
-    return _embed_ollama(text, endpoint, api_key, model)
+            raise EmbeddingError("API key variable is empty")
+
+    body = json.dumps({"input": text, "model": model}).encode()
+    headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    try:
+        req = urllib.request.Request(endpoint, data=body, headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        raise EmbeddingError(f"embedding server returned HTTP {exc.code}") from None
+    except TimeoutError:
+        raise EmbeddingError("embedding server timed out") from None
+    except (urllib.error.URLError, OSError):
+        raise EmbeddingError("embedding server unreachable") from None
+    except ValueError:
+        raise EmbeddingError("invalid embedding endpoint or JSON response") from None
+
+    try:
+        vec = data["data"][0]["embedding"] if fmt == "openai" else data["embeddings"][0]
+        valid = isinstance(vec, list) and bool(vec) and all(
+            type(value) in (int, float) and math.isfinite(value) for value in vec
+        )
+        if valid:
+            vec_to_blob(vec)
+    except (KeyError, IndexError, TypeError, OverflowError, struct.error):
+        valid = False
+    if not valid:
+        raise EmbeddingError("embedding response has no valid vector")
+    return vec
 
 
 def vec_to_blob(vec: list[float]) -> bytes:

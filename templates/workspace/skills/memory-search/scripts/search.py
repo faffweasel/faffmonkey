@@ -16,7 +16,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).parent))
-from providers import blob_to_vec, cosine_similarity, embed, load_config
+from providers import EmbeddingError, blob_to_vec, cosine_similarity, embed, load_config
 
 DEFAULT_HALF_LIFE_DAYS = 30.0
 
@@ -259,7 +259,7 @@ def main() -> None:
 
     # Self-maintaining: build or refresh the index before every query, so
     # no manual or scheduled index step is required.
-    run_index(workspace, skill_data)
+    refresh = run_index(workspace, skill_data)
 
     conn = sqlite3.connect(str(db_path))
     effective_mode = detect_mode(conn, mode)
@@ -274,15 +274,33 @@ def main() -> None:
     fts_results: list[dict] = []
     vec_results: list[dict] = []
 
+    embedding_config = load_config(workspace)
+    query_vec = None
+    embedding_error = refresh.embedding_error
+    if (
+        embedding_config is not None
+        and mode != "fts"
+        and embedding_error is None
+        and has_embeddings(conn)
+    ):
+        try:
+            query_vec = embed(query, embedding_config)
+        except EmbeddingError as exc:
+            embedding_error = str(exc)
+    if embedding_error is not None:
+        effective_mode = "fts"
+        print(
+            f"Semantic search unavailable: {embedding_error}; results are keyword results only.",
+            file=sys.stderr if as_json else sys.stdout,
+        )
+    elif query_vec is None and embedding_config is not None:
+        effective_mode = "fts"
+
     if effective_mode in ("fts", "hybrid"):
         fts_results = fts_search(conn, query, top_k, today=today, half_life_days=half_life)
 
-    if effective_mode in ("vector", "hybrid"):
-        embedding_config = load_config(workspace)
-        if embedding_config:
-            query_vec = embed(query, embedding_config)
-            if query_vec:
-                vec_results = vector_search(conn, query_vec, top_k, today=today, half_life_days=half_life)
+    if effective_mode in ("vector", "hybrid") and query_vec is not None:
+        vec_results = vector_search(conn, query_vec, top_k, today=today, half_life_days=half_life)
 
     if effective_mode == "hybrid" and fts_results and vec_results:
         results = rrf_merge(fts_results, vec_results, top_k)

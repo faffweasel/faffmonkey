@@ -41,7 +41,7 @@ search --check     report index status without searching
 
 - `--top-k N`: number of results (default 10)
 - `--mode hybrid|fts|vector`: hybrid (keyword + semantic) is the default when embeddings exist, fts otherwise
-- `--json`: structured output
+- `--json`: structured output; semantic search availability messages go to stderr
 - `--no-recency`: disable recency weighting for this search
 
 Results show source file, line range, and heading path:
@@ -56,7 +56,7 @@ The user mentioned the visa appointment is on May 16...
 
 - Results are recency-weighted: a match from today outranks an equally good match from months ago, so the top result reflects the current state, not a stale note. When you specifically want the oldest mentions ("when did I first mention..."), pass `--no-recency`.
 - For fuller context, file_read the source file at the line range shown.
-- FTS mode is keyword-based (OR across query terms), good for names, IDs, and specific terms; it misses conceptual matches with different wording. A hyphenated term such as `alpha-beta` requires adjacent words in order, matching both `alpha-beta` and `alpha beta`. Operator words such as `AND` are searched literally. Vector/hybrid finds meaning-based matches but needs a configured embedding provider (see HUMAN.md); without one, search silently falls back to FTS.
+- FTS mode is keyword-based (OR across query terms), good for names, IDs, and specific terms; it misses conceptual matches with different wording. A hyphenated term such as `alpha-beta` requires adjacent words in order, matching both `alpha-beta` and `alpha beta`. Operator words such as `AND` are searched literally. Vector/hybrid finds meaning-based matches but needs a configured embedding provider (see HUMAN.md). When configured semantic search cannot embed the query, the output says why it is unavailable and that results are keyword results only. Without an embedding provider, search uses FTS.
 - No matches does not mean the fact is absent: try different terms, or use file_search if you know the literal text.
 
 ## Limitations
