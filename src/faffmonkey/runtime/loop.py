@@ -1180,6 +1180,11 @@ class AgentLoop:
         if self._goal is None or not self._goal.active:
             return None
 
+        self._refresh_history()
+        if (self._store is not None and self._session_id is not None
+                and self._store.get_approval(self._session_id) is not None):
+            return None
+
         if self._goal.turn_count >= self._goal.max_turns:
             self._goal.active = False
             self._persist_goal()
@@ -1189,7 +1194,6 @@ class AgentLoop:
             )
 
         self._turn_arrived_at = datetime.now(timezone.utc)
-        self._refresh_history()
         prompt = make_continuation_prompt(self._goal.text)
         self.history.append(Message(role="user", content=prompt))
         self._persist_message("user", prompt)
@@ -1492,7 +1496,7 @@ class AgentLoop:
                         except Exception:
                             logger.exception("failed to send goal update")
                             continue
-                    continue
+                        continue
 
                 msg = self.channel.receive()
                 if msg is None:

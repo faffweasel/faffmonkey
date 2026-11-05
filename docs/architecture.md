@@ -625,6 +625,11 @@ versions stay until the operator deletes them.
 `/goal <text>` starts lightweight autonomous execution: each turn
 re-injects the goal, a `GOAL_DONE` token stops the loop, a turn budget
 (default 20) bounds it, and user input preempts.
+A waiting approval request in the goal's conversation pauses goal turns
+without spending the turn budget. Channel messages are still handled,
+including `/approve`, `/decline` and `/goal stop`. The goal resumes when
+the request is answered on any channel or process sharing the conversation,
+or ended by rollover, `/new` or `/clear`.
 
 ## Seams and wiring
 

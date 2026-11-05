@@ -3921,6 +3921,158 @@ def _assert_answered_calls(messages: list[Message]) -> None:
     assert not waiting
 
 
+class TestGoalApprovals:
+    @pytest.fixture
+    def goal_loop(self, tmp_path: Path) -> tuple[AgentLoop, MagicMock]:
+        provider = _make_provider()
+        loop = _approval_loop(tmp_path, provider)
+        loop.handle_message("/goal finish the task")
+        provider.complete.return_value = CompletionResponse(model="llama3", text="", tool_calls=[
+            ToolCall(id="ask", name="shell_exec", arguments={"command": "echo approved"}),
+        ])
+        provider.complete.side_effect = [
+            provider.complete.return_value,
+            CompletionResponse(model="llama3", text="done GOAL_DONE"),
+        ]
+        return loop, provider
+
+    @pytest.mark.parametrize("max_turns", [1, 20])
+    def test_waiting_goal_answers_messages_without_spending_turns(
+        self, goal_loop: tuple[AgentLoop, MagicMock], max_turns: int,
+    ) -> None:
+        """Idle passes spend no goal turns, while messages and stopping still work."""
+        from tests.fakes import inbound
+
+        loop, provider = goal_loop
+        loop._goal.max_turns = max_turns
+        provider.complete.side_effect = [
+            provider.complete.return_value,
+            CompletionResponse(model="llama3", text="Your message was answered."),
+        ]
+        for message in [None, None, None, inbound("Are you there?"), None, None, None, inbound("/goal stop"), None]:
+            loop.channel.queue(message)
+        receive = loop.channel.receive
+        observed = []
+
+        def waiting_receive() -> InboundMessage | None:
+            observed.append((provider.complete.call_count, loop._goal.turn_count, loop._goal.active))
+            return receive()
+
+        with patch.object(loop.channel, "poll", return_value=None), patch.object(
+            loop.channel, "receive", side_effect=waiting_receive,
+        ):
+            loop.run()
+
+        assert observed[:4] == [(1, 1, True)] * 4
+        assert observed[4:8] == [(2, 1, True)] * 4
+        assert loop._goal.turn_count == 1
+        assert not loop._goal.active
+        assert loop.channel.sent_text == [
+            "Approval needed: echo approved. Reply /approve or /decline.",
+            "Your message was answered.",
+            "Goal stopped after 1 turns.",
+        ]
+
+    @pytest.mark.parametrize("answer", ["/approve", "/decline"])
+    @pytest.mark.parametrize("other_store", [False, True])
+    def test_answer_resumes_goal(
+        self, goal_loop: tuple[AgentLoop, MagicMock], tmp_path: Path,
+        answer: str, other_store: bool,
+    ) -> None:
+        """Either answer releases the goal, including through another channel's store."""
+        from tests.fakes import inbound
+
+        loop, provider = goal_loop
+        answerer = _approval_loop(tmp_path, _make_provider("Approval handled."), "cli") if other_store else loop
+        if answer == "/approve" and not other_store:
+            provider.complete.side_effect = [
+                provider.complete.return_value,
+                CompletionResponse(model="llama3", text="Approval handled."),
+                CompletionResponse(model="llama3", text="done GOAL_DONE"),
+            ]
+        for message in [None, None, None, inbound(answer), None]:
+            loop.channel.queue(message)
+        receive = loop.channel.receive
+        observed = []
+
+        def waiting_receive() -> InboundMessage | None:
+            message = receive()
+            if loop._goal.active:
+                observed.append((provider.complete.call_count, loop._goal.turn_count))
+            if other_store and message is not None:
+                answerer.handle_message(message.text)
+                assert answerer._store is not loop._store
+                assert answerer._session_id == loop._session_id
+                return None
+            return message
+
+        handler = MagicMock(return_value=ToolResult(id="unused", content="approved output"))
+        try:
+            with patch.object(loop.channel, "poll", return_value=None), patch.object(
+                loop.channel, "receive", side_effect=waiting_receive,
+            ), patch.dict(answerer._tools._handlers, {"shell_exec": handler}):
+                loop.run()
+        finally:
+            if other_store and answerer._store is not None:
+                answerer._store.close()
+
+        assert observed == [(1, 1)] * 4
+        assert loop._goal.turn_count == 2
+        assert not loop._goal.active
+        assert "Goal completed in 2 turns." in loop.channel.sent_text[-1]
+        assert provider.complete.call_count == (3 if answer == "/approve" and not other_store else 2)
+        assert handler.call_count == (1 if answer == "/approve" else 0)
+        messages = provider.complete.call_args.args[0].messages
+        assert f"{'Approved' if answer == '/approve' else 'Declined'}: echo approved" in [
+            message.content for message in messages
+        ]
+        _assert_answered_calls(messages)
+
+    @pytest.mark.parametrize("transition", ["rollover", "/new", "/clear"])
+    def test_session_transition_resumes_goal(
+        self, goal_loop: tuple[AgentLoop, MagicMock], transition: str,
+    ) -> None:
+        """Ending the request's session releases the goal into the new conversation."""
+        from faffmonkey.runtime.scheduler import _retire_main_session
+        from tests.fakes import inbound
+
+        loop, provider = goal_loop
+        for _ in range(5):
+            loop.channel.queue(None)
+        receive = loop.channel.receive
+        observed = []
+        old_session = loop._session_id
+
+        def waiting_receive() -> InboundMessage | None:
+            message = receive()
+            if loop._goal.active:
+                observed.append((provider.complete.call_count, loop._goal.turn_count))
+            if len(observed) == 4 and loop._goal.active:
+                if transition == "rollover":
+                    store = SessionStore(loop._db_path)
+                    try:
+                        assert _retire_main_session(store, MAIN_SESSION_KEY, old_session) == "rotated"
+                    finally:
+                        store.close()
+                else:
+                    return inbound(transition)
+            return message
+
+        with patch.object(loop.channel, "poll", return_value=None), patch.object(
+            loop.channel, "receive", side_effect=waiting_receive,
+        ), patch.object(loop, "_do_daily_note", return_value=True):
+            loop.run()
+
+        assert observed == [(1, 1)] * 4
+        assert provider.complete.call_count == 2
+        assert loop._goal.turn_count == 2
+        assert loop._session_id != old_session
+        assert "Goal completed in 2 turns." in loop.channel.sent_text[-1]
+        assert [message.content for message in provider.complete.call_args.args[0].messages[1:]] == [
+            "[Continuing toward goal: finish the task]",
+        ]
+
+
 class TestConversationApprovals:
     @pytest.mark.parametrize("channel_id", ["telegram", "discord", "cli"])
     def test_request_ends_turn_and_answers_the_entire_batch(self, tmp_path, channel_id):
