@@ -9,6 +9,7 @@ Tracks seen items to avoid surfacing the same content across runs.
 Usage:
   feed_fetch.py                          — fetch all digests (dedup on)
   feed_fetch.py --digest Boxing          — fetch feeds for one digest
+  feed_fetch.py --digest Boxing --check-urls URL ... — filter and remember search URLs
   feed_fetch.py --url <feed_url>         — fetch a single feed URL (no dedup)
   feed_fetch.py --list                   — list configured digests and feeds
   feed_fetch.py --days 7                 — override the freshness window for this run
@@ -30,6 +31,7 @@ import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
@@ -73,17 +75,22 @@ def _seen_path(digest_name):
 def load_seen(digest_name):
     """
     Load seen items for a digest.
-    Returns dict: {guid_hash: {"title": str, "first_seen": str, "last_seen": str}}
+    Keys are item hashes or URL hashes prefixed with "url:".
     """
     path = _seen_path(digest_name)
     if not os.path.isfile(path):
         return {}
     try:
         with open(path, encoding="utf-8") as f:
-            return json.load(f)
+            return _prune_seen(json.load(f))
     except (json.JSONDecodeError, OSError) as e:
         print(f"Warning: Could not read {path}: {e}", file=sys.stderr)
         return {}
+
+
+def _prune_seen(seen: dict) -> dict:
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=SEEN_MAX_AGE_DAYS)).date().isoformat()
+    return {k: v for k, v in seen.items() if v.get("last_seen", "") >= cutoff}
 
 
 def save_seen(digest_name, seen):
@@ -91,15 +98,9 @@ def save_seen(digest_name, seen):
     os.makedirs(SEEN_DIR, exist_ok=True)
     path = _seen_path(digest_name)
 
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=SEEN_MAX_AGE_DAYS)).isoformat()
-    pruned = {
-        k: v for k, v in seen.items()
-        if v.get("last_seen", "") >= cutoff[:10]
-    }
-
     try:
         with open(path, "w", encoding="utf-8") as f:
-            json.dump(pruned, f, indent=2)
+            json.dump(_prune_seen(seen), f, indent=2)
     except OSError as e:
         print(f"Warning: Could not write {path}: {e}", file=sys.stderr)
 
@@ -120,19 +121,43 @@ def item_hash(item):
     return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
 
 
+def _url_hash(url: str) -> str | None:
+    """Use the same page identity for feed links and search results."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            return None
+    except ValueError:
+        return None
+    userinfo, separator, host = parts.netloc.rpartition("@")
+    host = host.lower().removeprefix("www.")
+    query = urllib.parse.urlencode([
+        (key, value) for key, value in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+        if not key.startswith("utm_")
+    ])
+    canonical = urllib.parse.urlunsplit((
+        "", f"{userinfo}{separator}{host}", parts.path.rstrip("/"), query, "",
+    ))
+    return "url:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def mark_seen(seen, items):
     """Mark items as seen. Returns the updated seen dict."""
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     for item in items:
-        h = item_hash(item)
-        if h in seen:
-            seen[h]["last_seen"] = now
-        else:
-            seen[h] = {
-                "title": (item.get("title") or "")[:100],
-                "first_seen": now,
-                "last_seen": now,
-            }
+        url_key = _url_hash(item.get("link") or "")
+        keys = [item_hash(item)]
+        if url_key is not None:
+            keys.append(url_key)
+        for key in keys:
+            if key in seen:
+                seen[key]["last_seen"] = now
+            else:
+                seen[key] = {
+                    "title": (item.get("title") or "")[:100],
+                    "first_seen": now,
+                    "last_seen": now,
+                }
     return seen
 
 
@@ -140,12 +165,16 @@ def filter_unseen(items, seen):
     """Filter items to only those not in the seen set. Returns (new_items, seen_count)."""
     new_items = []
     seen_count = 0
+    page_keys = set(seen)
     for item in items:
         h = item_hash(item)
-        if h in seen:
+        url_key = _url_hash(item.get("link") or "")
+        if h in seen or (url_key is not None and url_key in page_keys):
             seen_count += 1
         else:
             new_items.append(item)
+        if url_key is not None:
+            page_keys.add(url_key)
     return new_items, seen_count
 
 
@@ -420,6 +449,7 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description="Digest feed fetcher with dedup")
     parser.add_argument("--digest", type=str, help="Fetch feeds for a specific digest by name")
+    parser.add_argument("--check-urls", nargs="*", metavar="URL", help="Filter and remember web search URLs for --digest")
     parser.add_argument("--url", type=str, help="Fetch a single feed URL (no dedup)")
     parser.add_argument("--days", type=int, help="Override the digest's freshness window (days)")
     parser.add_argument("--list", action="store_true", help="List configured digests")
@@ -435,7 +465,10 @@ if __name__ == "__main__":
         reset_seen(args.reset)
         sys.exit(0)
 
-    if args.seen_stats:
+    if args.check_urls is not None and not args.digest:
+        parser.error("--check-urls requires --digest NAME")
+
+    if args.check_urls is None and args.seen_stats:
         digests = load_digests()
         for d in digests:
             seen = load_seen(d["name"])
@@ -449,7 +482,7 @@ if __name__ == "__main__":
         print(f"\nSeen data location: {SEEN_DIR}")
         sys.exit(0)
 
-    if args.url:
+    if args.check_urls is None and args.url:
         print(f"Fetching: {args.url}", file=sys.stderr)
         xml_bytes = fetch_feed(args.url)
         items = parse_feed(xml_bytes, source_url=args.url)
@@ -469,7 +502,7 @@ if __name__ == "__main__":
 
     digests = load_digests()
 
-    if args.list:
+    if args.check_urls is None and args.list:
         if not digests:
             print("No digests configured.")
         else:
@@ -497,6 +530,18 @@ if __name__ == "__main__":
         if not digests:
             print(f"No digest named: {args.digest}")
             sys.exit(1)
+
+    if args.check_urls is not None:
+        for url in args.check_urls:
+            if _url_hash(url) is None:
+                parser.error(f"invalid web search URL: {url}")
+        digest_name = digests[0]["name"]
+        candidates = [{"link": url} for url in args.check_urls]
+        seen = load_seen(digest_name)
+        unseen, _ = filter_unseen(candidates, seen)
+        save_seen(digest_name, mark_seen(seen, candidates))
+        print("\n".join(item["link"] for item in unseen) if unseen else "No unseen URLs.")
+        sys.exit(0)
 
     if not digests:
         print("No digests to process.")

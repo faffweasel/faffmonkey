@@ -54,6 +54,8 @@ agent-side filtering, delivery on your schedule.
   not in the cron job's prompt: the prompt should only say
   "follow skills/digest-engine/SKILL.md", so that changing the skill
   changes every digest.
-- Dedup state lives in `skills-data/digest-engine/seen/`; delete a digest's
-  file (or use `--reset`) to let items resurface after config changes.
+- Web search results and feed items are both remembered by URL for 90 days
+  after their last appearance, separately for each digest. Dedup state lives
+  in `skills-data/digest-engine/seen/`; delete a digest's file (or use `--reset`)
+  to clear its item and URL history after config changes.
 - Composed digests land in `workspace/shared/digests/`.

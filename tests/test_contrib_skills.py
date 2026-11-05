@@ -5,7 +5,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -768,6 +768,18 @@ _ATOM_SAMPLE = b"""<?xml version="1.0"?>
 
 
 class TestDigestEngine:
+    @pytest.fixture
+    def digest_env(self, monkeypatch, tmp_path: Path) -> dict[str, str]:
+        env = {"WORKSPACE": str(tmp_path), "SKILL_DATA": str(tmp_path / "digest-data")}
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        data = Path(env["SKILL_DATA"])
+        data.mkdir()
+        (data / "digests.json").write_text(json.dumps({
+            "digests": [{"name": "News"}, {"name": "Other"}],
+        }))
+        return env
+
     def _import(self, monkeypatch, tmp_path):
         import importlib
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
@@ -805,9 +817,229 @@ class TestDigestEngine:
 
         extra = dict(items[0])
         extra["guid"] = "guid-3"
+        extra["link"] = "https://ex.com/3"
         new_items, seen_count = ff.filter_unseen(items + [extra], seen)
         assert len(new_items) == 1
         assert seen_count == 2
+
+    @pytest.mark.parametrize("variant", [
+        "https://example.com/live?topic=ai",
+        "http://example.com/live?topic=ai",
+        "https://EXAMPLE.COM/live?topic=ai",
+        "https://www.example.com/live?topic=ai",
+        "https://example.com/live?topic=ai#latest",
+        "https://example.com/live/?topic=ai",
+        "https://example.com/live?topic=ai&utm_source=search",
+        "https://example.com/live?utm_medium=digest&topic=ai&utm_campaign=news",
+        "http://WWW.Example.COM/live/?topic=ai&utm_content=updated#today",
+    ])
+    def test_search_page_is_returned_only_once(self, digest_env, variant: str) -> None:
+        """Cosmetic URL variants cannot resurface a page on a later search check."""
+        url = "https://example.com/live?topic=ai"
+        first = _run("digest-engine", "feed_fetch.py", [
+            "--digest", "News", "--check-urls", url,
+        ], digest_env)
+        assert first.returncode == 0, first.stderr
+        assert first.stdout.splitlines() == [url]
+        later = _run("digest-engine", "feed_fetch.py", [
+            "--digest", "News", "--check-urls", variant,
+        ], digest_env)
+        assert later.returncode == 0, later.stderr
+        assert later.stdout.splitlines() == ["No unseen URLs."]
+
+    def test_search_check_preserves_order_and_remembers_every_result(self, digest_env) -> None:
+        """All supplied results are remembered before the agent chooses what makes the cut."""
+        urls = ["https://example.com/z", "https://example.com/a", "https://example.com/m"]
+        first = _run("digest-engine", "feed_fetch.py", [
+            "--digest", "News", "--check-urls", *urls,
+        ], digest_env)
+        assert first.returncode == 0, first.stderr
+        assert first.stdout.splitlines() == urls
+        later = _run("digest-engine", "feed_fetch.py", [
+            "--digest", "News", "--check-urls", *urls[1:],
+        ], digest_env)
+        assert later.returncode == 0, later.stderr
+        assert later.stdout.splitlines() == ["No unseen URLs."]
+
+    @pytest.mark.parametrize("query", ["?page=2", "?topic=ai", "?preview=", "?preview"])
+    def test_non_tracking_query_distinguishes_pages(self, digest_env, query: str) -> None:
+        """Non-tracking query parameters identify a different page."""
+        url = "https://example.com/live"
+        first = _run("digest-engine", "feed_fetch.py", [
+            "--digest", "News", "--check-urls", url,
+        ], digest_env)
+        assert first.returncode == 0, first.stderr
+        other = _run("digest-engine", "feed_fetch.py", [
+            "--digest", "News", "--check-urls", url + query,
+        ], digest_env)
+        assert other.returncode == 0, other.stderr
+        assert other.stdout.splitlines() == [url + query]
+
+    def test_updated_feed_item_cannot_resurface_its_page(
+        self, monkeypatch, tmp_path: Path, digest_env,
+    ) -> None:
+        """Changing a feed ID, title and publication date cannot resurface its link."""
+        ff = self._import(monkeypatch, tmp_path)
+        original = ff.parse_feed(_ATOM_SAMPLE)
+        ff.save_seen("News", ff.mark_seen({}, original))
+        updated = ff.parse_feed(_ATOM_SAMPLE.replace(b"atom-1", b"atom-2")
+                                .replace(b"Atom entry", b"Updated entry")
+                                .replace(b"2026-08-03", b"2026-11-05"))
+        assert ff.filter_unseen(updated, ff.load_seen("News")) == ([], 1)
+
+    def test_feed_id_blocks_a_changed_link_and_records_the_new_url(
+        self, monkeypatch, tmp_path: Path, digest_env,
+    ) -> None:
+        """A stable feed ID suppresses a changed link, which is also remembered for later runs."""
+        ff = self._import(monkeypatch, tmp_path)
+        original = {"guid": "stable-id", "link": "https://example.com/live?tracking=one"}
+        ff.save_seen("News", ff.mark_seen({}, [original]))
+        updated = {**original, "link": "https://example.com/live?tracking=two"}
+        seen = ff.load_seen("News")
+        assert ff.filter_unseen([updated], seen) == ([], 1)
+
+        ff.save_seen("News", ff.mark_seen(seen, [updated]))
+        changed_id = {**updated, "guid": "changed-id"}
+        assert ff.filter_unseen([changed_id], ff.load_seen("News")) == ([], 1)
+
+    @pytest.mark.parametrize("feed_first", [False, True])
+    def test_feed_and_search_share_page_records(
+        self, monkeypatch, tmp_path: Path, digest_env, feed_first: bool,
+    ) -> None:
+        """A page seen through either source is suppressed when the other source offers it."""
+        ff = self._import(monkeypatch, tmp_path)
+        items = ff.parse_feed(_ATOM_SAMPLE)
+        url = "http://WWW.EX.com/a/?utm_source=search#latest"
+        if feed_first:
+            ff.save_seen("News", ff.mark_seen({}, items))
+        result = _run("digest-engine", "feed_fetch.py", [
+            "--digest", "News", "--check-urls", url,
+        ], digest_env)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines() == (["No unseen URLs."] if feed_first else [url])
+        assert ff.filter_unseen(items, ff.load_seen("News")) == ([], 1)
+
+    def test_digests_do_not_share_url_records(self, digest_env) -> None:
+        """A page remembered by one digest remains new to another digest."""
+        url = "https://example.com/live"
+        for digest, expected in (("News", url), ("Other", url), ("News", "No unseen URLs.")):
+            result = _run("digest-engine", "feed_fetch.py", [
+                "--digest", digest, "--check-urls", url,
+            ], digest_env)
+            assert result.returncode == 0, result.stderr
+            assert result.stdout.splitlines() == [expected]
+
+    @pytest.mark.parametrize("with_guid", [False, True])
+    def test_item_hash_seen_file_still_filters_its_items(
+        self, monkeypatch, tmp_path: Path, digest_env, with_guid: bool,
+    ) -> None:
+        """Stored GUID and title+link hashes remain effective alongside URL records."""
+        import hashlib
+
+        ff = self._import(monkeypatch, tmp_path)
+        item = {"title": "A page", "link": "https://example.com/live"}
+        key = "A page|https://example.com/live"
+        if with_guid:
+            item["guid"] = "stable-id"
+            key = "stable-id"
+        today = datetime.now(timezone.utc).date().isoformat()
+        path = Path(digest_env["SKILL_DATA"]) / "seen" / "news.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({hashlib.sha256(key.encode()).hexdigest()[:16]: {
+            "title": "A page", "first_seen": today, "last_seen": today,
+        }}))
+        seen = ff.load_seen("News")
+        assert ff.filter_unseen([item], seen) == ([], 1)
+        ff.save_seen("News", ff.mark_seen(seen, [item]))
+        assert ff.filter_unseen([item], ff.load_seen("News")) == ([], 1)
+
+    def test_linkless_feed_items_keep_id_dedup(self, monkeypatch, tmp_path, digest_env) -> None:
+        """A feed item without a link is remembered by its ID despite a changed title."""
+        ff = self._import(monkeypatch, tmp_path)
+        ff.save_seen("News", ff.mark_seen({}, [{"guid": "one", "title": "Original"}]))
+        items = [{"guid": "one", "title": "Updated"}, {"guid": "two", "title": "Original"}]
+        assert ff.filter_unseen(items, ff.load_seen("News")) == ([items[1]], 1)
+
+    @pytest.mark.parametrize("age", [90, 91])
+    def test_url_and_item_records_expire_together(
+        self, monkeypatch, tmp_path: Path, digest_env, age: int,
+    ) -> None:
+        """URL and item records have the same 90-day retention on both reads and writes."""
+        ff = self._import(monkeypatch, tmp_path)
+        items = [{"link": "https://example.com/live"}, {"guid": "linkless"}]
+        seen = ff.mark_seen({}, items)
+        date = (datetime.now(timezone.utc) - timedelta(days=age)).date().isoformat()
+        for record in seen.values():
+            record["first_seen"] = record["last_seen"] = date
+        path = Path(digest_env["SKILL_DATA"]) / "seen" / "news.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(seen))
+        expected = seen if age == 90 else {}
+        assert ff.load_seen("News") == expected
+        ff.save_seen("News", seen)
+        assert json.loads(path.read_text()) == expected
+        assert ff.filter_unseen(items, ff.load_seen("News")) == (([], 2) if age == 90 else (items, 0))
+
+    def test_reset_clears_item_and_url_records(self, monkeypatch, tmp_path, digest_env) -> None:
+        """Reset makes both stored feed IDs and search URLs eligible again."""
+        ff = self._import(monkeypatch, tmp_path)
+        item = {"guid": "linkless"}
+        ff.save_seen("News", ff.mark_seen({}, [item]))
+        url = "https://example.com/live"
+        first = _run("digest-engine", "feed_fetch.py", [
+            "--digest", "News", "--check-urls", url,
+        ], digest_env)
+        assert first.returncode == 0, first.stderr
+        result = _run("digest-engine", "feed_fetch.py", ["--reset", "News"], digest_env)
+        assert result.returncode == 0, result.stderr
+        assert ff.load_seen("News") == {}
+        assert ff.filter_unseen([item], ff.load_seen("News")) == ([item], 0)
+        later = _run("digest-engine", "feed_fetch.py", [
+            "--digest", "News", "--check-urls", url,
+        ], digest_env)
+        assert later.returncode == 0, later.stderr
+        assert later.stdout.splitlines() == [url]
+
+    def test_duplicate_pages_in_one_batch_are_returned_once(self, digest_env) -> None:
+        """One batch cannot surface several variants of the same page."""
+        urls = ["https://example.com/live", "http://www.example.com/live/#today"]
+        result = _run("digest-engine", "feed_fetch.py", [
+            "--digest", "News", "--check-urls", *urls,
+        ], digest_env)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines() == urls[:1]
+
+    @pytest.mark.parametrize("urls", [[], ["https://example.com/live"]])
+    @pytest.mark.parametrize("extra_args", [[], ["--list"], ["--seen-stats"]])
+    def test_search_check_refuses_an_unconfigured_digest(
+        self, digest_env, urls: list[str], extra_args: list[str],
+    ) -> None:
+        """An unknown digest name cannot create a separate URL history."""
+        result = _run("digest-engine", "feed_fetch.py", [
+            "--digest", "Newz", "--check-urls", *urls, *extra_args,
+        ], digest_env)
+        assert result.returncode == 1
+        assert result.stdout.splitlines() == ["No digest named: Newz"]
+        assert not (Path(digest_env["SKILL_DATA"]) / "seen").exists()
+
+    def test_search_check_matches_configured_digest_case_insensitively(self, digest_env) -> None:
+        """Digest lookup and URL history use the same configured name regardless of casing."""
+        url = "https://example.com/live"
+        for name, expected in (("NEWS", url), ("news", "No unseen URLs.")):
+            result = _run("digest-engine", "feed_fetch.py", [
+                "--digest", name, "--check-urls", url,
+            ], digest_env)
+            assert result.returncode == 0, result.stderr
+            assert result.stdout.splitlines() == [expected]
+
+    def test_invalid_search_url_cannot_partially_record_a_batch(self, digest_env) -> None:
+        """Invalid input is rejected before any URL in its batch is recorded."""
+        result = _run("digest-engine", "feed_fetch.py", [
+            "--digest", "News", "--check-urls", "https://example.com/live", "not-a-url",
+        ], digest_env)
+        assert result.returncode == 2
+        assert "invalid web search URL" in result.stderr
+        assert not (Path(digest_env["SKILL_DATA"]) / "seen").exists()
 
     def test_seen_persistence_under_skill_data(self, monkeypatch, tmp_path):
         monkeypatch.setenv("SKILL_DATA", str(tmp_path / "sd"))
