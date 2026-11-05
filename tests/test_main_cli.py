@@ -131,3 +131,5 @@ def test_chat_joins_main_session_under_main_session_lock(tmp_path: Path) -> None
     kwargs = agent_loop.call_args.kwargs
     assert kwargs["session_key"] == MAIN_SESSION_KEY
     assert kwargs["session_lock"] is main_session_lock(state_dir)
+    assert kwargs["tool_registry"].offered()["shell_exec"] == "ask"
+    assert "shell_exec: ask" in kwargs["system_prompt"]

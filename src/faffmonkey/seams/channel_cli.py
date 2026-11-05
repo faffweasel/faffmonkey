@@ -13,8 +13,9 @@ def discard_typeahead() -> None:
     """Drop anything typed while no prompt was open.
 
     In cooked mode the tty echoes such input raw (backspace shows as ^H)
-    and hands it to the next input() as if it had been entered there, so a
-    stray "y" would answer the next approval prompt.
+    and hands it to the next input() as if it had been entered there.
+    Flushing keeps an unseen command, including /approve, from becoming
+    the next chat message.
     """
     if termios is None:
         return

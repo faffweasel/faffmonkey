@@ -854,3 +854,88 @@ def test_rollover_capture_markers_cover_only_chunk_sessions_without_regression(s
     assert store.daily_note_at(retired.id) == (None if live_only else through)
     assert store.daily_note_at(group.id) is None
     assert store.daily_note_at(outside.id) is None
+
+
+class TestApprovalStorage:
+    def test_request_is_unique_and_survives_other_connections_and_restart(self, db_path):
+        """One durable request belongs to each active conversation."""
+        first = SessionStore(db_path)
+        second = SessionStore(db_path)
+        session = first.get_or_create_main_session("main")
+        call = ToolCall(id="original", name="shell_exec", arguments={"command": "bash script.sh"})
+        hashes = {"script.sh": "hash", "missing.txt": "absent"}
+        assert first.request_approval(session.id, call, hashes)
+        other = ToolCall(id="other", name="file_write", arguments={"path": "new", "content": "no"})
+        assert not second.request_approval(session.id, other, {})
+        stored = second.get_approval(session.id)
+        assert stored.call.name == call.name and stored.call.arguments == call.arguments
+        assert stored.file_hashes == hashes
+        first.close()
+        second.close()
+        reopened = SessionStore(db_path)
+        request = reopened.take_approval(session.id)
+        assert request.call.arguments == call.arguments
+        assert request.call.id != call.id
+        assert request.file_hashes == hashes
+        assert reopened.take_approval(session.id) is None
+        reopened.close()
+
+    def test_consumption_is_visible_to_another_store(self, db_path):
+        """Taking a request prevents it being run twice through separate connections."""
+        first = SessionStore(db_path)
+        second = SessionStore(db_path)
+        session = first.get_or_create_main_session("main")
+        call = ToolCall(id="ask", name="skill_invoke", arguments={"name": "probe", "action": "run"})
+        first.request_approval(session.id, call, {})
+        assert second.take_approval(session.id).call.arguments == call.arguments
+        assert first.take_approval(session.id) is None
+        first.close()
+        second.close()
+
+    def test_retirement_deletes_request_in_the_callers_transaction(self, store):
+        """Rolling back retirement restores the request; committed retirement ends it."""
+        session = store.get_or_create_main_session("main")
+        call = ToolCall(id="ask", name="shell_exec", arguments={"command": "echo pending"})
+        store.request_approval(session.id, call, {})
+        store.begin()
+        store.deactivate_session(session.id)
+        assert store.get_approval(session.id) is None
+        store.rollback()
+        assert store.get_approval(session.id).call.arguments == call.arguments
+        store.deactivate_session(session.id)
+        assert store.get_approval(session.id) is None
+        assert not store.request_approval(session.id, call, {})
+        assert store._conn.execute("SELECT COUNT(*) FROM approval_requests").fetchone()[0] == 0
+
+    def test_clear_deletes_request_without_affecting_another_conversation(self, store):
+        direct = store.get_or_create_main_session("main")
+        group = store.get_or_create_main_session("discord:room")
+        call = ToolCall(id="ask", name="shell_exec", arguments={"command": "echo pending"})
+        assert store.request_approval(direct.id, call, {})
+        assert store.request_approval(group.id, call, {})
+        store.delete_session(direct.id)
+        assert store.get_approval(direct.id) is None
+        assert store.get_approval(group.id).call.arguments == call.arguments
+
+    def test_adding_storage_preserves_existing_history(self, db_path):
+        """Opening a database without the approval table preserves its conversations."""
+        initial = SessionStore(db_path)
+        session = initial.get_or_create_main_session("main")
+        initial.append_message(session.id, "user", "keep this")
+        initial._conn.execute("DROP TABLE approval_requests")
+        initial._conn.commit()
+        initial.close()
+        upgraded = SessionStore(db_path)
+        assert [m.content for m in upgraded.get_history(session.id)] == ["keep this"]
+        call = ToolCall(id="ask", name="shell_exec", arguments={"command": "echo pending"})
+        assert upgraded.request_approval(session.id, call, {})
+        upgraded.close()
+
+    def test_waiting_request_has_no_timeout(self, store):
+        """Age alone never ends an active session's waiting request."""
+        session = store.get_or_create_main_session("main")
+        call = ToolCall(id="ask", name="shell_exec", arguments={"command": "echo pending"})
+        store.request_approval(session.id, call, {})
+        with patch.object(store, "_now", return_value="2099-01-01T00:00:00+00:00"):
+            assert store.get_or_create_main_session("main").id == session.id
+            assert store.get_approval(session.id).call.arguments == call.arguments

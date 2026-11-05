@@ -120,6 +120,8 @@ and Discord move to it too.
 | `/new` | Note this conversation in today's log, then start a new session |
 | `/clear` | Delete this conversation and its notes in the daily log |
 | `/retry` | Replace the latest user message's final reply with a new answer |
+| `/approve` | Run the waiting tool call and continue; see [Security model](architecture.md#security-model) item 4 |
+| `/decline` | Decline the waiting tool call; the agent is not asked to reply |
 | `/model` | Show slots and routing, or change a slot's model or provider; changes are saved. See [Model switching](configuration.md#switching-models-at-runtime) for syntax and requirements |
 | `/compact` | Compact the context now |
 | `/skill <name> [action] [args]` | Read a SKILL.md, or run an action directly |

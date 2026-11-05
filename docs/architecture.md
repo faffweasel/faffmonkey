@@ -1001,23 +1001,42 @@ Defence in depth, from the outside in:
    paths and refuse a path that resolves outside the workspace (a `..`
    that stays inside is allowed). They reject symlinks (writes use
    O_NOFOLLOW).
-4. **Shell controls**: default `ask`. Only `faff chat` can prompt for
-   approval. Under `faff run` (Telegram, Discord) and in cron agent
-   jobs there is no prompt, so `ask` tools are not offered; shell_exec
-   is offered there only when `tools.shell_preapproved` has patterns,
-   and the agent is told it runs only those. Commands matching the glob
+4. **Shell controls**: default `ask`. Telegram and Discord conversations
+   (direct and group) and `faff chat` offer `ask` tools. A call needing
+   approval stores a request in `state/sessions.db` and ends the turn,
+   with a result for every call in the batch. Later calls in that batch
+   do not run, and the agent makes no further model call in that turn;
+   compaction and the memory capture check still run after it. Reply `/approve` to run
+   the stored call once and resume the model, or `/decline` to discard
+   it without a model call. Anyone accepted by the channel can answer.
+   There is one waiting request per conversation, with no timeout,
+   surviving restarts. Direct Telegram, Discord and terminal chat share
+   it; groups answer only their own requests. Rollover's session
+   retirement, `/new` and `/clear` end the request. `/retry` is refused
+   while a request waits. Approval rechecks the blocklist, the current
+   tool permission and the state of workspace files named by the command
+   against the snapshot taken when the request was made; a changed or
+   newly created file prevents execution. The result and the approval
+   exchange are recorded in history, and the reply goes to the channel
+   where `/approve` was typed. Cron agent jobs, the heartbeat and rollover
+   cannot request approval. In cron agent jobs and the heartbeat, `ask`
+   tools are not offered; shell_exec is offered there only when
+   `tools.shell_preapproved` has patterns, and the agent is told it runs
+   only those. Commands matching the glob
    pre-approval list (`tools.shell_preapproved`) run without approval
-   on every channel, cron included. An approval in `faff chat` is bound
-   to the exact command hash with 300s expiry and TOCTOU hash
-   verification of referenced files. A hardline blocklist is checked
+   on every channel, cron included. The approving registry caches an
+   approved shell command by its exact command hash for 300s, with
+   TOCTOU hash verification of referenced files. Commands with
+   workspace-relative globs are not cached. A hardline blocklist is checked
    before pre-approval and approval, with no override. After sanitisation,
    a command containing any of `;`, `&`, `|`, a backtick, `$(`, `>`, `<`,
    or a newline never matches a pre-approval pattern and needs approval.
    At its default `always`, skill_invoke runs any script under `skills/<name>/scripts/`,
    including one the agent has just written, with no approval and
    no blocklist, on every channel; at `ask` each call needs approval,
-   so it is offered only in `faff chat`. The shell controls limit how the
-   agent runs a command, not what code it can run. The system prompt
+   answered with `/approve` or `/decline` in Telegram, Discord and
+   `faff chat`; it is not offered in cron at `ask`. The shell controls
+   limit how the agent runs a command, not what code it can run. The system prompt
    tells the agent to stay in the workspace. This is guidance, not a
    boundary: shell_exec and skill scripts can reach whatever the
    container user can. skill_invoke runs
@@ -1121,8 +1140,8 @@ firewall matter.
 | archive_extract | always | zip and tar (gz, bz2, xz), detected by content; destination must not exist; files and directories only, links and special files skipped; every member checked for traversal, duplicates and protected paths before anything is written; 5000 entries, 100 MB counted on bytes written; extracted to a hidden sibling and renamed on success; files 0644, archive modes not applied; list=true lists without extracting |
 | web_search | always | via SearchProvider seam; errors if unconfigured; refuses a query containing a secret |
 | web_fetch | always | refuses a URL containing a secret; text returned up to 50KB, binary not shown inline; save_to writes the raw response (100 MB cap) to a workspace path under file_write's guards; 30s timeout, SSRF-guarded, follows up to 5 redirects, each hop SSRF-checked |
-| shell_exec | ask | 600s timeout, cwd=workspace, blocklist first |
-| skill_invoke | always | loads SKILL.md, optionally runs an action script; at always, no approval, on every channel; at ask, approved per call in faff chat and not offered elsewhere; scripts inherit the full environment |
+| shell_exec | ask | 600s timeout, cwd=workspace, blocklist first; at ask, approved with /approve or /decline (Security model item 4) |
+| skill_invoke | always | loads SKILL.md, optionally runs an action script; at always, no approval, on every channel; at ask, approved with /approve or /decline (Security model item 4); scripts inherit the full environment |
 
 file_write, file_edit, file_copy, web_fetch save_to and archive_extract refuse a write that would leave less than 1 GB free on the workspace's filesystem; file_move and file_delete are not limited, and code the agent runs (skills, shell_exec) writes directly and is not checked.
 

@@ -16,7 +16,6 @@ except ImportError:
 
 from faffmonkey.cli.init import run_init
 from faffmonkey.config import ConfigError, data_root
-from faffmonkey.seams.channel_cli import discard_typeahead
 from faffmonkey.wiring import WiringError
 
 # Where a channel's implementation lands once its extension is installed.
@@ -128,15 +127,6 @@ def cmd_setup(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
-def _cli_tool_prompt(description: str) -> bool:
-    discard_typeahead()
-    try:
-        answer = input(f"  Allow {description}? [y/N] ")
-        return answer.strip().lower() in ("y", "yes")
-    except (EOFError, KeyboardInterrupt):
-        return False
-
-
 def cmd_chat(args: argparse.Namespace) -> None:
     state_dir = _state_dir_arg(args.state_dir)
     workspace_dir = _workspace_dir_arg(args.workspace_dir)
@@ -160,7 +150,7 @@ def cmd_chat(args: argparse.Namespace) -> None:
         workspace=workspace_dir,
         permissions=runtime.config.tool_permissions,
         shell_preapproved=runtime.config.shell_preapproved,
-        prompt_fn=_cli_tool_prompt,
+        can_request_approval=True,
         tz=str(runtime.config.timezone),
         wrap=True,
         search_provider=runtime.search_provider,
@@ -275,7 +265,7 @@ def cmd_run(args: argparse.Namespace) -> None:
             workspace=workspace_dir,
             permissions=runtime.config.tool_permissions,
             shell_preapproved=runtime.config.shell_preapproved,
-            prompt_fn=None,
+            can_request_approval=True,
             tz=str(runtime.config.timezone),
             wrap=True,
             search_provider=runtime.search_provider,

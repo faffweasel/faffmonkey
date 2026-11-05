@@ -47,6 +47,15 @@ CREATE INDEX IF NOT EXISTS idx_messages_session
     ON messages(session_id, timestamp);
 """
 
+_APPROVAL_SCHEMA_SQL = """\
+CREATE TABLE IF NOT EXISTS approval_requests (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    tool_name TEXT NOT NULL,
+    arguments TEXT NOT NULL,
+    file_hashes TEXT NOT NULL
+);
+"""
+
 
 MAIN_SESSION_KEY = "main"
 
@@ -59,6 +68,12 @@ class Session:
     active: bool
     created_at: str
     updated_at: str
+
+
+@dataclass
+class ApprovalRequest:
+    call: ToolCall
+    file_hashes: dict[str, str]
 
 
 class SessionStore:
@@ -74,6 +89,7 @@ class SessionStore:
         self._conn.execute("PRAGMA secure_delete=ON")
         self._in_transaction = False
         self._init_schema()
+        self._conn.executescript(_APPROVAL_SCHEMA_SQL)
 
     def _init_schema(self) -> None:
         cursor = self._conn.cursor()
@@ -271,6 +287,7 @@ class SessionStore:
         return result
 
     def deactivate_session(self, session_id: str) -> None:
+        self._conn.execute("DELETE FROM approval_requests WHERE session_id = ?", (session_id,))
         self._conn.execute(
             "UPDATE sessions SET active = 0, updated_at = ? WHERE id = ?",
             (self._now(), session_id),
@@ -281,6 +298,52 @@ class SessionStore:
         if not self._in_transaction:
             self._conn.commit()
         logger.info("deactivated session %s", session_id)
+
+    def request_approval(self, session_id: str, call: ToolCall, file_hashes: dict[str, str]) -> bool:
+        """Save one request in the conversation's active session without replacing one."""
+        cursor = self._conn.execute(
+            "INSERT INTO approval_requests (session_id, tool_name, arguments, file_hashes) "
+            "SELECT id, ?, ?, ? FROM sessions WHERE id = ? AND active = 1 "
+            "AND id = (SELECT s.id FROM sessions s WHERE s.channel_id = sessions.channel_id "
+            "AND s.type = 'main' AND s.active = 1 ORDER BY s.updated_at DESC LIMIT 1) "
+            "ON CONFLICT(session_id) DO NOTHING",
+            (call.name, json.dumps(call.arguments), json.dumps(file_hashes), session_id),
+        )
+        if not self._in_transaction:
+            self._conn.commit()
+        return cursor.rowcount == 1
+
+    def get_approval(self, session_id: str) -> ApprovalRequest | None:
+        """Only a request belonging to the conversation's active session counts."""
+        row = self._conn.execute(
+            "SELECT a.* FROM approval_requests a JOIN sessions s ON s.id = a.session_id "
+            "WHERE s.id = ? AND s.active = 1 AND s.id = "
+            "(SELECT id FROM sessions WHERE channel_id = s.channel_id "
+            "AND type = 'main' AND active = 1 ORDER BY updated_at DESC LIMIT 1)",
+            (session_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return ApprovalRequest(
+            call=ToolCall(id=uuid.uuid4().hex, name=row["tool_name"], arguments=json.loads(row["arguments"])),
+            file_hashes=json.loads(row["file_hashes"]),
+        )
+
+    def take_approval(self, session_id: str) -> ApprovalRequest | None:
+        """Consume a request before running it, including across processes and restarts."""
+        own_transaction = not self._in_transaction
+        if own_transaction:
+            self.begin()
+        try:
+            request = self.get_approval(session_id)
+            self._conn.execute("DELETE FROM approval_requests WHERE session_id = ?", (session_id,))
+            if own_transaction:
+                self.commit()
+            return request
+        except Exception:
+            if own_transaction:
+                self.rollback()
+            raise
 
     def delete_session(self, session_id: str) -> None:
         """Delete a session and its messages together, within the caller's transaction if any."""

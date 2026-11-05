@@ -45,6 +45,7 @@ from faffmonkey.runtime.tools import (
     _APPROVAL_TTL,
     _MAX_FILE_READ_BYTES,
     _MAX_FILE_READ_CONTENT_BYTES,
+    ApprovalRequired,
     ToolRegistry,
     _extract_workspace_file_hashes,
     _getaddrinfo_with_timeout,
@@ -58,7 +59,7 @@ from faffmonkey.runtime.tools import (
     validate_workspace_path,
 )
 from faffmonkey.seams.channel_noop import NoopChannel
-from faffmonkey.types import CompletionResponse, ToolCall
+from faffmonkey.types import CompletionResponse, ToolCall, ToolResult
 
 
 def _make_config(**overrides) -> Config:
@@ -131,6 +132,14 @@ def _registry(workspace, permissions=None, **kw):
     """ToolRegistry with the defaults most tests want."""
     kw.setdefault("shell_preapproved", [])
     return ToolRegistry(workspace=workspace, permissions=permissions or {}, **kw)
+
+
+
+def _approve(registry: ToolRegistry, call: ToolCall) -> ToolResult:
+    """Exercise the request and explicit approval phases against the registry."""
+    with pytest.raises(ApprovalRequired) as request:
+        registry.dispatch(call)
+    return registry.dispatch(call, approved_file_hashes=request.value.file_hashes)
 
 
 class TestBlocklist:
@@ -223,161 +232,118 @@ class TestPreApproval:
         "ls x; id", "ls && id", "ls || id", "ls x | grep y", "ls & id",
         "ls `id`", "ls $(id)", "ls > out", "ls < in", "ls x\nid",
     ])
-    def test_shell_syntax_never_preapproved(self, ws: Path, command: str) -> None:
-        """A pre-approval pattern never authorises a chained or redirected command."""
+    def test_shell_syntax_never_preapproved(self, ws, command):
+        """Preapproval never authorises a chained or redirected command."""
         registry = _registry(ws, {"shell_exec": "ask"}, shell_preapproved=["ls *"])
         handler = MagicMock()
         with patch.dict(registry._handlers, {"shell_exec": handler}):
-            result = registry.dispatch(ToolCall(
-                id="tc1", name="shell_exec", arguments={"command": command},
-            ))
+            result = registry.dispatch(ToolCall(id="tc1", name="shell_exec", arguments={"command": command}))
         assert result.is_error
         handler.assert_not_called()
 
-    def test_plain_command_runs_unattended(self, ws: Path) -> None:
-        """A matching plain command needs no prompt to run."""
+    def test_plain_command_runs_unattended(self, ws):
+        """A matching plain command needs no approval request."""
         (ws / "docs").mkdir()
         (ws / "docs" / "marker.txt").write_text("x")
         registry = _registry(ws, {"shell_exec": "ask"}, shell_preapproved=["ls *"])
-        result = registry.dispatch(ToolCall(
-            id="tc1", name="shell_exec", arguments={"command": "ls -la docs"},
-        ))
+        result = registry.dispatch(ToolCall(id="tc1", name="shell_exec", arguments={"command": "ls -la docs"}))
         assert not result.is_error
         assert "marker.txt" in result.content
 
-    def test_compound_command_needs_prompt(self, ws: Path) -> None:
-        """A matching compound command requires the person's approval."""
-        prompt = MagicMock(return_value=False)
-        registry = _registry(
-            ws, {"shell_exec": "ask"}, shell_preapproved=["ls *"], prompt_fn=prompt,
-        )
+    def test_compound_command_needs_approval(self, ws):
+        """A matching compound command requests approval without executing."""
+        registry = _registry(ws, {"shell_exec": "ask"}, shell_preapproved=["ls *"], can_request_approval=True)
         handler = MagicMock()
-        with patch.dict(registry._handlers, {"shell_exec": handler}):
-            result = registry.dispatch(ToolCall(
-                id="tc1", name="shell_exec", arguments={"command": "ls && id"},
-            ))
-        assert result.is_error
-        prompt.assert_called_once_with("shell_exec: ls && id")
+        with patch.dict(registry._handlers, {"shell_exec": handler}), pytest.raises(ApprovalRequired) as request:
+            registry.dispatch(ToolCall(id="tc1", name="shell_exec", arguments={"command": "ls && id"}))
+        assert request.value.call.arguments == {"command": "ls && id"}
         handler.assert_not_called()
 
     def test_preapproved_pattern_matches(self, ws):
-        """A pre-approved command runs unprompted and its output comes back.
-
-        Asserting only "not denied" passes on any other error, so the
-        output itself is checked.
-        """
         (ws / "marker.txt").write_text("x")
-        prompted = []
-        registry = _registry(
-            ws, {"shell_exec": "ask"},
-            shell_preapproved=["ls *", "cat *"],
-            prompt_fn=lambda msg: (prompted.append(msg), False)[1],
-        )
-        call = ToolCall(id="tc1", name="shell_exec", arguments={"command": "ls -la"})
-        result = registry.dispatch(call)
+        registry = _registry(ws, {"shell_exec": "ask"}, shell_preapproved=["ls *", "cat *"], can_request_approval=True)
+        result = registry.dispatch(ToolCall(id="tc1", name="shell_exec", arguments={"command": "ls -la"}))
         assert not result.is_error
         assert "marker.txt" in result.content
-        assert prompted == []
 
-    def test_preapproved_no_match_prompts(self, ws):
-        prompted = []
-        registry = _registry(
-            ws, {"shell_exec": "ask"},
-            shell_preapproved=["ls *"],
-            prompt_fn=lambda msg: (prompted.append(msg), False)[1],
-        )
-        call = ToolCall(id="tc1", name="shell_exec", arguments={"command": "rm file.txt"})
-        result = registry.dispatch(call)
-        assert result.is_error
-        assert "denied" in result.content
-        assert len(prompted) == 1
+    def test_preapproved_no_match_requests_approval(self, ws):
+        registry = _registry(ws, {"shell_exec": "ask"}, shell_preapproved=["ls *"], can_request_approval=True)
+        with pytest.raises(ApprovalRequired):
+            registry.dispatch(ToolCall(id="tc1", name="shell_exec", arguments={"command": "rm file.txt"}))
 
     def test_blocklist_overrides_preapproval(self, ws):
-        """The blocklist refuses a matching plain command before asking approval."""
-        prompt = MagicMock(return_value=True)
-        registry = _registry(
-            ws, {"shell_exec": "ask"},
-            shell_preapproved=["*"],
-            prompt_fn=prompt,
-        )
-        call = ToolCall(id="tc1", name="shell_exec", arguments={"command": "rm -rf /"})
+        registry = _registry(ws, {"shell_exec": "ask"}, shell_preapproved=["*"], can_request_approval=True)
         handler = MagicMock()
         with patch.dict(registry._handlers, {"shell_exec": handler}):
-            result = registry.dispatch(call)
+            result = registry.dispatch(ToolCall(id="tc1", name="shell_exec", arguments={"command": "rm -rf /"}))
         assert result.is_error
-        assert "blocked" in result.content.lower() or "denied" in result.content.lower()
-        prompt.assert_not_called()
+        assert "blocked" in result.content
+        handler.assert_not_called()
+
+    @pytest.mark.parametrize("permission", ["never", "ask", "always"])
+    def test_blocked_command_logs_a_warning_and_returns_a_plain_refusal(
+        self, ws: Path, caplog: pytest.LogCaptureFixture, permission: str,
+    ) -> None:
+        """The blocklist logs and refuses commands before any permission or handler runs."""
+        command = "rm -rf /"
+        registry = _registry(
+            ws, {"shell_exec": permission}, shell_preapproved=["*"], can_request_approval=True,
+        )
+        handler = MagicMock()
+        with caplog.at_level("WARNING", logger="faffmonkey.runtime.tools"), \
+                patch.dict(registry._handlers, {"shell_exec": handler}):
+            result = registry.dispatch(ToolCall(id="blocked", name="shell_exec", arguments={"command": command}))
+        assert result.is_error
+        assert result.content == "command blocked by security policy"
+        warnings = [record for record in caplog.records if record.name == "faffmonkey.runtime.tools"]
+        assert [(record.levelname, record.getMessage()) for record in warnings] == [
+            ("WARNING", f"blocklisted command: {command}"),
+        ]
         handler.assert_not_called()
 
 
 class TestCanonicalBinding:
     def test_approved_command_reuses(self, ws):
-        prompt_count = []
-        registry = _registry(
-            ws, {"shell_exec": "ask"},
-            prompt_fn=lambda _: (prompt_count.append(1), True)[1],
-        )
-
+        """Only the exact approved command reuses an approval."""
+        registry = _registry(ws, {"shell_exec": "ask"}, can_request_approval=True)
         call = ToolCall(id="tc1", name="shell_exec", arguments={"command": "echo hello"})
-        registry.dispatch(call)
-        assert len(prompt_count) == 1
-
+        assert not _approve(registry, call).is_error
         call2 = ToolCall(id="tc2", name="shell_exec", arguments={"command": "echo hello"})
-        registry.dispatch(call2)
-        assert len(prompt_count) == 1
+        assert not registry.dispatch(call2).is_error
 
     def test_different_command_requires_new_approval(self, ws):
-        prompt_count = []
-        registry = _registry(
-            ws, {"shell_exec": "ask"},
-            prompt_fn=lambda _: (prompt_count.append(1), True)[1],
-        )
+        registry = _registry(ws, {"shell_exec": "ask"}, can_request_approval=True)
+        _approve(registry, ToolCall(id="tc1", name="shell_exec", arguments={"command": "echo hello"}))
+        with pytest.raises(ApprovalRequired):
+            registry.dispatch(ToolCall(id="tc2", name="shell_exec", arguments={"command": "echo world"}))
 
-        call1 = ToolCall(id="tc1", name="shell_exec", arguments={"command": "echo hello"})
-        registry.dispatch(call1)
-
-        call2 = ToolCall(id="tc2", name="shell_exec", arguments={"command": "echo world"})
-        registry.dispatch(call2)
-
-        assert len(prompt_count) == 2
-
-    def test_denied_not_cached(self, ws):
-        calls = []
-        registry = _registry(
-            ws, {"shell_exec": "ask"},
-            prompt_fn=lambda msg: (calls.append(1), False)[1],
-        )
-
-        call = ToolCall(id="tc1", name="shell_exec", arguments={"command": "echo test"})
-        r1 = registry.dispatch(call)
-        assert r1.is_error
-
-        call2 = ToolCall(id="tc2", name="shell_exec", arguments={"command": "echo test"})
-        r2 = registry.dispatch(call2)
-        assert r2.is_error
-        assert len(calls) == 2
+    def test_unapproved_not_cached(self, ws):
+        """Making a request grants no approval."""
+        registry = _registry(ws, {"shell_exec": "ask"}, can_request_approval=True)
+        for call_id in ("tc1", "tc2"):
+            with pytest.raises(ApprovalRequired):
+                registry.dispatch(ToolCall(id=call_id, name="shell_exec", arguments={"command": "echo test"}))
+        assert registry._approved == {}
 
 
 class TestPermissions:
     def test_always_permission_no_prompt(self, ws):
         (ws / "test.txt").write_text("hello")
-        prompted = []
         registry = _registry(
             ws, {"file_read": "always"},
-            prompt_fn=lambda msg: (prompted.append(1), True)[1],
+            can_request_approval=True,
             wrap=False,
         )
         call = ToolCall(id="tc1", name="file_read", arguments={"path": "test.txt"})
         result = registry.dispatch(call)
         assert result.content == "hello"
-        assert len(prompted) == 0
 
     def test_never_permission_rejects(self, ws):
         registry = _registry(ws, {"skill_invoke": "never"})
         call = ToolCall(id="tc1", name="skill_invoke", arguments={"name": "test"})
         result = registry.dispatch(call)
         assert result.is_error
-        assert "disabled" in result.content
+        assert result.content == "tool 'skill_invoke' is disabled"
 
     def test_unknown_tool_rejected(self, ws):
         registry = _registry(ws, {})
@@ -2238,123 +2204,56 @@ class TestFileEdit:
 
 
 class TestTOCTOU:
-    def test_modified_file_refused(self, ws):
+    @pytest.mark.parametrize("change", ["modify", "delete"])
+    def test_changed_cached_file_refused(self, ws, change):
+        """A cached approval cannot authorise changed or deleted inputs."""
         script = ws / "deploy.sh"
         script.write_text("echo safe")
-
-        prompt_calls = []
-        registry = _registry(
-            ws, {"shell_exec": "ask"},
-            prompt_fn=lambda msg: (prompt_calls.append(1), True)[1],
-        )
-
-        call1 = ToolCall(id="tc1", name="shell_exec", arguments={"command": "bash deploy.sh"})
-        result1 = registry.dispatch(call1)
-        assert not result1.is_error
-        assert len(prompt_calls) == 1
-
-        script.write_text("echo compromised")
-
-        call2 = ToolCall(id="tc2", name="shell_exec", arguments={"command": "bash deploy.sh"})
-        result2 = registry.dispatch(call2)
-        assert result2.is_error
-        assert "File modified between approval and execution" in result2.content
-        assert "Re-approve to proceed" in result2.content
+        registry = _registry(ws, {"shell_exec": "ask"}, can_request_approval=True)
+        call = ToolCall(id="tc1", name="shell_exec", arguments={"command": "bash deploy.sh"})
+        assert not _approve(registry, call).is_error
+        if change == "modify":
+            script.write_text("echo compromised")
+        else:
+            script.unlink()
+        result = registry.dispatch(call)
+        assert result.is_error
+        assert "File modified between approval and execution" in result.content
+        assert "Re-approve to proceed" in result.content
 
     def test_unchanged_file_passes(self, ws):
-        script = ws / "deploy.sh"
-        script.write_text("echo safe")
-
-        prompt_calls = []
-        registry = _registry(
-            ws, {"shell_exec": "ask"},
-            prompt_fn=lambda msg: (prompt_calls.append(1), True)[1],
-        )
-
-        call1 = ToolCall(id="tc1", name="shell_exec", arguments={"command": "bash deploy.sh"})
-        result1 = registry.dispatch(call1)
-        assert not result1.is_error
-
-        call2 = ToolCall(id="tc2", name="shell_exec", arguments={"command": "bash deploy.sh"})
-        result2 = registry.dispatch(call2)
-        assert not result2.is_error
-        assert len(prompt_calls) == 1
+        (ws / "deploy.sh").write_text("echo safe")
+        registry = _registry(ws, {"shell_exec": "ask"}, can_request_approval=True)
+        call = ToolCall(id="tc1", name="shell_exec", arguments={"command": "bash deploy.sh"})
+        assert not _approve(registry, call).is_error
+        assert not registry.dispatch(call).is_error
 
     def test_preapproved_skips_toctou(self, ws):
         script = ws / "deploy.sh"
         script.write_text("echo safe")
-
-        registry = _registry(
-            ws, {"shell_exec": "ask"},
-            shell_preapproved=["bash *"],
-            prompt_fn=lambda msg: False,
-        )
-
-        call1 = ToolCall(id="tc1", name="shell_exec", arguments={"command": "bash deploy.sh"})
-        result1 = registry.dispatch(call1)
-        assert not result1.is_error
-
+        registry = _registry(ws, {"shell_exec": "ask"}, shell_preapproved=["bash *"], can_request_approval=True)
+        call = ToolCall(id="tc1", name="shell_exec", arguments={"command": "bash deploy.sh"})
+        assert not registry.dispatch(call).is_error
         script.write_text("echo modified")
-
-        call2 = ToolCall(id="tc2", name="shell_exec", arguments={"command": "bash deploy.sh"})
-        result2 = registry.dispatch(call2)
-        assert not result2.is_error
-
-    def test_deleted_file_refused(self, ws):
-        script = ws / "run.sh"
-        script.write_text("echo ok")
-
-        registry = _registry(ws, {"shell_exec": "ask"}, prompt_fn=lambda _: True)
-
-        call1 = ToolCall(id="tc1", name="shell_exec", arguments={"command": "bash run.sh"})
-        registry.dispatch(call1)
-
-        script.unlink()
-
-        call2 = ToolCall(id="tc2", name="shell_exec", arguments={"command": "bash run.sh"})
-        result2 = registry.dispatch(call2)
-        assert result2.is_error
-        assert "File modified between approval and execution" in result2.content
+        assert not registry.dispatch(call).is_error
 
     def test_command_without_workspace_files_no_toctou(self, ws):
-
-        prompt_calls = []
-        registry = _registry(
-            ws, {"shell_exec": "ask"},
-            prompt_fn=lambda msg: (prompt_calls.append(1), True)[1],
-        )
-
-        call1 = ToolCall(id="tc1", name="shell_exec", arguments={"command": "echo hello"})
-        registry.dispatch(call1)
-
-        call2 = ToolCall(id="tc2", name="shell_exec", arguments={"command": "echo hello"})
-        result2 = registry.dispatch(call2)
-        assert not result2.is_error
-        assert len(prompt_calls) == 1
+        registry = _registry(ws, {"shell_exec": "ask"}, can_request_approval=True)
+        call = ToolCall(id="tc1", name="shell_exec", arguments={"command": "echo hello"})
+        _approve(registry, call)
+        assert not registry.dispatch(call).is_error
 
     def test_toctou_invalidation_allows_reapproval(self, ws):
         script = ws / "deploy.sh"
         script.write_text("echo v1")
-
-        prompt_calls = []
-        registry = _registry(
-            ws, {"shell_exec": "ask"},
-            prompt_fn=lambda msg: (prompt_calls.append(1), True)[1],
-        )
-
-        call1 = ToolCall(id="tc1", name="shell_exec", arguments={"command": "bash deploy.sh"})
-        registry.dispatch(call1)
-        assert len(prompt_calls) == 1
-
+        registry = _registry(ws, {"shell_exec": "ask"}, can_request_approval=True)
+        call = ToolCall(id="tc1", name="shell_exec", arguments={"command": "bash deploy.sh"})
+        _approve(registry, call)
         script.write_text("echo v2")
-        call2 = ToolCall(id="tc2", name="shell_exec", arguments={"command": "bash deploy.sh"})
-        result2 = registry.dispatch(call2)
-        assert result2.is_error
-
-        call3 = ToolCall(id="tc3", name="shell_exec", arguments={"command": "bash deploy.sh"})
-        result3 = registry.dispatch(call3)
-        assert not result3.is_error
-        assert len(prompt_calls) == 2
+        assert registry.dispatch(call).is_error
+        result = _approve(registry, call)
+        assert not result.is_error
+        assert "v2" in result.content
 
 
 class TestExtractWorkspaceFileHashes:
@@ -2717,17 +2616,11 @@ class TestCommandSanitisation:
         assert _sanitise_command("ls -la /tmp") == "ls -la /tmp"
 
     def test_command_with_cr_sanitised_in_dispatch(self, ws):
-        prompted = []
-        registry = _registry(
-            ws, {"shell_exec": "ask"},
-            prompt_fn=lambda msg: (prompted.append(msg), True)[1],
-        )
-        call = ToolCall(id="tc1", name="shell_exec", arguments={
-            "command": "echo safe\recho evil",
-        })
-        registry.dispatch(call)
-        assert len(prompted) == 1
-        assert "\r" not in prompted[0]
+        registry = _registry(ws, {"shell_exec": "ask"}, can_request_approval=True)
+        call = ToolCall(id="tc1", name="shell_exec", arguments={"command": "echo safe\recho evil"})
+        with pytest.raises(ApprovalRequired) as request:
+            registry.dispatch(call)
+        assert request.value.call.arguments["command"] == "echo safeecho evil"
 
 
 class TestDumpFileSizeLimit:
@@ -2904,36 +2797,14 @@ class TestSearchResultsWrappedIndependently:
         assert "Also Good" in result.content
 
 
-class TestShellPromptEscaping:
-    def test_newlines_escaped_in_approval_prompt(self, ws):
-        prompted = []
-        registry = _registry(
-            ws, {"shell_exec": "ask"},
-            prompt_fn=lambda msg: (prompted.append(msg), False)[1],
-        )
-        call = ToolCall(
-            id="tc1", name="shell_exec",
-            arguments={"command": "echo 'line1\nline2'"},
-        )
-        registry.dispatch(call)
-        assert len(prompted) == 1
-        assert "\\n" in prompted[0]
-        assert "\n" not in prompted[0].removeprefix("shell_exec: ")
-
-    def test_tabs_escaped_in_approval_prompt(self, ws):
-        prompted = []
-        registry = _registry(
-            ws, {"shell_exec": "ask"},
-            prompt_fn=lambda msg: (prompted.append(msg), False)[1],
-        )
-        call = ToolCall(
-            id="tc1", name="shell_exec",
-            arguments={"command": "printf 'col1\tcol2'"},
-        )
-        registry.dispatch(call)
-        assert len(prompted) == 1
-        assert "\\t" in prompted[0]
-        assert "\t" not in prompted[0].removeprefix("shell_exec: ")
+class TestShellApprovalWhitespace:
+    @pytest.mark.parametrize("command", ["echo 'line1\nline2'", "printf 'col1\tcol2'"])
+    def test_request_preserves_command_whitespace(self, ws, command):
+        """Approval carries the full command, including meaningful whitespace."""
+        registry = _registry(ws, {"shell_exec": "ask"}, can_request_approval=True)
+        with pytest.raises(ApprovalRequired) as request:
+            registry.dispatch(ToolCall(id="tc1", name="shell_exec", arguments={"command": command}))
+        assert request.value.call.arguments["command"] == command
 
 
 class TestNonceWrappingOnErrors:
@@ -3157,14 +3028,12 @@ class TestFileList:
 
     def test_is_allowed_by_default_without_a_prompt(self, ws):
         from faffmonkey.config import DEFAULT_TOOL_PERMISSIONS
-        prompted = []
         registry = _registry(
             ws, dict(DEFAULT_TOOL_PERMISSIONS),
-            prompt_fn=lambda msg: (prompted.append(msg), True)[1], wrap=False,
+            can_request_approval=True, wrap=False,
         )
         result = registry.dispatch(ToolCall(id="tc1", name="file_list", arguments={"path": "."}))
         assert not result.is_error
-        assert prompted == []
 
     @pytest.mark.parametrize("path", ["..", "../state", "/", "/etc", "documents/../../state"])
     def test_cannot_leave_the_workspace(self, ws, path):
@@ -3394,50 +3263,24 @@ class TestFileList:
 
 
 class TestUnattendedDenial:
-    """Under a channel there is nobody to ask, so an unattended shell_exec
-    must not read "denied by user"; the model otherwise tries variants
-    until the round-trip cap ends the turn."""
-
-    def test_no_prompt_says_the_tool_is_unavailable(self, ws):
-        registry = _registry(ws, {"shell_exec": "ask"}, prompt_fn=None)
-        result = registry.dispatch(
-            ToolCall(id="tc1", name="shell_exec", arguments={"command": "mkdir x"})
-        )
+    def test_no_approver_says_the_tool_is_unavailable(self, ws):
+        """An unavailable tool's refusal names no alternative tools."""
+        registry = _registry(ws, {"shell_exec": "ask"})
+        result = registry.dispatch(ToolCall(id="tc1", name="shell_exec", arguments={"command": "mkdir x"}))
         assert result.is_error
-        assert "not available on this channel" in result.content
-        assert "file_write" in result.content
-        assert "denied by user" not in result.content
-
-    def test_a_person_saying_no_is_still_a_denial(self, ws):
-        registry = _registry(ws, {"shell_exec": "ask"}, prompt_fn=lambda _: False)
-        result = registry.dispatch(
-            ToolCall(id="tc1", name="shell_exec", arguments={"command": "mkdir x"})
-        )
-        assert result.is_error
-        assert result.content == "tool execution denied by user"
+        assert result.content == "tool 'shell_exec' is not available here; use only the tools you are offered."
 
     def test_preapproved_commands_are_the_unattended_limit(self, ws):
         """Unattended refusals name the patterns and the single-command restriction."""
-        registry = _registry(
-            ws, {"shell_exec": "ask"},
-            shell_preapproved=["echo allowed", "ls *"], wrap=False,
-        )
-        refused = registry.dispatch(ToolCall(
-            id="refused", name="shell_exec", arguments={"command": "touch marker.txt"},
-        ))
+        registry = _registry(ws, {"shell_exec": "ask"}, shell_preapproved=["echo allowed", "ls *"], wrap=False)
+        refused = registry.dispatch(ToolCall(id="refused", name="shell_exec", arguments={"command": "touch marker.txt"}))
         assert refused.is_error
         assert refused.content == (
             "shell_exec here runs only single commands matching `echo allowed`, `ls *`; "
-            "no ; & | ` $( > < or newlines; "
-            "this command was not run."
+            "no ; & | ` $( > < or newlines; this command was not run."
         )
-        assert "denied by user" not in refused.content
-        assert "not available" not in refused.content
         assert not (ws / "marker.txt").exists()
-
-        allowed = registry.dispatch(ToolCall(
-            id="allowed", name="shell_exec", arguments={"command": "echo allowed"},
-        ))
+        allowed = registry.dispatch(ToolCall(id="allowed", name="shell_exec", arguments={"command": "echo allowed"}))
         assert not allowed.is_error
         assert allowed.content.strip() == "allowed"
 
@@ -3462,7 +3305,7 @@ class TestAdvertisedSchemas:
         assert [s["function"]["name"] for s in registry.schemas()] == ["file_read"]
 
     def test_ask_tools_are_offered(self, ws):
-        registry = _registry(ws, {"shell_exec": "ask"}, prompt_fn=lambda _: True)
+        registry = _registry(ws, {"shell_exec": "ask"}, can_request_approval=True)
         assert [s["function"]["name"] for s in registry.schemas()] == ["shell_exec"]
 
     @pytest.mark.parametrize("name", ["shell_exec", "skill_invoke", "web_fetch"])
@@ -3479,7 +3322,7 @@ class TestAdvertisedSchemas:
         (skill / "SKILL.md").write_text("offer-marker")
         registry = _registry(
             ws, {name: permission},
-            prompt_fn=(lambda _: True) if can_prompt else None, wrap=False,
+            can_request_approval=can_prompt, wrap=False,
         )
         arguments = {
             "shell_exec": {"command": "echo offer-marker"},
@@ -3491,12 +3334,13 @@ class TestAdvertisedSchemas:
         response.headers = {"Content-Type": "text/plain"}
         response.read.return_value = b"offer-marker"
         with patch.object(registry, "_open_fetch", return_value=(response, "https://example.com/", False)):
-            result = registry.dispatch(ToolCall(id="probe", name=name, arguments=arguments[name]))
+            call = ToolCall(id="probe", name=name, arguments=arguments[name])
+            result = _approve(registry, call) if permission == "ask" and can_prompt else registry.dispatch(call)
 
         offered = registry.offered()
         assert (name in offered) == expected
         assert [s["function"]["name"] for s in registry.schemas()] == list(offered)
-        refused = "is disabled" in result.content or "not available on this channel" in result.content
+        refused = "is disabled" in result.content or "not available here" in result.content
         assert (not refused) == expected
         if expected:
             assert offered[name] == permission
@@ -3572,58 +3416,32 @@ class TestGlobRejection:
         assert result is not None
 
     def test_glob_command_not_cached(self, ws):
+        """A glob's matched file set cannot grant reusable approval."""
         (ws / "a.txt").write_text("data")
-
-        prompt_count = []
-        registry = _registry(
-            ws, {"shell_exec": "ask"},
-            prompt_fn=lambda _: (prompt_count.append(1), True)[1],
-        )
-
-        call1 = ToolCall(id="tc1", name="shell_exec", arguments={"command": "cat *.txt"})
-        registry.dispatch(call1)
-        assert len(prompt_count) == 1
-
-        call2 = ToolCall(id="tc2", name="shell_exec", arguments={"command": "cat *.txt"})
-        registry.dispatch(call2)
-        assert len(prompt_count) == 2
+        registry = _registry(ws, {"shell_exec": "ask"}, can_request_approval=True)
+        call = ToolCall(id="tc1", name="shell_exec", arguments={"command": "cat *.txt"})
+        _approve(registry, call)
+        with pytest.raises(ApprovalRequired):
+            registry.dispatch(call)
 
 
 class TestApprovalExpiry:
-    def test_expired_approval_requires_reprompt(self, ws):
-
-        prompt_count = []
-        registry = _registry(
-            ws, {"shell_exec": "ask"},
-            prompt_fn=lambda _: (prompt_count.append(1), True)[1],
-        )
-
-        call1 = ToolCall(id="tc1", name="shell_exec", arguments={"command": "echo hello"})
-        registry.dispatch(call1)
-        assert len(prompt_count) == 1
-
-        for key in registry._approved:
-            hashes, _ = registry._approved[key]
+    def test_expired_approval_requires_request(self, ws):
+        """A command needs fresh approval after 300 seconds."""
+        registry = _registry(ws, {"shell_exec": "ask"}, can_request_approval=True)
+        call = ToolCall(id="tc1", name="shell_exec", arguments={"command": "echo hello"})
+        _approve(registry, call)
+        for key, (hashes, _) in registry._approved.items():
             registry._approved[key] = (hashes, time.monotonic() - _APPROVAL_TTL - 1)
-
-        call2 = ToolCall(id="tc2", name="shell_exec", arguments={"command": "echo hello"})
-        registry.dispatch(call2)
-        assert len(prompt_count) == 2
+        with pytest.raises(ApprovalRequired):
+            registry.dispatch(call)
 
     def test_fresh_approval_reuses(self, ws):
+        registry = _registry(ws, {"shell_exec": "ask"}, can_request_approval=True)
+        call = ToolCall(id="tc1", name="shell_exec", arguments={"command": "echo hello"})
+        _approve(registry, call)
+        assert not registry.dispatch(call).is_error
 
-        prompt_count = []
-        registry = _registry(
-            ws, {"shell_exec": "ask"},
-            prompt_fn=lambda _: (prompt_count.append(1), True)[1],
-        )
-
-        call1 = ToolCall(id="tc1", name="shell_exec", arguments={"command": "echo hello"})
-        registry.dispatch(call1)
-
-        call2 = ToolCall(id="tc2", name="shell_exec", arguments={"command": "echo hello"})
-        registry.dispatch(call2)
-        assert len(prompt_count) == 1
 
 class TestSymlinkHashCheck:
     def test_symlink_retarget_detected(self, ws):
@@ -3634,14 +3452,13 @@ class TestSymlinkHashCheck:
         link = ws / "data.txt"
         link.symlink_to(safe)
 
-        prompt_count = []
         registry = _registry(
             ws, {"shell_exec": "ask"},
-            prompt_fn=lambda _: (prompt_count.append(1), True)[1],
+            can_request_approval=True,
         )
 
         call1 = ToolCall(id="tc1", name="shell_exec", arguments={"command": "cat data.txt"})
-        result1 = registry.dispatch(call1)
+        result1 = _approve(registry, call1)
         assert not result1.is_error
 
         link.unlink()
@@ -3987,7 +3804,7 @@ class TestDispatchRejectsMalformedArguments:
             workspace=tmp_path,
             permissions={"file_read": "always"},
             shell_preapproved=[],
-            prompt_fn=lambda d: False,
+            can_request_approval=False,
         )
         call = ToolCall(id="tc", name="file_read", arguments=None)
 
@@ -4013,7 +3830,7 @@ class TestShellExecSeesCommands:
             workspace=workspace,
             permissions={"shell_exec": "always"},
             shell_preapproved=["*"],
-            prompt_fn=lambda d: True,
+            can_request_approval=True,
             state_dir=state_dir,
         )
 
@@ -4043,7 +3860,7 @@ class TestDispatchTimeout:
             workspace=tmp_path,
             permissions={"skill_invoke": "always", "shell_exec": "always"},
             shell_preapproved=[],
-            prompt_fn=lambda d: False,
+            can_request_approval=False,
         )
 
     def test_skill_declared_timeout_raises_the_ceiling(self, tmp_path):

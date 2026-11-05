@@ -2,7 +2,6 @@ from io import StringIO
 from unittest.mock import patch
 
 
-from faffmonkey.cli.__main__ import _cli_tool_prompt
 from faffmonkey.seams import channel_cli
 from faffmonkey.seams.channel_cli import CLIChannel, discard_typeahead
 from faffmonkey.seams.channel_noop import NoopChannel
@@ -21,9 +20,7 @@ class _Tty:
 
 
 class TestTypeahead:
-    """Text typed while the agent is busy is echoed raw by the tty and
-    then submitted by the next prompt, so a stray "y" could answer an
-    approval prompt the user never saw."""
+    """Typeahead cannot become an unseen chat command, including /approve."""
 
     def test_flushes_tty_before_chat_prompt(self):
         order = []
@@ -35,14 +32,14 @@ class TestTypeahead:
             CLIChannel().receive()
         assert order == ["flush", "input"]
 
-    def test_flushes_tty_before_approval_prompt(self):
+    def test_approval_is_a_chat_message(self):
         order = []
         with patch.object(channel_cli.sys, "stdin", _Tty(True)), \
              patch.object(channel_cli.termios, "tcflush",
                           side_effect=lambda *a: order.append("flush")), \
              patch("builtins.input",
-                   side_effect=lambda *a: order.append("input") or "y"):
-            assert _cli_tool_prompt("shell_exec") is True
+                   side_effect=lambda *a: order.append("input") or "/approve"):
+            assert CLIChannel().receive().text == "/approve"
         assert order == ["flush", "input"]
 
     def test_no_tty_no_flush(self):

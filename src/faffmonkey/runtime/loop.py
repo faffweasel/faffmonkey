@@ -35,7 +35,7 @@ from faffmonkey.runtime.retry import retry_with_fallback, run_with_timeout
 from faffmonkey.runtime.scheduler import CRON_DELIVERY_PREFIX, parse_timestamp, recent_cron_runs
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 from faffmonkey.runtime.skills import invoke as skill_invoke, load_full as skill_load_full, scan_skills
-from faffmonkey.runtime.tools import ToolRegistry
+from faffmonkey.runtime.tools import ApprovalRequired, ToolRegistry
 from faffmonkey.seams.channel import Channel
 from faffmonkey.seams.provider import Provider
 from faffmonkey.seams.synthesiser import NoopSynthesiser, Synthesiser
@@ -75,6 +75,8 @@ SLASH_COMMANDS = {
     "/new": "note this conversation in today's log, then start a new session",
     "/clear": "delete this conversation and its notes in the daily log",
     "/retry": "replace the latest user message's final reply with a new answer",
+    "/approve": "run the waiting tool call and continue the conversation",
+    "/decline": "decline the waiting tool call",
     "/model": "show model config, or /model <slot> [provider] <model> to switch",
     "/compact": "force compaction now",
     "/skill": "invoke a skill: /skill <name>",
@@ -88,6 +90,14 @@ def _handle_help() -> str:
     for cmd, desc in SLASH_COMMANDS.items():
         lines.append(f"  {cmd:12s} {desc}")
     return "\n".join(lines)
+
+
+def _approval_call(call: ToolCall) -> str:
+    if call.name == "shell_exec":
+        display = call.arguments["command"]
+    else:
+        display = f"{call.name} {json.dumps(call.arguments, ensure_ascii=False)}"
+    return display.replace("\n", "\\n").replace("\t", "\\t")
 
 
 def _cron_health_line(state_dir: Path, tz: ZoneInfo) -> str:
@@ -651,10 +661,16 @@ class AgentLoop:
 
     _MAX_ABANDONED_THREADS = 5
 
-    def _dispatch_with_timeout(self, tc: ToolCall, timeout: float = 120.0) -> ToolResult:
+    def _dispatch_with_timeout(
+        self, tc: ToolCall, timeout: float = 120.0,
+        *, approved_file_hashes: dict[str, str] | None = None,
+    ) -> ToolResult:
         try:
             return run_with_timeout(
-                lambda: self._tools.dispatch(tc), timeout, "tool dispatch"
+                lambda: (
+                    self._tools.dispatch(tc) if approved_file_hashes is None
+                    else self._tools.dispatch(tc, approved_file_hashes=approved_file_hashes)
+                ), timeout, "tool dispatch"
             )
         except TimeoutError:
             pass
@@ -1078,6 +1094,24 @@ class AgentLoop:
                     self._mark_activity()
                     self._turn_attachments.extend(result.attachments)
                     redacted_content = redact(result.content)
+                except ApprovalRequired as request:
+                    if self._store is None or self._session_id is None:
+                        redacted_content = "approval requests require a persisted conversation; this call was not run."
+                    elif not self._store.request_approval(self._session_id, tc, request.file_hashes):
+                        redacted_content = "another approval request is waiting; this call was not run."
+                    else:
+                        with _lock:
+                            content = "Approval requested. The result arrives in a later message. Do not retry this call or ask again."
+                            self.history.append(Message(role="tool", content=content, tool_call_id=tc.id))
+                            self._persist_message("tool", content, tool_call_id=tc.id)
+                            for remaining in tool_calls[idx + 1:]:
+                                content = "not run: waiting for approval of an earlier call"
+                                self.history.append(Message(role="tool", content=content, tool_call_id=remaining.id))
+                                self._persist_message("tool", content, tool_call_id=remaining.id)
+                            reply = redact(f"Approval needed: {_approval_call(tc)}. Reply /approve or /decline.")
+                            self.history.append(Message(role="assistant", content=reply))
+                            self._persist_message("assistant", reply)
+                        return reply
                 except Exception as e:
                     # Every tool_call in the persisted assistant message must
                     # get a result; an orphaned tool_call is rejected by
@@ -1201,6 +1235,9 @@ class AgentLoop:
             logger.exception("could not rebuild system prompt, keeping previous")
 
     def _prepare_retry(self) -> str | None:
+        if (self._store is not None and self._session_id is not None
+                and self._store.get_approval(self._session_id) is not None):
+            return "Answer the approval request first: /approve or /decline."
         history = self.history
         if self._store is not None and self._session_id is not None:
             history = self._store.get_history(self._session_id, include_compacted=True)
@@ -1242,6 +1279,39 @@ class AgentLoop:
         self._turn_arrived_at = parse_timestamp(history[user_index].timestamp or "", timezone.utc)
         return None
 
+    def _answer_approval(self, approve: bool) -> str | None:
+        if self._store is None or self._session_id is None:
+            return "No approval request is waiting."
+        request = self._store.take_approval(self._session_id)
+        if request is None:
+            return "No approval request is waiting."
+        call = request.call
+        text = redact(f"{'Approved' if approve else 'Declined'}: {_approval_call(call)}")
+        self.history.append(Message(role="user", content=text))
+        self._persist_message("user", text)
+        if not approve:
+            return "Declined."
+
+        self.history.append(Message(role="assistant", tool_calls=[call]))
+        self._persist_message("assistant", tool_calls=[call])
+        try:
+            if self._tools is None:
+                content = f"tool {call.name!r} is disabled"
+            else:
+                result = self._dispatch_with_timeout(
+                    call, self._tools.dispatch_timeout(call),
+                    approved_file_hashes=request.file_hashes,
+                )
+                self._turn_attachments.extend(result.attachments)
+                content = result.content
+        except Exception as e:
+            logger.exception("approved tool %s raised", call.name)
+            content = f"tool error: {e}"
+        content = redact(content)
+        self.history.append(Message(role="tool", content=content, tool_call_id=call.id))
+        self._persist_message("tool", content, tool_call_id=call.id)
+        return None
+
     def handle_message(
         self, text: str, images: list[str] | None = None,
         *, arrived_at: datetime | None = None,
@@ -1255,7 +1325,11 @@ class AgentLoop:
         if parts and parts[0].lower() == "/goal":
             return self._handle_goal(parts[1] if len(parts) > 1 else "")
 
-        if parts and parts[0].lower() == "/retry":
+        if parts and parts[0].lower() in ("/approve", "/decline"):
+            answer = self._answer_approval(parts[0].lower() == "/approve")
+            if answer is not None:
+                return answer
+        elif parts and parts[0].lower() == "/retry":
             refusal = self._prepare_retry()
             if refusal is not None:
                 return refusal

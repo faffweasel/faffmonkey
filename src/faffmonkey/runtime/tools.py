@@ -677,9 +677,17 @@ def _hash_workspace_path(p: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
-def _extract_workspace_file_hashes(command: str, workspace: Path) -> dict[str, str] | None:
+def _extract_workspace_file_hashes(
+    command: str, workspace: Path, *, snapshot: bool = False,
+) -> dict[str, str] | None:
     try:
-        tokens = shlex.split(command)
+        if snapshot:
+            lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>")
+            lexer.whitespace_split = True
+            lexer.commenters = ""
+            tokens = list(lexer)
+        else:
+            tokens = shlex.split(command)
     except ValueError:
         tokens = command.split()
     workspace_resolved = workspace.resolve()
@@ -688,11 +696,20 @@ def _extract_workspace_file_hashes(command: str, workspace: Path) -> dict[str, s
     for token in tokens:
         if not token or token.startswith("-"):
             continue
-        # Glob metacharacters in workspace-relative paths prevent reliable
-        # file hashing: the set of matched files can change between approval
-        # and execution. Return None to prevent caching the approval.
-        if not token.startswith("/") and any(c in token for c in _GLOB_CHARS):
-            return None
+        if any(c in token for c in _GLOB_CHARS):
+            if not snapshot and not token.startswith("/"):
+                return None
+            if snapshot:
+                pattern = Path(token)
+                if pattern.is_absolute():
+                    try:
+                        token = str(pattern.relative_to(workspace_resolved))
+                    except ValueError:
+                        continue
+                for matched in workspace.glob(token):
+                    if matched.is_file() and matched.resolve().is_relative_to(workspace_resolved):
+                        hashes[str(matched)] = _hash_workspace_path(matched)
+                continue
         raw_path = workspace / token
         try:
             candidate = raw_path.resolve()
@@ -705,7 +722,7 @@ def _extract_workspace_file_hashes(command: str, workspace: Path) -> dict[str, s
                 hashes[str(raw_path)] = _hash_workspace_path(raw_path)
             except OSError:
                 continue
-        elif not candidate.exists() and ("/" in token or "." in token):
+        elif not candidate.exists() and (snapshot or "/" in token or "." in token):
             # Record that it was absent so _verify_toctou can compare it.
             # An approval is a promise about the filesystem the command
             # will act on, and a path that did not exist is a stronger
@@ -714,13 +731,19 @@ def _extract_workspace_file_hashes(command: str, workspace: Path) -> dict[str, s
     return hashes
 
 
+@dataclass
+class ApprovalRequired(Exception):
+    call: ToolCall
+    file_hashes: dict[str, str]
+
+
 class ToolRegistry:
     def __init__(
         self,
         workspace: Path,
         permissions: dict[str, str],
         shell_preapproved: list[str],
-        prompt_fn: Callable[[str], bool] | None = None,
+        can_request_approval: bool = False,
         tz: str = "UTC",
         wrap: bool = True,
         search_provider: SearchProvider | None = None,
@@ -732,7 +755,7 @@ class ToolRegistry:
         self._permissions = dict(permissions)
         self._shell_preapproved = list(shell_preapproved)
         self._shell_preapproved_text = ", ".join(f"`{pattern}`" for pattern in self._shell_preapproved)
-        self._prompt_fn = prompt_fn
+        self._can_request_approval = can_request_approval
         self._tz = tz
         self._wrap = wrap
         self._search_provider = search_provider
@@ -780,7 +803,9 @@ class ToolRegistry:
             return self._shell_timeout + margin
         return 120.0
 
-    def dispatch(self, call: ToolCall) -> ToolResult:
+    def dispatch(
+        self, call: ToolCall, *, approved_file_hashes: dict[str, str] | None = None,
+    ) -> ToolResult:
         handler = self._handlers.get(call.name)
         if handler is None:
             return ToolResult(id=call.id, content=f"unknown tool: {call.name}", is_error=True)
@@ -796,6 +821,18 @@ class ToolRegistry:
                 is_error=True,
             )
 
+        if call.name == "shell_exec":
+            command = call.arguments.get("command")
+            if not isinstance(command, str) or not command:
+                return ToolResult(id=call.id, content="missing or invalid 'command' argument", is_error=True)
+            command = _sanitise_command(command)
+            call.arguments["command"] = command
+            if check_blocklist(command):
+                logger.warning("blocklisted command: %s", command)
+                return ToolResult(
+                    id=call.id, content="command blocked by security policy", is_error=True,
+                )
+
         perm = self._permissions.get(call.name, "never")
         if perm == "never":
             return ToolResult(id=call.id, content=f"tool {call.name!r} is disabled", is_error=True)
@@ -804,24 +841,39 @@ class ToolRegistry:
             logger.warning("unknown permission %r for tool %r, treating as 'never'", perm, call.name)
             return ToolResult(id=call.id, content=f"tool {call.name!r} is disabled", is_error=True)
 
-        if perm == "ask" and not self._check_approval(call):
-            # Without a prompt nobody refused anything: saying "denied by
+        if approved_file_hashes is not None and call.name == "shell_exec":
+            current = _extract_workspace_file_hashes(command, self._workspace, snapshot=True) or {}
+            for path in sorted(approved_file_hashes.keys() | current.keys()):
+                if approved_file_hashes.get(path) != current.get(path):
+                    return ToolResult(
+                        id=call.id,
+                        content=self._wrap_output(f"File changed since approval request: {Path(path).relative_to(self._workspace)}. Request approval again."),
+                        is_error=True,
+                    )
+            cache_hashes = _extract_workspace_file_hashes(command, self._workspace)
+            if cache_hashes is not None:
+                self._approved[_approval_key(command, str(self._workspace))] = (cache_hashes, time.monotonic())
+
+        if perm == "ask" and approved_file_hashes is None and not self._check_approval(call):
+            if self._can_request_approval:
+                hashes = (
+                    _extract_workspace_file_hashes(call.arguments["command"], self._workspace, snapshot=True)
+                    if call.name == "shell_exec" else {}
+                )
+                raise ApprovalRequired(call, hashes or {})
+            # Without an approver nobody refused anything: saying "denied by
             # user" reads as a verdict on this command and invites a retry
             # with a variant, each one a full round-trip.
-            if self._prompt_fn is None and call.name == "shell_exec" and self._shell_preapproved:
+            if call.name == "shell_exec" and self._shell_preapproved:
                 content = (
                     f"shell_exec here runs only single commands matching {self._shell_preapproved_text}; "
                     "no ; & | ` $( > < or newlines; "
                     "this command was not run."
                 )
-            elif self._prompt_fn is None:
-                content = (
-                    f"tool {call.name!r} is not available on this channel: nobody "
-                    "can approve it. Use file_write or file_edit (they create "
-                    "directories), file_list, or skill_invoke instead."
-                )
             else:
-                content = "tool execution denied by user"
+                content = (
+                    f"tool {call.name!r} is not available here; use only the tools you are offered."
+                )
             return ToolResult(id=call.id, content=content, is_error=True)
 
         if call.name == "shell_exec" and perm == "ask":
@@ -840,7 +892,7 @@ class ToolRegistry:
             if perm == "always":
                 tools[name] = "always"
             elif perm == "ask":
-                if self._prompt_fn is not None:
+                if self._can_request_approval:
                     tools[name] = "ask"
                 elif name == "shell_exec" and self._shell_preapproved:
                     tools[name] = (
@@ -860,14 +912,7 @@ class ToolRegistry:
 
     def _check_approval(self, call: ToolCall) -> bool:
         if call.name == "shell_exec":
-            command = call.arguments.get("command", "")
-            command = _sanitise_command(command)
-            call.arguments["command"] = command
-
-            if check_blocklist(command):
-                logger.warning("blocklisted command: %s", command)
-                return False
-
+            command = call.arguments["command"]
             if not any(token in command for token in (";", "&", "|", "`", "$(", ">", "<", "\n")):
                 for pattern in self._shell_preapproved:
                     if fnmatch.fnmatch(command, pattern):
@@ -882,19 +927,8 @@ class ToolRegistry:
                 else:
                     return True
 
-            if self._prompt_fn is not None:
-                display_cmd = command.replace("\n", "\\n").replace("\t", "\\t")
-                if self._prompt_fn(f"shell_exec: {display_cmd}"):
-                    file_hashes = _extract_workspace_file_hashes(
-                        command, self._workspace,
-                    )
-                    if file_hashes is not None:
-                        self._approved[key] = (file_hashes, time.monotonic())
-                    return True
             return False
 
-        if self._prompt_fn is not None:
-            return self._prompt_fn(f"{call.name}: {call.arguments}")
         return False
 
     def _verify_toctou(self, call: ToolCall) -> str | None:
@@ -1893,9 +1927,6 @@ class ToolRegistry:
         command = _sanitise_command(command)
         if not command:
             return ToolResult(id=call_id, content="missing or invalid 'command' argument", is_error=True)
-
-        if check_blocklist(command):
-            return ToolResult(id=call_id, content="command blocked by security policy", is_error=True)
 
         try:
             proc = subprocess.Popen(

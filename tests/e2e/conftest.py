@@ -81,7 +81,7 @@ class Install:
             workspace=self.workspace,
             permissions=runtime.config.tool_permissions,
             shell_preapproved=runtime.config.shell_preapproved,
-            prompt_fn=lambda description: False,
+            can_request_approval=True,
             tz=str(runtime.config.timezone),
             wrap=True,
             search_provider=runtime.search_provider,

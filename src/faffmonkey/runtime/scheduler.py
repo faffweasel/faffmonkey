@@ -1286,7 +1286,7 @@ def _run_agent(
         workspace=workspace,
         permissions=config.tool_permissions,
         shell_preapproved=config.shell_preapproved,
-        prompt_fn=None,
+        can_request_approval=False,
         tz=str(config.timezone),
         wrap=True,
         search_provider=search_provider,

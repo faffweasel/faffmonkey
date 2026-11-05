@@ -193,11 +193,22 @@ Map of channel name to:
 Permission per tool: `always`, `ask` or `never`. Tools you leave out
 keep the defaults below; a tool the runtime does not know is ignored.
 The agent is offered, and its system prompt lists, only the tools it
-can use where it runs. `never` tools are never offered. `ask` prompts
-in `faff chat`; under `faff run` and in cron nobody can answer, so
-`ask` tools are not offered there, except `shell_exec` when
-`shell_preapproved` has patterns: it is offered limited to those
-commands, and the prompt names them.
+can use where it runs. `never` tools are never offered. In Telegram,
+Discord and `faff chat`, `ask` sends an approval request and ends the
+turn. Reply `/approve` to run the stored call and continue, or `/decline`
+to discard it. A Discord room with `group_policy: "mention"` needs the
+bot mentioned on `/approve` and `/decline`, like any other message.
+There is one waiting request per conversation, saved across restarts
+with no timeout. Direct conversations share their request across all
+three interfaces; a group answers its own. Rollover's session retirement,
+`/new` and `/clear` end the request. Approval checks current permissions,
+the blocklist and the state of workspace files named by a shell command
+against the request. `/retry` is refused until the request is answered.
+
+Cron agent jobs and the heartbeat cannot request approval. Their `ask`
+tools are not offered, except `shell_exec` when `shell_preapproved` has
+patterns: it is offered limited to those commands, and the prompt names
+them. Rollover cannot request approval either.
 
 `shell_preapproved` inside the same block is a list of glob patterns
 (`fnmatch` against the whole command) that `shell_exec` runs without
