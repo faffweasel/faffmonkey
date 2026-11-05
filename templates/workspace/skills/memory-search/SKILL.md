@@ -28,7 +28,11 @@ index
 index --force      re-index everything regardless of change detection
 index --stats      index statistics, no changes
 index --clear      drop all indexed data
+index --embed-all  fill all missing vectors with progress, no total embedding budget
 ```
+
+`--embed-all` stops at the first embedding failure and keeps completed
+vectors. The skill's 300-second invocation limit still applies.
 
 **search**, query the index:
 

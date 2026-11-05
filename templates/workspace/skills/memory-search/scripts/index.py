@@ -28,7 +28,7 @@ class IndexResult:
 
 def init_db(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path))
+    conn = sqlite3.connect(str(db_path), timeout=60)
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("""
@@ -258,8 +258,10 @@ def index_file(
     return indexed
 
 
-def embed_missing(conn: sqlite3.Connection, embedding_config: dict) -> IndexResult:
-    """Backfill vectors within one refresh budget and report progress."""
+def embed_missing(
+    conn: sqlite3.Connection, embedding_config: dict, *, embed_all: bool = False,
+) -> IndexResult:
+    """Commit each vector without holding a write lock during network calls."""
     model = embedding_config.get("model", "")
     if not isinstance(model, str):
         model = ""
@@ -275,12 +277,14 @@ def embed_missing(conn: sqlite3.Connection, embedding_config: dict) -> IndexResu
            LEFT JOIN embeddings e ON e.chunk_id = c.chunk_id
            WHERE e.chunk_id IS NULL ORDER BY c.chunk_id"""
     ).fetchall()
-    deadline = time.monotonic() + 60
+    deadline = None if embed_all else time.monotonic() + 60
     embedded = 0
     reason = ""
     embedding_error = None
+    if embed_all:
+        print(f"Embedding {len(pending)} chunks without a vector...", flush=True)
     for chunk_id, content in pending:
-        remaining = deadline - time.monotonic()
+        remaining = 30 if deadline is None else deadline - time.monotonic()
         if remaining <= 0:
             reason = " Embedding stopped after 60 seconds."
             break
@@ -290,14 +294,22 @@ def embed_missing(conn: sqlite3.Connection, embedding_config: dict) -> IndexResu
             embedding_error = str(exc)
             reason = f" Embedding failed: {embedding_error}."
             break
-        conn.execute(
-            "INSERT INTO embeddings (chunk_id, embedding) VALUES (?, ?)",
-            (chunk_id, vec_to_blob(vec)),
+        cursor = conn.execute(
+            """INSERT OR IGNORE INTO embeddings (chunk_id, embedding)
+               SELECT chunk_id, ? FROM chunks WHERE chunk_id = ?
+               AND EXISTS (SELECT 1 FROM embedding_model WHERE model = ?)""",
+            (vec_to_blob(vec), chunk_id, model),
         )
-        embedded += 1
-    conn.commit()
+        conn.commit()
+        embedded += cursor.rowcount
+        if embed_all:
+            print(f"Embedded {embedded}/{len(pending)} chunks.", flush=True)
+    missing = conn.execute(
+        """SELECT COUNT(*) FROM chunks c LEFT JOIN embeddings e ON e.chunk_id = c.chunk_id
+           WHERE e.chunk_id IS NULL"""
+    ).fetchone()[0]
     return IndexResult(
-        f" Embedded {embedded} chunks; {len(pending) - embedded} chunks without a vector.{reason}",
+        f" Embedded {embedded} chunks; {missing} chunks without a vector.{reason}",
         embedding_error,
     )
 
@@ -350,7 +362,9 @@ def ensure_config(skill_data: Path) -> None:
     config_path.write_text(json.dumps(default, indent=2) + "\n")
 
 
-def run_index(workspace: Path, skill_data: Path, force: bool = False) -> IndexResult:
+def run_index(
+    workspace: Path, skill_data: Path, force: bool = False, *, embed_all: bool = False,
+) -> IndexResult:
     """Refresh the index and return its summary and any embedding failure.
 
     Called by main() and by search.py before every query, so the index is
@@ -389,7 +403,7 @@ def run_index(workspace: Path, skill_data: Path, force: bool = False) -> IndexRe
             if files else "No memory files found to index."
         )
         if embedding_config is not None:
-            embeddings = embed_missing(conn, embedding_config)
+            embeddings = embed_missing(conn, embedding_config, embed_all=embed_all)
             return IndexResult(summary + embeddings.summary, embeddings.embedding_error)
         return IndexResult(summary)
     finally:
@@ -397,6 +411,20 @@ def run_index(workspace: Path, skill_data: Path, force: bool = False) -> IndexRe
 
 
 def main() -> None:
+    args = sys.argv[1:]
+    if "--test-embedding" in args:
+        try:
+            config = json.load(sys.stdin)
+            if not isinstance(config, dict):
+                raise ValueError
+            embed("Embedding connection test.", config)
+        except (EmbeddingError, ValueError) as exc:
+            reason = str(exc) if isinstance(exc, EmbeddingError) else "invalid embedding config"
+            print(reason, file=sys.stderr)
+            sys.exit(1)
+        print("Test embedding succeeded.")
+        return
+
     workspace_env = os.environ.get("WORKSPACE", "")
     if not workspace_env:
         print("error: WORKSPACE not set", file=sys.stderr)
@@ -414,7 +442,6 @@ def main() -> None:
 
     ensure_config(skill_data)
 
-    args = sys.argv[1:]
     force = "--force" in args
     stats = "--stats" in args
     clear = "--clear" in args
@@ -428,7 +455,10 @@ def main() -> None:
         conn.close()
         return
 
-    print(run_index(workspace, skill_data, force=force).summary)
+    result = run_index(workspace, skill_data, force=force, embed_all="--embed-all" in args)
+    print(result.summary)
+    if "--embed-all" in args and result.embedding_error is not None:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

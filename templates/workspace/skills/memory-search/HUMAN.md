@@ -47,16 +47,10 @@ first search builds it):
 - `recency_half_life_days`: age in days at which a result's score is
   halved. 0 disables recency weighting entirely.
 
-Embeddings are set only in `state/config.json`, in the embedding block
-(see `docs/configuration.md`, "embedding"). This keeps the server choice
-outside the workspace and out of reach of the agent's file tools. The
-block names one endpoint, model and format (`ollama` or `openai`), with
-an optional `api_key_env`. Absent means keyword search only.
-
-For local Ollama on the Docker host, use
-`http://host.docker.internal:11434/api/embed` as the endpoint. For the
-host's listen address and firewall setup, see `docs/configuration.md`,
-"Local Ollama".
+Embeddings are set in the `embedding` block of `state/config.json`,
+outside the agent's file tools, by `faff setup embeddings`; see
+`docs/installation.md`, "Embeddings (optional)". Absent means keyword
+search only.
 
 **Embeddings send indexed memory content to the configured endpoint.**
 Use a local endpoint unless you deliberately choose to send that memory
@@ -78,6 +72,11 @@ useful; semantic search is an upgrade, not a requirement.
   of embedding; later refreshes continue with the remaining chunks.
   The time budget leaves time for the query within the skill's
   300-second limit.
+- Every completed vector is committed before the next network call.
+  Other index writers can run during embedding calls, and an interrupted
+  fill keeps the vectors already made. `index --embed-all` performs the
+  same fill as setup, without the refresh's total time budget; a direct
+  process is needed for fills longer than the skill's 300-second limit.
 - The index records the embedding model. Changing `embedding.model`
   deletes all vectors before re-embedding with the new model, within
   the same per-refresh budget. Changed and deleted files lose their vectors with their

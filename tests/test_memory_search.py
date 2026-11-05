@@ -1034,6 +1034,73 @@ class TestEmbeddingRefresh:
             for call in embedding_server.call_args_list
         )
 
+    @pytest.mark.parametrize("embed_all", [False, True])
+    def test_another_connection_can_write_during_every_embedding_call(
+        self, install, configured_embedding, embedding_server, embed_all,
+    ) -> None:
+        """Network calls hold no write lock and each finished vector is already durable."""
+        workspace, skill_data, _ = install
+        calls = []
+
+        def write_during_call(*args, **kwargs):
+            with sqlite3.connect(skill_data / "index.sqlite", timeout=0) as other:
+                assert other.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0] == len(calls)
+                other.execute("UPDATE file_hashes SET indexed_at = indexed_at + 1")
+            calls.append(1)
+            return embedding_server.return_value
+
+        embedding_server.side_effect = write_during_call
+        result = run_index(workspace, skill_data, embed_all=embed_all)
+        assert len(calls) == 2
+        assert "Embedded 2 chunks; 0 chunks without a vector" in result.summary
+
+    @pytest.mark.parametrize("embed_all", [False, True])
+    def test_interruption_keeps_completed_vectors_and_resumes_only_missing_chunks(
+        self, install, configured_embedding, embedding_server, embed_all,
+    ) -> None:
+        """Interrupting a fill cannot roll back vectors committed before the interrupted call."""
+        workspace, skill_data, _ = install
+        embedding_server.side_effect = [embedding_server.return_value, KeyboardInterrupt()]
+        with pytest.raises(KeyboardInterrupt):
+            run_index(workspace, skill_data, embed_all=embed_all)
+        with sqlite3.connect(skill_data / "index.sqlite") as conn:
+            assert conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0] == 1
+        first_content = json.loads(embedding_server.call_args_list[0].args[0].data)["input"]
+        embedding_server.reset_mock()
+        embedding_server.side_effect = None
+        result = run_index(workspace, skill_data, embed_all=embed_all)
+        assert embedding_server.call_count == 1
+        assert json.loads(embedding_server.call_args.args[0].data)["input"] != first_content
+        assert "0 chunks without a vector" in result.summary
+
+    @pytest.mark.parametrize("operation", ["embed", "delete", "model"])
+    def test_another_writer_cannot_make_pending_vectors_conflict_or_mix_models(
+        self, install, configured_embedding, embedding_server, operation,
+    ) -> None:
+        """Changes during an embedding call cannot duplicate vectors or attach them to stale chunks or models."""
+        workspace, skill_data, _ = install
+
+        def change_pending_rows(*args, **kwargs):
+            with init_db(skill_data / "index.sqlite") as other:
+                if operation == "embed":
+                    other.execute(
+                        "INSERT OR IGNORE INTO embeddings SELECT chunk_id, ? FROM chunks",
+                        (vec_to_blob([0.5, 0.5]),),
+                    )
+                elif operation == "delete":
+                    other.execute("DELETE FROM chunks")
+                else:
+                    other.execute("UPDATE embedding_model SET model = 'other-model'")
+            return embedding_server.return_value
+
+        embedding_server.side_effect = change_pending_rows
+        result = run_index(workspace, skill_data, embed_all=True)
+        assert result.embedding_error is None
+        with sqlite3.connect(skill_data / "index.sqlite") as conn:
+            count = conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0]
+            assert count == (2 if operation == "embed" else 0)
+        assert f"{2 if operation == 'model' else 0} chunks without a vector" in result.summary
+
     @pytest.mark.parametrize("durations", [(30, 30), (45, 15)])
     def test_budget_defers_remaining_chunks_until_the_next_refresh(
         self, install, configured_embedding, embedding_server, durations,

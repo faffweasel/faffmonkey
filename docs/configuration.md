@@ -160,9 +160,11 @@ persistence.
 
 ### embedding
 
-One server for memory-search's chunk and query embeddings. This block
-is operator-controlled in `state/config.json`, outside the agent's file
-tools. When absent, memory-search uses keyword search only.
+One server for memory-search's chunk and query embeddings, outside the
+agent's file tools. Written by `faff setup embeddings`; see
+[Embeddings](installation.md#embeddings-optional). Plain HTTP is allowed
+only for the local hosts listed under [Base URL rules](#base-url-rules).
+When absent, memory-search uses keyword search only.
 
 | Field | Default | Description |
 |---|---|---|
@@ -365,10 +367,8 @@ host's `ollama` command needs the listen address too:
 OLLAMA_HOST=172.17.0.1:11434 ollama pull <model>
 ```
 
-For a local Ollama embedding server, set `endpoint` to
-`http://host.docker.internal:11434/api/embed` in the embedding block of
-`state/config.json`, with `format: "ollama"` and your embedding model.
-Embeddings remain off when that block is absent.
+For local Ollama embeddings, run `faff setup embeddings` after these
+steps; see [Embeddings](installation.md#embeddings-optional).
 
 ### Adding a preset
 

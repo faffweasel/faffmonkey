@@ -131,6 +131,33 @@ synthesis); needs an API key but no extra pip packages.
 After setup, run `docker compose up -d` to reload
 the agent with the updated configuration and API key. No rebuild is needed.
 
+### Embeddings (optional)
+
+Run setup in the container, where memory-search reaches the embedding
+server from:
+
+```bash
+docker compose exec faffmonkey faff setup embeddings
+```
+
+Before the first start, use
+`docker compose run --rm faffmonkey faff setup embeddings` instead.
+For local Ollama, first follow [Local Ollama](configuration.md#local-ollama)
+to make the host server reachable from the container and pull an embedding
+model, such as `nomic-embed-text`.
+
+The wizard offers local Ollama, another OpenAI-compatible embeddings
+server, or Off. It tests one embedding before saving any settings or key,
+then updates the memory index and fills all missing vectors with progress.
+There is no total time budget for this fill. It stops at the first failed
+call; completed vectors stay saved and later refreshes fill the rest.
+Changing the model replaces the old vectors. If memory-search is absent
+from the workspace, setup saves the settings and skips the fill.
+
+If setup saved a new key, run `docker compose up -d` so the running agent
+receives it. `docker compose restart` does not apply environment changes.
+Off removes only the `embedding` block from `state/config.json`.
+
 ### Start and verify
 
 ```bash
