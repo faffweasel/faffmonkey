@@ -8,10 +8,6 @@
 
 <!-- e.g. "research aide", "chief of staff", "coach", "companion" -->
 
-## Presentation
-
-<!-- How the agent introduces itself. One sentence. -->
-
 ## Appearance
 
 <!-- Optional. How the agent looks, if it has a look: age, build, face,

@@ -79,9 +79,6 @@ _AGENT_NAME_PLACEHOLDER = "<!-- Your agent's name -->"
 _AGENT_ROLE_PLACEHOLDER = (
     '<!-- e.g. "research aide", "chief of staff", "coach", "companion" -->'
 )
-_AGENT_PRESENTATION_PLACEHOLDER = (
-    "<!-- How the agent introduces itself. One sentence. -->"
-)
 _USER_NAME_PLACEHOLDER = "<!-- Your name -->"
 _USER_LOCATION_PLACEHOLDER = "<!-- City, timezone -->"
 _USER_PREFERENCES_PLACEHOLDER = (
@@ -416,13 +413,9 @@ def run_init(base_path: Path) -> None:
         print("\nCopying workspace templates:")
         identity_src = template_workspace / "IDENTITY.md"
         if identity_src.is_file() and not identity_path.exists():
-            presentation = ""
-            if agent_name and role:
-                presentation = f"I'm {agent_name}, your {role}."
             _write_if_missing(identity_path, _render_template(identity_src, {
                 _AGENT_NAME_PLACEHOLDER: agent_name,
                 _AGENT_ROLE_PLACEHOLDER: role,
-                _AGENT_PRESENTATION_PLACEHOLDER: presentation,
             }), root=base_path)
         user_src = template_workspace / "USER.md"
         if user_src.is_file() and not user_path.exists():

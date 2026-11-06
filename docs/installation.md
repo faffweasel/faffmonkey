@@ -251,7 +251,7 @@ backups/                Snapshots from faff backup, faff update and restore (070
 | File | Source | Content |
 |---|---|---|
 | `workspace/SOUL.md` | template | Values, personality, boundaries |
-| `workspace/IDENTITY.md` | template | Name, role, how it introduces itself; optional appearance and backstory |
+| `workspace/IDENTITY.md` | template | Name and role; optional appearance and backstory |
 | `workspace/USER.md` | template | Who you are |
 | `workspace/AGENTS.md` | template | Working rules: output style, tool use, memory, its own files |
 | `workspace/HEARTBEAT.md` | template | What the heartbeat watches for |

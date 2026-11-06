@@ -8,7 +8,6 @@ import pytest
 from faffmonkey.cli.init import (
     _AGENT_NAME_PLACEHOLDER,
     _AGENT_ROLE_PLACEHOLDER,
-    _AGENT_PRESENTATION_PLACEHOLDER,
     _USER_NAME_PLACEHOLDER,
     _USER_LOCATION_PLACEHOLDER,
     _USER_PREFERENCES_PLACEHOLDER,
@@ -513,7 +512,6 @@ class TestInitIdentity:
     @pytest.mark.parametrize("template, placeholder", [
         ("IDENTITY.md", _AGENT_NAME_PLACEHOLDER),
         ("IDENTITY.md", _AGENT_ROLE_PLACEHOLDER),
-        ("IDENTITY.md", _AGENT_PRESENTATION_PLACEHOLDER),
         ("USER.md", _USER_NAME_PLACEHOLDER),
         ("USER.md", _USER_LOCATION_PLACEHOLDER),
         ("USER.md", _USER_PREFERENCES_PLACEHOLDER),
@@ -532,7 +530,6 @@ class TestInitIdentity:
         identity = (project_dir / "workspace" / "IDENTITY.md").read_text()
         assert "Scout" in identity
         assert "trip planner" in identity
-        assert "I'm Scout, your trip planner." in identity
 
         user = (project_dir / "workspace" / "USER.md").read_text()
         assert "Alex" in user
