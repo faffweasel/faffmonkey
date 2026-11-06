@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from faffmonkey.config import Config, CompactionConfig, HeartbeatConfig, MemoryConfig, ModelConfig
+from faffmonkey.config import Config, CompactionConfig, HeartbeatConfig, MemoryConfig, ModelConfig, OnFailureConfig
 from faffmonkey.runtime.session import MAIN_SESSION_KEY
 from faffmonkey.runtime.scheduler import (
     LAST_CHANNEL,
@@ -4452,8 +4452,8 @@ class TestJobHealth:
 
     @pytest.mark.parametrize("job_id", ["daily", "rollover"])
     @pytest.mark.parametrize("failure", ["preflight", "provider"])
-    def test_failure_alert_once_per_streak_including_restart(self, tmp_path, preflight, job_id, failure):
-        """Only a tick crossing three consecutive failures alerts, including after restart."""
+    def test_failure_reminder_recovery_including_restart(self, tmp_path, preflight, job_id, failure):
+        """Default health messages survive restarts and reminders wait a full 24 hours."""
         jobs = [self._job(schedule="* * * * *")] if job_id == "daily" else []
         scheduler = self._make(tmp_path, jobs)
         flag = self._tray(scheduler) / f"job-{job_id}.json"
@@ -4465,37 +4465,175 @@ class TestJobHealth:
         )
         with patch(target, side_effect=RuntimeError(error)) as run:
             preflight.return_value = failure != "preflight"
-            for i in range(3):
-                scheduler._get_backoff(job_id).next_retry_after = 0
-                result = scheduler.tick(now + timedelta(minutes=i))
-                assert len(result) == 1 and result[0].error == error
-                assert flag.exists() == (i == 2)
+            assert scheduler.tick(now)[0].error == error
             payload = json.loads(flag.read_text())
             assert payload["source"] == "cron" and payload["kind"] == "alert"
-            assert payload["text"] == f"{job_id} failed 3 runs in a row: {error}"
+            assert payload["text"] == f"{job_id} failed: {error}"
             flag.unlink()
+
             restarted = self._make(tmp_path, jobs)
             restarted.load_state()
-            assert restarted._get_backoff(job_id).failure_count == 3
-            for i, current in enumerate((scheduler, restarted), 3):
-                current._get_backoff(job_id).next_retry_after = 0
-                assert current.tick(now + timedelta(minutes=i))[0].error == error
+            for offset in (timedelta(minutes=1), timedelta(hours=23, minutes=59)):
+                restarted._get_backoff(job_id).next_retry_after = 0
+                assert restarted.tick(now + offset)[0].error == error
                 assert not flag.exists()
+            restarted._get_backoff(job_id).next_retry_after = 0
+            assert restarted.tick(now + timedelta(hours=24))[0].error == error
+            assert json.loads(flag.read_text())["text"] == (
+                f"{job_id} still failing: 4 runs since 2026-10-20: {error}"
+            )
+            flag.unlink()
 
+            restarted = self._make(tmp_path, jobs)
+            restarted.load_state()
+            restarted._get_backoff(job_id).next_retry_after = 0
+            assert restarted.tick(now + timedelta(hours=25))[0].error == error
+            assert not flag.exists()
             preflight.return_value = True
             run.side_effect = None
             run.return_value = None if job_id == "rollover" else faux_response(text="done")
             restarted._get_backoff(job_id).next_retry_after = 0
-            assert restarted.tick(now + timedelta(minutes=5))[0].status == "success"
-            assert restarted._get_backoff(job_id).failure_count == 0
+            assert restarted.tick(now + timedelta(hours=25, minutes=1))[0].status == "success"
+            assert json.loads(flag.read_text())["text"] == f"{job_id} working again after 5 failed runs"
+            flag.unlink()
             run.side_effect = RuntimeError(error)
             preflight.return_value = failure != "preflight"
-            # A successful rollover next runs the following night.
-            next_streak = now + (timedelta(days=1) if job_id == "rollover" else timedelta(minutes=6))
-            for i in range(3):
-                restarted._get_backoff(job_id).next_retry_after = 0
-                assert restarted.tick(next_streak + timedelta(minutes=i))[0].error == error
-                assert flag.exists() == (i == 2)
+            restarted._get_backoff(job_id).next_retry_after = 0
+            assert restarted.tick(now + timedelta(days=2))[0].error == error
+            assert json.loads(flag.read_text())["text"] == f"{job_id} failed: {error}"
+
+    @pytest.mark.parametrize("job_id", ["daily", "rollover"])
+    @pytest.mark.parametrize("failures", [2, 3])
+    def test_configured_threshold_and_silent_short_streak(self, tmp_path, preflight, job_id, failures):
+        """Only a streak reaching its configured threshold alerts or reports recovery."""
+        jobs = [self._job(schedule="* * * * *")] if job_id == "daily" else []
+        scheduler = self._make(tmp_path, jobs)
+        scheduler.config.on_failure.alert_after = 3
+        flag = self._tray(scheduler) / f"job-{job_id}.json"
+        now = self._time(hour=4, minute=5)
+        preflight.return_value = False
+        for i in range(failures):
+            scheduler._get_backoff(job_id).next_retry_after = 0
+            assert scheduler.tick(now + timedelta(minutes=i))[0].error == "preflight failed"
+            assert flag.exists() == (i == 2)
+        if failures == 3:
+            assert json.loads(flag.read_text())["text"] == f"{job_id} failed: preflight failed"
+            flag.unlink()
+        preflight.return_value = True
+        with patch("faffmonkey.runtime.rollover.run_rollover"):
+            scheduler._get_backoff(job_id).next_retry_after = 0
+            assert scheduler.tick(now + timedelta(minutes=4))[0].status == "success"
+        assert flag.exists() == (failures == 3)
+
+    @pytest.mark.parametrize("job_id", ["daily", "rollover"])
+    @pytest.mark.parametrize("policy", [OnFailureConfig(0, 1), OnFailureConfig(1, 0)])
+    def test_disabled_alerts_or_reminders(self, tmp_path, preflight, job_id, policy):
+        """Zero disables all failure messages or just reminders, including long streaks."""
+        jobs = [self._job(schedule="* * * * *")] if job_id == "daily" else []
+        scheduler = self._make(tmp_path, jobs)
+        scheduler.config.on_failure = policy
+        flag = self._tray(scheduler) / f"job-{job_id}.json"
+        now = self._time(hour=4, minute=5)
+        preflight.return_value = False
+        for day in range(10):
+            scheduler._get_backoff(job_id).next_retry_after = 0
+            assert scheduler.tick(now + timedelta(days=day))[0].error == "preflight failed"
+            assert flag.exists() == (day == 0 and policy.alert_after == 1)
+            if flag.exists():
+                flag.unlink()
+        preflight.return_value = True
+        scheduler._get_backoff(job_id).next_retry_after = 0
+        with patch("faffmonkey.runtime.rollover.run_rollover"):
+            assert scheduler.tick(now + timedelta(days=10))[0].status == "success"
+        assert flag.exists() == (policy.alert_after == 1)
+
+    @pytest.mark.parametrize("override, expected", [
+        ({}, OnFailureConfig(3, 48)),
+        ({"alert_after": 0}, OnFailureConfig(0, 48)),
+        ({"remind_every_hours": 1}, OnFailureConfig(3, 1)),
+        ({"alert_after": 1, "remind_every_hours": 1}, OnFailureConfig(1, 1)),
+    ])
+    def test_job_overrides_each_agent_default(self, tmp_path, override, expected):
+        """Each omitted job setting inherits its own agent default."""
+        scheduler = self._make(tmp_path, [self._job(on_failure=override)])
+        scheduler.config.on_failure = OnFailureConfig(3, 48)
+        jobs = load_jobs(scheduler.workspace, on_failure=scheduler.config.on_failure)
+        assert jobs[0].on_failure == expected
+        assert scheduler.config.on_failure == OnFailureConfig(3, 48)
+
+    def test_overrides_control_alerts_and_reminders_independently(self, tmp_path, preflight):
+        """Job-specific alert and reminder overrides take effect without replacing inherited keys."""
+        jobs = [
+            self._job("immediate", schedule="* * * * *", on_failure={"alert_after": 1}),
+            self._job("hourly", schedule="* * * * *", on_failure={"remind_every_hours": 1}),
+            self._job("silent", schedule="* * * * *", on_failure={"alert_after": 0}),
+        ]
+        scheduler = self._make(tmp_path, jobs)
+        scheduler.config.on_failure = OnFailureConfig(3, 24)
+        preflight.return_value = False
+        now = self._time(minute=5)
+        for i, minutes in enumerate((0, 1, 2, 61, 62), 1):
+            for job in jobs:
+                scheduler._get_backoff(job["id"]).next_retry_after = 0
+            assert len(scheduler.tick(now + timedelta(minutes=minutes))) == 3
+            for job_id, should_alert in (
+                ("immediate", i == 1), ("hourly", i in (3, 5)), ("silent", False),
+            ):
+                flag = self._tray(scheduler) / f"job-{job_id}.json"
+                assert flag.exists() == should_alert
+                if should_alert:
+                    text = json.loads(flag.read_text())["text"]
+                    assert text == (
+                        f"{job_id} still failing: 5 runs since 2026-10-20: preflight failed"
+                        if i == 5 else f"{job_id} failed: preflight failed"
+                    )
+                    flag.unlink()
+
+    def test_delivery_failures_keep_their_streak(self, tmp_path):
+        """Producing output cannot reset a streak while delivery continues to fail."""
+        scheduler = self._make(tmp_path, [self._job(
+            schedule="* * * * *", deliver={"mode": "announce", "channel": "telegram"},
+            on_failure={"alert_after": 3, "remind_every_hours": 1},
+        )])
+        channel = MagicMock()
+        channel.send.side_effect = RuntimeError("network down")
+        scheduler.channels["telegram"] = channel
+        flag = self._tray(scheduler) / "job-daily.json"
+        now = self._time(minute=5)
+        for i, minutes in enumerate((0, 1, 2, 62), 1):
+            scheduler._get_backoff("daily").next_retry_after = 0
+            assert scheduler.tick(now + timedelta(minutes=minutes))[0].status == "error"
+            assert flag.exists() == (i >= 3)
+            if flag.exists():
+                text = json.loads(flag.read_text())["text"]
+                assert text == (
+                    "daily still failing: 4 runs since 2026-10-20: delivery to 'telegram' failed: network down"
+                    if i == 4 else "daily failed: delivery to 'telegram' failed: network down"
+                )
+                flag.unlink()
+        channel.send.side_effect = None
+        scheduler._get_backoff("daily").next_retry_after = 0
+        assert scheduler.tick(now + timedelta(minutes=63))[0].status == "success"
+        assert json.loads(flag.read_text())["text"] == "daily working again after 4 failed runs"
+
+    @pytest.mark.parametrize("key", ["alert_after", "remind_every_hours"])
+    @pytest.mark.parametrize("value", [-1, True, "3", 1.5, None])
+    def test_invalid_failure_policy_rejects_only_that_job(self, tmp_path, key, value):
+        """Malformed failure settings reject the job with a useful field-specific reason."""
+        scheduler = self._make(tmp_path, [
+            self._job("bad", on_failure={key: value}), self._job("good"),
+        ])
+        reasons = []
+        assert [job.id for job in load_jobs(scheduler.workspace, reasons)] == ["good"]
+        assert reasons == [f"bad: on_failure.{key} must be a non-negative integer"]
+
+    @pytest.mark.parametrize("value", [None, [], "never", True])
+    def test_invalid_failure_policy_object_rejects_job(self, tmp_path, value):
+        """A failure policy must be an object, even when it disables alerts."""
+        scheduler = self._make(tmp_path, [self._job(on_failure=value)])
+        reasons = []
+        assert load_jobs(scheduler.workspace, reasons) == []
+        assert reasons == ["daily: on_failure must be a JSON object"]
 
     def test_manual_failures_and_clean_heartbeat_do_not_alert(self, tmp_path, preflight):
         """Manual runs never alert, and clean skips leave a failure streak untouched."""
@@ -4516,7 +4654,7 @@ class TestJobHealth:
                 assert not flag.exists()
         preflight.return_value = False
         assert scheduler.tick(self._time(minute=9))[0].error == "preflight failed"
-        assert "failed 3 runs in a row" in json.loads(flag.read_text())["text"]
+        assert json.loads(flag.read_text())["text"] == "heartbeat failed: preflight failed"
 
     @pytest.mark.parametrize("job_id", ["daily", "rollover"])
     def test_missed_fire_once_including_restart(self, tmp_path, job_id):

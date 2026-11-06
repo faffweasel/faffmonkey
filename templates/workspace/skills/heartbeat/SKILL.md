@@ -74,7 +74,7 @@ The last line is the latest; keep about seven days. The watchdog puts the last l
 - `status` is `clean` or `attention`; `attention` means at least one trigger.
 - Watchdog trigger: `morning_missed`, raised once per day and recorded in `reported.json`.
 - Rollover issue triggers (`source: memory`): changes in `memory/issues.md` list new issues, repeats with their count, and reopened issues. Pass on each one listed, one line each.
-- Cron job-health triggers (`source: cron`): `job-<id>.json` reports three consecutive failures or a missed scheduled fire beyond the eleven-minute catch-up window, including rollover; `jobs-rejected.json` lists rejected jobs. Heartbeat jobs are excluded from missed fires to avoid redundant outage alerts. Failures alert once per streak, missed fires once per expected time, and rejections when the nonempty list changes, including across restarts. Clearing the cause is the fix; there is no action in this skill to clear job health.
+- Cron job-health triggers (`source: cron`): `job-<id>.json` reports a job that failed, is still failing or is working again, or a missed scheduled fire beyond the eleven-minute catch-up window, including rollover; `jobs-rejected.json` lists rejected jobs. When failures are reported is set by `on_failure` (cron-manager), not here. Heartbeat jobs are excluded from missed fires to avoid redundant outage alerts. Missed fires alert once per expected time, and rejections when the nonempty list changes. Clearing the cause is the fix; there is no action in this skill to clear job health.
 - `files` are the tray entries included in this run.
 
 ## Limitations

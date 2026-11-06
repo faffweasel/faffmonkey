@@ -78,6 +78,7 @@ args: ["status"]
 | `context` | No | (none) | `"heartbeat"` for the heartbeat job: runs the watchdog first and only wakes the agent (an `agent` turn) when it found a trigger. One such job exists; do not add another. See the heartbeat skill. |
 | `model` | No | `routing.cron_default` | Any model slot configured in `state/config.json`, commonly `main` or `cheap`. Slots are user-defined, so this is not a fixed list. Ignored for `none`. |
 | `deliver` | No | `{"mode": "announce"}` | See delivery modes below. |
+| `on_failure` | No | Agent default | Object with `alert_after` and/or `remind_every_hours`, non-negative integers, never booleans. Each missing key inherits top-level `on_failure` in `state/config.json`, defaulting to `1` and `24`. |
 | `enabled` | No | `true` | Set `false` to disable without deleting. |
 
 **Session modes:**
@@ -102,7 +103,30 @@ If the user is meant to read what the job produces (a reminder, a daily word, a 
 
 If the agent's output is exactly `NO_REPLY`, delivery is suppressed even in announce mode. Use for conditional delivery: "Only respond if something needs attention, otherwise reply with NO_REPLY."
 
+**Failure messages:** `alert_after` consecutive failures sends the first
+alert. Later failed runs send reminders only after `remind_every_hours` hours
+since the last message. Success reports recovery with the failed-run count
+only if the streak alerted. `alert_after: 0` silences all three kinds of
+message; `remind_every_hours: 0` disables only reminders. Timing and counts
+survive restarts. These are heartbeat triggers, separate from delivery of
+the job's output. Missed-fire and rejected-job alerts are unaffected.
+Rollover uses the agent default and is not a configurable job here.
+`update` replaces the whole `on_failure` object; `null` removes it to
+restore agent defaults.
+
 ## Examples
+
+"Never tell me if dreaming fails" (update the existing job):
+
+```
+args: ["update", "dreaming", "{\"on_failure\": {\"alert_after\": 0}}"]
+```
+
+"Tell me at once if backup fails, remind hourly":
+
+```
+args: ["update", "backup", "{\"on_failure\": {\"alert_after\": 1, \"remind_every_hours\": 1}}"]
+```
 
 Daily summary (agent session for live lookups, cheap model, announced):
 

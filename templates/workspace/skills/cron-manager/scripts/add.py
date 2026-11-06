@@ -136,6 +136,17 @@ def _validate_job(job: dict) -> str | None:
     if "enabled" in job and not isinstance(job["enabled"], bool):
         return "enabled must be a boolean"
 
+    if "on_failure" in job:
+        policy = job["on_failure"]
+        if not isinstance(policy, dict):
+            return "on_failure must be a JSON object"
+        for key in ("alert_after", "remind_every_hours"):
+            if key not in policy:
+                continue
+            value = policy[key]
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                return f"on_failure.{key} must be a non-negative integer"
+
     return None
 
 

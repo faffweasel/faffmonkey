@@ -70,6 +70,36 @@ def test_load_valid_config(config_file):
     assert str(config.timezone) == "UTC"
 
 
+@pytest.mark.parametrize("settings, expected", [
+    ({}, (1, 24)),
+    ({"on_failure": {}}, (1, 24)),
+    ({"on_failure": {"alert_after": 3}}, (3, 24)),
+    ({"on_failure": {"remind_every_hours": 1}}, (1, 1)),
+    ({"on_failure": {"alert_after": 0, "remind_every_hours": 0}}, (0, 0)),
+])
+def test_failure_policy_defaults_and_overrides(tmp_path, settings, expected):
+    """Missing failure settings default individually; zero is a valid opt-out."""
+    config = load_config(_write_config(tmp_path, **settings))
+    assert (config.on_failure.alert_after, config.on_failure.remind_every_hours) == expected
+    assert not validate_config_schema({"on_failure": {}})
+
+
+@pytest.mark.parametrize("key", ["alert_after", "remind_every_hours"])
+@pytest.mark.parametrize("value", [-1, True, "3", 1.5, None])
+def test_invalid_failure_policy_value(tmp_path, key, value):
+    """Failure settings reject non-integers, booleans and negative values."""
+    path = _write_config(tmp_path, on_failure={key: value})
+    with pytest.raises(ConfigError, match=f"on_failure.{key} must be a non-negative integer"):
+        load_config(path)
+
+
+@pytest.mark.parametrize("value", [None, [], "never", True])
+def test_invalid_failure_policy_object(tmp_path, value):
+    """A present failure policy must be a JSON object."""
+    with pytest.raises(ConfigError, match="on_failure must be a JSON object"):
+        load_config(_write_config(tmp_path, on_failure=value))
+
+
 def test_missing_config_file(tmp_path):
     with pytest.raises(ConfigError, match="config file not found"):
         load_config(tmp_path / "nonexistent.json")

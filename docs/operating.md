@@ -195,10 +195,18 @@ Behaviour worth knowing:
 - Top-of-hour jobs get a 0-5 minute stagger; schedule at minute 1 to
   avoid it.
 - After a failure a job backs off (30s doubling to 60m) and a one-shot
-  stays in the file until it succeeds. Three consecutive failures,
-  missed scheduled fires beyond eleven minutes, and rejected jobs reach
-  you through the heartbeat, including rollover health, while heartbeat
-  is enabled and within active hours.
+  stays in the file until it succeeds. By default the first failure alerts,
+  later failed runs remind at most once per 24 hours, and success reports
+  recovery with the failed-run count. Set `on_failure.alert_after` and
+  `on_failure.remind_every_hours` in `state/config.json`; each job's
+  `on_failure` can override either key, with missing keys inheriting the
+  agent default. Rollover uses the agent default. Both values are
+  non-negative integers, excluding booleans. `alert_after: 0` silences
+  failure, reminder and recovery messages; `remind_every_hours: 0` disables
+  only reminders. A streak that ends before alerting recovers silently.
+  Streaks and reminder timing survive restarts. Failure messages, missed
+  scheduled fires beyond eleven minutes, and rejected jobs reach you
+  through the heartbeat while it is enabled and within active hours.
 - A restart replays at most the last eleven minutes of missed fires.
 - `faff cron run` runs the job and prints the result; it says which
   channel the scheduler would have delivered to and sends nothing.

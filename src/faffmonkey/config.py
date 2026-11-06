@@ -2,7 +2,7 @@ import json
 import logging
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -183,6 +183,24 @@ class DailyNoteConfig:
 
 
 @dataclass
+class OnFailureConfig:
+    alert_after: int = 1
+    remind_every_hours: int = 24
+
+
+def parse_on_failure(raw: object, defaults: OnFailureConfig | None = None) -> OnFailureConfig:
+    if not isinstance(raw, dict):
+        raise ConfigError("on_failure must be a JSON object")
+    result = replace(defaults) if defaults is not None else OnFailureConfig()
+    for key in ("alert_after", "remind_every_hours"):
+        value = raw.get(key, getattr(result, key))
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise ConfigError(f"on_failure.{key} must be a non-negative integer")
+        setattr(result, key, value)
+    return result
+
+
+@dataclass
 class MemoryConfig:
     """rollover_at is the nightly rollover's local time in config timezone.
 
@@ -239,6 +257,7 @@ class Config:
     search: SearchConfig = field(default_factory=SearchConfig)
     voice: VoiceConfig = field(default_factory=VoiceConfig)
     gap_marker_minutes: int = 30
+    on_failure: OnFailureConfig = field(default_factory=OnFailureConfig)
 
     def resolve_model(self, task: str, override: str | None = None) -> ModelConfig:
         slot = override or self.routing.get(task)
@@ -474,7 +493,7 @@ def _parse_channels(raw: dict | None) -> dict[str, ChannelConfig]:
 _KNOWN_CONFIG_KEYS = frozenset({
     "models", "routing", "fallback_models", "timezone",
     "heartbeat", "compaction", "channels", "tools", "search", "voice",
-    "daily_note", "memory", "gap_marker_minutes", "embedding",
+    "daily_note", "memory", "gap_marker_minutes", "embedding", "on_failure",
 })
 
 _HARD_ERROR_UNKNOWN_KEYS = frozenset({
@@ -634,4 +653,5 @@ def load_config(path: Path) -> Config:
         daily_note=_parse_daily_note(raw.get("daily_note")),
         memory=_parse_memory(raw.get("memory")),
         gap_marker_minutes=gap_marker_minutes,
+        on_failure=parse_on_failure(raw.get("on_failure", {})),
     )

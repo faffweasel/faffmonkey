@@ -9,7 +9,7 @@ from jobs_io import locked_jobs
 
 
 def main() -> None:
-    """Merge a JSON patch into an existing job, validated as a whole."""
+    """Merge fields into a job; nested objects such as on_failure replace in full."""
     workspace_env = os.environ.get("WORKSPACE", "")
     if not workspace_env:
         print("error: WORKSPACE not set", file=sys.stderr)

@@ -430,6 +430,56 @@ class TestSlashSkillCommand:
 
 
 class TestCronManagerTemplate:
+    @pytest.mark.parametrize("action", ["add", "update"])
+    @pytest.mark.parametrize("key", ["alert_after", "remind_every_hours"])
+    @pytest.mark.parametrize("value", [-1, True, "3", 1.5, None])
+    def test_failure_policy_invalid_values_leave_jobs_unchanged(self, workspace, action, key, value):
+        """Both write actions refuse invalid failure settings before modifying jobs."""
+        job = {"id": "j", "schedule": "1 7 * * *", "prompt": "check"}
+        path = workspace / "config/jobs.json"
+        path.write_text(json.dumps([job] if action == "update" else []))
+        before = path.read_text()
+        policy = {"on_failure": {key: value}}
+        args = ["j", json.dumps(policy)] if action == "update" else [json.dumps({**job, **policy})]
+        result = self._run_script(workspace, action, args)
+        assert result.returncode != 0
+        assert f"on_failure.{key} must be a non-negative integer" in result.stderr
+        assert path.read_text() == before
+
+    @pytest.mark.parametrize("action", ["add", "update"])
+    @pytest.mark.parametrize("value", [[], "never", True])
+    def test_failure_policy_requires_object(self, workspace, action, value):
+        """Both write actions require an object for a failure policy."""
+        job = {"id": "j", "schedule": "1 7 * * *", "prompt": "check"}
+        path = workspace / "config/jobs.json"
+        path.write_text(json.dumps([job] if action == "update" else []))
+        before = path.read_text()
+        args = ["j", json.dumps({"on_failure": value})] if action == "update" else [
+            json.dumps({**job, "on_failure": value}),
+        ]
+        result = self._run_script(workspace, action, args)
+        assert result.returncode != 0
+        assert "on_failure must be a JSON object" in result.stderr
+        assert path.read_text() == before
+
+    @pytest.mark.parametrize("policy", [
+        {}, {"alert_after": 0}, {"remind_every_hours": 0},
+        {"alert_after": 1, "remind_every_hours": 1},
+    ])
+    def test_failure_policy_add_update_and_remove(self, workspace, policy):
+        """Job policies retain partial overrides and can be removed to restore defaults."""
+        job = {"id": "j", "schedule": "1 7 * * *", "prompt": "check", "on_failure": policy}
+        path = workspace / "config/jobs.json"
+        result = self._run_script(workspace, "add", [json.dumps(job)])
+        assert result.returncode == 0, result.stderr
+        assert json.loads(path.read_text())[0]["on_failure"] == policy
+        result = self._run_script(workspace, "update", ["j", '{"on_failure": {"alert_after": 3}}'])
+        assert result.returncode == 0, result.stderr
+        assert json.loads(path.read_text())[0]["on_failure"] == {"alert_after": 3}
+        result = self._run_script(workspace, "update", ["j", '{"on_failure": null}'])
+        assert result.returncode == 0, result.stderr
+        assert "on_failure" not in json.loads(path.read_text())[0]
+
     @pytest.fixture
     def workspace(self, tmp_path):
         ws = tmp_path

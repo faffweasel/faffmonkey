@@ -948,11 +948,29 @@ A tick, in order:
    keeps them for the retry, and file names outside the job-id
    character set are never touched.
 
-The scheduler raises job-health alerts with source `cron`, including for
-rollover: three consecutive failed runs, a scheduled fire missed beyond
-the eleven-minute catch-up window (six minutes plus the largest stagger),
-and rejected jobs. Failures alert once per streak, reset by success;
-missed fires alert once per expected time, only with a last fire and no
+The scheduler raises job-health alerts through `write_trigger` with source
+`cron`, including for rollover. Top-level `on_failure` in `state/config.json`
+defaults to `{"alert_after": 1, "remind_every_hours": 24}`. Each job's
+`on_failure` overrides either key independently; missing keys inherit the
+agent default. Rollover uses the agent default. Values must be non-negative
+integers, excluding booleans. Invalid agent settings raise `ConfigError`;
+invalid job settings reject that job, including through cron-manager writes.
+
+For each streak of consecutive failed runs, failure N (`alert_after`) writes
+`<job> failed: <error>`. Later failures at least `remind_every_hours` hours
+after the last message write `<job> still failing: <count> runs since <date
+of first failure>: <latest error>`, with the date in the configured timezone.
+`alert_after: 0` silences all failure, reminder and recovery messages;
+`remind_every_hours: 0` disables only reminders. Success after an alerted
+streak writes `<job> working again after <count> failed runs`; an unalerted
+streak ends silently. Each job's `failure_streak` in `cron-state.json` stores
+`count`, `first_failure` and `last_alert`, separately from retry backoff,
+so restarts preserve the streak and reminder interval. Preflight failures
+count; other skipped runs leave the streak untouched.
+
+Scheduled fires missed beyond the eleven-minute catch-up window (six minutes
+plus the largest stagger) and rejected jobs also raise alerts. Missed fires
+alert once per expected time, only with a last fire and no
 failures, excluding one-shots and heartbeat jobs (redundant outage
 alerts); rejections alert when the nonempty reason list changes, with
 recovery remembered too. These markers persist across

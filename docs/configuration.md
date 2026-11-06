@@ -23,6 +23,7 @@ traceback. `faff doctor` validates the whole file.
   "compaction": { "threshold": 0.5, "target_ratio": 0.2, "protect_last_n": 20, "hard_message_limit": 400 },
   "daily_note": { "every_turns": 10, "every_minutes": 60 },
   "memory": { "rollover_at": "04:00", "retain_days": 7 },
+  "on_failure": { "alert_after": 1, "remind_every_hours": 24 },
   "embedding": { "endpoint": "http://host.docker.internal:11434/api/embed", "model": "nomic-embed-text", "format": "ollama" },
   "channels": { "telegram": { "enabled": true, "allowed_users": ["123456"] } },
   "tools": { "file_read": "always", "file_list": "always", "file_write": "always", "file_edit": "always",
@@ -59,6 +60,27 @@ across provider calls within the turn. No marker is added without a
 preceding timestamped message. Wording rounds down to whole minutes under
 an hour, whole hours under a day, then whole days, using singular for one:
 `[1 minute later]`, `[1 hour later]`, `[1 day later]`.
+
+### on_failure
+
+Agent-wide job-failure policy, also used by nightly rollover. Missing
+settings default to `{"alert_after": 1, "remind_every_hours": 24}`.
+Both values must be non-negative integers; booleans, floats and strings
+are errors (`ConfigError`).
+
+`alert_after` is the number of consecutive failed runs before the first
+alert. `0` silences failure alerts, reminders and recovery messages.
+After the first alert, `remind_every_hours` sets the minimum hours between
+messages, with reminders emitted only on a later failed run. `0` disables
+reminders. A success after an alerted streak reports recovery and the
+number of failed runs; an unalerted streak ends silently.
+
+Each job in `workspace/config/jobs.json` can override either setting with
+its own `on_failure` object, beside `deliver`. Each missing key inherits
+the agent default. Rollover always uses the agent default. Failure counts,
+first-failure time and last-alert time persist across restarts. Messages
+reach the heartbeat as `source: cron` triggers, subject to its enabled
+setting and active hours. Missed-fire and rejected-job alerts are separate.
 
 ### models
 

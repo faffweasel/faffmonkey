@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-from faffmonkey.config import Config, ConfigError, ModelConfig
+from faffmonkey.config import Config, ConfigError, ModelConfig, OnFailureConfig, parse_on_failure
 from faffmonkey.runtime.bootstrap import strip_html_comments
 from faffmonkey.runtime.ingest import scan_patterns, strip_invisible
 from faffmonkey.runtime.retry import run_with_timeout
@@ -31,7 +31,6 @@ from faffmonkey.types import CompletionRequest, CompletionResponse, Message, Out
 logger = logging.getLogger(__name__)
 
 BACKOFF_STEPS = [30, 60, 300, 900, 3600]
-FAILED_RUNS_ALERT = 3
 MEMORY_BACKUP_PATTERN = re.compile(r"memory-[0-9]{8}T[0-9]{6}Z")
 EMPTY_RESPONSE_RETRIES = 3
 PREFLIGHT_CACHE_SECONDS = 300
@@ -108,6 +107,14 @@ class CronJob:
     deliver_mode: str = "announce"
     deliver_channel: str | None = None
     enabled: bool = True
+    on_failure: OnFailureConfig = field(default_factory=OnFailureConfig)
+
+
+@dataclass
+class _FailureStreak:
+    count: int
+    first_failure: datetime
+    last_alert: datetime | None = None
 
 
 @dataclass
@@ -186,7 +193,10 @@ def _cross_field_error(
     return None
 
 
-def load_jobs(workspace: Path, rejections: list[str] | None = None) -> list[CronJob]:
+def load_jobs(
+    workspace: Path, rejections: list[str] | None = None,
+    on_failure: OnFailureConfig | None = None,
+) -> list[CronJob]:
     jobs_path = workspace / "config" / "jobs.json"
     try:
         raw = json.loads(jobs_path.read_text())
@@ -259,8 +269,9 @@ def load_jobs(workspace: Path, rejections: list[str] | None = None) -> list[Cron
                 deliver_mode=deliver_mode,
                 deliver_channel=deliver_channel,
                 enabled=enabled,
+                on_failure=parse_on_failure(entry.get("on_failure", {}), on_failure),
             ))
-        except (KeyError, TypeError, AttributeError, ValueError) as e:
+        except (KeyError, TypeError, AttributeError, ValueError, ConfigError) as e:
             reason = f"{name}: {e}"
             logger.error("skipping job %s", reason)
             if rejections is not None:
@@ -1438,6 +1449,7 @@ class Scheduler:
     # `faff run`.
     deliver_output: bool = True
     _backoff: dict[str, BackoffState] = field(default_factory=dict)
+    _failure_streaks: dict[str, _FailureStreak] = field(default_factory=dict)
     _last_fire: dict[str, datetime] = field(default_factory=dict)
     _missed_fire: dict[str, datetime] = field(default_factory=dict)
     _expected_fire: dict[str, _ExpectedFire] = field(default_factory=dict)
@@ -1488,6 +1500,13 @@ class Scheduler:
         for job_id, entry in (raw.get("jobs") or {}).items():
             if not isinstance(entry, dict):
                 continue
+            health = entry.get("failure_streak")
+            if isinstance(health, dict):
+                count = health.get("count")
+                first = parse_timestamp(health.get("first_failure"), timezone.utc)
+                last_alert = parse_timestamp(health.get("last_alert"), timezone.utc)
+                if isinstance(count, int) and not isinstance(count, bool) and count > 0 and first is not None:
+                    self._failure_streaks[job_id] = _FailureStreak(count, first, last_alert)
             if job_id == "rollover":
                 self._rollover_pending = entry.get("pending") is True
                 through = entry.get("settled_through")
@@ -1549,6 +1568,12 @@ class Scheduler:
             jobs.setdefault("rollover", {})["settled_through"] = self._rollover_settled_through
         if self._rollover_backup is not None:
             jobs.setdefault("rollover", {})["backup"] = self._rollover_backup
+        for job_id, streak in self._failure_streaks.items():
+            jobs.setdefault(job_id, {})["failure_streak"] = {
+                "count": streak.count,
+                "first_failure": streak.first_failure.isoformat(),
+                "last_alert": streak.last_alert.isoformat() if streak.last_alert is not None else None,
+            }
         cutoff = datetime.now(timezone.utc) - timedelta(hours=RECENT_DELIVERIES_HOURS)
         for job_id, entries in self._recent.items():
             kept = [
@@ -1573,7 +1598,7 @@ class Scheduler:
         new_hash = _hash_file(jobs_path)
         if new_hash == self._jobs_hash:
             return
-        new_jobs = load_jobs(self.workspace)
+        new_jobs = load_jobs(self.workspace, on_failure=self.config.on_failure)
         if self._jobs_hash is None:
             self._jobs_hash = new_hash
             self._jobs_snapshot = new_jobs
@@ -1878,12 +1903,39 @@ class Scheduler:
             _log_run(self.state_dir, run)
             return run
 
-    def _check_failed_run(self, previous_failures: int, run: RunLog) -> None:
-        if previous_failures < FAILED_RUNS_ALERT <= self._get_backoff(run.job_id).failure_count:
-            write_trigger(
-                self.workspace, f"job-{run.job_id}", "cron",
-                f"{run.job_id} failed {FAILED_RUNS_ALERT} runs in a row: {run.error}",
-            )
+    def _check_failed_run(self, run: RunLog, policy: OnFailureConfig, now: datetime) -> None:
+        # A skip other than a failed preflight neither ends nor extends a streak.
+        if run.status == "skipped" and run.error != "preflight failed":
+            return
+        now = now.astimezone(timezone.utc)
+        streak = self._failure_streaks.get(run.job_id)
+        text = None
+        if run.status == "success":
+            if streak is None:
+                return
+            if policy.alert_after and streak.last_alert is not None:
+                text = f"{run.job_id} working again after {streak.count} failed runs"
+        else:
+            if streak is None:
+                streak = _FailureStreak(0, now)
+                self._failure_streaks[run.job_id] = streak
+            streak.count += 1
+            if policy.alert_after:
+                if streak.last_alert is None and streak.count >= policy.alert_after:
+                    text = f"{run.job_id} failed: {run.error}"
+                elif streak.last_alert is not None and policy.remind_every_hours and (
+                    (now - streak.last_alert).total_seconds() >= policy.remind_every_hours * 3600
+                ):
+                    first = streak.first_failure.astimezone(self.config.timezone).strftime("%Y-%m-%d")
+                    text = (
+                        f"{run.job_id} still failing: {streak.count} runs since {first}: {run.error}"
+                    )
+        if text is not None:
+            write_trigger(self.workspace, f"job-{run.job_id}", "cron", text)
+            streak.last_alert = now
+        if run.status == "success":
+            del self._failure_streaks[run.job_id]
+        self._save_state()
 
     def _check_missed_fire(
         self, job_id: str, schedule: str, fields: dict[str, set[int]], now: datetime,
@@ -1917,7 +1969,7 @@ class Scheduler:
 
         self._check_jobs_changed()
         rejections: list[str] = []
-        jobs = load_jobs(self.workspace, rejections)
+        jobs = load_jobs(self.workspace, rejections, self.config.on_failure)
         if rejections != self._rejected_jobs:
             if rejections:
                 write_trigger(self.workspace, "jobs-rejected", "cron", "\n".join(rejections))
@@ -1962,9 +2014,8 @@ class Scheduler:
                 self._save_state()
             else:
                 continue
-            previous_failures = backoff.failure_count
             run = self.run_job(job)
-            self._check_failed_run(previous_failures, run)
+            self._check_failed_run(run, job.on_failure, now)
             results.append(run)
 
         if not self._stop_event.is_set() and not self._get_backoff("rollover").is_backed_off():
@@ -1981,9 +2032,8 @@ class Scheduler:
                 self._rollover_pending = True
                 self._save_state()
             if self._rollover_pending:
-                previous_failures = self._get_backoff("rollover").failure_count
                 run = self._run_rollover()
-                self._check_failed_run(previous_failures, run)
+                self._check_failed_run(run, self.config.on_failure, now)
                 results.append(run)
 
         return results
