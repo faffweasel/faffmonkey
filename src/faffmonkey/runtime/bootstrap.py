@@ -625,7 +625,6 @@ def load_bootstrap(
             sections.append(location)
 
         _add_untrusted(workspace / "MEMORY.md")
-        _add_untrusted(workspace / "LEARNINGS.md")
 
         for log_path in _daily_log_paths(workspace, config.timezone):
             _add_untrusted(log_path)

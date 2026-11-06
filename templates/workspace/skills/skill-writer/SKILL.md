@@ -104,18 +104,18 @@ Packages a skill into a `.skill` zip file for sharing. Validates first, then bun
 package_skill my-new-skill
 ```
 
-## Skill extraction from learnings
+## Skill extraction from issues
 
-When self-review identifies a recurring workflow worth automating, check existing skills before proposing a new one with a one-line description and its expected benefit. Extraction criteria:
+When an issue in `memory/issues.md` has been seen 3 or more times and is a workflow worth automating, check existing skills before proposing a new one with a one-line description and its expected benefit. Extraction criteria:
 
-- **Recurring:** 3+ similar learnings about the same task or workflow.
+- **Recurring:** the issue's count is 3 or more for the same task or workflow.
 - **Verified:** the approach has been successfully used, with observed results confirming that it works.
 - **Non-obvious:** the pattern requires domain knowledge the agent wouldn't have.
 - **Broadly applicable:** the pattern applies across conversations, not just one context.
 
 Create the skill only when the user requests it or approves the proposal. An explicit request such as "save this as a skill" already authorises creation.
 
-When extracting: the learnings become the seed content for the SKILL.md body. The recurring corrections become the "Limitations" or "When to use" contrast blocks.
+When extracting: the issue and the conversations it came from become the seed content for the SKILL.md body. The recurring corrections become the "Limitations" or "When to use" contrast blocks.
 
 ## Cross-skill references
 

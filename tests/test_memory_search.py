@@ -533,7 +533,7 @@ class TestConfigLoading:
 
     def test_load_skill_config_defaults(self, tmp_path):
         cfg = load_skill_config(tmp_path)
-        assert cfg["index_paths"] == ["memory/", "LEARNINGS.md"]
+        assert cfg["index_paths"] == ["memory/"]
         assert cfg["max_chunk_chars"] == 1600
 
     def test_ensure_config_creates_default(self, tmp_path):
@@ -543,6 +543,7 @@ class TestConfigLoading:
         config_path = skill_data / "config.json"
         assert config_path.exists()
         cfg = json.loads(config_path.read_text())
+        assert cfg["index_paths"] == ["memory/"]
         assert cfg["max_chunk_chars"] == 1600
         assert "embedding" not in cfg
 
@@ -684,6 +685,31 @@ class TestDetectMode:
 class TestAutoIndexOnSearch:
     """Search builds or refreshes the index before every query so results
     include current files."""
+
+    def test_default_search_ignores_legacy_file(self, tmp_path, monkeypatch, capsys):
+        """Default searches find current issues and memory, ignoring unused root files."""
+        workspace = tmp_path / "workspace"
+        (workspace / "memory").mkdir(parents=True)
+        (workspace / "LEARNINGS.md").write_text("legacyuniqueterm")
+        (workspace / "memory/issues.md").write_text("currentissueterm")
+        (workspace / "MEMORY.md").write_text("currentmemoryterm")
+        skill_data = workspace / "skills-data/memory-search"
+        monkeypatch.setenv("WORKSPACE", str(workspace))
+        monkeypatch.setenv("SKILL_DATA", str(skill_data))
+
+        for term, source in (
+            ("legacyuniqueterm", None),
+            ("currentissueterm", "memory/issues.md"),
+            ("currentmemoryterm", "MEMORY.md"),
+        ):
+            monkeypatch.setattr(sys, "argv", ["search.py", term, "--json"])
+            search_main()
+            output = capsys.readouterr().out
+            if source is None:
+                assert output.strip() == "No results found."
+            else:
+                results = json.loads(output)
+                assert [result["source_file"] for result in results] == [source]
 
     def _env(self, tmp_path, monkeypatch):
         workspace = tmp_path / "ws"

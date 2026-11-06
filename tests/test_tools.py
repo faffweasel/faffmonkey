@@ -4114,10 +4114,10 @@ class TestFileToolsAreWiredEverywhere:
 class TestFileWriteAppend:
     def test_append_adds_to_the_end_and_creates_when_missing(self, ws):
         registry = _registry(ws, _FILE_TOOLS, wrap=False)
-        r = _call(registry, "file_write", path="LEARNINGS.md", content="one\n", mode="append")
+        r = _call(registry, "file_write", path="notes.md", content="one\n", mode="append")
         assert not r.is_error and "appended" in r.content
-        _call(registry, "file_write", path="LEARNINGS.md", content="two\n", mode="append")
-        assert (ws / "LEARNINGS.md").read_text() == "one\ntwo\n"
+        _call(registry, "file_write", path="notes.md", content="two\n", mode="append")
+        assert (ws / "notes.md").read_text() == "one\ntwo\n"
 
     def test_overwrite_is_still_the_default(self, ws):
         registry = _registry(ws, _FILE_TOOLS, wrap=False)

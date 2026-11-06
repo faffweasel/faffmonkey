@@ -72,12 +72,13 @@ The last line is the latest; keep about seven days. The watchdog puts the last l
 ```
 
 - `status` is `clean` or `attention`; `attention` means at least one trigger.
-- Watchdog triggers: `morning_missed` and `learnings_full` (LEARNINGS.md over its entry threshold, run self-review). Each is raised once per day, recorded in `reported.json`.
+- Watchdog trigger: `morning_missed`, raised once per day and recorded in `reported.json`.
+- Rollover issue triggers (`source: memory`): changes in `memory/issues.md` list new issues, repeats with their count, and reopened issues. Pass on each one listed, one line each.
 - Cron job-health triggers (`source: cron`): `job-<id>.json` reports three consecutive failures or a missed scheduled fire beyond the eleven-minute catch-up window, including rollover; `jobs-rejected.json` lists rejected jobs. Heartbeat jobs are excluded from missed fires to avoid redundant outage alerts. Failures alert once per streak, missed fires once per expected time, and rejections when the nonempty list changes, including across restarts. Clearing the cause is the fix; there is no action in this skill to clear job health.
 - `files` are the tray entries included in this run.
 
 ## Limitations
 
-- The watchdog only tests what needs no reasoning: file existence, timestamps, counts, and whether the tray is empty.
+- The watchdog only tests what needs no reasoning: file existence, timestamps, and whether the tray is empty.
 - A trigger is consumed by the wake it caused, even one answered NO_REPLY.
 - Cross-skill: heartbeat wakes, morning-routine greets, carry-over queues messages, preconscious tracks awareness, reminders deliver on time. Complementary, not overlapping.

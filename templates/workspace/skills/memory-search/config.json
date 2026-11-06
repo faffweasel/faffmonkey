@@ -1,7 +1,6 @@
 {
   "index_paths": [
-    "memory/",
-    "LEARNINGS.md"
+    "memory/"
   ],
   "max_chunk_chars": 1600,
   "search_top_k": 10,

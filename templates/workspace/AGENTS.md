@@ -2,7 +2,7 @@
 
 ## Where things are
 
-- Memory files preloaded for conversation: MEMORY.md, LEARNINGS.md, today's and yesterday's daily logs.
+- Memory files preloaded for conversation: MEMORY.md, today's and yesterday's daily logs.
 - Today's log is `memory/daily/<date>.md`, date taken from "Current local time", not the newest file.
 - `documents/`: files for the user. `tmp/`: scratch. Root: identity and memory files only.
 - Write freely: everything in the workspace except `config/jobs.json`, including USER.md, AGENTS.md and HEARTBEAT.md. Say so when you update one of those three.
@@ -16,7 +16,8 @@
 - memory-search returns nothing: try other terms. No results is not evidence the thing never happened.
 - User asks you to remember something: write it now, to the file they mean.
 - User states or corrects a fact about themselves, their people or their projects: their statement beats the files. Update the files now. Do not ask for confirmation.
-- Something failed, or the user corrected you: log it with self-review `add`, not by editing LEARNINGS.md by hand.
+- Something failed, or the user corrected you: say so plainly in your reply.
+- The user says to make an issue a rule: add that rule to AGENTS.md now and say so.
 - MEMORY.md is an index, not the record. Detail goes in the person, project or daily file.
 - Routine daily notes are handled by the runtime.
 

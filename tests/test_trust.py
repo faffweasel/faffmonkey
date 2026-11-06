@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+from datetime import datetime
 from unittest.mock import patch
 
 from zoneinfo import ZoneInfo
@@ -99,12 +100,12 @@ class TestTrustStore:
         state_dir.mkdir()
         store = {
             "MEMORY.md": TrustEntry(hash="abc123", trusted_at="2026-01-01T00:00:00+00:00"),
-            "LEARNINGS.md": TrustEntry(hash="def456", trusted_at="2026-01-02T00:00:00+00:00"),
+            "memory/issues.md": TrustEntry(hash="def456", trusted_at="2026-01-02T00:00:00+00:00"),
         }
         save_trust_store(state_dir, store)
         loaded = load_trust_store(state_dir)
         assert loaded["MEMORY.md"].hash == "abc123"
-        assert loaded["LEARNINGS.md"].hash == "def456"
+        assert loaded["memory/issues.md"].hash == "def456"
 
     def test_load_empty_state_dir(self, tmp_path):
         state_dir = tmp_path / "state"
@@ -214,7 +215,7 @@ class TestBootstrapWithTrust:
         workspace = tmp_path / "workspace"
         _make_workspace(tmp_path, {
             "MEMORY.md": "TRUSTED_MEM",
-            "LEARNINGS.md": "UNTRUSTED_LEARN",
+            f"memory/daily/{datetime.now(ZoneInfo('UTC')).date()}.md": "UNTRUSTED_DAILY",
         })
 
         h = _sha256(b"TRUSTED_MEM")
@@ -224,21 +225,21 @@ class TestBootstrapWithTrust:
         with patch("faffmonkey.runtime.bootstrap._find_template_dir", return_value=None):
             result = load_bootstrap(workspace, config, mode="full", wrap=True, trust_store=trust_store)
         assert "TRUSTED_MEM" in result.text
-        assert "UNTRUSTED_LEARN" in result.text
+        assert "UNTRUSTED_DAILY" in result.text
         assert len(re.findall(r'</untrusted-[0-9a-f]{16}>', result.text)) == 1
         m = re.search(r'<untrusted nonce="([^"]+)">', result.text)
         assert m
         nonce = m.group(1)
         wrap_start = result.text.index(f'<untrusted nonce="{nonce}">')
         wrap_end = result.text.index(f'</untrusted-{nonce}>')
-        assert "UNTRUSTED_LEARN" in result.text[wrap_start:wrap_end]
+        assert "UNTRUSTED_DAILY" in result.text[wrap_start:wrap_end]
 
     def test_no_trust_store_wraps_all(self, tmp_path):
         import re
         workspace = tmp_path / "workspace"
         _make_workspace(tmp_path, {
             "MEMORY.md": "MEM",
-            "LEARNINGS.md": "LEARN",
+            f"memory/daily/{datetime.now(ZoneInfo('UTC')).date()}.md": "DAILY",
         })
         config = _make_config()
         with patch("faffmonkey.runtime.bootstrap._find_template_dir", return_value=None):

@@ -55,16 +55,14 @@ def _make_config(**overrides) -> Config:
 class TestWatchdogConfig:
     def test_default_config(self, tmp_path):
         config = watchdog.load_config(tmp_path)
-        assert config["morning_deadline_hour"] == 8
-        assert config["learnings_max_entries"] == 30
+        assert config == {"morning_deadline_hour": 8}
 
     def test_custom_config(self, tmp_path):
         (tmp_path / "config.json").write_text(json.dumps({
             "morning_deadline_hour": 10,
         }))
         config = watchdog.load_config(tmp_path)
-        assert config["morning_deadline_hour"] == 10
-        assert config["learnings_max_entries"] == 30
+        assert config == {"morning_deadline_hour": 10}
 
     def test_invalid_json_uses_defaults(self, tmp_path):
         (tmp_path / "config.json").write_text("not json")
@@ -160,44 +158,6 @@ class TestWatchdogMorningStamp:
         assert "morning_missed" in triggers[0]
 
 
-class TestWatchdogLearningsFull:
-    def test_flags_over_threshold(self, tmp_path):
-        lines = ["# LEARNINGS\n"] + [f"- learning {i}\n" for i in range(35)]
-        (tmp_path / "LEARNINGS.md").write_text("".join(lines))
-        triggers = watchdog.check_learnings_full(tmp_path, max_entries=30)
-        assert len(triggers) == 1
-        assert "learnings_full" in triggers[0]
-        assert "35" in triggers[0]
-
-    def test_counts_self_review_entries(self, tmp_path):
-        """Structured self-review headings count toward the LEARNINGS.md entry
-        threshold, alongside handwritten bullets."""
-        entry = (
-            "## [LRN-20260824-{n:03d}] label\n**Status**: pending\n"
-            "**Priority**: low\n**Area**: docs\n**Summary**: one line\n\n"
-        )
-        text = "# LEARNINGS\n\n" + "".join(entry.format(n=i) for i in range(31))
-        (tmp_path / "LEARNINGS.md").write_text(text)
-        triggers = watchdog.check_learnings_full(tmp_path, max_entries=30)
-        assert len(triggers) == 1 and "31" in triggers[0]
-
-    def test_no_flag_under_threshold(self, tmp_path):
-        lines = ["# LEARNINGS\n"] + [f"- learning {i}\n" for i in range(10)]
-        (tmp_path / "LEARNINGS.md").write_text("".join(lines))
-        triggers = watchdog.check_learnings_full(tmp_path, max_entries=30)
-        assert len(triggers) == 0
-
-    def test_no_learnings_file(self, tmp_path):
-        triggers = watchdog.check_learnings_full(tmp_path, max_entries=30)
-        assert len(triggers) == 0
-
-    def test_exact_threshold_no_flag(self, tmp_path):
-        lines = ["# LEARNINGS\n"] + [f"- learning {i}\n" for i in range(30)]
-        (tmp_path / "LEARNINGS.md").write_text("".join(lines))
-        triggers = watchdog.check_learnings_full(tmp_path, max_entries=30)
-        assert len(triggers) == 0
-
-
 class TestWatchdogRunFull:
     def test_does_not_create_memory_directory(self, tmp_path):
         """A watchdog tick leaves an absent memory directory absent."""
@@ -234,31 +194,44 @@ class TestWatchdogRunFull:
         saved = json.loads(triggers_path.read_text())
         assert saved["status"] == "clean"
 
-    def test_writes_attention_triggers(self, tmp_path):
+    @pytest.mark.parametrize("entry_count", [0, 30, 31, 10000])
+    @pytest.mark.parametrize("morning_recorded", [False, True])
+    def test_legacy_memory_file_is_ignored(self, tmp_path, entry_count, morning_recorded):
+        """Unused memory never wakes the heartbeat; a missed morning still does."""
+        tz = ZoneInfo("UTC")
+        fixed_time = datetime(2026, 11, 6, 9, tzinfo=tz)
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        skill_data = tmp_path / "skill_data"
+        (workspace / "LEARNINGS.md").write_text(
+            "- item\n## [ERR-20261106-001] item\n" * entry_count
+        )
+        if morning_recorded:
+            stamp = workspace / "skills-data/morning-routine/stamp.json"
+            stamp.parent.mkdir(parents=True)
+            stamp.write_text(json.dumps({"date": fixed_time.date().isoformat()}))
+
+        with patch.object(watchdog, "datetime") as clock:
+            clock.now.return_value = fixed_time
+            result = watchdog.run_watchdog(workspace, skill_data, tz)
+        assert result["status"] == ("clean" if morning_recorded else "attention")
+        assert result["triggers"] == (
+            [] if morning_recorded else ["morning_missed: no morning routine stamp after 08:00"]
+        )
+
+    def test_morning_missed_is_raised_once_a_day(self, tmp_path):
+        """A missed morning produces at most one alert per day across full ticks."""
         tz = ZoneInfo("UTC")
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         skill_data = tmp_path / "skill_data"
 
-        lines = ["# L\n"] + [f"- item {i}\n" for i in range(40)]
-        (workspace / "LEARNINGS.md").write_text("".join(lines))
-
-        result = watchdog.run_watchdog(workspace, skill_data, tz)
-        assert result["status"] == "attention"
-        assert any("learnings_full" in t for t in result["triggers"])
-
-    def test_learnings_full_is_raised_once_a_day(self, tmp_path):
-        """A persistent learnings_full condition triggers at most one alert per day."""
-        tz = ZoneInfo("UTC")
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        skill_data = tmp_path / "skill_data"
-        lines = ["# L\n"] + [f"- item {i}\n" for i in range(40)]
-        (workspace / "LEARNINGS.md").write_text("".join(lines))
-
-        first = watchdog.run_watchdog(workspace, skill_data, tz)
-        second = watchdog.run_watchdog(workspace, skill_data, tz)
+        with patch.object(watchdog, "datetime") as clock:
+            clock.now.return_value = datetime(2026, 11, 6, 9, tzinfo=tz)
+            first = watchdog.run_watchdog(workspace, skill_data, tz)
+            second = watchdog.run_watchdog(workspace, skill_data, tz)
         assert first["status"] == "attention"
+        assert first["triggers"] == ["morning_missed: no morning routine stamp after 08:00"]
         assert second["status"] == "clean"
         assert second["triggers"] == []
 

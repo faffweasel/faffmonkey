@@ -50,7 +50,7 @@ wizards and compose always resolve the same data root; a second agent
 is a second checkout with its own .env and data root.
 
 - **workspace/** is the agent's filesystem: SOUL.md, IDENTITY.md,
-  USER.md, AGENTS.md, HEARTBEAT.md, MEMORY.md, LEARNINGS.md, memory/,
+  USER.md, AGENTS.md, HEARTBEAT.md, MEMORY.md, memory/,
   skills/, skills-data/, shared/ (file exchange, with inbox/ for
   inbound media), config/ (jobs.json, location.json), documents/,
   tmp/ (scratch; the runtime saves long shell output there).
@@ -210,7 +210,7 @@ model), voice note (when a transcriber or
 synthesiser is configured), skill catalog (names and descriptions
 only), instruction-source policy, workspace guidance (the agent works
 in the workspace root and stays in it), current time and the user's location, MEMORY.md,
-LEARNINGS.md, today and yesterday's daily logs (memory/daily/YYYY-MM-DD.md),
+today and yesterday's daily logs (memory/daily/YYYY-MM-DD.md),
 pending carry-over items, and the preconscious buffer. Isolated cron
 sessions load a reduced subset: SOUL.md, IDENTITY.md, WORLD.md (when
 present, the same fixed guidance then file content as data), NOW.md (when
@@ -595,7 +595,7 @@ cleans MEMORY.md's `## Active projects` and `## Key people` lists,
 including runs with no chunks. A failed chunk prevents cleanup. Each
 list starts below its exact heading line, ignoring trailing whitespace,
 and ends at the next `## ` heading or end of file. Other sections,
-including Key facts and Lessons, are untouched.
+including Key facts, are untouched.
 
 A list line names a file when it contains a workspace-relative path
 `memory/people/<name>.md` or `memory/projects/<name>.md`. The name cannot
@@ -924,9 +924,8 @@ A tick, in order:
 1. Skipped when `heartbeat.enabled` is false or the hour is outside
    `heartbeat.active_hours`, recorded as a skipped run with the reason.
 2. The watchdog runs: the heartbeat skill's `run` script, zero tokens.
-   It performs its health checks (the morning routine ran before its
-   deadline; LEARNINGS.md is under its entry threshold; both
-   raised once a day via `reported.json`), collects every trigger file
+   It checks whether the morning routine ran before its deadline
+   (raised once a day via `reported.json`), collects every trigger file
    in `skills-data/heartbeat/triggers.d/` and the last line of every
    `workspace/readings/*.jsonl`, and writes
    `skills-data/heartbeat/triggers.json`: `status` (`clean` or
@@ -1033,7 +1032,7 @@ saw them.
   into bootstrap and is found by memory-search.
 - **MEMORY.md**: condensed index with a 2,000-token budget, agent-written
   into the template's skeleton (key facts, active projects, key
-  people, lessons). Rollover keeps the active projects and key people
+  people). Rollover keeps the active projects and key people
   lists current and flags excess tokens. Not the source of truth.
 - **Daily logs** (`memory/daily/YYYY-MM-DD.md`): the detailed record; today
   and yesterday auto-load into context. Written by the loop's daily
@@ -1051,10 +1050,19 @@ saw them.
   first issue. Changes raise one heartbeat alert per fire; accepted
   issues are omitted from its list. Closed issues expire after more
   than 90 days; open issues and malformed lines stay.
+  The heartbeat passes on each issue listed, one line each. Failures
+  and corrections are acknowledged plainly in conversation; when the
+  user says to make an issue a rule, the agent adds it to AGENTS.md
+  immediately and says so. Skill extraction starts from issues seen
+  at least three times that describe a workflow worth automating.
+  The weekly reflection's Part 5 summarises new, recurring, closed
+  (fixed, accepted or rule), and older open issues. Delivery occurs only
+  for a soul proposal or a Part 7 core candidate. An absent issues file
+  means "No issues recorded."
 - **Memory index** (`skills-data/memory-search/index.sqlite`): the
-  memory-search skill's FTS5 index over `memory/`, `MEMORY.md` and
-  `LEARNINGS.md`. The skill refreshes it before every search. The loop
-  refreshes it after appended daily notes and
+  memory-search skill's FTS5 index over `memory/` (including
+  `memory/issues.md`) and `MEMORY.md`. The skill refreshes it before
+  every search. The loop refreshes it after appended daily notes and
   rollover chunks that changed files and rollover list cleanup,
   invoking the skill's `index` action through `skills.invoke`.
   Refreshes are incremental and hash-based; failures are logged without

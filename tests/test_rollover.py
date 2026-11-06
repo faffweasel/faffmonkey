@@ -1666,7 +1666,7 @@ def test_rollover_cleans_only_current_lists_before_retirement(
         )
     original = (
         "# MEMORY.md\r\nCafé.  \n## Key facts\r\n- memory/people/stale.md\r\n"
-        + sections[0] + "## Lessons\r\n- memory/projects/stale.md\r\n"
+        + sections[0] + "## Other notes\r\n- memory/projects/stale.md\r\n"
         + "## Active projects extra\n- memory/projects/stale.md\n" + sections[1]
         + "### Notes\r\nKeep this final line without a newline."
     ).encode()

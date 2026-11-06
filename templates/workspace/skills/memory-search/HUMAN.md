@@ -35,7 +35,7 @@ first search builds it):
 
 ```json
 {
-  "index_paths": ["memory/", "LEARNINGS.md"],
+  "index_paths": ["memory/"],
   "max_chunk_chars": 1600,
   "search_top_k": 10,
   "recency_half_life_days": 30
@@ -43,7 +43,8 @@ first search builds it):
 ```
 
 - `index_paths`: directories (crawled recursively for .md files) and
-  individual files. `MEMORY.md` at workspace root is always included.
+  individual files. The default includes `memory/issues.md`.
+  `MEMORY.md` at workspace root is always included.
 - `recency_half_life_days`: age in days at which a result's score is
   halved. 0 disables recency weighting entirely.
 

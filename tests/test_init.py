@@ -583,7 +583,7 @@ class TestInitIdentity:
         skills = project_dir / "workspace" / "skills"
         for name in [
             "carry-over", "cron-manager", "heartbeat", "memory-search",
-            "morning-routine", "preconscious", "self-review", "skill-writer",
+            "morning-routine", "preconscious", "skill-writer",
         ]:
             assert (skills / name / "SKILL.md").exists(), f"{name} not installed"
 

@@ -13,7 +13,3 @@ Loaded every turn, so every line costs tokens. Keep it under 50 lines: an index,
 ## Key people
 
 <!-- One line per person, pointing at memory/people/<Name>.md -->
-
-## Lessons
-
-<!-- Hard-won lessons that change daily behaviour. Ten at most; move old ones to LEARNINGS.md -->

@@ -8,8 +8,7 @@ decide whether to wake the agent; the agent decides what to say.
 Every tick of the `heartbeat` job (every five minutes by default):
 
 1. **Watchdog** (this skill's `run` action, no model call). Runs its
-   health checks (the morning routine ran before its deadline,
-   LEARNINGS.md is under its entry threshold),
+   health check (the morning routine ran before its deadline),
    then reads every trigger in `skills-data/heartbeat/triggers.d/` and
    the last line of every `workspace/readings/*.jsonl`. Writes
    `triggers.json` with status `clean` or `attention`.
@@ -21,6 +20,9 @@ Every tick of the `heartbeat` job (every five minutes by default):
    `NO_REPLY`. The triggers it saw are then deleted.
 
 Health-check triggers are raised once per day (`reported.json`).
+Rollover reports changes to `memory/issues.md` through the same trigger
+tray: new issues, repeats with their count, and reopened issues. The
+heartbeat passes on each issue listed, one line each.
 Sensor triggers are raised whenever a sensor drops one; the sensor's
 own state decides how often that is.
 
@@ -32,13 +34,12 @@ so it costs nothing while quiet. The template is a reasonable start;
 add your own preferences ("I don't run above 32C", "never message me
 about the AQI twice in a day") in plain English.
 
-Thresholds for the health checks live in
+The deadline for the health check lives in
 `skills-data/heartbeat/config.json` (all optional, defaults shown):
 
 ```json
 {
-  "morning_deadline_hour": 8,
-  "learnings_max_entries": 30
+  "morning_deadline_hour": 8
 }
 ```
 

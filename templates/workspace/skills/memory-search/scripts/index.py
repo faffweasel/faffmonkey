@@ -1,7 +1,7 @@
 """Index configured memory paths into SQLite FTS5.
 
-Defaults to memory/ and LEARNINGS.md under the workspace. Chunks by
-heading structure and stores the index in skills-data/memory-search/index.sqlite.
+Defaults to memory/ (including issues.md) and MEMORY.md under the workspace.
+Chunks by heading structure and stores the index in skills-data/memory-search/index.sqlite.
 Uses SHA-256 content hashing for incremental updates.
 """
 from __future__ import annotations
@@ -337,11 +337,11 @@ def clear_all(conn: sqlite3.Connection) -> None:
 def load_skill_config(skill_data: Path) -> dict:
     config_path = skill_data / "config.json"
     if not config_path.exists():
-        return {"index_paths": ["memory/", "LEARNINGS.md"], "max_chunk_chars": 1600}
+        return {"index_paths": ["memory/"], "max_chunk_chars": 1600}
     try:
         return json.loads(config_path.read_text())
     except (json.JSONDecodeError, OSError):
-        return {"index_paths": ["memory/", "LEARNINGS.md"], "max_chunk_chars": 1600}
+        return {"index_paths": ["memory/"], "max_chunk_chars": 1600}
 
 
 def ensure_config(skill_data: Path) -> None:
@@ -354,7 +354,7 @@ def ensure_config(skill_data: Path) -> None:
         config_path.write_text(template.read_text(encoding="utf-8"))
         return
     default = {
-        "index_paths": ["memory/", "LEARNINGS.md"],
+        "index_paths": ["memory/"],
         "max_chunk_chars": 1600,
         "search_top_k": 10,
         "recency_half_life_days": 30,
@@ -375,7 +375,7 @@ def run_index(
     conn = init_db(skill_data / "index.sqlite")
     try:
         config = load_skill_config(skill_data)
-        index_paths = config.get("index_paths", ["memory/", "LEARNINGS.md"])
+        index_paths = config.get("index_paths", ["memory/"])
         max_chars = config.get("max_chunk_chars", 1600)
         embedding_config = load_config(workspace)
 

@@ -16,7 +16,6 @@ from zoneinfo import ZoneInfo
 
 DEFAULT_CONFIG = {
     "morning_deadline_hour": 8,
-    "learnings_max_entries": 30,
 }
 
 TRIGGER_KINDS = frozenset({"alert", "occasion", "new"})
@@ -48,25 +47,6 @@ def check_morning_stamp(workspace: Path, tz: ZoneInfo, deadline_hour: int) -> li
     if isinstance(stamp, dict) and isinstance(stamp.get("date"), str) and stamp["date"] == today:
         return []
     return [f"morning_missed: no morning routine stamp after {deadline_hour:02d}:00"]
-
-
-def check_learnings_full(workspace: Path, max_entries: int) -> list[str]:
-    learnings_path = workspace / "LEARNINGS.md"
-    if not learnings_path.exists():
-        return []
-    try:
-        content = learnings_path.read_text()
-    except OSError:
-        return []
-    # self-review writes "## [TAG-YYYYMMDD-NNN] label" headings; hand-written
-    # files use bullets. Count both.
-    entries = sum(
-        1 for line in content.splitlines()
-        if line.startswith("## [") or line.strip().startswith("- ")
-    )
-    if entries > max_entries:
-        return [f"learnings_full: {entries} entries (threshold: {max_entries})"]
-    return []
 
 
 def _once_a_day(triggers: list[str], skill_data: Path, key: str, today: str) -> list[str]:
@@ -168,10 +148,6 @@ def run_watchdog(workspace: Path, skill_data: Path, tz: ZoneInfo) -> dict:
     all_triggers.extend(_once_a_day(
         check_morning_stamp(workspace, tz, config["morning_deadline_hour"]),
         skill_data, "morning_missed", today,
-    ))
-    all_triggers.extend(_once_a_day(
-        check_learnings_full(workspace, config["learnings_max_entries"]),
-        skill_data, "learnings_full", today,
     ))
     dropped, files = collect_triggers(skill_data)
     all_triggers.extend(dropped)

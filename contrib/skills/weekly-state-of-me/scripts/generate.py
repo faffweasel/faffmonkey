@@ -50,14 +50,6 @@ def gather_stats(now: datetime) -> dict:
         for d in dates:
             dream_count += len(list(dreams_dir.glob(f"{d}*.md")))
 
-    learnings_lines = 0
-    learnings = WORKSPACE / "LEARNINGS.md"
-    if learnings.is_file():
-        try:
-            learnings_lines = len(learnings.read_text(encoding="utf-8").splitlines())
-        except OSError:
-            pass
-
     proposals_30d = 0
     if PROPOSALS_DIR.is_dir():
         cutoff = now - timedelta(days=30)
@@ -74,7 +66,6 @@ def gather_stats(now: datetime) -> dict:
     return {
         "conversation_days": conversation_days,
         "dream_count": dream_count,
-        "learnings_lines": learnings_lines,
         "proposals_30d": proposals_30d,
         "previous": prev_ref,
     }
@@ -88,7 +79,6 @@ Weekly reflection. Who am I right now?
 
 - Days with conversations: {conv_count}/7
 - Dreams generated: {dream_count}
-- LEARNINGS.md length: {learnings_lines} lines
 - Soul proposals in last 30 days: {proposals_30d}
 
 ## Memory Files This Week
@@ -122,11 +112,9 @@ reflect. Velocity limit applies (see numbers above). Proposal goes to
 memory/soul-proposals/, never into SOUL.md directly. If nothing meaningful
 changed, write "No proposal this week."]
 
-## Part 5: Learnings Health
+## Part 5: Issues
 
-[To be written: read LEARNINGS.md. Is it accumulating? Anything ready to
-promote into SOUL/IDENTITY via a proposal? Is it getting noisy (consider
-asking self-review to consolidate)?]
+{issues_section}
 
 ## Part 6: Visual Journal (Optional)
 
@@ -182,6 +170,12 @@ def main() -> int:
         f"_Last reflection: {stats['previous']}_"
         if stats["previous"] else "_No previous reflection found._"
     )
+    issues_section = (
+        "[To be written: read memory/issues.md. List the issues new this week, "
+        "the ones that recurred with their count, the ones closed this week "
+        "and how (fixed, accepted, rule), and the ones still open from before.]"
+        if (MEMORY_DIR / "issues.md").is_file() else "No issues recorded."
+    )
     has_world = (WORKSPACE / "WORLD.md").is_file()
     has_core = (WORKSPACE / "CORE.md").is_file() or has_world
 
@@ -189,10 +183,10 @@ def main() -> int:
         today=today,
         conv_count=len(stats["conversation_days"]),
         dream_count=stats["dream_count"],
-        learnings_lines=stats["learnings_lines"],
         proposals_30d=stats["proposals_30d"],
         memory_list=memory_list,
         prev_section=prev_section,
+        issues_section=issues_section,
         core_section=CORE_SECTION if has_core else "",
         world_section=WORLD_SECTION if has_world else "",
         generated=now.isoformat(timespec="seconds"),

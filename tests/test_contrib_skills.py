@@ -2811,7 +2811,9 @@ nothing changed, write "No changes this week."]""" in content
 [To be written: trust, depth, initiative balance, conflict/repair, shared
 references.]""" in content
 
-    def test_scaffold_created_with_stats(self, tmp_path):
+    @pytest.mark.parametrize("issues_present", [False, True])
+    def test_scaffold_created_with_stats(self, tmp_path, issues_present):
+        """Weekly scaffolds cover issues when present and handle absent issue files."""
         from datetime import datetime, timedelta, timezone as dt_tz
         memory = tmp_path / "memory"
         (memory / "dreams").mkdir(parents=True)
@@ -2823,7 +2825,10 @@ references.]""" in content
             d = (today - timedelta(days=i)).strftime("%Y-%m-%d")
             (memory / "daily" / f"{d}.md").write_text("day log")
         (memory / "dreams" / f"{today.strftime('%Y-%m-%d')}.md").write_text("dream")
-        (tmp_path / "LEARNINGS.md").write_text("a\nb\nc\n")
+        if issues_present:
+            (memory / "issues.md").write_text(
+                "- tool-timeout | failure | open | 3 | 2026-10-01 | 2026-11-06 | Tool timed out\n"
+            )
 
         result = self._run_generate(tmp_path)
         assert result.returncode == 0, result.stderr
@@ -2834,9 +2839,17 @@ references.]""" in content
         content = out_path.read_text()
         assert "Days with conversations: 3/7" in content
         assert "Dreams generated: 1" in content
-        assert "LEARNINGS.md length: 3 lines" in content
         assert "Soul proposals in last 30 days: 0" in content
         assert "Part 4: Soul Evolution Proposal" in content
+        part_5 = content.split("## Part 5: Issues\n\n", 1)[1].split("\n## Part 6:", 1)[0].strip()
+        if issues_present:
+            assert part_5 == (
+                "[To be written: read memory/issues.md. List the issues new this week, "
+                "the ones that recurred with their count, the ones closed this week "
+                "and how (fixed, accepted, rule), and the ones still open from before.]"
+            )
+        else:
+            assert part_5 == "No issues recorded."
 
     def test_idempotent(self, tmp_path):
         (tmp_path / "memory").mkdir()

@@ -101,9 +101,9 @@ def test_prompt_comments_preserve_fenced_code_and_unclosed_text(content, expecte
     for mode in ("full", "cron")
     for filename in (
         "SOUL.md", "IDENTITY.md", "USER.md", "AGENTS.md", "WORLD.md",
-        "NOW.md", "CORE.md", "MEMORY.md", "LEARNINGS.md", "daily",
+        "NOW.md", "CORE.md", "MEMORY.md", "daily",
     )
-    if mode == "full" or filename not in ("LEARNINGS.md", "daily")
+    if mode == "full" or filename != "daily"
 ])
 @pytest.mark.parametrize("trust", ["unwrapped", "untrusted", "trusted"])
 def test_bootstrap_filters_file_text_before_counting_tokens(tmp_path, mode, filename, trust):
@@ -682,7 +682,6 @@ class TestLoadBootstrapFullMode:
             "USER.md": "USER_CONTENT",
             "AGENTS.md": "AGENTS_CONTENT",
             "MEMORY.md": "MEMORY_CONTENT",
-            "LEARNINGS.md": "LEARNINGS_CONTENT",
         })
         config = _make_config()
         with patch("faffmonkey.runtime.bootstrap._find_template_dir", return_value=None):
@@ -695,8 +694,28 @@ class TestLoadBootstrapFullMode:
             "USER_CONTENT",
             "AGENTS_CONTENT",
             "MEMORY_CONTENT",
-            "LEARNINGS_CONTENT",
         ]
+
+    @pytest.mark.parametrize("mode", ["full", "cron"])
+    @pytest.mark.parametrize("trust", ["unwrapped", "untrusted", "trusted"])
+    def test_legacy_memory_file_is_ignored(self, tmp_path, mode, trust):
+        """Unused workspace memory contributes neither prompt text nor tokens."""
+        filename = "LEARNINGS.md"
+        content = "LEGACY_ONLY_TEXT"
+        _make_workspace(tmp_path, {filename: content})
+        workspace = tmp_path / "workspace"
+        store = {}
+        if trust == "trusted":
+            assert trust_file(filename, workspace, store)
+
+        result = load_bootstrap(
+            workspace, _make_config(), mode=mode,
+            wrap=trust != "unwrapped", trust_store=store,
+        )
+
+        assert content not in result.text
+        assert filename not in result.file_tokens
+        assert (workspace / filename).read_text() == content
 
     def test_missing_files_silently_skipped(self, tmp_path):
         workspace = tmp_path / "workspace"
@@ -876,7 +895,6 @@ class TestLoadBootstrapCronMode:
             "USER.md": "USER_CONTENT",
             "AGENTS.md": "AGENTS_CONTENT",
             "MEMORY.md": "MEMORY_CONTENT",
-            "LEARNINGS.md": "LEARNINGS_CONTENT",
             "HEARTBEAT.md": "HEARTBEAT_CONTENT",
         })
         config = _make_config()
@@ -887,7 +905,6 @@ class TestLoadBootstrapCronMode:
         assert "USER_CONTENT" in result.text
         assert "AGENTS_CONTENT" in result.text
         assert "MEMORY_CONTENT" in result.text
-        assert "LEARNINGS_CONTENT" not in result.text
         assert "HEARTBEAT_CONTENT" not in result.text
         assert "Current local time:" in result.text
 
@@ -1179,7 +1196,6 @@ class TestBootstrapWithNonce:
             "SOUL.md": "SOUL_CONTENT",
             "IDENTITY.md": "IDENTITY_CONTENT",
             "MEMORY.md": "MEMORY_CONTENT",
-            "LEARNINGS.md": "LEARNINGS_CONTENT",
         })
         config = _make_config()
         with patch("faffmonkey.runtime.bootstrap._find_template_dir", return_value=None):
@@ -1197,14 +1213,14 @@ class TestBootstrapWithNonce:
         workspace = tmp_path / "workspace"
         _make_workspace(tmp_path, {
             "MEMORY.md": "MEMORY_DATA",
-            "LEARNINGS.md": "LEARNINGS_DATA",
+            f"memory/daily/{datetime.now(ZoneInfo('UTC')).date()}.md": "DAILY_DATA",
         })
         config = _make_config()
         with patch("faffmonkey.runtime.bootstrap._find_template_dir", return_value=None):
             result = load_bootstrap(workspace, config, mode="full", wrap=True)
         assert '<untrusted nonce="' in result.text
         assert "MEMORY_DATA" in result.text
-        assert "LEARNINGS_DATA" in result.text
+        assert "DAILY_DATA" in result.text
         assert len(re.findall(r'</untrusted-[0-9a-f]{16}>', result.text)) == 2
 
     def test_trusted_files_not_wrapped(self, tmp_path):

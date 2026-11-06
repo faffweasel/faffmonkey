@@ -222,9 +222,8 @@ What happens on a tick, in order:
 1. Skipped if `heartbeat.enabled` is false or the hour is outside
    `heartbeat.active_hours` (both in `state/config.json`). Recorded as
    `skipped` with the reason.
-2. The watchdog script runs (no model call): its own health checks (a
-   missed morning, LEARNINGS.md over its threshold, each at most once a
-   day), then every trigger a sensor has dropped in
+2. The watchdog script runs (no model call): a missed morning check,
+   raised at most once a day, then every trigger a sensor has dropped in
    `workspace/skills-data/heartbeat/triggers.d/` and the latest line of
    every `workspace/readings/*.jsonl`.
 3. No triggers: the tick ends. Nothing is logged, so `faff cron history
@@ -353,8 +352,9 @@ files rather than arguing with them.
 
 Keep personality and values in `SOUL.md`, and file, tool and memory
 procedures in `AGENTS.md`. Use memory-search to find past context and
-self-review's `add` action to record corrections and failures in
-`LEARNINGS.md`.
+issues in `memory/issues.md`. The agent acknowledges failures and
+corrections plainly in its reply. When you say to make an issue a rule,
+it adds the rule to `AGENTS.md` immediately and says so.
 
 Nightly rollover also maintains `memory/issues.md` in the same memory
 model conversation. It creates the file on the first issue. The Issues
@@ -383,6 +383,14 @@ Accepted lines are omitted. A change with nothing to list (only
 closures, removals or accepted updates) writes no trigger. Delivery
 uses the heartbeat, so it requires heartbeat to be enabled and within
 its active hours.
+
+The heartbeat passes on each issue listed, one line each. The weekly
+reflection's Part 5, Issues, covers new issues, repeats with their count,
+closures this week and how (fixed, accepted or rule), and older issues
+still open. An absent file means "No issues recorded." This section
+does not itself cause delivery; rollover already reports issues.
+An issue seen at least three times can seed a skill proposal when it is
+a workflow worth automating, using the issue and its conversations.
 
 After each successful rollover, fixed, accepted and rule lines closed
 more than 90 days before the run's local date are removed. Open issues
