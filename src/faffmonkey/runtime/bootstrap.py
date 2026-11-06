@@ -2,6 +2,7 @@ import fcntl
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -81,6 +82,31 @@ class BootstrapResult:
 
 
 _MAX_FILE_BYTES = 1024 * 1024
+_PROMPT_MARKUP = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)|<!--", re.MULTILINE)
+
+
+def strip_html_comments(content: str) -> str:
+    """Remove complete operator comments, preserving fenced code and unclosed comments."""
+    parts: list[str] = []
+    start = cursor = 0
+    fence = ""
+    while match := _PROMPT_MARKUP.search(content, cursor):
+        cursor = match.end()
+        marker, suffix = match.groups()
+        if marker is not None:
+            if fence:
+                if marker[0] == fence[0] and len(marker) >= len(fence) and not suffix.strip():
+                    fence = ""
+            elif marker[0] == "~" or "`" not in suffix:
+                fence = marker
+        elif not fence:
+            end = content.find("-->", cursor)
+            if end == -1:
+                break
+            parts.append(content[start:match.start()])
+            start = cursor = end + 3
+    parts.append(content[start:])
+    return "".join(parts)
 
 
 def _read_file(path: Path, file_tokens: dict[str, int], max_bytes: int = _MAX_FILE_BYTES) -> str:
@@ -95,7 +121,7 @@ def _read_file(path: Path, file_tokens: dict[str, int], max_bytes: int = _MAX_FI
     truncated = len(content) > max_bytes
     if truncated:
         content = content[:max_bytes]
-    content = content.strip()
+    content = strip_html_comments(content).strip()
     if not content:
         return ""
     if truncated:
@@ -170,7 +196,9 @@ def _format_time(tz: ZoneInfo) -> str:
 
 def _count_nonblank_lines(workspace: Path, filename: str) -> int:
     result = read_and_check_trust(filename, workspace, {})
-    return sum(bool(line.strip()) for line in result.content.splitlines()) if result else 0
+    if result is None:
+        return 0
+    return sum(bool(line.strip()) for line in strip_html_comments(result.content).splitlines())
 
 
 def _format_now(workspace: Path, tz: ZoneInfo) -> str:
@@ -504,7 +532,7 @@ def load_bootstrap(
                     "ALWAYS_TRUSTED file %s failed trust check, skipping", name
                 )
                 return
-            content = result.content.strip()
+            content = strip_html_comments(result.content).strip()
             if content:
                 file_tokens[name] = count_tokens(content)
                 sections.append(content)
@@ -521,7 +549,7 @@ def load_bootstrap(
             result = read_and_check_trust(rel, workspace, _trust)
             if result is None:
                 return
-            content = result.content.strip()
+            content = strip_html_comments(result.content).strip()
             if not content:
                 return
             file_tokens[path.name] = count_tokens(content)

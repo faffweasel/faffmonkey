@@ -19,6 +19,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 from faffmonkey.config import Config, ConfigError, ModelConfig
+from faffmonkey.runtime.bootstrap import strip_html_comments
 from faffmonkey.runtime.ingest import scan_patterns, strip_invisible
 from faffmonkey.runtime.retry import run_with_timeout
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
@@ -1128,7 +1129,7 @@ def _run_heartbeat(
         logger.warning("HEARTBEAT.md failed trust check (symlink or case mismatch), ignoring")
         heartbeat_content = ""
     else:
-        heartbeat_content = heartbeat_read.content.strip()
+        heartbeat_content = strip_html_comments(heartbeat_read.content).strip()
 
     sections = [job.prompt or HEARTBEAT_PROMPT]
     sections.append("Triggers:\n" + "\n".join(f"- {t}" for t in trigger_lines))

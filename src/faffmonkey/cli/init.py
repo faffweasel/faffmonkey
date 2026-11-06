@@ -502,4 +502,9 @@ def run_init(base_path: Path) -> None:
     _write_if_missing(base_path / "requirements.extra.txt", "")
     _write_if_missing(base_path / "extensions" / ".origin.json", "{}\n", root=base_path)
 
+    print(
+        "\nFinish your agent's personality in workspace/SOUL.md, "
+        "workspace/IDENTITY.md and workspace/USER.md."
+    )
+    print("The HTML comments in them are guidance for you, the operator, and never reach the agent.")
     print('\nRun "faff setup provider" to configure your LLM.')

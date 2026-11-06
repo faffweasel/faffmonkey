@@ -10,6 +10,7 @@ from threading import Event
 from zoneinfo import ZoneInfo
 
 from faffmonkey.config import Config, ModelConfig
+from faffmonkey.runtime.bootstrap import strip_html_comments
 from faffmonkey.runtime.compaction import load_memory_rules, refresh_memory_index
 from faffmonkey.runtime.loop import _provider_complete_with_timeout
 from faffmonkey.runtime.redaction import redact
@@ -476,7 +477,7 @@ def settle_chunk(
     )
     user_path = workspace / "USER.md"
     about_user = (
-        f"About the user (USER.md):\n{redact(user_path.read_text(encoding='utf-8'))}\n\n"
+        f"About the user (USER.md):\n{redact(strip_html_comments(user_path.read_text(encoding='utf-8')))}\n\n"
         if user_path.exists() else ""
     )
     messages = [

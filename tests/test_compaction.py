@@ -49,6 +49,26 @@ def test_memory_rules_use_operator_file_or_shipped_template(tmp_path, custom):
     assert load_memory_rules(state_dir) == expected
 
 
+@pytest.mark.parametrize("fallback", [False, True])
+def test_memory_rules_filter_comments_in_operator_file_and_template(tmp_path, fallback):
+    """Both rule sources omit complete notes while preserving examples and unclosed text."""
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    template_dir = tmp_path / "templates"
+    (template_dir / "state").mkdir(parents=True)
+    path = (template_dir if fallback else tmp_path) / "state" / "memory-rules.md"
+    original = (
+        "Before<!-- operator -->between<!-- multi\nline -->after.\n"
+        "```html\n<!-- example -->\n```\n<!-- unfinished\nrest"
+    )
+    path.write_text(original)
+    with patch("faffmonkey.runtime.compaction._find_template_dir", return_value=template_dir):
+        assert load_memory_rules(state_dir) == (
+            "Beforebetweenafter.\n```html\n<!-- example -->\n```\n<!-- unfinished\nrest"
+        )
+    assert path.read_text() == original
+
+
 def _make_config(**overrides) -> Config:
     defaults = {
         "models": {
@@ -1092,8 +1112,12 @@ class TestDailyNote:
             "name": "daily_note", "arguments": {"content": content},
         }])
 
-    @pytest.mark.parametrize("custom", [None, "", "Keep the mood and quoted lines.\n"])
-    def test_request_includes_memory_rules_and_matching_tool_guidance(self, tmp_path, custom):
+    @pytest.mark.parametrize("custom,expected", [
+        (None, None), ("", ""),
+        ("Keep the mood and quoted lines.\n", "Keep the mood and quoted lines.\n"),
+        ("Before<!-- operator -->after.", "Beforeafter."),
+    ])
+    def test_request_includes_memory_rules_and_matching_tool_guidance(self, tmp_path, custom, expected):
         """Capture follows operator rules, or the shipped rules when the file is absent."""
         from faffmonkey.runtime.compaction import daily_note
         workspace, store, session, config = self._session(tmp_path)
@@ -1102,7 +1126,7 @@ class TestDailyNote:
         if custom is not None:
             (state_dir / "memory-rules.md").write_text(custom)
         template = Path(__file__).resolve().parents[1] / "templates/state/memory-rules.md"
-        rules = template.read_text() if custom is None else custom
+        rules = template.read_text() if custom is None else expected
         store.append_message(
             session.id, "user", "Remember this conversation.",
             timestamp="2026-08-24T17:20:00+00:00",

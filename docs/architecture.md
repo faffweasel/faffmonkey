@@ -222,6 +222,17 @@ The heartbeat runs the watchdog first. When triggered, it starts an
 agent turn with the full bootstrap and adds the triggers, readings,
 HEARTBEAT.md and recent announcements to the job prompt.
 
+Four places remove every complete HTML comment (`<!-- ... -->`),
+including multiline comments, outside backtick or tilde fenced code
+blocks, from a file's text before it goes into a prompt: the files
+bootstrap loads, HEARTBEAT.md in the heartbeat prompt, USER.md in
+rollover's prompt, and `state/memory-rules.md` (or its shipped fallback)
+for capture and rollover. Text around a comment joins directly; fenced
+examples and an unclosed `<!--` with everything after it stay intact. A note addressed to the agent inside
+a comment is dropped too. Files on disk are unchanged. `file_read` and
+rollover's `read_file`, including its initial daily-log read, keep comments
+so exact-match edits can use the text on disk.
+
 When WORLD.md exists, both modes insert this fixed line as its own
 section immediately before the file, which uses the same trust check
 and untrusted wrapping as MEMORY.md:
@@ -246,7 +257,8 @@ not trimmed. `<when>` is the file's modified time in `config.timezone`:
 `today HH:MM` or `yesterday HH:MM` against the current local date,
 otherwise `on YYYY-MM-DD HH:MM`.
 
-When NOW.md is absent or has only blank lines, the guidance is
+When NOW.md is absent or has only blank lines after comment removal,
+the guidance is
 `Your current state (NOW.md, yours to create): not written yet. It holds `,
 then D, then ` Create it with file_write; after that, change single lines
 with file_edit. At most 10 lines.` No content section is added.
@@ -256,7 +268,9 @@ when CORE.md or WORLD.md exists, then CORE.md's content through the same
 trust check and untrusted wrapping as MEMORY.md. Neither CORE.md nor
 WORLD.md present means no CORE.md guidance, even when NOW.md exists.
 NOW.md and CORE.md share the same file read and non-blank-line count
-helper. The two CORE.md forms use this description:
+helper. Counts use the text sent to the model, after comment removal;
+a file holding only comments counts as empty. The two CORE.md forms use
+this description:
 
 > the moments you and the user would both still recognise in a year, one dated line each, in the first person, as `YYYY-MM-DD: what happened`; for example `2026-09-12: we brought Biscuit home from the shelter and named him in the car`.
 
@@ -269,7 +283,8 @@ and remove it here.` When more than 30 non-blank lines exist, it appends
 ` It has <n> lines; ask the user which to retire.` The content is not
 trimmed or archived by bootstrap.
 
-When CORE.md is absent or has only blank lines, the guidance is
+When CORE.md is absent or has only blank lines after comment removal,
+the guidance is
 `Your core memories (CORE.md): none yet. It holds `, then the description,
 then ` Add a line only when the user agrees: propose it, and once they
 say yes create the file with file_write; after that, add lines with
@@ -277,7 +292,10 @@ file_edit. At most 30 lines.` No content section is added.
 
 Bootstrap tokens are counted (len/3.5 heuristic) against a hard 60%
 cap of the model's context window; overflow refuses to start with a
-per-file breakdown (`--allow-overflow` overrides).
+per-file breakdown (`--allow-overflow` overrides). Per-file counts exclude
+removed comments. Trust verification checks the original bytes, comments
+included, before filtering; untrusted text is filtered before injection
+scanning and wrapping, so a comment cannot split a pattern past the scanner.
 
 Carry-over is a shared to-do list, not an outbox. Items are read at
 bootstrap into every session's prompt and stay pending until the
@@ -872,7 +890,8 @@ A tick, in order:
    both. The prompt is the job's prompt (default `HEARTBEAT_PROMPT`),
    then the triggers, the readings, `HEARTBEAT.md` as standing
    instructions (read through the always-trusted check, so a symlink or
-   a case mismatch is ignored with a warning), and the heartbeat's own
+   a case mismatch is ignored with a warning, then complete HTML comments
+   outside fenced code blocks are removed), and the heartbeat's own
    recent deliveries. The answer is delivered unless it is `NO_REPLY`.
    The trigger files handed over are then deleted; a turn that raised
    keeps them for the retry, and file names outside the job-id
@@ -1066,7 +1085,13 @@ Defence in depth, from the outside in:
    (SKILL.md frontmatter, in the skill catalog), enter the system prompt
    every turn unwrapped (bootstrap.py, `load_bootstrap`; skills.py,
    `scan_skills`). HEARTBEAT.md enters the heartbeat's wake prompt
-   unwrapped (scheduler.py, `_run_heartbeat`). A full SKILL.md read
+   unwrapped (scheduler.py, `_run_heartbeat`). Runtime-loaded bootstrap
+   file text, heartbeat HEARTBEAT.md, rollover USER.md and capture/rollover
+   `state/memory-rules.md` omit complete HTML comments outside fenced code;
+   a note to the agent inside a comment is dropped. Unclosed comments and
+   fenced examples stay. This filtering leaves disk files unchanged and
+   does not apply to `file_read` or rollover's `read_file`, including the
+   daily log it rewrites. A full SKILL.md read
    through skill_invoke is wrapped like any tool result. Injected
    content the agent writes into an identity file or a skill description
    is therefore read later as instruction; written into memory files
@@ -1077,8 +1102,10 @@ Defence in depth, from the outside in:
    replaces it.
 6. **Trust system**: workspace files loaded into context are verified
    against SHA-256 hashes in `state/trusted.json` (`faff trust`).
-   Identity files are always-trusted and loaded
-   verbatim; everything else is untrusted by default and wrapped
+   Hashes cover the on-disk bytes, including comments; comment removal
+   happens after verification. Identity files are always-trusted and loaded
+   with the prompt comment filtering above; everything else is untrusted
+   by default and wrapped
    (item 7) until the operator trusts it, except the skill catalog
    (each SKILL.md's name and description) and the location line (the
    city from config/location.json), which enter the system prompt
@@ -1090,8 +1117,10 @@ Defence in depth, from the outside in:
    stripped of invisible characters, homoglyph-normalised, scanned for
    injection patterns (blocked with a reason on match), and wrapped in
    nonce-tagged `<untrusted>` blocks the agent is instructed to treat
-   as data. The bootstrap injects an explicit instruction-source
-   policy naming which sources may instruct the agent.
+   as data. Bootstrap removes a file's complete comments first, so a
+   comment cannot split an injection pattern past the scanner.
+   Tool reads keep comments. The bootstrap injects an explicit
+   instruction-source policy naming which sources may instruct the agent.
 8. **SSRF protection** on web_fetch: scheme and port restrictions, DNS
    resolution with private/reserved range blocking, connection pinning
    against rebinding, redirects followed up to 5 hops, each re-validated

@@ -290,12 +290,31 @@ that needs checking is a sensor job, which it can also set up.
 `workspace/` are the agent's own. It can read and write all five;
 `AGENTS.md` tells it to update `USER.md`, `AGENTS.md` and
 `HEARTBEAT.md` as it learns, and to ask before rewriting `SOUL.md` or
-`IDENTITY.md`. They are loaded into the system prompt without any
-filtering, which is why the same rule tells it never to copy web or
-document content into them. If you would rather the two core files
+`IDENTITY.md`. The first four enter the system prompt; `HEARTBEAT.md`
+enters the heartbeat's wake prompt. Their text supplies instructions,
+so the same rule tells it never to copy web or document content into them.
+If you would rather the two core files
 were yours alone, `chmod 444 workspace/SOUL.md workspace/IDENTITY.md`;
 the container runs as the files' owner, so this is a speed bump, not a
 wall.
+
+Finish the agent's personality in `workspace/SOUL.md`,
+`workspace/IDENTITY.md` and `workspace/USER.md`. HTML comments are guidance
+for the operator: when the runtime inserts a file into a prompt, it drops
+every complete `<!-- ... -->` comment outside backtick or tilde fenced
+code blocks, including multiline comments. A note to the agent inside a
+comment is dropped too; put it in ordinary text if the agent should see it.
+Fenced examples and an unclosed `<!--` with the rest of the file stay intact.
+
+This rule covers the files loaded by bootstrap, `HEARTBEAT.md` in the
+heartbeat prompt, `USER.md` in rollover's prompt, and `state/memory-rules.md`
+(or its shipped fallback) for capture and rollover. It never changes the
+disk file. `file_read` and rollover's `read_file`, including its daily-log
+read, keep comments so the model can edit by matching the disk text.
+Trust checks include the comments on disk; removal precedes injection
+scanning and wrapping. Per-file prompt token counts and NOW.md/CORE.md
+non-blank-line counts use the filtered text, so a file holding only comments
+counts as empty.
 
 `WORLD.md` is optional, for character agents. The operator creates it in
 `workspace/`, in the first person: home, job, places, people, routine,

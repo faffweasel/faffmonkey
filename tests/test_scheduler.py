@@ -2766,6 +2766,24 @@ class TestHeartbeatWakePrompt:
         assert user.startswith("Be terse.")
         assert HEARTBEAT_PROMPT not in user
 
+    def test_operator_comments_are_filtered_from_standing_instructions(self, tmp_path):
+        """Heartbeat prompts omit comments but keep code examples and unfinished comments."""
+        config, workspace, state_dir, provider = self._setup(tmp_path)
+        original = (
+            "Before<!-- operator -->between<!-- multi\nline -->after.\n"
+            "```html\n<!-- example -->\n```\n<!-- unfinished\nrest"
+        )
+        path = workspace / "HEARTBEAT.md"
+        path.write_text(original)
+        job = CronJob(id="hb", schedule="*/5 * * * *", context="heartbeat", session="agent")
+        with patch("faffmonkey.runtime.scheduler._refresh_triggers"):
+            _run_heartbeat(job, config, lambda _: provider, workspace, state_dir, now=DAYTIME)
+        user = provider.complete.call_args.args[0].messages[-1].content
+        assert "Standing instructions (HEARTBEAT.md):\nBeforebetweenafter.\n" in user
+        assert "```html\n<!-- example -->\n```\n<!-- unfinished\nrest" in user
+        assert "<!-- operator -->" not in user and "<!-- multi" not in user
+        assert path.read_text() == original
+
     def test_wizard_job_is_an_agent_wake_with_the_default_prompt(self):
         from faffmonkey.cli.setup_provider import HEARTBEAT_JOB
         from faffmonkey.runtime.scheduler import HEARTBEAT_PROMPT

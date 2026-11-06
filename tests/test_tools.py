@@ -860,6 +860,20 @@ class TestFileReadTruncation:
     def _make_registry(self, ws):
         return _registry(ws, {"file_read": "always"}, wrap=False)
 
+    @pytest.mark.parametrize("wrap", [False, True])
+    def test_comments_remain_available_for_exact_match_edits(self, ws, wrap):
+        """Tool reads preserve complete comments and the text around them."""
+        original = "Before<!-- operator\nguidance -->after.\n"
+        path = ws / "notes.md"
+        path.write_text(original)
+        registry = _registry(ws, {"file_read": "always"}, wrap=wrap)
+        result = registry.dispatch(ToolCall(id="read", name="file_read", arguments={"path": "notes.md"}))
+        assert not result.is_error
+        assert original in result.content
+        if not wrap:
+            assert result.content == original
+        assert path.read_text() == original
+
     def test_small_file_no_truncation(self, ws):
         (ws / "small.txt").write_text("line1\nline2\nline3\n")
         registry = self._make_registry(ws)

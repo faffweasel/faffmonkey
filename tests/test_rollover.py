@@ -195,6 +195,47 @@ def _seed_log(workspace, date):
     log.write_text(f"# {date}\nConversation recorded.\n")
 
 
+def test_settle_filters_user_and_rules_but_preserves_log_and_tool_reads(
+    chunk, tmp_path, rollover_config,
+):
+    """Prompt files drop operator notes; logs and exact-match tool reads retain them."""
+    original = (
+        "Before<!-- operator -->between<!-- multi\nline -->after.\n"
+        "~~~html\n<!-- example -->\n~~~\n<!-- unfinished\nrest"
+    )
+    filtered = "Beforebetweenafter.\n~~~html\n<!-- example -->\n~~~\n<!-- unfinished\nrest"
+    user_path = tmp_path / "USER.md"
+    user_path.write_text(original)
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    rules_path = state_dir / "memory-rules.md"
+    rules_path.write_text(original)
+    _seed_log(tmp_path, chunk.date)
+    log_path = f"memory/daily/{chunk.date}.md"
+    log = tmp_path / log_path
+    log.write_text(original)
+    (tmp_path / "MEMORY.md").write_text(original)
+    provider = FauxProvider([
+        faux_response(tool_calls=[
+            {"id": "log", "name": "read_file", "arguments": {"path": log_path}},
+            {"id": "memory", "name": "read_file", "arguments": {"path": "MEMORY.md"}},
+        ]),
+        faux_response(text="ROLLOVER_DONE"),
+    ])
+    assert settle_chunk(
+        chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", state_dir,
+    ) == set()
+    provider.assert_exhausted()
+    initial = provider.calls[0].messages
+    assert initial[0].content.endswith("Memory rules:\n" + filtered)
+    assert initial[1].content.startswith("About the user (USER.md):\n" + filtered + "\n\nMessages:")
+    assert original in initial[1].content.split("Current log (", 1)[1]
+    results = [message.content for message in provider.calls[-1].messages if message.role == "tool"]
+    assert len(results) == 2 and all(original in result for result in results)
+    for path in (user_path, rules_path, log, tmp_path / "MEMORY.md"):
+        assert path.read_text() == original
+
+
 def test_settle_redacts_conversation(tmp_path, rollover_config, monkeypatch):
     """A key in a conversation chunk never reaches the memory model."""
     key = "fake-rollover-secret-value"

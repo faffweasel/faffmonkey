@@ -40,6 +40,18 @@ def _run_init_noninteractive(base_path):
 
 
 class TestInit:
+    def test_closing_output_points_to_personality_files(self, project_dir, capsys):
+        """Init directs the operator to finish the personality using operator-only guidance."""
+        project_dir.mkdir()
+        _run_init_noninteractive(project_dir)
+        output = capsys.readouterr().out
+        closing = output.split("Finish your agent's personality", 1)[1]
+        for name in ("SOUL.md", "IDENTITY.md", "USER.md"):
+            assert f"workspace/{name}" in closing
+        assert "HTML comments" in closing and "guidance for you, the operator" in closing
+        assert "never reach the agent" in closing
+        assert closing.endswith('Run "faff setup provider" to configure your LLM.\n')
+
     def test_creates_directories(self, project_dir):
         project_dir.mkdir()
         _run_init_noninteractive(project_dir)
