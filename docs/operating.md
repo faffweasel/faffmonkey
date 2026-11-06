@@ -347,13 +347,47 @@ loaded every turn.
 Memory is `workspace/MEMORY.md` (a short index), `memory/daily/` (one
 file per day; today and yesterday load into every session), and
 `memory/people/`, `memory/projects/` (found via the memory-search
-skill). Everything you say in conversation beats what the files say,
-and the agent corrects the files rather than arguing with them.
+skill), plus `memory/issues.md` for recurring issues. Everything you say
+in conversation beats what the files say, and the agent corrects the
+files rather than arguing with them.
 
 Keep personality and values in `SOUL.md`, and file, tool and memory
 procedures in `AGENTS.md`. Use memory-search to find past context and
 self-review's `add` action to record corrections and failures in
 `LEARNINGS.md`.
+
+Nightly rollover also maintains `memory/issues.md` in the same memory
+model conversation. It creates the file on the first issue. The Issues
+section in `state/memory-rules.md` controls what counts: a tool, skill or
+job failure shown in conversation (`failure`), a correction of how the
+agent behaved (`mistake`), a wrong fact you corrected (`fact`), or a
+request no installed tool or skill can meet (`missing`). Each underlying
+issue has one line, even when its symptoms are worded differently:
+
+```text
+- <slug> | <kind> | <status> | <count> | <first seen> | <last seen> | <summary>
+```
+
+Dates are `YYYY-MM-DD`; the summary is at most 100 characters, without
+pipes. A new issue is `open`, count 1, with both dates set to the
+conversation day. Repeats increase count and update last seen. Tell the
+agent an issue is fixed, to leave it, or to make it a rule: rollover
+records `fixed YYYY-MM-DD`, `accepted YYYY-MM-DD` or `rule YYYY-MM-DD`
+with that day's date. A repeat reopens fixed or rule issues. Accepted
+issues keep their status and closure date while count and last seen advance.
+
+After all chunks settle, a changed issues file raises one heartbeat
+trigger. It lists new issues, repeats with their new count, and fixed
+or rule issues that have "come back", with the date they were closed.
+Accepted lines are omitted. A change with nothing to list (only
+closures, removals or accepted updates) writes no trigger. Delivery
+uses the heartbeat, so it requires heartbeat to be enabled and within
+its active hours.
+
+After each successful rollover, fixed, accepted and rule lines closed
+more than 90 days before the run's local date are removed. Open issues
+stay whatever their age. Lines outside the format stay untouched and
+are ignored by both reporting and removal.
 
 Group conversations still receive private memory in their system prompt.
 `AGENTS.md` tells the agent not to disclose it, but the code does not

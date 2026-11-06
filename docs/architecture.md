@@ -442,8 +442,8 @@ and memory rules from `state/memory-rules.md`. The shipped default in
 `templates/state/` is used when the state file is absent. Only the operator
 edits this file; file tools cannot reach it. Four
 tools are available: `read_file` reads MEMORY.md or memory/;
-`edit_file` edits existing MEMORY.md or direct Markdown files in
-memory/people/ and memory/projects/ by exact match; `convert_file`
+`edit_file` edits existing MEMORY.md, memory/issues.md or direct Markdown
+files in memory/people/ and memory/projects/ by exact match; `convert_file`
 converts an existing person or project file without `## Current`;
 `write_log` replaces only the chunk's dated daily log. The fixed rules
 require merging, deduplicating and correcting that log under 10 KB, reading person and
@@ -457,6 +457,37 @@ is omitted without recording the request to forget it. Completion requires
 `ROLLOVER_DONE`, with one correction for an unfinished prose answer and
 at most 25 model rounds. Partial writes remain if settlement fails,
 and the backup holds each file as it was before the fire.
+
+The same chunk conversation maintains `memory/issues.md`, using the
+operator's Issues section in `state/memory-rules.md` to decide what counts:
+tool, skill or job failures shown in conversation, corrections of the
+agent's behaviour, user-corrected facts, and requests no installed tool
+or skill can meet. There is no additional run, tool or model client.
+The fixed prompt defines one line per underlying issue, matching repeats
+however they are worded rather than recording each symptom:
+
+```text
+- <slug> | <kind> | <status> | <count> | <first seen> | <last seen> | <summary>
+```
+
+Slugs are stable lowercase words separated by hyphens; kind is `failure`,
+`mistake`, `fact` or `missing`. Dates are `YYYY-MM-DD`; summaries have at
+most 100 characters and no pipes. A new issue starts `open`, count 1,
+with both dates set to the chunk's day. A repeat increases count by one
+and updates last seen, preserving first seen. A repeat of `fixed` or
+`rule` reopens the issue; `accepted` keeps its status and closure date.
+When the user says it is fixed, to leave it, or to make it a rule, the
+model sets `fixed YYYY-MM-DD`, `accepted YYYY-MM-DD` or `rule YYYY-MM-DD`,
+using that conversation day's date. Other statuses stay as they are.
+These interpretation and update rules are prompt instructions.
+
+The file is created on the first issue through `edit_file`, using a
+single edit with empty `old_text` and initial content as `new_text`.
+Only this missing path is dispatched as a registry file write; all
+other edit paths still require an existing file. Its edits need no
+Current/History conversion and `convert_file` refuses it. No other new
+path under memory/ becomes writable. It uses the fire's existing backup
+and index refresh machinery, with a new file recorded in `created.txt`.
 
 An unconverted file is a `.md` file directly in memory/people/ or
 memory/projects/ with no line exactly `## Current`, ignoring trailing
@@ -494,9 +525,9 @@ a night that changes nothing leaves no directory.
 Before the fire first attempts to change a file, rollover copies it
 with its metadata at its workspace-relative path, such as
 `memory/people/Ana.md` or `MEMORY.md`. Only files it attempts to change
-are backed up; files only read are omitted. A log that does not exist
-is listed by relative path in `created.txt` instead of copied. Existing
-copies and listed logs are left alone on subsequent writes, including
+are backed up; files only read are omitted. A log or issues file that
+does not exist is listed by relative path in `created.txt` instead of copied. Existing
+copies and listed files are left alone on subsequent writes, including
 retries, so the backup always represents the file before the fire.
 A backup failure fails the run before that write. Restoring a file
 means copying it from the backup to its original workspace path.
@@ -592,8 +623,29 @@ the same `memory-budget.json` mechanism, naming WORLD.md, its token count
 and the limit, and saying `left as it is`. Rollover never writes WORLD.md
 or sends it to its model.
 
-Once cleanup and the budget checks finish, a live main session containing
-any messages is retired and replaced in one transaction. A
+After all chunks, list maintenance and budget checks finish, rollover
+maintains issues before retiring main, including runs with no chunks.
+Using the current date in `config.timezone`, it removes valid `fixed`,
+`accepted` and `rule` lines whose closure date is more than 90 days old.
+Exactly 90 days stays. Open issues stay regardless of age. A malformed
+line is preserved byte for byte and ignored for removal and reporting.
+Removal uses the same fire backup and refreshes the memory index.
+
+If the resulting issues file differs from its pre-fire backup (or is
+new), one aggregate `memory-issues.json` heartbeat alert is written via
+the memory-check trigger mechanism. It lists new issues, issues whose
+count increased with the new count, and issues reopened from `fixed` or
+`rule` as having "come back", with their former closure status and date.
+Each listed issue includes its slug and summary. Accepted lines are
+omitted. A change with nothing to list (only closures, removals or
+accepted updates) writes no trigger, nor does no net change. Existing unconsumed trigger text
+is appended to as for memory-check failures. Reporting waits for every
+chunk to settle and compares against the same backup across retries.
+The heartbeat delivers the alert when enabled and within active hours.
+An I/O failure fails the run before retirement; settled chunks stay settled.
+
+Once cleanup, budget checks and issues maintenance finish, a live main
+session containing any messages is retired and replaced in one transaction. A
 successful run with no settled-through timestamp sets it to the current
 UTC time in the same ISO format as stored messages, while still holding
 the lock. This establishes a baseline even when the first live session
@@ -993,6 +1045,12 @@ saw them.
   Their layout is a title, `## Current` for what is true now, then
   `## History` for preserved text and dated changes. Rollover converts
   an old file to this layout the first time it edits it.
+- **Issues** (`memory/issues.md`): one line per underlying failure,
+  behavioural correction, corrected fact or missing capability, as
+  defined by the operator's memory rules. Created by rollover on the
+  first issue. Changes raise one heartbeat alert per fire; accepted
+  issues are omitted from its list. Closed issues expire after more
+  than 90 days; open issues and malformed lines stay.
 - **Memory index** (`skills-data/memory-search/index.sqlite`): the
   memory-search skill's FTS5 index over `memory/`, `MEMORY.md` and
   `LEARNINGS.md`. The skill refreshes it before every search. The loop

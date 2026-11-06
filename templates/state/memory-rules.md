@@ -15,6 +15,14 @@ user. Keep, in short lines:
   promises.
 - Facts, plans, decisions and corrections.
 
+## Issues
+
+During rollover, keep one issue in memory/issues.md for each underlying:
+- Tool, skill or job failure shown in the conversation (`failure`).
+- User correction of how the agent behaved (`mistake`).
+- Wrong fact the user corrected (`fact`).
+- Request no installed tool or skill can meet (`missing`).
+
 ## Always
 
 - The latest statement wins.

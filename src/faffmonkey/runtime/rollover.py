@@ -4,7 +4,7 @@ import re
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from threading import Event
 from zoneinfo import ZoneInfo
@@ -30,6 +30,13 @@ MAX_LOG_BYTES = 10_240
 MAX_MEMORY_TOKENS = 2_000
 MAX_WORLD_TOKENS = 1_500
 MEMORY_LIST_MAX_AGE_DAYS = 30
+ISSUE_MAX_AGE_DAYS = 90
+_ISSUES_PATH = "memory/issues.md"
+_ISSUE_LINE = re.compile(
+    r"- ([a-z0-9]+(?:-[a-z0-9]+)*) \| (?:failure|mistake|fact|missing) \| "
+    r"(open|fixed|accepted|rule)(?: (\d{4}-\d{2}-\d{2}))? \| ([1-9][0-9]*) \| "
+    r"(\d{4}-\d{2}-\d{2}) \| (\d{4}-\d{2}-\d{2}) \| ([^|\r\n]{0,100})"
+)
 _MEMORY_PATH = re.compile(
     r"(?<![\w./])memory/(?:people|projects)/[^\s/<>\[\]()'\"`]+\.md(?![\w./])"
 )
@@ -51,6 +58,15 @@ class _CheckFailure:
     check: str
     path: str
     reason: str
+
+
+@dataclass
+class _Issue:
+    slug: str
+    status: str
+    closed: date | None
+    count: int
+    summary: str
 
 
 def build_chunks(
@@ -137,6 +153,7 @@ def run_rollover(
                     _flag_memory_failure(workspace, _CheckFailure(
                         "budget", "WORLD.md", f"{tokens} tokens, over {MAX_WORLD_TOKENS} tokens",
                     ), "left as it is")
+            _maintain_issues(workspace, backup_dir, config.timezone)
             if store.message_count(live.id, include_compacted=True):
                 _retire_main_session(store, MAIN_SESSION_KEY, live.id)
             if settled_through is None:
@@ -180,7 +197,22 @@ def _system_prompt(date: str) -> str:
         "Never remove a History line. "
         "When you change a person or project file that MEMORY.md does not "
         "list under `## Active projects` or `## Key people`, add one line for "
-        "it there with its path. When finished, reply with exactly ROLLOVER_DONE."
+        "it there with its path. "
+        "Also maintain memory/issues.md for issues defined by the memory rules. "
+        "Read it first; create it only when there is a first issue. Use edit_file "
+        "with one edit whose old_text is empty to create this file. "
+        "One line per issue, in exactly this format: "
+        "- <slug> | <kind> | <status> | <count> | <first seen> | <last seen> | <summary>. "
+        "Use a stable lowercase hyphen-separated slug; kind is failure, mistake, fact or missing. "
+        "Dates are YYYY-MM-DD and summary is at most 100 characters, with no pipe characters. "
+        f"A new issue has count 1, status open, and both dates {date}. "
+        "Match repeats by the underlying issue however worded, not by symptom: reuse its line, "
+        f"increase count by one and set last seen to {date}, preserving first seen. "
+        "A repeat of fixed or rule reopens it; a repeat of accepted keeps its status and closure date. "
+        "When the user says an issue is fixed, to leave it, or to make it a rule, set status "
+        f"to fixed {date}, accepted {date}, or rule {date}, respectively. "
+        "Otherwise preserve its status. Leave lines that do not match the format unchanged. "
+        "When finished, reply with exactly ROLLOVER_DONE."
     )
 
 
@@ -190,7 +222,7 @@ def _allowed_path(path: object, edit: bool) -> bool:
     parts = Path(path).parts
     if Path(path).is_absolute() or ".." in parts:
         return False
-    if path == "MEMORY.md":
+    if path in ("MEMORY.md", _ISSUES_PATH):
         return True
     if not edit:
         return len(parts) > 1 and parts[0] == "memory"
@@ -316,6 +348,74 @@ def _flag_memory_failure(workspace: Path, failure: _CheckFailure, action: str) -
     write_trigger(workspace, f"memory-{failure.check}", "memory", text)
 
 
+def _parse_issue(line: str) -> _Issue | None:
+    match = _ISSUE_LINE.fullmatch(line.rstrip("\r\n"))
+    if match is None:
+        return None
+    slug, status, closed, count, first_seen, last_seen, summary = match.groups()
+    if (status == "open") != (closed is None):
+        return None
+    try:
+        date.fromisoformat(first_seen)
+        date.fromisoformat(last_seen)
+        closed_date = date.fromisoformat(closed) if closed else None
+        return _Issue(slug, status, closed_date, int(count), summary)
+    except ValueError:
+        return None
+
+
+def _maintain_issues(workspace: Path, backup_dir: Path, tz: ZoneInfo) -> None:
+    path = validate_workspace_path(workspace, _ISSUES_PATH)
+    if (path is None or path.relative_to(workspace.resolve()).as_posix() != _ISSUES_PATH
+            or not path.is_file()):
+        return
+    original = path.read_bytes().decode("utf-8")
+    cutoff = datetime.now(tz).date() - timedelta(days=ISSUE_MAX_AGE_DAYS)
+    kept: list[str] = []
+    for line in original.splitlines(keepends=True):
+        issue = _parse_issue(line)
+        if issue is None or issue.closed is None or issue.closed >= cutoff:
+            kept.append(line)
+    content = "".join(kept)
+    if content != original:
+        backup_memory_file(backup_dir, workspace, _ISSUES_PATH)
+        path.write_bytes(content.encode("utf-8"))
+        refresh_memory_index(workspace, str(tz))
+    backup = backup_dir / _ISSUES_PATH
+    created = backup_dir / "created.txt"
+    if backup.is_file():
+        before = backup.read_bytes().decode("utf-8")
+    elif created.is_file() and _ISSUES_PATH in created.read_text(encoding="utf-8").splitlines():
+        before = ""
+    else:
+        before = original
+    if content == before:
+        return
+    previous = {
+        issue.slug: issue for line in before.splitlines()
+        if (issue := _parse_issue(line)) is not None
+    }
+    reports: list[str] = []
+    for line in kept:
+        issue = _parse_issue(line)
+        if issue is None or issue.status == "accepted":
+            continue
+        old = previous.get(issue.slug)
+        if old is None:
+            change = f"new (count {issue.count})"
+        elif old.status in ("fixed", "rule") and issue.status == "open":
+            change = f"come back, closed as {old.status} on {old.closed} (count {issue.count})"
+        elif issue.count > old.count:
+            change = f"count {issue.count}"
+        else:
+            continue
+        reports.append(f"{issue.slug}: {change}: {issue.summary}")
+    if reports:
+        _flag_memory_failure(workspace, _CheckFailure(
+            "issues", _ISSUES_PATH, "changed",
+        ), "\n".join(reports))
+
+
 def _maintain_memory_lists(workspace: Path, backup_dir: Path, tz: str) -> None:
     path = workspace / "MEMORY.md"
     try:
@@ -370,7 +470,7 @@ def _run_tool(
     path = args.get("path")
     edit_scope = call.name in ("edit_file", "convert_file")
     if (not _allowed_path(path, edit=edit_scope)
-            or (call.name == "convert_file" and path == "MEMORY.md")):
+            or (call.name == "convert_file" and path in ("MEMORY.md", _ISSUES_PATH))):
         return ToolResult(call.id, "path is outside this rollover tool's scope", is_error=True), None
     resolved = validate_workspace_path(workspace, path)
     if resolved is None:
@@ -378,13 +478,24 @@ def _run_tool(
     relative = resolved.relative_to(workspace.resolve()).as_posix()
     if (not _allowed_path(relative, edit=edit_scope)
             or (call.name == "write_log" and relative != log_path)
-            or (call.name == "convert_file" and relative == "MEMORY.md")):
+            or (call.name == "convert_file" and relative in ("MEMORY.md", _ISSUES_PATH))):
         return ToolResult(call.id, "resolved path is outside this rollover tool's scope", is_error=True), None
     try:
         before = resolved.read_bytes() if tool != "file_read" and resolved.is_file() else None
         if call.name == "convert_file" and before is None:
             return ToolResult(call.id, "convert_file requires an existing file", is_error=True), None
-        if edit_scope and relative != "MEMORY.md" and before is not None:
+        if call.name == "edit_file" and relative == _ISSUES_PATH and before is None:
+            edits = args.get("edits")
+            if (not isinstance(edits, list) or len(edits) != 1
+                    or not isinstance(edits[0], dict) or edits[0].get("old_text") != ""
+                    or not isinstance(edits[0].get("new_text"), str) or not edits[0]["new_text"]):
+                return ToolResult(
+                    call.id, "creating memory/issues.md requires one edit with empty old_text and non-empty new_text",
+                    is_error=True,
+                ), None
+            tool = "file_write"
+            args = {"path": relative, "content": edits[0]["new_text"], "mode": "overwrite"}
+        if edit_scope and relative not in ("MEMORY.md", _ISSUES_PATH) and before is not None:
             original = before.decode("utf-8")
             converted = any(line.rstrip() == "## Current" for line in original.splitlines())
             if call.name == "convert_file":
@@ -439,8 +550,10 @@ def settle_chunk(
         elif function["name"] == "file_edit":
             function = function | {
                 "name": "edit_file", "description": (
-                    "Edit an existing MEMORY.md or .md file directly in memory/people/ or "
-                    "memory/projects/. Each old_text must match exactly once. Read it first."
+                    "Edit MEMORY.md, memory/issues.md or an existing .md file directly in "
+                    "memory/people/ or memory/projects/. Each old_text must match exactly once. "
+                    "Read it first. Only memory/issues.md can be created, using one edit "
+                    "with empty old_text and the initial content as new_text."
                 ),
             }
         else:
