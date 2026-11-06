@@ -614,7 +614,7 @@ class TestRunDoctor:
         assert exit_code == 1
         out = capsys.readouterr().out
         assert "No LLM provider configured. Run: faff setup provider" in out
-        assert "run: faff init" not in out
+        assert "run: faff init" not in out.casefold()
 
     def test_configured_system(self, tmp_path, capsys):
         state_dir = tmp_path / "state"

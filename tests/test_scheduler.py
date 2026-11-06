@@ -1855,60 +1855,60 @@ class TestMainSessionLock:
 # -- session lock prevents split messages --
 
 class TestSessionLockPreventsRace:
-    def test_lock_prevents_concurrent_persist(self):
+    def test_session_writes_hold_the_lock(self, tmp_path):
+        """Assistant and tool messages reach the store while the lock is held."""
         from faffmonkey.runtime.loop import AgentLoop
-
-        lock = threading.Lock()
-        channel = MagicMock()
-        channel.receive.return_value = None
-        config = _make_config()
-
-        loop = AgentLoop(
-            resolve_provider=lambda m: MagicMock(),
-            config=config,
-            channel=channel,
-            session_lock=lock,
-        )
-        assert loop._session_lock is lock
-
-    def test_lock_acquired_during_persist(self, tmp_path):
-        from faffmonkey.runtime.loop import AgentLoop
-
-        lock = threading.Lock()
-        config = _make_config()
-        channel = MagicMock()
-        channel.receive.return_value = None
-
-        acquired_during_persist = []
+        from faffmonkey.runtime.tools import ToolRegistry
 
         class TrackingLock:
-            def __enter__(self):
-                acquired_during_persist.append(True)
+            def __init__(self) -> None:
+                self.held = False
+
+            def __enter__(self) -> "TrackingLock":
+                self.held = True
                 return self
-            def __exit__(self, *args):
-                return False
+
+            def __exit__(self, *args) -> None:
+                self.held = False
+
+        lock = TrackingLock()
+        config = _make_config()
+        (tmp_path / "note.txt").write_text("a note")
+        provider = FauxProvider([
+            faux_response(tool_calls=[{
+                "name": "file_read", "arguments": {"path": "note.txt"},
+            }]),
+            faux_response(text="test response"),
+        ])
+        registry = ToolRegistry(
+            workspace=tmp_path, permissions={"file_read": "always"},
+            shell_preapproved=[], can_request_approval=False,
+        )
 
         loop = AgentLoop(
-            resolve_provider=lambda m: MagicMock(),
-            config=config,
-            channel=channel,
-            session_lock=TrackingLock(),
+            resolve_provider=lambda m: provider, config=config,
+            channel=MagicMock(), session_lock=lock,
+            db_path=tmp_path / "sessions.db", tool_registry=registry,
         )
+        loop._ensure_db()
+        store = loop._store
+        assert store is not None
+        append_message = store.append_message
 
-        provider = MagicMock()
-        provider.complete.return_value = CompletionResponse(
-            text="test response", model="test",
-        )
+        def append_while_locked(*args, **kwargs) -> str:
+            assert lock.held, "session write occurred outside the session lock"
+            return append_message(*args, **kwargs)
 
-        loop.resolve_provider = lambda m: provider
         try:
-            model_config = config.resolve_model("conversation")
-        except Exception:
-            model_config = list(config.models.values())[0]
-
-        result = loop._complete(model_config)
-        assert len(acquired_during_persist) > 0
-        assert "test response" in result
+            with patch.object(store, "append_message", side_effect=append_while_locked) as write:
+                assert loop._complete(config.resolve_model("conversation")) == "test response"
+                assert write.call_count == 3
+            provider.assert_exhausted()
+            assert [message.role for message in store.get_history(loop._session_id)] == [
+                "assistant", "tool", "assistant",
+            ]
+        finally:
+            store.close()
 
 
 # -- provider timeout --
@@ -2783,13 +2783,6 @@ class TestHeartbeatWakePrompt:
         assert "```html\n<!-- example -->\n```\n<!-- unfinished\nrest" in user
         assert "<!-- operator -->" not in user and "<!-- multi" not in user
         assert path.read_text() == original
-
-    def test_wizard_job_is_an_agent_wake_with_the_default_prompt(self):
-        from faffmonkey.cli.setup_provider import HEARTBEAT_JOB
-        from faffmonkey.runtime.scheduler import HEARTBEAT_PROMPT
-        assert HEARTBEAT_JOB["prompt"] == HEARTBEAT_PROMPT
-        assert HEARTBEAT_JOB["session"] == "agent"
-        assert HEARTBEAT_JOB["context"] == "heartbeat"
 
 
 # -- SessionStore constructed inside try block --

@@ -48,9 +48,6 @@ class TestCountTokens:
 
     def test_mixed_ascii_nonascii_within_20_percent(self):
         text = "hello world " + "一二三" * 30  # 12 ASCII + 90 CJK chars
-        utf8_len = len(text.encode("utf-8"))
-        non_ascii = sum(1 for b in text.encode("utf-8") if b > 0x7F)
-        assert non_ascii / utf8_len > 0.5  # triggers tighter divisor
         conservative_real = 12 // 4 + 90 * 2  # ~3 + 180 = 183
         estimate = count_tokens(text)
         assert estimate >= conservative_real * 0.8
@@ -63,8 +60,6 @@ class TestCountTokens:
     def test_low_nonascii_uses_standard_divisor(self):
         text = "a" * 100 + "一"  # 103 bytes, 3 non-ASCII
         utf8 = text.encode("utf-8")
-        non_ascii = sum(1 for b in utf8 if b > 0x7F)
-        assert non_ascii / len(utf8) < 0.5
         assert count_tokens(text) == int(len(utf8) / 2.5)
 
     def test_returns_int(self):

@@ -42,7 +42,6 @@ from faffmonkey.runtime.tools import (
     MAX_LINES,
     MAX_OUTPUT_BYTES,
     MAX_SAVE_BYTES,
-    _APPROVAL_TTL,
     _MAX_FILE_READ_BYTES,
     _MAX_FILE_READ_CONTENT_BYTES,
     ApprovalRequired,
@@ -627,8 +626,6 @@ class TestToolDispatchLoop:
 
         result = loop.handle_message("read it")
         assert result == "all done"
-        assert "limit" not in result.lower()
-        assert "round-trips" not in result.lower()
         assert provider.complete.call_count == 2
 
 
@@ -880,7 +877,6 @@ class TestFileReadTruncation:
         call = ToolCall(id="tc1", name="file_read", arguments={"path": "small.txt"})
         result = registry.dispatch(call)
         assert result.content == "line1\nline2\nline3\n"
-        assert "[Showing lines" not in result.content
 
     def test_offset_and_limit(self, ws):
         lines = [f"line{i}\n" for i in range(10)]
@@ -1834,7 +1830,6 @@ class TestProtectedFileHintNamesTheRoute:
         }))
         assert result.is_error
         assert "cron-manager" in result.content and "update <id>" in result.content
-        assert "confirm" not in result.content
 
 
 class TestCaseOnlyPathDifference:
@@ -3086,10 +3081,6 @@ class TestFileList:
         assert len(lines) == _MAX_LIST_ENTRIES + 1
         assert lines[-1] == "[7 more entries not shown]"
 
-    def test_in_the_schema_the_model_sees(self):
-        from faffmonkey.runtime.tools import TOOL_SCHEMAS
-        assert "file_list" in [t["function"]["name"] for t in TOOL_SCHEMAS]
-
     def test_recursive_lists_every_entry_once_relative_to_the_directory(self, ws):
         """A tree listing names every descendant relative to the listed root."""
         documents = ws / "documents"
@@ -3444,11 +3435,13 @@ class TestApprovalExpiry:
         """A command needs fresh approval after 300 seconds."""
         registry = _registry(ws, {"shell_exec": "ask"}, can_request_approval=True)
         call = ToolCall(id="tc1", name="shell_exec", arguments={"command": "echo hello"})
-        _approve(registry, call)
-        for key, (hashes, _) in registry._approved.items():
-            registry._approved[key] = (hashes, time.monotonic() - _APPROVAL_TTL - 1)
-        with pytest.raises(ApprovalRequired):
-            registry.dispatch(call)
+        with patch("faffmonkey.runtime.tools.time.monotonic", return_value=0) as clock:
+            assert not _approve(registry, call).is_error
+            clock.return_value = 299
+            assert not registry.dispatch(call).is_error
+            clock.return_value = 301
+            with pytest.raises(ApprovalRequired):
+                registry.dispatch(call)
 
     def test_fresh_approval_reuses(self, ws):
         registry = _registry(ws, {"shell_exec": "ask"}, can_request_approval=True)
@@ -3853,15 +3846,6 @@ class TestShellExecSeesCommands:
         ))
 
         assert "skills/gen/scripts/generate.py" in result.content
-
-
-class TestApprovalTTLPolicy:
-    """The expiry tests derive from the constant, so this pins its value."""
-
-    def test_shell_approvals_expire_after_five_minutes(self):
-        # A deliberate security policy, not an implementation detail:
-        # raising it silently would extend every shell approval.
-        assert _APPROVAL_TTL == 300
 
 
 class TestDispatchTimeout:

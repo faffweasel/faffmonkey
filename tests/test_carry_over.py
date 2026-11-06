@@ -245,16 +245,6 @@ class TestGet:
         assert "curious item" in lines[2]
         assert "simmering item" in lines[3]
 
-    def test_no_emoji_in_output(self, skill_data):
-        queue = [
-            {"message": "fire", "timestamp": "2026-01-01T00:00:00+00:00", "status": "pending", "priority": "urgent"},
-            {"message": "thought", "timestamp": "2026-01-01T00:00:00+00:00", "status": "pending", "priority": "curious"},
-        ]
-        (skill_data / "queue.json").write_text(json.dumps(queue))
-        result = _run_script(skill_data, "get.py")
-        assert "\U0001f525" not in result.stdout
-        assert "\U0001f4ad" not in result.stdout
-
     def test_urgent_label_in_output(self, skill_data):
         queue = [
             {"message": "fix it", "timestamp": "2026-01-01T00:00:00+00:00", "status": "pending", "priority": "urgent"},

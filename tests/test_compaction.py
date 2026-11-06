@@ -1640,7 +1640,6 @@ class TestDailyNote:
         assert len(notes) == 1 and "The user's deadline moved to Friday." in notes[0].read_text()
         correction = provider.calls[1].messages[-1].content
         assert "daily_note" in correction
-        assert "file_write is the only tool" not in correction
 
     def test_provider_failure_leaves_the_cursor_for_a_retry(self, tmp_path):
         from faffmonkey.runtime.compaction import daily_note

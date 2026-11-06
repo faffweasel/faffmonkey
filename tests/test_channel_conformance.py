@@ -7,6 +7,7 @@ tests construct their class directly and never check it against the
 Protocol, so a missing method is only caught here.
 """
 
+import json
 import sys
 from unittest.mock import MagicMock, patch
 
@@ -43,15 +44,35 @@ class TestChannelMapsAgree:
     def test_builtin_and_contrib_cover_the_same_channels(self):
         assert set(BUILTIN_CHANNELS) == set(CONTRIB_CHANNEL_SOURCES)
 
-    def test_doctor_uses_the_shared_map(self):
-        """Doctor and startup share the channel implementation mapping."""
-        import inspect
+    @pytest.mark.parametrize("name,path", sorted(CONTRIB_CHANNEL_SOURCES.items()))
+    def test_doctor_uses_the_shared_map(self, name, path, tmp_path, monkeypatch, capsys):
+        """Doctor resolves enabled channels through the same map as startup."""
+        from faffmonkey.cli.__main__ import _build_channels
+        from faffmonkey.cli.doctor import GREEN, _check_channels
+        from faffmonkey.config import load_config
 
-        from faffmonkey.cli import doctor
+        config_path = tmp_path / "config.json"
+        config_path.write_text(json.dumps({
+            "models": {"main": {
+                "provider": "test", "model": "test",
+                "base_url": "http://localhost:11434/v1",
+            }},
+            "channels": {name: {"enabled": True, "allowed_users": ["1"]}},
+        }))
+        config = load_config(config_path)
+        monkeypatch.setitem(BUILTIN_CHANNELS, name, path)
 
-        source = inspect.getsource(doctor)
-        assert "BUILTIN_CHANNELS" in source
-        assert "extensions.channel_telegram" not in source
+        with patch.dict("os.environ", _ENV), patch(
+            "faffmonkey.wiring._import_class", wraps=_import_class,
+        ) as import_class:
+            channels = _build_channels(config, tmp_path / "workspace", tmp_path)
+            assert len(channels) == 1
+            import_class.assert_called_once_with(path, workspace=tmp_path)
+            import_class.reset_mock()
+
+            assert _check_channels(config, base=tmp_path) == GREEN
+            import_class.assert_called_once_with(path, workspace=tmp_path)
+        assert f"{path} -- loaded" in capsys.readouterr().out
 
 
 class TestGateActuallyRejects:

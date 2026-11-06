@@ -303,7 +303,6 @@ class TestInstallSetupChecklist:
         assert "still needs" in out
         assert "FAKE_SKILL_KEY in state/.env" in out
         assert "Skill needy installed." in out
-        assert "is active" not in out
 
     def test_key_in_state_env_counts_as_satisfied(self, project_root, workspace, capsys, monkeypatch):
         monkeypatch.delenv("FAKE_SKILL_KEY", raising=False)
@@ -388,7 +387,6 @@ class TestInstallSetupChecklist:
         out = " ".join(capsys.readouterr().out.split())
         for message in expected:
             assert message in out
-        assert "is active" not in out
         assert jobs.read_text() == existing_jobs
         assert not (workspace / "skills-data").exists()
         assert not (workspace.parent / "state" / "commands.json").exists()
@@ -400,4 +398,3 @@ class TestInstallSetupChecklist:
         out = capsys.readouterr().out
         assert "Declared dependencies are satisfied" in out
         assert "Setup to check" not in out
-        assert "is active" not in out

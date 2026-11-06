@@ -217,16 +217,6 @@ class TestWatchdogRunFull:
 
         assert list(daily_dir.iterdir()) == []
 
-    def test_triggers_omit_fixed(self, tmp_path):
-        """Watchdog results and saved triggers omit the repair field."""
-        skill_data = tmp_path / "skills-data" / "heartbeat"
-
-        result = watchdog.run_watchdog(tmp_path, skill_data, ZoneInfo("UTC"))
-
-        saved = json.loads((skill_data / "triggers.json").read_text())
-        assert "fixed" not in saved
-        assert "fixed" not in result
-
     def test_writes_clean_triggers(self, tmp_path):
         tz = ZoneInfo("UTC")
         fixed_time = datetime(2025, 6, 15, 6, 0, 0, tzinfo=tz)

@@ -509,18 +509,24 @@ class TestSymlinkRefusal:
 class TestInitIdentity:
     _ANSWERS = ["y", "", "Alex", "Scout", "trip planner", "concise", "Based in Lisbon"]
 
-    @pytest.mark.parametrize("template, placeholder", [
-        ("IDENTITY.md", _AGENT_NAME_PLACEHOLDER),
-        ("IDENTITY.md", _AGENT_ROLE_PLACEHOLDER),
-        ("USER.md", _USER_NAME_PLACEHOLDER),
-        ("USER.md", _USER_LOCATION_PLACEHOLDER),
-        ("USER.md", _USER_PREFERENCES_PLACEHOLDER),
-        ("MEMORY.md", _MEMORY_SEED_PLACEHOLDER),
+    @pytest.mark.parametrize("template, placeholder, answer", [
+        ("IDENTITY.md", _AGENT_NAME_PLACEHOLDER, "Scout"),
+        ("IDENTITY.md", _AGENT_ROLE_PLACEHOLDER, "trip planner"),
+        ("USER.md", _USER_NAME_PLACEHOLDER, "Alex"),
+        ("USER.md", _USER_LOCATION_PLACEHOLDER, "Pacific/Auckland"),
+        ("USER.md", _USER_PREFERENCES_PLACEHOLDER, "concise"),
+        ("MEMORY.md", _MEMORY_SEED_PLACEHOLDER, "Based in Lisbon"),
     ])
-    def test_rendered_placeholder_exists_in_template(self, template, placeholder):
-        """Every placeholder init renders must exist in its workspace template."""
-        template_path = _find_project_root() / "templates" / "workspace" / template
-        assert placeholder in template_path.read_text()
+    def test_renders_answers_without_placeholders(self, project_dir, template, placeholder, answer):
+        """Each setup answer replaces its placeholder in the installed file."""
+        project_dir.mkdir()
+        answers = ["n", "Pacific/Auckland", *self._ANSWERS[1:]]
+        with patch("builtins.input", side_effect=iter(answers)):
+            run_init(project_dir)
+
+        rendered = (project_dir / "workspace" / template).read_text()
+        assert answer in rendered
+        assert placeholder not in rendered
 
     def test_identity_values_written(self, project_dir):
         project_dir.mkdir()

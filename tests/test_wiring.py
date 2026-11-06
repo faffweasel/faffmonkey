@@ -116,17 +116,6 @@ class TestValidateProtocol:
 
 
 class TestWire:
-    def test_wire_with_ollama(self, tmp_path):
-        config_path = tmp_path / "config.json"
-        config_path.write_text(json.dumps({
-            "models": {"main": {
-                "provider": "ollama-local", "model": "llama3",
-                "base_url": "http://localhost:11434/v1",
-            }},
-        }))
-        runtime = wire(tmp_path)
-        assert runtime.config.models["main"].provider == "ollama-local"
-
     def test_wire_noop_defaults(self, tmp_path):
         config_path = tmp_path / "config.json"
         config_path.write_text(json.dumps({

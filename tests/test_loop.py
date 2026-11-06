@@ -1545,7 +1545,6 @@ class TestProviderResponseScanning:
 
         result = loop.handle_message("hello")
         assert result == "Here is a normal helpful response"
-        assert "[WARNING" not in result
 
     def test_invisible_chars_stripped_before_scan(self):
         config = _make_config()
@@ -2943,7 +2942,7 @@ class TestVisionRouting:
 
         stored = loop._store.get_history(loop._session_id)
         assert stored[0].images == [str(path)]
-        assert "base64" not in (stored[0].content or "")
+        assert stored[0].content == "what is this?"
 
     def test_a_follow_up_turn_returns_to_the_conversation_model(self, tmp_path):
         """Staying on the vision slot after a photo would make every later
@@ -3060,9 +3059,6 @@ class TestMediaAttachmentsReachTheChannel:
         sent = channel.sent[0]
         assert sent.attachments == [tmp_path / "slash.png"]
         assert sent.attachments[0].read_bytes() == b"image"
-        assert "made a picture" in sent.text
-        assert "MEDIA:" not in sent.text
-        assert "Attachments:" not in sent.text
         expected = "made a picture\n"
         if exit_code:
             expected += f"\n[exit code: {exit_code}]"

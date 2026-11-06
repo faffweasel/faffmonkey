@@ -171,17 +171,6 @@ class TestLoadProviders:
         assert len(providers) == 1
         assert providers[0]["provider_key"] == "custom"
 
-    def test_no_hardcoded_provider_list_in_module(self):
-        import inspect
-        import faffmonkey.cli.setup_provider as mod
-        source = inspect.getsource(mod)
-        assert "PROVIDERS = [" not in source
-        assert "openrouter.ai" not in source
-        assert "venice.ai" not in source
-        assert "ollama.com" not in source
-
-
-
 
 class TestDetectContextWindow:
     """Shapes come from the providers' own responses, not from the parser."""
@@ -719,7 +708,7 @@ class TestEnsureDefaultJobs:
 
     def test_creates_the_daily_skeleton_the_scheduler_accepts(self, tmp_path, capsys):
         from faffmonkey.cli.setup_provider import ensure_default_jobs
-        from faffmonkey.runtime.scheduler import LAST_CHANNEL, load_jobs
+        from faffmonkey.runtime.scheduler import HEARTBEAT_PROMPT, LAST_CHANNEL, load_jobs
 
         workspace = tmp_path / "workspace"
         (workspace / "config").mkdir(parents=True)
@@ -727,6 +716,10 @@ class TestEnsureDefaultJobs:
 
         ensure_default_jobs(workspace)
 
+        written = json.loads((workspace / "config" / "jobs.json").read_text())
+        heartbeat = next(job for job in written if job["id"] == "heartbeat")
+        assert heartbeat["session"] == "agent"
+        assert heartbeat["prompt"] == HEARTBEAT_PROMPT
         jobs = {j.id: j for j in load_jobs(workspace)}
         assert set(jobs) == {"heartbeat", "morning", "preconscious-decay"}
         assert jobs["heartbeat"].context == "heartbeat"

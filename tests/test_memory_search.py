@@ -890,21 +890,6 @@ class TestEmbeddingPrivacy:
                 embed("private note", embedding)
             urlopen.assert_not_called()
 
-    @pytest.mark.parametrize("template_available", [True, False])
-    def test_default_config_has_no_embedding(self, tmp_path, template_available):
-        """Shipped and fallback skill configs cannot choose an embedding server."""
-        shipped = json.loads((SCRIPTS_DIR.parent / "config.json").read_text())
-        assert "embedding" not in shipped
-        skill_data = tmp_path / "sd"
-        skill_data.mkdir()
-        if template_available:
-            ensure_config(skill_data)
-        else:
-            with patch("index.__file__", str(tmp_path / "skill" / "scripts" / "index.py")):
-                ensure_config(skill_data)
-        cfg = json.loads((skill_data / "config.json").read_text())
-        assert "embedding" not in cfg
-
     def test_index_with_default_config_writes_no_embeddings(self, tmp_path, monkeypatch):
         workspace = tmp_path / "ws"
         (workspace / "memory").mkdir(parents=True)

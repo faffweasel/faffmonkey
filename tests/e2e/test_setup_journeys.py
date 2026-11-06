@@ -123,19 +123,31 @@ class TestChannelWizards:
         assert config.channels[channel].enabled is True
         assert config.channels[channel].allowed_users == ["12345"]
 
-    def test_the_channel_resolves_to_a_real_class(self, channel, install):
-        """No module key is written; BUILTIN_CHANNELS has to cover it."""
+    def test_the_channel_resolves_to_a_real_class(self, channel, install, monkeypatch):
+        """A wizard's installed extension builds a channel accepted by startup."""
         import sys
 
-        for mod in ("telegram", "telegram.ext", "discord"):
-            sys.modules.setdefault(mod, MagicMock())
+        from faffmonkey.cli.__main__ import _build_channels
+        from faffmonkey.seams.channel import Channel
 
-        self._run(channel, install)
+        monkeypatch.setenv(f"{channel.upper()}_BOT_TOKEN", "test-token")
+        with patch.dict(sys.modules), patch.object(sys, "path", list(sys.path)):
+            for mod in ("telegram", "telegram.ext", "discord"):
+                sys.modules.setdefault(mod, MagicMock())
+            for mod in list(sys.modules):
+                if mod == "extensions" or mod.startswith("extensions."):
+                    del sys.modules[mod]
 
-        from faffmonkey.cli.__main__ import BUILTIN_CHANNELS
-        config = load_config(install.config_path)
-        assert config.channels[channel].module in ("", None)
-        assert channel in BUILTIN_CHANNELS
+            self._run(channel, install)
+
+            assert (install.base / "extensions" / f"channel_{channel}.py").is_file()
+            config = load_config(install.config_path)
+            assert config.channels[channel].module in ("", None)
+            channels = _build_channels(config, install.workspace, install.base)
+            assert len(channels) == 1
+            name, instance = channels[0]
+            assert name == channel
+            assert isinstance(instance, Channel)
 
     def test_it_refuses_to_write_over_a_broken_config(self, channel, install):
         """Every wizard runs the schema check before writing; the channel wizards are not exempt."""

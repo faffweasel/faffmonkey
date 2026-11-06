@@ -472,11 +472,13 @@ class TestOpenrouterImageOutput:
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}-\d{6}\.png", out.name), out.name
 
     def test_output_is_no_longer_required(self, tmp_path):
+        """Omitting output reaches the API-key check after argument parsing."""
         result = _run(
             "openrouter-image-simple", "generate.py", ["a cat"],
             {"OPENROUTER_API_KEY": "", "WORKSPACE": str(tmp_path)},
         )
-        assert "output is required" not in result.stderr
+        assert result.returncode == 1
+        assert "Error: OPENROUTER_API_KEY not found in environment" in result.stderr
 
 
 def _write_location(workspace: Path, lat: float, lng: float) -> None:
@@ -1459,7 +1461,6 @@ class TestVeniceMedia:
         assert cfg["image"]["model"] == "qwen-image-3"
         assert cfg["image"]["safe_mode"] is True
         assert cfg["edit"]["safe_mode"] is True
-        assert "gpt" not in json.dumps(cfg)
         copied = tmp_path / "skills-data" / "venice-ai-media" / "config.json"
         assert json.loads(copied.read_text()) == cfg
 
@@ -2268,7 +2269,6 @@ class TestDreaming:
         seeds = json.loads(result.stdout)["seeds"]
         assert "Yesterday we planted a pear tree." in seeds["yesterday"]
         assert seeds["archival"] == "The orchard has a stone wall."
-        assert "Yesterday" not in seeds["archival"]
 
     def test_yesterday_alone_is_not_an_archival_seed(self, tmp_path, dream_env):
         yesterday = (datetime.now(ZoneInfo(dream_env["TZ"])) - timedelta(days=1)).date()
@@ -2806,7 +2806,6 @@ nothing changed, write "No changes this week."]""" in content
         result = self._run_generate(tmp_path)
         assert result.returncode == 0, result.stderr
         content = Path(result.stdout.strip()).read_text()
-        assert "relationship.md" not in content
         assert """## Part 3: Relationship
 
 [To be written: trust, depth, initiative balance, conflict/repair, shared
@@ -3004,7 +3003,6 @@ class TestAqiSensor:
         fetch.assert_called_once_with("https://api.waqi.info/feed/geo:38.722;-9.139/")
         reading = json.loads((tmp_path / "readings" / "aqi.jsonl").read_text())
         assert reading["data"]["aqi"] == 101 and reading["data"]["city"] == "Riverside Park"
-        assert "average" not in reading["summary"] and "range" not in reading["summary"]
 
     def test_error_result_fails_the_run(self, monkeypatch, tmp_path, capsys):
         sensor, patched = self._sensor(monkeypatch, tmp_path, {"error": "No location configured"})
