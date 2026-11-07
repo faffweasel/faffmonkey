@@ -13,7 +13,7 @@ import dataclasses
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -1457,6 +1457,7 @@ class Scheduler:
     _rollover_pending: bool = False
     _rollover_settled_through: str | None = None
     _rollover_backup: str | None = None
+    _rollover_warned_on: dict[str, date] = field(default_factory=dict)
     # Per job, the last few delivered messages: what a heartbeat wake is
     # told it already said.
     _recent: dict[str, list[dict]] = field(default_factory=dict)
@@ -1515,6 +1516,17 @@ class Scheduler:
                 backup = entry.get("backup")
                 if isinstance(backup, str) and MEMORY_BACKUP_PATTERN.fullmatch(backup):
                     self._rollover_backup = backup
+                warned_on = entry.get("warned_on")
+                if isinstance(warned_on, dict):
+                    for filename, stamp in warned_on.items():
+                        if filename not in self.config.memory.limits or not isinstance(stamp, str):
+                            continue
+                        try:
+                            warned_date = date.fromisoformat(stamp)
+                        except ValueError:
+                            continue
+                        if warned_date.isoformat() == stamp:
+                            self._rollover_warned_on[filename] = warned_date
             last = parse_timestamp(str(entry.get("last_fire", "")), timezone.utc)
             if last is not None:
                 self._last_fire[job_id] = last
@@ -1568,6 +1580,10 @@ class Scheduler:
             jobs.setdefault("rollover", {})["settled_through"] = self._rollover_settled_through
         if self._rollover_backup is not None:
             jobs.setdefault("rollover", {})["backup"] = self._rollover_backup
+        if self._rollover_warned_on:
+            jobs.setdefault("rollover", {})["warned_on"] = {
+                filename: stamp.isoformat() for filename, stamp in self._rollover_warned_on.items()
+            }
         for job_id, streak in self._failure_streaks.items():
             jobs.setdefault(job_id, {})["failure_streak"] = {
                 "count": streak.count,
@@ -1889,6 +1905,7 @@ class Scheduler:
                         self.config, self.resolve_provider, self.workspace, self.state_dir,
                         self._rollover_settled_through, save_progress, self._stop_event,
                         self.state_dir / "backups" / self._rollover_backup,
+                        self._rollover_warned_on,
                     )
             except Exception as error:
                 run.status, run.error = "error", str(error)

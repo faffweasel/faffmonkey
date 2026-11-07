@@ -1330,6 +1330,7 @@ class TestMemoryConfig:
         """Missing memory settings retain every operator-facing default."""
         config = load_config(_write_config(tmp_path, **extra))
         assert (config.memory.rollover_at, config.memory.retain_days) == ("04:00", 7)
+        assert config.memory.warn_every_days == 1
         assert (config.memory.daily_log_kb, config.memory.list_cleanup_days,
                 config.memory.closed_issue_days) == (10, 30, 90)
         assert {
@@ -1384,7 +1385,13 @@ class TestMemoryConfig:
         config = load_config(_write_config(tmp_path, memory={key: 0}))
         assert getattr(config.memory, key) == 0
 
-    @pytest.mark.parametrize("key", ["daily_log_kb", "list_cleanup_days", "closed_issue_days"])
+    @pytest.mark.parametrize("days", [0, 1, 7])
+    def test_warning_interval(self, tmp_path, days):
+        """Warning cadence accepts zero to disable reporting and positive day counts."""
+        config = load_config(_write_config(tmp_path, memory={"warn_every_days": days}))
+        assert config.memory.warn_every_days == days
+
+    @pytest.mark.parametrize("key", ["daily_log_kb", "list_cleanup_days", "closed_issue_days", "warn_every_days"])
     @pytest.mark.parametrize("bad", [-1, True, False, "7", 7.0, 1.5, None, [], {}])
     def test_rejects_invalid_cleanup_thresholds(self, tmp_path, key, bad):
         """Thresholds accept only JSON integers in their permitted range."""

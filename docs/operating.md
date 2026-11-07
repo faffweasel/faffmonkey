@@ -376,6 +376,14 @@ long. Rollover reports each limit a file breaks through the heartbeat; it
 never trims a file to meet these limits. Per-turn guidance
 still gives its fixed limits.
 
+Set `memory.warn_every_days` to space out these four files' size warnings.
+The default `1` warns nightly; `7` warns on the first night and again once
+seven local calendar days in `timezone` have passed. `0` turns these
+warnings off. Each file keeps its own last warning date across successful
+runs and restarts. A file within its limits or absent clears that date,
+so a later excess is reported that night. Daily-log size alerts and
+layout, history and log failures are unaffected.
+
 `memory.daily_log_kb` defaults to 10 KB, with 1 KB equal to 1,024 bytes.
 Rollover asks its model to keep the daily log under that figure and reports
 an oversized whole UTF-8 file in KB, without trimming it for size.

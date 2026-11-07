@@ -224,6 +224,7 @@ class MemoryConfig:
     daily_log_kb: int = 10
     list_cleanup_days: int = 30
     closed_issue_days: int = 90
+    warn_every_days: int = 1
 
 
 @dataclass
@@ -400,7 +401,7 @@ def _parse_memory(raw: dict | None) -> MemoryConfig:
     if not isinstance(rollover_at, str) or not _HHMM_RE.fullmatch(rollover_at):
         raise ConfigError("memory rollover_at must be a time in HH:MM form")
     result.rollover_at = rollover_at
-    for key in ("retain_days", "daily_log_kb", "list_cleanup_days", "closed_issue_days"):
+    for key in ("retain_days", "daily_log_kb", "list_cleanup_days", "closed_issue_days", "warn_every_days"):
         value = raw.get(key, getattr(result, key))
         minimum = 1 if key == "daily_log_kb" else 0
         if not isinstance(value, int) or isinstance(value, bool) or value < minimum:

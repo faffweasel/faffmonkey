@@ -194,6 +194,7 @@ persistence.
 | `limits` | See below | Per-file nightly size checks; only `MEMORY.md`, `WORLD.md`, `NOW.md` and `CORE.md` are accepted |
 | `limits.<file>.max_lines` | See below | Maximum non-blank lines, not counting `<!-- -->` comments |
 | `limits.<file>.max_line_chars` | See below | Maximum characters in any of those lines |
+| `warn_every_days` | `1` | Minimum local calendar days between size warnings for each of the four files; `0` disables these warnings |
 | `daily_log_kb` | `10` | Daily-log size allowance in KB (1 KB = 1,024 bytes), used in rollover's prompt and size alert |
 | `list_cleanup_days` | `30` | Remove MEMORY.md Active projects and Key people list lines only when every referenced person/project file is missing or older than this many days; `0` disables cleanup |
 | `closed_issue_days` | `90` | Remove closed issues older than this many days; `0` never removes them |

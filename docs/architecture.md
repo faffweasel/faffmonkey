@@ -633,6 +633,18 @@ limit; how many lines are over the character limit), and saying
 trim content or ask the model to retry. Rollover never writes WORLD.md,
 NOW.md or CORE.md or sends them to its model.
 
+`memory.warn_every_days` (default 1, a non-negative integer) gates only
+these four files' budget alerts. `0` disables them. Otherwise a file's
+first excess alerts immediately; further excess alerts only once that
+many local calendar days in `config.timezone` have passed since its last
+warning. A file within its limits or absent removes its warning date,
+so a later excess alerts immediately. The scheduler loads and saves the
+per-file ISO dates in `warned_on` in rollover's cron-state.json entry,
+beside `settled_through`. Rollover updates a date after writing the alert;
+dates survive successful runs and restarts independently of heartbeat
+trigger consumption. Daily-log size alerts and layout, history and log
+failures do not use this setting.
+
 After all chunks, list maintenance and budget checks finish, rollover
 maintains issues before retiring main, including runs with no chunks.
 Using the current date in `config.timezone`, it removes valid `fixed`,

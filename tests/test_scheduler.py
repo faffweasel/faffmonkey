@@ -3977,6 +3977,66 @@ class TestNightlyRollover:
             log.parent.mkdir(parents=True, exist_ok=True)
             log.write_text(f"# {date}\nConversation recorded.\n")
 
+    @pytest.mark.parametrize("interval", [0, 1, 7])
+    def test_warning_dates_survive_success_and_restart(self, tmp_path, interval):
+        """Consumed size alerts retain their cadence across successful nights and scheduler restarts."""
+        from faffmonkey.runtime.scheduler import _consume_triggers
+
+        scheduler, provider, store = self._make(tmp_path)
+        scheduler.config.memory.warn_every_days = interval
+        target = scheduler.workspace / "MEMORY.md"
+        target.write_text("x" * 101)
+        trigger = scheduler.workspace / "skills-data/heartbeat/triggers.d/memory-budget.json"
+        expected_date = None
+        try:
+            for day in range(20, 30):
+                scheduler = Scheduler(
+                    scheduler.config, scheduler.workspace, scheduler.state_dir, scheduler.resolve_provider, {},
+                )
+                scheduler.load_state()
+                assert scheduler._rollover_warned_on == (
+                    {"MEMORY.md": datetime.fromisoformat(expected_date).date()} if expected_date else {}
+                )
+                target.write_text("ok" if day == 28 else "x" * 101)
+                now = self._time(day=day)
+                with patch("faffmonkey.runtime.scheduler.datetime", wraps=datetime) as clock, patch(
+                    "faffmonkey.runtime.rollover.datetime", wraps=datetime,
+                ) as rollover_clock:
+                    clock.now.side_effect = lambda tz: now.astimezone(tz)
+                    rollover_clock.now.side_effect = lambda tz: now.astimezone(tz)
+                    assert [(run.job_id, run.status) for run in scheduler.tick(now)] == [("rollover", "success")]
+                due = interval != 0 and day != 28 and (interval == 1 or day in (20, 27, 29))
+                assert trigger.exists() == due
+                if due:
+                    expected_date = now.date().isoformat()
+                    _consume_triggers(scheduler.workspace, [trigger.name])
+                    assert not trigger.exists()
+                if day == 28:
+                    expected_date = None
+                entry = self._entry(scheduler)
+                assert entry.get("warned_on", {}) == ({"MEMORY.md": expected_date} if expected_date else {})
+                assert "settled_through" in entry
+                assert "pending" not in entry and "backup" not in entry
+            provider.assert_exhausted()
+        finally:
+            store.close()
+
+    @pytest.mark.parametrize("warned_on", [
+        None, [], "2026-10-20", {"OTHER.md": "2026-10-20"},
+        {"MEMORY.md": None}, {"MEMORY.md": True}, {"MEMORY.md": 20261020},
+        {"MEMORY.md": "2026-02-30"}, {"MEMORY.md": "20261020"},
+        {"MEMORY.md": "2026-10-20T04:00:00+07:00"},
+    ])
+    def test_invalid_warning_dates_are_ignored(self, tmp_path, warned_on):
+        """Malformed persisted dates and unsupported files cannot suppress first warnings."""
+        scheduler, _, store = self._make(tmp_path)
+        try:
+            scheduler._state_path.write_text(json.dumps({"jobs": {"rollover": {"warned_on": warned_on}}}))
+            scheduler.load_state()
+            assert scheduler._rollover_warned_on == {}
+        finally:
+            store.close()
+
     def test_backup_survives_failure_restart_and_next_night(self, tmp_path):
         """A pending fire keeps original files and new-log markers until success."""
         person_path = "memory/people/Ana.md"

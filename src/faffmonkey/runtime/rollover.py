@@ -111,6 +111,7 @@ def run_rollover(
     config: Config, resolve_provider: Callable[[ModelConfig], Provider],
     workspace: Path, state_dir: Path, settled_through: str | None,
     save_progress: Callable[[str], None], stop_event: Event, backup_dir: Path,
+    warned_on: dict[str, date],
 ) -> None:
     """Settle pending conversation in order and retire main only after completion."""
     lock = main_session_lock(state_dir)
@@ -143,9 +144,11 @@ def run_rollover(
             _maintain_memory_lists(
                 workspace, backup_dir, str(config.timezone), config.memory.list_cleanup_days,
             )
+            today = datetime.now(config.timezone).date()
             for filename, limit in config.memory.limits.items():
                 path = workspace / filename
                 if not path.exists():
+                    warned_on.pop(filename, None)
                     continue
                 lines = [
                     line for line in strip_html_comments(path.read_text(encoding="utf-8")).splitlines()
@@ -157,10 +160,18 @@ def run_rollover(
                     excess.append(f"{len(lines)} lines, limit {limit.max_lines}")
                 if long_lines:
                     excess.append(f"lines over {limit.max_line_chars} characters: {long_lines}")
-                if excess:
+                if not excess:
+                    warned_on.pop(filename, None)
+                    continue
+                last_warning = warned_on.get(filename)
+                if config.memory.warn_every_days and (
+                    last_warning is None
+                    or (today - last_warning).days >= config.memory.warn_every_days
+                ):
                     _flag_memory_failure(workspace, _CheckFailure(
                         "budget", filename, "; ".join(excess),
                     ), "left as it is")
+                    warned_on[filename] = today
             _maintain_issues(workspace, backup_dir, config.timezone, config.memory.closed_issue_days)
             if store.message_count(live.id, include_compacted=True):
                 _retire_main_session(store, MAIN_SESSION_KEY, live.id)
