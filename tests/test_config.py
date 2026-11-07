@@ -1325,10 +1325,104 @@ class TestDailyNoteConfig:
 
 
 class TestMemoryConfig:
-    def test_defaults_when_absent(self, tmp_path):
-        """Omitting memory keeps the default rollover time and retention days."""
-        config = load_config(_write_config(tmp_path))
+    @pytest.mark.parametrize("extra", [{}, {"memory": {}}, {"memory": {"limits": {}}}])
+    def test_defaults_when_absent(self, tmp_path, extra):
+        """Missing memory settings retain every operator-facing default."""
+        config = load_config(_write_config(tmp_path, **extra))
         assert (config.memory.rollover_at, config.memory.retain_days) == ("04:00", 7)
+        assert (config.memory.daily_log_kb, config.memory.list_cleanup_days,
+                config.memory.closed_issue_days) == (10, 30, 90)
+        assert {
+            name: (limit.max_lines, limit.max_line_chars)
+            for name, limit in config.memory.limits.items()
+        } == {
+            "MEMORY.md": (50, 100), "WORLD.md": (30, 120),
+            "NOW.md": (10, 160), "CORE.md": (30, 150),
+        }
+
+    def test_all_limits_can_be_configured(self, tmp_path):
+        """Every file limit and cleanup threshold survives loading operator config."""
+        limits = {
+            filename: {"max_lines": lines, "max_line_chars": chars}
+            for filename, lines, chars in (
+                ("MEMORY.md", 7, 80), ("WORLD.md", 12, 99),
+                ("NOW.md", 15, 200), ("CORE.md", 40, 220),
+            )
+        }
+        config = load_config(_write_config(tmp_path, memory={
+            "limits": limits, "daily_log_kb": 22,
+            "list_cleanup_days": 8, "closed_issue_days": 45,
+        }))
+        assert {
+            name: {"max_lines": limit.max_lines, "max_line_chars": limit.max_line_chars}
+            for name, limit in config.memory.limits.items()
+        } == limits
+        assert (config.memory.daily_log_kb, config.memory.list_cleanup_days,
+                config.memory.closed_issue_days) == (22, 8, 45)
+
+    @pytest.mark.parametrize("filename, defaults", [
+        ("MEMORY.md", (50, 100)), ("WORLD.md", (30, 120)),
+        ("NOW.md", (10, 160)), ("CORE.md", (30, 150)),
+    ])
+    @pytest.mark.parametrize("key", [None, "max_lines", "max_line_chars"])
+    def test_partial_limit_keeps_defaults(self, tmp_path, filename, defaults, key):
+        """A file entry overrides only the setting it supplies and cannot leak into another load."""
+        entry = {key: 5} if key else {}
+        config = load_config(_write_config(tmp_path, memory={"limits": {filename: entry}}))
+        limit = config.memory.limits[filename]
+        assert (limit.max_lines, limit.max_line_chars) == (
+            5 if key == "max_lines" else defaults[0],
+            5 if key == "max_line_chars" else defaults[1],
+        )
+        fresh = load_config(_write_config(tmp_path))
+        assert (fresh.memory.limits[filename].max_lines,
+                fresh.memory.limits[filename].max_line_chars) == defaults
+
+    @pytest.mark.parametrize("key", ["list_cleanup_days", "closed_issue_days"])
+    def test_zero_cleanup_days_accepted(self, tmp_path, key):
+        """Zero independently disables each cleanup policy."""
+        config = load_config(_write_config(tmp_path, memory={key: 0}))
+        assert getattr(config.memory, key) == 0
+
+    @pytest.mark.parametrize("key", ["daily_log_kb", "list_cleanup_days", "closed_issue_days"])
+    @pytest.mark.parametrize("bad", [-1, True, False, "7", 7.0, 1.5, None, [], {}])
+    def test_rejects_invalid_cleanup_thresholds(self, tmp_path, key, bad):
+        """Thresholds accept only JSON integers in their permitted range."""
+        with pytest.raises(ConfigError, match=f"memory {key}"):
+            load_config(_write_config(tmp_path, memory={key: bad}))
+
+    def test_zero_daily_log_limit_rejected(self, tmp_path):
+        """A daily log always needs a positive size allowance."""
+        with pytest.raises(ConfigError, match="memory daily_log_kb"):
+            load_config(_write_config(tmp_path, memory={"daily_log_kb": 0}))
+
+    @pytest.mark.parametrize("filename", ["MEMORY.md", "WORLD.md", "NOW.md", "CORE.md"])
+    @pytest.mark.parametrize("key", ["max_lines", "max_line_chars"])
+    @pytest.mark.parametrize("bad", [0, -1, True, False, "10", 10.0, 1.5, None, [], {}])
+    def test_rejects_invalid_file_limits(self, tmp_path, filename, key, bad):
+        """Every file limit rejects zero, negative values and non-integer JSON types."""
+        with pytest.raises(ConfigError, match=f"memory limits[.]{filename}[.]{key}"):
+            load_config(_write_config(tmp_path, memory={"limits": {filename: {key: bad}}}))
+
+    @pytest.mark.parametrize("bad", [None, [], "limits", 1, True, False])
+    def test_rejects_non_object_limits(self, tmp_path, bad):
+        """The limits map must be an object even when an invalid value is falsey."""
+        with pytest.raises(ConfigError, match="memory limits must be a JSON object"):
+            load_config(_write_config(tmp_path, memory={"limits": bad}))
+
+    @pytest.mark.parametrize("filename", ["MEMORY.md", "WORLD.md", "NOW.md", "CORE.md"])
+    @pytest.mark.parametrize("bad", [None, [], "limit", 1, True, False])
+    def test_rejects_non_object_file_limit(self, tmp_path, filename, bad):
+        """Each recognised file needs an object of limit settings."""
+        with pytest.raises(ConfigError, match=f"memory limits[.]{filename} must be a JSON object"):
+            load_config(_write_config(tmp_path, memory={"limits": {filename: bad}}))
+
+    @pytest.mark.parametrize("filename", ["OTHER.md", "memory.md", "memory/issues.md", "../CORE.md", ""])
+    def test_rejects_unknown_limit_file(self, tmp_path, filename):
+        """A limit for an unread file is an operator configuration error."""
+        with pytest.raises(ConfigError) as error:
+            load_config(_write_config(tmp_path, memory={"limits": {filename: {}}}))
+        assert f"memory limits.{filename}" in str(error.value)
 
     @pytest.mark.parametrize("memory, expected", [
         ({"rollover_at": "05:30"}, ("05:30", 7)),

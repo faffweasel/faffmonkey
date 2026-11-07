@@ -329,8 +329,8 @@ and the running jokes, nicknames and phrases shared with the user.
 The agent keeps it up as its life changes and as new shorthand sticks.
 It loads every turn after `IDENTITY.md` as data, using the same trust
 check as memory files, so `faff trust WORLD.md` lasts only until the
-next edit. Keep it under 1,500 tokens; rollover flags excess but never
-edits it.
+next edit. Rollover checks its configured line and character limits and
+flags excess; it never edits WORLD.md or sends it to its model.
 
 `NOW.md` holds the character's current state. The character creates and
 keeps it in the first person, using labelled lines for Where, Doing,
@@ -357,6 +357,37 @@ file per day; today and yesterday load into every session), and
 skill), plus `memory/issues.md` for recurring issues. Everything you say
 in conversation beats what the files say, and the agent corrects the
 files rather than arguing with them.
+
+Set nightly size limits in [`memory`](configuration.md#memory) in
+`state/config.json`. The defaults are:
+
+| File | Non-blank lines | Characters per line |
+|---|---|---|
+| `MEMORY.md` | 50 | 100 |
+| `WORLD.md` | 30 | 120 |
+| `NOW.md` | 10 | 160 |
+| `CORE.md` | 30 | 150 |
+
+`memory.limits.<file>.max_lines` and `max_line_chars` override each value
+independently. Blank lines and `<!-- -->` comments are not counted. Each
+file is checked when present, regardless of which other files exist. A
+file is over when its line count exceeds the limit or any line is too
+long. Rollover reports each limit a file breaks through the heartbeat; it
+never trims a file to meet these limits. Per-turn guidance
+still gives its fixed limits.
+
+`memory.daily_log_kb` defaults to 10 KB, with 1 KB equal to 1,024 bytes.
+Rollover asks its model to keep the daily log under that figure and reports
+an oversized whole UTF-8 file in KB, without trimming it for size.
+
+After all chunks settle, rollover cleans MEMORY.md's `## Active projects`
+and `## Key people` lists, even on nights with no chunks. A list line is
+removed only when it names person/project files under `memory/people/` or
+`memory/projects/` and every file it names is missing or was last modified
+more than `memory.list_cleanup_days` days ago (default 30). Lines naming
+no file and other sections, including Key facts, stay. A removal backs up
+MEMORY.md and refreshes the memory index. Set `list_cleanup_days` to `0`
+to disable this cleanup; size checks still run afterwards.
 
 Keep personality and values in `SOUL.md`, and file, tool and memory
 procedures in `AGENTS.md`. Use memory-search to find past context and
@@ -401,8 +432,9 @@ An issue seen at least three times can seed a skill proposal when it is
 a workflow worth automating, using the issue and its conversations.
 
 After each successful rollover, fixed, accepted and rule lines closed
-more than 90 days before the run's local date are removed. Open issues
-stay whatever their age. Lines outside the format stay untouched and
+more than `memory.closed_issue_days` days before the run's local date
+are removed (default 90). Exactly that age stays; `0` never removes closed
+issues. Open issues stay whatever their age. Lines outside the format stay untouched and
 are ignored by both reporting and removal.
 
 Group conversations still receive private memory in their system prompt.
@@ -553,7 +585,9 @@ fire is listed in that backup's `created.txt` and has no copy to restore.
 
 A memory flag means rollover found damaged layout, missing History lines,
 a missing or empty log, a log below 40% of its previous body size, or a log
-over 10,240 bytes. It retries layout, History and log failures once, then
+over `memory.daily_log_kb` KB (default 10), or a memory file over its
+configured line or character limit. It retries layout, History and log
+failures once, then
 restores files with backup copies and leaves logs without copies as they
 are; size alone only flags. The alert names the file and what rollover
 did. Restoring loses all edits to that file since the fire began. Flags

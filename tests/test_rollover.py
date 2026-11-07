@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from faffmonkey.config import CompactionConfig, Config, HeartbeatConfig, ModelConfig
+from faffmonkey.config import CompactionConfig, Config, HeartbeatConfig, MemoryFileLimit, ModelConfig
 from faffmonkey.runtime.rollover import Chunk, build_chunks, main_session_chunks, run_rollover, settle_chunk
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 from faffmonkey.runtime.tokens import count_tokens
@@ -1173,22 +1173,33 @@ def test_created_log_uses_zero_baseline_across_attempts(chunk, tmp_path, rollove
     assert "empty" in _flag(tmp_path, "log")
 
 
-def test_log_size_flags_without_retry_or_restore(chunk, tmp_path, rollover_config):
-    """Only files above 10,240 bytes are flagged, including logs the chunk did not change."""
+@pytest.mark.parametrize("daily_log_kb", [1, 10, 20])
+def test_log_size_flags_without_retry_or_restore(chunk, tmp_path, rollover_config, daily_log_kb):
+    """The configured KB allowance controls the prompt and alerts on whole UTF-8 file size."""
+    rollover_config.memory.daily_log_kb = daily_log_kb
     _seed_log(tmp_path, chunk.date)
     path = f"memory/daily/{chunk.date}.md"
     target = tmp_path / path
-    target.write_bytes(b"x" * 10240)
+    target.write_bytes("é".encode() * (daily_log_kb * 512))
     provider = FauxProvider([faux_response(text="ROLLOVER_DONE")] * 2)
     assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == set()
     assert not (tmp_path / "skills-data/heartbeat/triggers.d").exists()
-    target.write_bytes("é".encode() * 5121)
+    original = target.read_bytes() + b"x"
+    target.write_bytes(original)
     assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == set()
     provider.assert_exhausted()
     assert len(provider.calls) == 2
-    assert target.read_bytes() == "é".encode() * 5121
+    assert target.read_bytes() == original
     text = _flag(tmp_path, "log-size")
-    assert path in text and "10242" in text and "left as it is" in text
+    assert text == (
+        f"{path}: log file is {daily_log_kb + 1 / 1024:.3f} KB, "
+        f"over {daily_log_kb} KB; left as it is"
+    )
+    assert "token" not in text.lower()
+    assert all(
+        f"staying under {daily_log_kb} KB" in request.messages[0].content
+        for request in provider.calls
+    )
 
 
 def test_log_size_checked_after_restore(chunk, tmp_path, rollover_config):
@@ -1203,7 +1214,7 @@ def test_log_size_checked_after_restore(chunk, tmp_path, rollover_config):
     assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == {path}
     provider.assert_exhausted()
     assert "restored" in _flag(tmp_path, "log")
-    assert "10241" in _flag(tmp_path, "log-size")
+    assert "10.001 KB, over 10 KB" in _flag(tmp_path, "log-size")
 
 
 @pytest.mark.parametrize("existing", [None, "broken", "[]", '{"text": 12}', '{"text": "earlier alert"}'])
@@ -1265,10 +1276,12 @@ def rollover_workspace(tmp_path):
 
 
 @pytest.mark.parametrize("closed_status", ["fixed", "rule"])
+@pytest.mark.parametrize("closed_issue_days", [0, 90])
 def test_rollover_reports_issues_once_after_all_chunks(
-    rollover_workspace, rollover_config, closed_status,
+    rollover_workspace, rollover_config, closed_status, closed_issue_days,
 ):
     """One fire reports new, repeated and reopened issues, omitting accepted repeats."""
+    rollover_config.memory.closed_issue_days = closed_issue_days
     workspace, state, store, live = rollover_workspace
     original = (
         '- sam-name | fact | open | 1 | 2026-11-01 | 2026-11-01 | Called Sam "Samuel"; he goes by Sam\n'
@@ -1385,16 +1398,18 @@ def test_rollover_unchanged_issues_write_no_trigger(rollover_workspace, rollover
 
 
 @pytest.mark.parametrize("status", ["fixed", "accepted", "rule"])
-def test_rollover_expires_only_valid_closed_issues_older_than_90_days(
-    rollover_workspace, rollover_config, status,
+@pytest.mark.parametrize("days", [0, 7, 90, 180])
+def test_rollover_expires_only_valid_closed_issues_older_than_configured_days(
+    rollover_workspace, rollover_config, status, days,
 ):
-    """Expiry preserves open issues, the 90-day boundary and every malformed line byte for byte."""
+    """Expiry preserves the configured boundary and malformed or open lines; zero keeps every issue."""
+    rollover_config.memory.closed_issue_days = days
     workspace, state, _, _ = rollover_workspace
     now = datetime(2026, 11, 6, 20, tzinfo=timezone.utc)
     fire_date = now.astimezone(rollover_config.timezone).date()
     lines = [
         f"- closed-{age} | mistake | {status} {(fire_date - timedelta(days=age)).isoformat()} | 2 | 2025-01-01 | 2025-01-02 | Closed issue\r\n"
-        for age in (91, 90, 89)
+        for age in ((days + 1, days, days - 1) if days else (1000, 200, 1))
     ]
     old = (fire_date - timedelta(days=200)).isoformat()
     lines += [
@@ -1423,9 +1438,14 @@ def test_rollover_expires_only_valid_closed_issues_older_than_90_days(
         clock.now.side_effect = lambda tz: now.astimezone(tz)
         run_rollover(rollover_config, lambda _: provider, workspace, state, None, lambda _: None, Event(), backup)
     provider.assert_exhausted()
-    assert path.read_bytes() == "".join(lines[1:]).encode()
-    assert (backup / "memory/issues.md").read_bytes() == original
-    refresh.assert_called_once_with(workspace, str(rollover_config.timezone))
+    if days:
+        assert path.read_bytes() == "".join(lines[1:]).encode()
+        assert (backup / "memory/issues.md").read_bytes() == original
+        refresh.assert_called_once_with(workspace, str(rollover_config.timezone))
+    else:
+        assert path.read_bytes() == original
+        assert not backup.exists()
+        refresh.assert_not_called()
     assert not (workspace / "skills-data/heartbeat/triggers.d/memory-issues.json").exists()
 
 
@@ -1834,47 +1854,50 @@ def test_rollover_cleanup_io_failure_preserves_settlement_for_retry(
 
 
 def test_rollover_flags_budget_only_after_cleanup(rollover_workspace, rollover_config):
-    """Cleanup can bring an index within 2,000 tokens; remaining excess is flagged without trimming."""
+    """List cleanup runs before size checks and can bring an index back within its limits."""
     workspace, state, _, _ = rollover_workspace
     index = workspace / "MEMORY.md"
-    within = "## Key facts\n" + "é" * 1480 + "\n## Key people\n"
-    original = within + "- memory/people/missing.md " + "x" * 3000 + "\n"
-    assert count_tokens(within) < 2000 < count_tokens(original)
+    within = "## Key facts\n" + "é" * 100 + "\n## Key people\n"
+    rollover_config.memory.limits["MEMORY.md"] = MemoryFileLimit(3, 100)
+    original = within + "- memory/people/missing.md " + "x" * 100 + "\n"
     index.write_text(original)
     provider = FauxProvider([])
     backup = state / "backups/memory-test"
     run_rollover(rollover_config, lambda _: provider, workspace, state, None, lambda _: None, Event(), backup)
     assert index.read_text() == within
     assert not (workspace / "skills-data/heartbeat/triggers.d/memory-budget.json").exists()
-    boundary = "## Key facts\n" + "x" * (5000 - len("## Key facts\n"))
-    assert count_tokens(boundary) == 2000
-    index.write_text(boundary)
-    run_rollover(rollover_config, lambda _: provider, workspace, state, None, lambda _: None, Event(), backup)
-    assert not (workspace / "skills-data/heartbeat/triggers.d/memory-budget.json").exists()
-    over = boundary + "x" * 500
+    over = within + "x" * 101 + "\n"
     index.write_text(over)
     before = index.stat().st_mtime_ns
     run_rollover(rollover_config, lambda _: provider, workspace, state, None, lambda _: None, Event(), backup)
     assert index.read_text() == over and index.stat().st_mtime_ns == before
     text = _flag(workspace, "budget")
-    assert all(part in text for part in ("MEMORY.md", str(count_tokens(over)), "2000", "left as it is"))
+    assert text == "MEMORY.md: 4 lines, limit 3; lines over 100 characters: 1; left as it is"
+    assert "token" not in text.lower()
     provider.assert_exhausted()
 
 
-@pytest.mark.parametrize("tokens", [None, 1500, 1501])
+@pytest.mark.parametrize("filename, max_lines, max_line_chars", [
+    ("MEMORY.md", 50, 100), ("WORLD.md", 30, 120),
+    ("NOW.md", 10, 160), ("CORE.md", 30, 150),
+])
+@pytest.mark.parametrize("case", ["absent", "boundary", "extra-line", "extra-character"])
 @pytest.mark.parametrize("with_chunk", [False, True])
-def test_rollover_world_budget_is_alert_only(
-    rollover_workspace, rollover_config, tokens, with_chunk,
+def test_rollover_file_limits_are_independent_and_alert_only(
+    rollover_workspace, rollover_config, filename, max_lines, max_line_chars, case, with_chunk,
 ):
-    """Only excess setting tokens raise an alert; rollover preserves the file and model privacy."""
+    """Each existing file is checked alone at its default boundaries without edits or model disclosure."""
     workspace, state, store, live = rollover_workspace
-    world = workspace / "WORLD.md"
-    if tokens is not None:
-        prefix = b"I live above the bakery.\n"
-        original = prefix + b"x" * ((tokens * 5 + 1) // 2 - len(prefix))
-        assert count_tokens(original.decode()) == tokens
-        world.write_bytes(original)
-        before = world.stat().st_mtime_ns
+    target = workspace / filename
+    line_count = max_lines + (case == "extra-line")
+    long_lines = 1 if case == "extra-character" else 0
+    if case != "absent":
+        lines = ["é" * max_line_chars] * line_count
+        if long_lines:
+            lines[0] += "é"
+        original = ("\n".join(lines) + "\n").encode()
+        target.write_bytes(original)
+        before = target.stat().st_mtime_ns
     if with_chunk:
         store.append_message(live.id, "user", "A quiet day.", timestamp="2026-10-19T10:00:00+00:00")
         _seed_log(workspace, "2026-10-19")
@@ -1884,17 +1907,131 @@ def test_rollover_world_budget_is_alert_only(
         rollover_config, lambda _: provider, workspace, state, None, lambda _: None,
         Event(), backup,
     )
-    if tokens is not None and tokens > 1500:
-        assert _flag(workspace, "budget") == "WORLD.md: 1501 tokens, over 1500 tokens; left as it is"
+    if case in ("extra-line", "extra-character"):
+        text = _flag(workspace, "budget")
+        excess = (
+            f"{line_count} lines, limit {max_lines}" if case == "extra-line"
+            else f"lines over {max_line_chars} characters: 1"
+        )
+        assert text == f"{filename}: {excess}; left as it is"
+        assert "token" not in text.lower()
     else:
         assert not (workspace / "skills-data/heartbeat/triggers.d/memory-budget.json").exists()
-    if tokens is None:
-        assert not world.exists()
+    if case == "absent":
+        assert not target.exists()
     else:
-        assert world.read_bytes() == original and world.stat().st_mtime_ns == before
-    assert not (backup / "WORLD.md").exists()
+        assert target.read_bytes() == original and target.stat().st_mtime_ns == before
+    assert not (backup / filename).exists()
     assert all(
-        "WORLD.md" not in message.content and "I live above the bakery." not in message.content
+        "é" * max_line_chars not in message.content
         for request in provider.calls for message in request.messages
     )
+    provider.assert_exhausted()
+
+
+@pytest.mark.parametrize("filename", ["MEMORY.md", "WORLD.md", "NOW.md", "CORE.md"])
+@pytest.mark.parametrize("max_lines, max_line_chars", [(2, 5), (60, 180)])
+@pytest.mark.parametrize("extra_lines, extra_chars", [(0, 0), (1, 0), (0, 1), (1, 1)])
+def test_rollover_configured_file_limits_replace_defaults(
+    rollover_workspace, rollover_config, filename, max_lines, max_line_chars, extra_lines, extra_chars,
+):
+    """Configured limits can tighten or relax either dimension, including simultaneous excess."""
+    workspace, state, _, _ = rollover_workspace
+    rollover_config.memory.limits[filename] = MemoryFileLimit(max_lines, max_line_chars)
+    line = "x" * (max_line_chars + extra_chars)
+    line_count = max_lines + extra_lines
+    target = workspace / filename
+    original = (line + "\n") * line_count
+    target.write_text(original)
+    provider = FauxProvider([])
+    run_rollover(rollover_config, lambda _: provider, workspace, state, None, lambda _: None,
+                 Event(), state / "backups/memory-test")
+    if extra_lines or extra_chars:
+        text = _flag(workspace, "budget")
+        excess = []
+        if extra_lines:
+            excess.append(f"{line_count} lines, limit {max_lines}")
+        if extra_chars:
+            excess.append(f"lines over {max_line_chars} characters: {line_count}")
+        assert text == f"{filename}: {'; '.join(excess)}; left as it is"
+        assert "token" not in text.lower()
+    else:
+        assert not (workspace / "skills-data/heartbeat/triggers.d/memory-budget.json").exists()
+    assert target.read_text() == original
+    provider.assert_exhausted()
+
+
+@pytest.mark.parametrize("filename", ["MEMORY.md", "WORLD.md", "NOW.md", "CORE.md"])
+def test_rollover_file_limits_use_nonblank_comment_filtered_lines(
+    rollover_workspace, rollover_config, filename,
+):
+    """Operator comments and blank lines cost nothing; visible whitespace and fenced examples count."""
+    workspace, state, _, _ = rollover_workspace
+    rollover_config.memory.limits[filename] = MemoryFileLimit(2, 4)
+    target = workspace / filename
+    original = "\n \t\n<!-- " + "x" * 200 + "\nhidden\n-->\nab<!-- note -->cd\nxy\n"
+    target.write_text(original)
+    provider = FauxProvider([])
+    backup = state / "backups/memory-test"
+    run_rollover(rollover_config, lambda _: provider, workspace, state, None, lambda _: None, Event(), backup)
+    assert not (workspace / "skills-data/heartbeat/triggers.d/memory-budget.json").exists()
+    original += "```\n<!-- example -->\n```\n<!-- unfinished\n  abc\n"
+    target.write_text(original)
+    run_rollover(rollover_config, lambda _: provider, workspace, state, None, lambda _: None, Event(), backup)
+    text = _flag(workspace, "budget")
+    assert text == f"{filename}: 7 lines, limit 2; lines over 4 characters: 3; left as it is"
+    assert "token" not in text.lower()
+    assert target.read_text() == original
+    provider.assert_exhausted()
+
+
+def test_rollover_accumulates_every_over_limit_file(rollover_workspace, rollover_config):
+    """One existing file cannot hide another file's excess from the heartbeat alert."""
+    workspace, state, _, _ = rollover_workspace
+    for filename in ("MEMORY.md", "WORLD.md", "NOW.md", "CORE.md"):
+        (workspace / filename).write_text("x" * 161)
+    provider = FauxProvider([])
+    run_rollover(rollover_config, lambda _: provider, workspace, state, None, lambda _: None,
+                 Event(), state / "backups/memory-test")
+    text = _flag(workspace, "budget")
+    assert all(text.count(filename) == 1 for filename in ("MEMORY.md", "WORLD.md", "NOW.md", "CORE.md"))
+    assert "token" not in text.lower()
+    provider.assert_exhausted()
+
+
+@pytest.mark.parametrize("days", [0, 7, 30, 60])
+def test_rollover_list_cleanup_uses_configured_days(rollover_workspace, rollover_config, days):
+    """Only list references beyond the configured age are removed; zero disables all list cleanup."""
+    workspace, state, _, _ = rollover_workspace
+    rollover_config.memory.list_cleanup_days = days
+    now = datetime(2026, 11, 7, tzinfo=timezone.utc)
+    sections = []
+    for heading, directory in (("Active projects", "projects"), ("Key people", "people")):
+        path = workspace / f"memory/{directory}/old.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("Details.")
+        stamp = now.timestamp() - 40 * 86400
+        os.utime(path, (stamp, stamp))
+        sections.append(
+            f"## {heading}\n- memory/{directory}/old.md\n- memory/{directory}/missing.md\n"
+        )
+    original = "".join(sections) + "## Key facts\n" + "x" * 101 + "\n"
+    target = workspace / "MEMORY.md"
+    target.write_text(original)
+    provider = FauxProvider([])
+    backup = state / "backups/memory-test"
+    with patch("faffmonkey.runtime.rollover.datetime", wraps=datetime) as clock:
+        clock.now.side_effect = lambda tz: now.astimezone(tz)
+        run_rollover(rollover_config, lambda _: provider, workspace, state, None, lambda _: None, Event(), backup)
+    expected = original
+    if days:
+        for directory in ("projects", "people"):
+            expected = expected.replace(f"- memory/{directory}/missing.md\n", "")
+            if days < 40:
+                expected = expected.replace(f"- memory/{directory}/old.md\n", "")
+        assert (backup / "MEMORY.md").read_text() == original
+    else:
+        assert not backup.exists()
+    assert target.read_text() == expected
+    assert "lines over 100 characters: 1" in _flag(workspace, "budget")
     provider.assert_exhausted()

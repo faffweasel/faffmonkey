@@ -201,6 +201,12 @@ def parse_on_failure(raw: object, defaults: OnFailureConfig | None = None) -> On
 
 
 @dataclass
+class MemoryFileLimit:
+    max_lines: int
+    max_line_chars: int
+
+
+@dataclass
 class MemoryConfig:
     """rollover_at is the nightly rollover's local time in config timezone.
 
@@ -209,6 +215,15 @@ class MemoryConfig:
     """
     rollover_at: str = "04:00"
     retain_days: int = 7
+    limits: dict[str, MemoryFileLimit] = field(default_factory=lambda: {
+        "MEMORY.md": MemoryFileLimit(50, 100),
+        "WORLD.md": MemoryFileLimit(30, 120),
+        "NOW.md": MemoryFileLimit(10, 160),
+        "CORE.md": MemoryFileLimit(30, 150),
+    })
+    daily_log_kb: int = 10
+    list_cleanup_days: int = 30
+    closed_issue_days: int = 90
 
 
 @dataclass
@@ -380,14 +395,33 @@ def _parse_memory(raw: dict | None) -> MemoryConfig:
         return MemoryConfig()
     if not isinstance(raw, dict):
         raise ConfigError("'memory' must be a JSON object")
-    defaults = MemoryConfig()
-    rollover_at = raw.get("rollover_at", defaults.rollover_at)
+    result = MemoryConfig()
+    rollover_at = raw.get("rollover_at", result.rollover_at)
     if not isinstance(rollover_at, str) or not _HHMM_RE.fullmatch(rollover_at):
         raise ConfigError("memory rollover_at must be a time in HH:MM form")
-    retain_days = raw.get("retain_days", defaults.retain_days)
-    if not isinstance(retain_days, int) or isinstance(retain_days, bool) or retain_days < 0:
-        raise ConfigError("memory retain_days must be a non-negative integer")
-    return MemoryConfig(rollover_at=rollover_at, retain_days=retain_days)
+    result.rollover_at = rollover_at
+    for key in ("retain_days", "daily_log_kb", "list_cleanup_days", "closed_issue_days"):
+        value = raw.get(key, getattr(result, key))
+        minimum = 1 if key == "daily_log_kb" else 0
+        if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
+            kind = "positive" if minimum else "non-negative"
+            raise ConfigError(f"memory {key} must be a {kind} integer")
+        setattr(result, key, value)
+    limits = raw.get("limits", {})
+    if not isinstance(limits, dict):
+        raise ConfigError("memory limits must be a JSON object")
+    for filename, entry in limits.items():
+        if filename not in result.limits:
+            raise ConfigError(f"memory limits.{filename} is not a supported file")
+        if not isinstance(entry, dict):
+            raise ConfigError(f"memory limits.{filename} must be a JSON object")
+        limit = result.limits[filename]
+        for key in ("max_lines", "max_line_chars"):
+            value = entry.get(key, getattr(limit, key))
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise ConfigError(f"memory limits.{filename}.{key} must be a positive integer")
+            setattr(limit, key, value)
+    return result
 
 
 def _parse_compaction(raw: dict | None) -> CompactionConfig:

@@ -26,11 +26,6 @@ logger = logging.getLogger(__name__)
 
 MAX_ROLLOVER_ROUNDS = 25
 MIN_LOG_BODY_RATIO = 0.4
-MAX_LOG_BYTES = 10_240
-MAX_MEMORY_TOKENS = 2_000
-MAX_WORLD_TOKENS = 1_500
-MEMORY_LIST_MAX_AGE_DAYS = 30
-ISSUE_MAX_AGE_DAYS = 90
 _ISSUES_PATH = "memory/issues.md"
 _ISSUE_LINE = re.compile(
     r"- ([a-z0-9]+(?:-[a-z0-9]+)*) \| (?:failure|mistake|fact|missing) \| "
@@ -145,15 +140,28 @@ def run_rollover(
                 settled_through = chunk.through
             if stop_event.is_set():
                 raise RuntimeError("shutdown requested; rollover deferred")
-            _maintain_memory_lists(workspace, backup_dir, str(config.timezone))
-            world = workspace / "WORLD.md"
-            if world.exists():
-                tokens = count_tokens(world.read_text(encoding="utf-8"))
-                if tokens > MAX_WORLD_TOKENS:
+            _maintain_memory_lists(
+                workspace, backup_dir, str(config.timezone), config.memory.list_cleanup_days,
+            )
+            for filename, limit in config.memory.limits.items():
+                path = workspace / filename
+                if not path.exists():
+                    continue
+                lines = [
+                    line for line in strip_html_comments(path.read_text(encoding="utf-8")).splitlines()
+                    if line.strip()
+                ]
+                long_lines = sum(len(line) > limit.max_line_chars for line in lines)
+                excess = []
+                if len(lines) > limit.max_lines:
+                    excess.append(f"{len(lines)} lines, limit {limit.max_lines}")
+                if long_lines:
+                    excess.append(f"lines over {limit.max_line_chars} characters: {long_lines}")
+                if excess:
                     _flag_memory_failure(workspace, _CheckFailure(
-                        "budget", "WORLD.md", f"{tokens} tokens, over {MAX_WORLD_TOKENS} tokens",
+                        "budget", filename, "; ".join(excess),
                     ), "left as it is")
-            _maintain_issues(workspace, backup_dir, config.timezone)
+            _maintain_issues(workspace, backup_dir, config.timezone, config.memory.closed_issue_days)
             if store.message_count(live.id, include_compacted=True):
                 _retire_main_session(store, MAIN_SESSION_KEY, live.id)
             if settled_through is None:
@@ -180,14 +188,14 @@ def run_rollover(
         lock.release()
 
 
-def _system_prompt(date: str) -> str:
+def _system_prompt(date: str, daily_log_kb: int) -> str:
     return (
         f"Below are USER.md, messages between the user and the agent from {date}, "
         f"the current content of memory/daily/{date}.md, and the "
         "names of the person and project files. Rewrite the log as the "
         f"record of {date}, following the memory rules below: "
         "merge, dedupe and fix the notes already there and add what the messages show, "
-        "staying under 10 KB. Then update each person and project file the "
+        f"staying under {daily_log_kb} KB. Then update each person and project file the "
         "messages touch, following the same rules. "
         "Read it first. A person or project file without `## Current` "
         "must be converted with convert_file before editing: give only what "
@@ -364,17 +372,17 @@ def _parse_issue(line: str) -> _Issue | None:
         return None
 
 
-def _maintain_issues(workspace: Path, backup_dir: Path, tz: ZoneInfo) -> None:
+def _maintain_issues(workspace: Path, backup_dir: Path, tz: ZoneInfo, closed_issue_days: int) -> None:
     path = validate_workspace_path(workspace, _ISSUES_PATH)
     if (path is None or path.relative_to(workspace.resolve()).as_posix() != _ISSUES_PATH
             or not path.is_file()):
         return
     original = path.read_bytes().decode("utf-8")
-    cutoff = datetime.now(tz).date() - timedelta(days=ISSUE_MAX_AGE_DAYS)
+    cutoff = datetime.now(tz).date() - timedelta(days=closed_issue_days)
     kept: list[str] = []
     for line in original.splitlines(keepends=True):
         issue = _parse_issue(line)
-        if issue is None or issue.closed is None or issue.closed >= cutoff:
+        if not closed_issue_days or issue is None or issue.closed is None or issue.closed >= cutoff:
             kept.append(line)
     content = "".join(kept)
     if content != original:
@@ -416,13 +424,15 @@ def _maintain_issues(workspace: Path, backup_dir: Path, tz: ZoneInfo) -> None:
         ), "\n".join(reports))
 
 
-def _maintain_memory_lists(workspace: Path, backup_dir: Path, tz: str) -> None:
+def _maintain_memory_lists(workspace: Path, backup_dir: Path, tz: str, list_cleanup_days: int) -> None:
+    if not list_cleanup_days:
+        return
     path = workspace / "MEMORY.md"
     try:
         original = path.read_bytes().decode("utf-8")
     except FileNotFoundError:
         return
-    cutoff = datetime.now(timezone.utc).timestamp() - MEMORY_LIST_MAX_AGE_DAYS * 86400
+    cutoff = datetime.now(timezone.utc).timestamp() - list_cleanup_days * 86400
     kept: list[str] = []
     in_list = False
     for line in original.splitlines(keepends=True):
@@ -444,11 +454,6 @@ def _maintain_memory_lists(workspace: Path, backup_dir: Path, tz: str) -> None:
         backup_memory_file(backup_dir, workspace, "MEMORY.md")
         path.write_bytes(content.encode("utf-8"))
         refresh_memory_index(workspace, tz)
-    tokens = count_tokens(content)
-    if tokens > MAX_MEMORY_TOKENS:
-        _flag_memory_failure(workspace, _CheckFailure(
-            "budget", "MEMORY.md", f"{tokens} tokens, over {MAX_MEMORY_TOKENS} tokens",
-        ), "left as it is")
 
 
 def _run_tool(
@@ -576,7 +581,10 @@ def settle_chunk(
             "type": "object", "properties": {"content": {"type": "string"}}, "required": ["content"],
         },
     }})
-    system = _system_prompt(chunk.date) + "\n\nMemory rules:\n" + load_memory_rules(state_dir)
+    system = (
+        _system_prompt(chunk.date, config.memory.daily_log_kb)
+        + "\n\nMemory rules:\n" + load_memory_rules(state_dir)
+    )
     log_path = f"memory/daily/{chunk.date}.md"
     log, _ = _run_tool(
         ToolCall("log", "read_file", {"path": log_path}), registry, workspace, log_path, backup_dir,
@@ -651,9 +659,10 @@ def settle_chunk(
                     action = f"restored from state/backups/{backup_dir.name}/"
                 _flag_memory_failure(workspace, failure, action)
             log = workspace / log_path
-            if log.exists() and (size := log.stat().st_size) > MAX_LOG_BYTES:
+            if log.exists() and (size := log.stat().st_size) > config.memory.daily_log_kb * 1024:
                 _flag_memory_failure(workspace, _CheckFailure(
-                    "log-size", log_path, f"log file is {size} bytes, over {MAX_LOG_BYTES} bytes",
+                    "log-size", log_path,
+                    f"log file is {size / 1024:.3f} KB, over {config.memory.daily_log_kb} KB",
                 ), "left as it is")
             if changed:
                 refresh_memory_index(workspace, str(config.timezone))

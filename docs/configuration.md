@@ -22,7 +22,19 @@ traceback. `faff doctor` validates the whole file.
   "heartbeat": { "enabled": true, "active_hours": [9, 22], "ack_max_chars": 300 },
   "compaction": { "threshold": 0.5, "target_ratio": 0.2, "protect_last_n": 20, "hard_message_limit": 400 },
   "daily_note": { "every_turns": 10, "every_minutes": 60 },
-  "memory": { "rollover_at": "04:00", "retain_days": 7 },
+  "memory": {
+    "rollover_at": "04:00",
+    "retain_days": 7,
+    "limits": {
+      "MEMORY.md": { "max_lines": 50, "max_line_chars": 100 },
+      "WORLD.md": { "max_lines": 30, "max_line_chars": 120 },
+      "NOW.md": { "max_lines": 10, "max_line_chars": 160 },
+      "CORE.md": { "max_lines": 30, "max_line_chars": 150 }
+    },
+    "daily_log_kb": 10,
+    "list_cleanup_days": 30,
+    "closed_issue_days": 90
+  },
   "on_failure": { "alert_after": 1, "remind_every_hours": 24 },
   "embedding": { "endpoint": "http://host.docker.internal:11434/api/embed", "model": "nomic-embed-text", "format": "ollama" },
   "channels": { "telegram": { "enabled": true, "allowed_users": ["123456"] } },
@@ -179,6 +191,31 @@ persistence.
 |---|---|---|
 | `rollover_at` | `"04:00"` | When the nightly rollover runs: local time in `timezone`, zero-padded 24-hour `HH:MM` |
 | `retain_days` | `7` | Days to keep retired sessions, compacted messages and memory backups; `0` never deletes them |
+| `limits` | See below | Per-file nightly size checks; only `MEMORY.md`, `WORLD.md`, `NOW.md` and `CORE.md` are accepted |
+| `limits.<file>.max_lines` | See below | Maximum non-blank lines, not counting `<!-- -->` comments |
+| `limits.<file>.max_line_chars` | See below | Maximum characters in any of those lines |
+| `daily_log_kb` | `10` | Daily-log size allowance in KB (1 KB = 1,024 bytes), used in rollover's prompt and size alert |
+| `list_cleanup_days` | `30` | Remove MEMORY.md Active projects and Key people list lines only when every referenced person/project file is missing or older than this many days; `0` disables cleanup |
+| `closed_issue_days` | `90` | Remove closed issues older than this many days; `0` never removes them |
+
+| File | `max_lines` | `max_line_chars` |
+|---|---|---|
+| `MEMORY.md` | `50` | `100` |
+| `WORLD.md` | `30` | `120` |
+| `NOW.md` | `10` | `160` |
+| `CORE.md` | `30` | `150` |
+
+Every key is optional. A partial file entry keeps the other limit's default;
+omitted files keep both defaults. `limits` and each file entry must be JSON
+objects. An unknown file name is a `ConfigError`. Line limits and
+`daily_log_kb` must be positive integers; day settings must be non-negative
+integers. Booleans and other types are rejected with the offending key named.
+
+Each existing file is checked independently, including NOW.md and CORE.md
+without WORLD.md. A count equal to its limit is allowed. Excess produces a
+heartbeat alert in lines and characters, or KB for a daily log; size checks
+never trim a file. These settings control rollover; the per-turn guidance
+and MEMORY.md template retain their fixed limit sentences.
 
 ### embedding
 

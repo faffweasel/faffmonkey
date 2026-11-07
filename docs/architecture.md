@@ -446,7 +446,8 @@ tools are available: `read_file` reads MEMORY.md or memory/;
 files in memory/people/ and memory/projects/ by exact match; `convert_file`
 converts an existing person or project file without `## Current`;
 `write_log` replaces only the chunk's dated daily log. The fixed rules
-require merging, deduplicating and correcting that log under 10 KB, reading person and
+require merging, deduplicating and correcting that log under
+`memory.daily_log_kb` KB (default 10), reading person and
 project files before updating them, keeping `## Current` accurate and
 appending dated changes to `## History` without removing History lines.
 When changing a person or project file that MEMORY.md does not list
@@ -572,8 +573,9 @@ check is `layout`, `history` or `log`. The text names the file, failure
 and whether it was restored from `state/backups/<name>/` or left as it is.
 The JSON has a UTC ISO `at`, `source: "memory"`, `kind: "alert"` and
 `text`. Existing text in an unconsumed trigger is appended to with `; `.
-After any restores, a log file over 10,240 bytes gets a `memory-log-size.json`
-alert only, with no retry or restore for size.
+After any restores, a whole log file over `memory.daily_log_kb` KB
+(default 10; 1 KB = 1,024 bytes) gets a `memory-log-size.json`
+alert in KB only, with no retry or restore for size. An exact fit is allowed.
 
 Accepted limitation: a failed fire retried after the user has talked
 still compares against the backup from before its first attempt. A
@@ -602,7 +604,8 @@ A list line names a file when it contains a workspace-relative path
 contain `/`, whitespace, `<`, `>`, brackets, parentheses, quotes or
 backticks; paths containing `..` are ignored. Template comments using
 `<slug>` or `<Name>` therefore name no file. A line is removed only when
-every file it names is missing or has an mtime more than 30 days old.
+every file it names is missing or has an mtime more than
+`memory.list_cleanup_days` days old (default 30). `0` disables this cleanup.
 Lines naming no file stay, as do lines naming at least one current file.
 Only when removing a line does rollover back up MEMORY.md with
 `backup_memory_file` in the fire's existing backup directory, write the
@@ -612,22 +615,31 @@ means no write and no backup. An OSError fails the run before retirement;
 settled chunks stay settled, so a retry can have no chunks and still
 perform cleanup.
 
-After cleanup, `count_tokens` checks MEMORY.md against a fixed 2,000-token
-budget. Excess writes a `memory-budget.json` alert through the same
-trigger mechanism, naming the count and limit and saying `left as it is`.
-The budget check does not trim content or ask the model to retry.
+After list maintenance, even when cleanup is disabled, rollover checks
+each existing MEMORY.md, WORLD.md, NOW.md and CORE.md independently against
+`memory.limits.<file>.max_lines` and `max_line_chars`. Defaults are
+50 lines and 100 characters for MEMORY.md, 30 and 120 for WORLD.md,
+10 and 160 for NOW.md, and 30 and 150 for CORE.md. Missing files are skipped;
+NOW.md and CORE.md do not require WORLD.md to exist.
 
-Immediately after list maintenance, rollover also checks WORLD.md when
-present against a fixed 1,500-token budget. Excess appends an alert through
-the same `memory-budget.json` mechanism, naming WORLD.md, its token count
-and the limit, and saying `left as it is`. Rollover never writes WORLD.md
-or sends it to its model.
+Checks count non-blank lines after `strip_html_comments`, using the same
+comment filtering as bootstrap. Length is measured in characters, not
+UTF-8 bytes. A file is over when its line count exceeds `max_lines` or
+any non-blank line exceeds `max_line_chars`; exact fits are allowed.
+Excess appends a `memory-budget.json` alert through the same trigger
+mechanism, naming the file and each limit it breaks (its line count and
+limit; how many lines are over the character limit), and saying
+`left as it is`. Size checks never
+trim content or ask the model to retry. Rollover never writes WORLD.md,
+NOW.md or CORE.md or sends them to its model.
 
 After all chunks, list maintenance and budget checks finish, rollover
 maintains issues before retiring main, including runs with no chunks.
 Using the current date in `config.timezone`, it removes valid `fixed`,
-`accepted` and `rule` lines whose closure date is more than 90 days old.
-Exactly 90 days stays. Open issues stay regardless of age. A malformed
+`accepted` and `rule` lines whose closure date is more than
+`memory.closed_issue_days` days old (default 90). Exactly that age stays;
+`0` never removes closed issues and does not disable change reporting.
+Open issues stay regardless of age. A malformed
 line is preserved byte for byte and ignored for removal and reporting.
 Removal uses the same fire backup and refreshes the memory index.
 
@@ -1037,25 +1049,33 @@ saw them.
 - **WORLD.md**: the character's setting, written in the first person by
   the character and the operator. Optional; loaded every turn after
   IDENTITY.md as data. Rollover never edits it or sends it to its model,
-  and flags it over 1,500 tokens.
+  and flags it over its configured line or character limit (defaults:
+  30 non-blank lines, 120 characters per line).
 - **NOW.md**: the character's current state, written in the first person
   as labelled lines by the character and the operator. Loaded every
   turn after WORLD.md as data, with when it was last updated. Shown as
   "not written yet" when only WORLD.md exists or NOW.md is blank. The
-  runtime never clears it.
+  runtime never clears it. Rollover flags excess over its configured
+  limits (defaults: 10 non-blank lines, 160 characters per line).
 - **CORE.md**: shared moments in dated first-person lines, loaded every
   turn after NOW.md as data. Lines are added or retired only when the
   user agrees; the guidance asks for agreement, but code cannot enforce
   it. Retired lines go to `memory/core-archive.md`, which is not loaded
-  into bootstrap and is found by memory-search.
-- **MEMORY.md**: condensed index with a 2,000-token budget, agent-written
+  into bootstrap and is found by memory-search. Rollover flags excess
+  over its configured limits (defaults: 30 non-blank lines, 150 characters
+  per line).
+- **MEMORY.md**: condensed index with configurable limits (defaults:
+  50 non-blank lines, 100 characters per line), agent-written
   into the template's skeleton (key facts, active projects, key
   people). Rollover keeps the active projects and key people
-  lists current and flags excess tokens. Not the source of truth.
+  lists current using `memory.list_cleanup_days` (default 30; `0` disables
+  cleanup) and flags excess lines or characters without trimming for size.
+  Not the source of truth.
 - **Daily logs** (`memory/daily/YYYY-MM-DD.md`): the detailed record; today
   and yesterday auto-load into context. Written by the loop's daily
   note (see [Daily note](#daily-note)) and nightly rollover; the agent
-  writes to them directly only when asked.
+  writes to them directly only when asked. Rollover's prompt and whole-file
+  size alert use `memory.daily_log_kb` (default 10; 1 KB = 1,024 bytes).
 - **Person and project files** (`memory/people/`, `memory/projects/`):
   created as needed, found via memory-search, not auto-loaded. Rollover
   edits them to settle changes.
@@ -1067,7 +1087,8 @@ saw them.
   defined by the operator's memory rules. Created by rollover on the
   first issue. Changes raise one heartbeat alert per fire; accepted
   issues are omitted from its list. Closed issues expire after more
-  than 90 days; open issues and malformed lines stay.
+  than `memory.closed_issue_days` days (default 90; `0` keeps all closed
+  issues); open issues and malformed lines stay.
   The heartbeat passes on each issue listed, one line each. Failures
   and corrections are acknowledged plainly in conversation; when the
   user says to make an issue a rule, the agent adds it to AGENTS.md
