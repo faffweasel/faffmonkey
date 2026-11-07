@@ -53,8 +53,7 @@ _WORLD_GUIDANCE = (
     "and phrases that have stuck between you and the user, written in the "
     "first person. It changes only when your life does or something new "
     "sticks; where you are and how you feel right now go in NOW.md. When "
-    "either happens, change or add the lines with file_edit. Keep it under "
-    "1,500 tokens, about 3,700 characters."
+    "either happens, change or add the lines with file_edit."
 )
 
 _NOW_DESCRIPTION = (
@@ -207,7 +206,7 @@ def _format_now(workspace: Path, tz: ZoneInfo) -> str:
         return (
             "Your current state (NOW.md, yours to create): not written yet. It "
             f"holds {_NOW_DESCRIPTION} Create it with file_write; after that, change "
-            "single lines with file_edit. At most 10 lines."
+            "single lines with file_edit."
         )
     updated = datetime.fromtimestamp((workspace / "NOW.md").stat().st_mtime, tz)
     today = datetime.now(tz).date()
@@ -217,14 +216,10 @@ def _format_now(workspace: Path, tz: ZoneInfo) -> str:
         when = f"yesterday {updated:%H:%M}"
     else:
         when = f"on {updated:%Y-%m-%d %H:%M}"
-    text = (
+    return (
         f"Your current state (NOW.md, yours to edit), last updated {when}: "
-        f"{_NOW_DESCRIPTION} When any of it changes, change that line with file_edit. "
-        "At most 10 lines."
+        f"{_NOW_DESCRIPTION} When any of it changes, change that line with file_edit."
     )
-    if lines > 10:
-        text += f" It has {lines} lines; remove the ones that no longer hold."
-    return text
 
 
 def _format_core(workspace: Path) -> str:
@@ -234,18 +229,13 @@ def _format_core(workspace: Path) -> str:
             f"Your core memories (CORE.md): none yet. It holds {_CORE_DESCRIPTION} "
             "Add a line only when the user agrees: propose it, and once they say yes "
             "create the file with file_write; after that, add lines with "
-            "file_edit. At most 30 lines."
+            "file_edit."
         )
-    text = (
+    return (
         f"Your core memories (CORE.md): {_CORE_DESCRIPTION} "
         "Add or retire a line only when the user agrees: propose it, and write it with file_edit once "
-        "they say yes. At most 30 lines; when it is full, ask the user which "
-        "line to retire, append that line to memory/core-archive.md and "
-        "remove it here."
+        "they say yes."
     )
-    if lines > 30:
-        text += f" It has {lines} lines; ask the user which to retire."
-    return text
 
 
 def _promote_simmering(queue: list[dict]) -> bool:

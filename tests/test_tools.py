@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from faffmonkey.config import CompactionConfig, Config, HeartbeatConfig, ModelConfig
+from faffmonkey.config import CompactionConfig, Config, HeartbeatConfig, MemoryConfig, MemoryFileLimit, ModelConfig
 from faffmonkey.runtime.blocklist import check_blocklist
 from faffmonkey.runtime.lint import lint_file
 from faffmonkey.runtime.loop import (
@@ -4109,6 +4109,241 @@ class TestFileToolsAreWiredEverywhere:
         names = {t["function"]["name"] for t in TOOL_SCHEMAS}
         assert names == set(DEFAULT_TOOL_PERMISSIONS)
         assert names == set(_registry(ws)._handlers)
+
+
+@pytest.mark.parametrize("filename,max_lines,max_chars", [
+    ("MEMORY.md", 50, 100), ("WORLD.md", 30, 120),
+    ("NOW.md", 10, 160), ("CORE.md", 30, 150),
+])
+class TestMemoryWriteLimits:
+    @pytest.mark.parametrize("operation", ["overwrite", "append", "edit"])
+    @pytest.mark.parametrize("configured", [False, True])
+    @pytest.mark.parametrize("broken", ["lines", "characters"])
+    def test_refusal_preserves_bytes(
+        self, ws, filename, max_lines, max_chars, operation, configured, broken,
+    ):
+        """Every list refuses worsening either limit before changing any bytes."""
+        limits = MemoryConfig().limits
+        if configured:
+            max_lines, max_chars = 2, 4
+            limits[filename] = MemoryFileLimit(max_lines, max_chars)
+        registry = _registry(ws, ALL_ALWAYS, memory_limits=limits)
+        if broken == "lines":
+            original = "é\r\n" * max_lines
+            addition = "new\r\n"
+            remedy = (
+                "Ask the user which line to retire, append it to memory/core-archive.md, "
+                "remove it here, then add the new line."
+                if filename == "CORE.md" else
+                "Remove or shorten lines that no longer matter, then try again."
+            )
+            expected = f"Not saved: {filename} would have {max_lines + 1} lines, limit {max_lines}. {remedy}"
+        else:
+            original = "é" * max_chars
+            addition = "é"
+            expected = (
+                f"Not saved: line 1 would be {max_chars + 1} characters, limit {max_chars}. "
+                "Shorten it, then try again."
+            )
+        path = ws / filename
+        raw = original.encode()
+        path.write_bytes(raw)
+        if operation == "edit":
+            result = _call(registry, "file_edit", path=filename,
+                           edits=[{"old_text": original, "new_text": original + addition}])
+        else:
+            result = _call(registry, "file_write", path=filename, mode=operation,
+                           content=addition if operation == "append" else original + addition)
+        assert result.is_error
+        assert result.content == expected
+        assert path.read_bytes() == raw
+
+    @pytest.mark.parametrize("operation", ["overwrite", "append", "edit"])
+    @pytest.mark.parametrize("configured", [False, True])
+    def test_exact_limits_succeed(
+        self, ws, filename, max_lines, max_chars, operation, configured,
+    ):
+        """Configured and default limits allow exact fits measured in characters."""
+        limits = MemoryConfig().limits
+        if configured:
+            # Larger values prove that configured limits replace the defaults.
+            max_lines, max_chars = max_lines + 1, max_chars + 1
+            limits[filename] = MemoryFileLimit(max_lines, max_chars)
+        registry = _registry(ws, ALL_ALWAYS, memory_limits=limits)
+        original = "é" * max_chars
+        content = "\n".join([original] * max_lines)
+        path = ws / filename
+        path.write_text(original)
+        if operation == "edit":
+            result = _call(registry, "file_edit", path=filename,
+                           edits=[{"old_text": original, "new_text": content}])
+        else:
+            result = _call(registry, "file_write", path=filename, mode=operation,
+                           content=content[len(original):] if operation == "append" else content)
+        assert not result.is_error, result.content
+        assert path.read_text() == content
+
+    @pytest.mark.parametrize("operation", ["overwrite", "edit"])
+    @pytest.mark.parametrize("replacement,allowed", [
+        ("aaaaa\nbbbbbb", True),
+        ("aaaa\nbbbbbb\nccc", True),
+        ("aaaaaaa\nbbbbbb\nccc", True),
+        ("xxxxx\nyyyyyy\nzzz", True),
+        ("aaaaa\nbbbbbb\nccc\nd", False),
+        ("aaaaa\nbbbbbb\nccccc", False),
+        ("aaaa\nbbbb\nccc\nd", False),
+    ])
+    def test_oversized_file_may_be_left_no_worse(
+        self, ws, filename, max_lines, max_chars, operation, replacement, allowed,
+    ):
+        """Line count and number of over-long lines may independently stay equal or fall."""
+        original = "aaaaa\nbbbbbb\nccc"
+        path = ws / filename
+        path.write_text(original)
+        registry = _registry(ws, ALL_ALWAYS, memory_limits={filename: MemoryFileLimit(2, 4)})
+        if operation == "edit":
+            result = _call(registry, "file_edit", path=filename,
+                           edits=[{"old_text": original, "new_text": replacement}])
+        else:
+            result = _call(registry, "file_write", path=filename, content=replacement)
+        assert result.is_error is not allowed
+        assert path.read_bytes() == (replacement if allowed else original).encode()
+
+    @pytest.mark.parametrize("mode", ["overwrite", "append"])
+    @pytest.mark.parametrize("content", ["a\nb\nc", "é" * 5])
+    def test_new_file_is_empty_for_comparison(
+        self, ws, filename, max_lines, max_chars, mode, content,
+    ):
+        """An oversized new list is refused without creating a file."""
+        registry = _registry(ws, ALL_ALWAYS, memory_limits={filename: MemoryFileLimit(2, 4)})
+        result = _call(registry, "file_write", path=filename, content=content, mode=mode)
+        assert result.is_error
+        assert result.content.startswith("Not saved:")
+        assert not (ws / filename).exists()
+
+    @pytest.mark.parametrize("operation", ["overwrite", "append", "edit"])
+    def test_comments_and_blank_lines_do_not_count(
+        self, ws, filename, max_lines, max_chars, operation,
+    ):
+        """Counts match rollover after comment removal, including joined inline text."""
+        registry = _registry(ws, ALL_ALWAYS, memory_limits={filename: MemoryFileLimit(2, 4)})
+        original = "abcd\n"
+        addition = "\n" + " " * 200 + "\n<!--\n" + "x" * 200 + "\n-->\né<!-- hidden -->ééé\n"
+        path = ws / filename
+        path.write_text(original)
+        if operation == "edit":
+            result = _call(registry, "file_edit", path=filename,
+                           edits=[{"old_text": original, "new_text": original + addition}])
+        else:
+            result = _call(registry, "file_write", path=filename, mode=operation,
+                           content=addition if operation == "append" else original + addition)
+        assert not result.is_error, result.content
+        assert path.read_text() == original + addition
+
+
+@pytest.mark.parametrize("operation", ["file_write", "file_edit"])
+@pytest.mark.parametrize("original,replacement,limit,expected", [
+    ("<!--\nx\ny\nz\n-->\na\n", "a\nb\n", MemoryFileLimit(1, 10), "would have 2 lines, limit 1"),
+    ("<!--" + "x" * 200 + "-->\nabcd", "abcde", MemoryFileLimit(10, 4), "would be 5 characters, limit 4"),
+    ("aaaaa\nb\nc\nd", "aaaaa\nbbbbb\nc", MemoryFileLimit(2, 4), "would be 5 characters, limit 4"),
+])
+def test_memory_comparison_uses_visible_current_counts(ws, operation, original, replacement, limit, expected):
+    """Comments cannot inflate the current allowance; fewer lines cannot excuse more long lines."""
+    (ws / "MEMORY.md").write_text(original)
+    registry = _registry(ws, ALL_ALWAYS, memory_limits={"MEMORY.md": limit})
+    args = {"content": replacement} if operation == "file_write" else {
+        "edits": [{"old_text": original, "new_text": replacement}],
+    }
+    result = _call(registry, operation, path="MEMORY.md", **args)
+    assert result.is_error
+    assert expected in result.content
+    assert (ws / "MEMORY.md").read_bytes() == original.encode()
+
+
+@pytest.mark.parametrize("content", ["```\n<!--x-->\n```", "~~~\n<!--x-->\n~~~", "a<!--xxx"])
+def test_memory_visible_comment_examples_still_count(ws, content):
+    """Fenced comment examples and unclosed comments count exactly as rollover counts them."""
+    registry = _registry(ws, ALL_ALWAYS, memory_limits={"MEMORY.md": MemoryFileLimit(3, 4)})
+    result = _call(registry, "file_write", path="MEMORY.md", content=content)
+    assert result.is_error
+    assert "would be 8 characters, limit 4" in result.content
+    assert not (ws / "MEMORY.md").exists()
+
+
+@pytest.mark.parametrize("operation", ["overwrite", "append", "edit"])
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])
+def test_memory_fences_count_with_every_line_ending(ws, operation, ending):
+    """Rollover and writes see the same fenced examples after universal newline conversion."""
+    original = f"a{ending}"
+    addition = ending.join(["```", "<!--x-->", "```"])
+    (ws / "MEMORY.md").write_bytes(original.encode())
+    registry = _registry(ws, ALL_ALWAYS, memory_limits={"MEMORY.md": MemoryFileLimit(4, 4)})
+    if operation == "edit":
+        result = _call(registry, "file_edit", path="MEMORY.md",
+                       edits=[{"old_text": original, "new_text": original + addition}])
+    else:
+        result = _call(registry, "file_write", path="MEMORY.md", mode=operation,
+                       content=addition if operation == "append" else original + addition)
+    assert result.is_error
+    assert result.content == "Not saved: line 3 would be 8 characters, limit 4. Shorten it, then try again."
+    assert (ws / "MEMORY.md").read_bytes() == original.encode()
+
+
+@pytest.mark.parametrize("tool", ["file_copy", "file_move"])
+def test_memory_copy_and_move_are_exempt(ws, tool):
+    """Copy and move can create oversized root lists for the nightly check to report."""
+    (ws / "source.md").write_text("abcde\nsecond\n")
+    registry = _registry(ws, _FILE_TOOLS, memory_limits={"MEMORY.md": MemoryFileLimit(1, 4)})
+    result = _call(registry, tool, source="source.md", destination="MEMORY.md")
+    assert not result.is_error, result.content
+    assert (ws / "MEMORY.md").read_text() == "abcde\nsecond\n"
+
+
+@pytest.mark.parametrize("operation", ["file_write", "file_edit"])
+def test_memory_refusal_reports_each_broken_limit_once(ws, operation):
+    """A refusal reports both limits once and identifies the first long line."""
+    original = "\n" * 10 + "a\n"
+    content = original + "bbbbb\nccccc\n"
+    (ws / "MEMORY.md").write_text(original)
+    registry = _registry(ws, ALL_ALWAYS, memory_limits={"MEMORY.md": MemoryFileLimit(2, 4)})
+    args = {"content": content} if operation == "file_write" else {
+        "edits": [{"old_text": "a\n", "new_text": "a\nbbbbb\nccccc\n"}],
+    }
+    result = _call(registry, operation, path="MEMORY.md", **args)
+    assert result.is_error
+    assert result.content == (
+        "Not saved: MEMORY.md would have 3 lines, limit 2. "
+        "Remove or shorten lines that no longer matter, then try again.\n"
+        "Not saved: line 12 would be 5 characters, limit 4. Shorten it, then try again."
+    )
+    assert (ws / "MEMORY.md").read_bytes() == original.encode()
+
+
+@pytest.mark.parametrize("operation", ["file_write", "file_edit"])
+@pytest.mark.parametrize("path", ["notes.md", "memory/MEMORY.md", "sub/WORLD.md", "sub/NOW.md", "sub/CORE.md"])
+def test_memory_limits_only_apply_to_root_lists(ws, operation, path):
+    """Ordinary files and nested namesakes have no memory size restrictions."""
+    target = ws / path
+    target.parent.mkdir(exist_ok=True)
+    target.write_text("old")
+    registry = _registry(ws, ALL_ALWAYS, memory_limits=MemoryConfig().limits)
+    content = ("x" * 200 + "\n") * 60
+    args = {"content": content} if operation == "file_write" else {
+        "edits": [{"old_text": "old", "new_text": content}],
+    }
+    result = _call(registry, operation, path=path, **args)
+    assert not result.is_error, result.content
+    assert target.read_text() == content
+
+
+@pytest.mark.parametrize("path", ["./MEMORY.md", "memory.md"])
+def test_memory_limits_use_the_resolved_root_file(ws, path):
+    """Alternate spellings of a root list cannot bypass its limits."""
+    (ws / "MEMORY.md").write_bytes(b"a\r\n")
+    registry = _registry(ws, ALL_ALWAYS, memory_limits={"MEMORY.md": MemoryFileLimit(1, 4)})
+    result = _call(registry, "file_write", path=path, content="a\nb")
+    assert result.is_error
+    assert (ws / "MEMORY.md").read_bytes() == b"a\r\n"
 
 
 class TestFileWriteAppend:

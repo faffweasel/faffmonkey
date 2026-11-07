@@ -1,6 +1,6 @@
 # MEMORY.md
 
-Loaded every turn, so every line costs tokens. Keep it under 50 lines: an index, not a log. Detail lives in `memory/people/<Name>.md`, `memory/projects/<slug>.md` and the daily logs in `memory/daily/YYYY-MM-DD.md`, found with the memory-search skill.
+An index, not a log. Detail lives in `memory/people/<Name>.md`, `memory/projects/<slug>.md` and the daily logs in `memory/daily/YYYY-MM-DD.md`, found with the memory-search skill.
 
 ## Key facts
 

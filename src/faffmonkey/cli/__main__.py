@@ -155,6 +155,7 @@ def cmd_chat(args: argparse.Namespace) -> None:
         wrap=True,
         search_provider=runtime.search_provider,
         state_dir=state_dir,
+        memory_limits=runtime.config.memory.limits,
     )
     bootstrap = load_bootstrap(
         workspace_dir, runtime.config, mode="full", wrap=True,
@@ -270,6 +271,7 @@ def cmd_run(args: argparse.Namespace) -> None:
             wrap=True,
             search_provider=runtime.search_provider,
             state_dir=state_dir,
+            memory_limits=runtime.config.memory.limits,
         )
         bootstrap = load_bootstrap(
             workspace_dir, runtime.config, mode="full", wrap=True,

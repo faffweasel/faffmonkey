@@ -237,7 +237,7 @@ When WORLD.md exists, both modes insert this fixed line as its own
 section immediately before the file, which uses the same trust check
 and untrusted wrapping as MEMORY.md:
 
-> Your setting (WORLD.md, yours to edit): your home, job, places, the people around you, your routine, and the running jokes, nicknames and phrases that have stuck between you and the user, written in the first person. It changes only when your life does or something new sticks; where you are and how you feel right now go in NOW.md. When either happens, change or add the lines with file_edit. Keep it under 1,500 tokens, about 3,700 characters.
+> Your setting (WORLD.md, yours to edit): your home, job, places, the people around you, your routine, and the running jokes, nicknames and phrases that have stuck between you and the user, written in the first person. It changes only when your life does or something new sticks; where you are and how you feel right now go in NOW.md. When either happens, change or add the lines with file_edit.
 
 When WORLD.md is absent, neither the line nor the file section is added.
 
@@ -250,10 +250,8 @@ no NOW.md guidance. The two forms share this description, D:
 
 With at least one non-blank line, the guidance is
 `Your current state (NOW.md, yours to edit), last updated <when>: `,
-then D, then ` When any of it changes, change that line with file_edit.
-At most 10 lines.` When more than 10 non-blank lines exist, it appends
-` It has <n> lines; remove the ones that no longer hold.` The content is
-not trimmed. `<when>` is the file's modified time in `config.timezone`:
+then D, then ` When any of it changes, change that line with file_edit.`
+The content is not trimmed. `<when>` is the file's modified time in `config.timezone`:
 `today HH:MM` or `yesterday HH:MM` against the current local date,
 otherwise `on YYYY-MM-DD HH:MM`.
 
@@ -261,7 +259,7 @@ When NOW.md is absent or has only blank lines after comment removal,
 the guidance is
 `Your current state (NOW.md, yours to create): not written yet. It holds `,
 then D, then ` Create it with file_write; after that, change single lines
-with file_edit. At most 10 lines.` No content section is added.
+with file_edit.` No content section is added.
 
 Immediately after NOW.md, both modes add a CORE.md guidance section
 when CORE.md or WORLD.md exists, then CORE.md's content through the same
@@ -277,18 +275,19 @@ this description:
 With at least one non-blank line, the guidance is
 `Your core memories (CORE.md): `, then the description, then
 ` Add or retire a line only when the user agrees: propose it, and write
-it with file_edit once they say yes. At most 30 lines; when it is full,
-ask the user which line to retire, append that line to memory/core-archive.md
-and remove it here.` When more than 30 non-blank lines exist, it appends
-` It has <n> lines; ask the user which to retire.` The content is not
-trimmed or archived by bootstrap.
+it with file_edit once they say yes.` The content is not trimmed or
+archived by bootstrap.
 
 When CORE.md is absent or has only blank lines after comment removal,
 the guidance is
 `Your core memories (CORE.md): none yet. It holds `, then the description,
 then ` Add a line only when the user agrees: propose it, and once they
 say yes create the file with file_write; after that, add lines with
-file_edit. At most 30 lines.` No content section is added.
+file_edit.` No content section is added.
+
+Per-turn guidance does not restate size limits. The agent's `file_write`
+and `file_edit` refuse changes that worsen excess over `memory.limits`;
+rollover's writes are exempt. See [Tools](#tools) for the counting and refusal rules.
 
 Bootstrap tokens are counted (len/3.5 heuristic) against a hard 60%
 cap of the model's context window; overflow refuses to start with a
@@ -632,6 +631,8 @@ limit; how many lines are over the character limit), and saying
 `left as it is`. Size checks never
 trim content or ask the model to retry. Rollover never writes WORLD.md,
 NOW.md or CORE.md or sends them to its model.
+Rollover uses its own tool registry without write-size limits, so a
+MEMORY.md edit can exceed its limits and be reported by this check.
 
 `memory.warn_every_days` (default 1, a non-negative integer) gates only
 these four files' budget alerts. `0` disables them. Otherwise a file's
@@ -1295,6 +1296,26 @@ firewall matter.
 | skill_invoke | always | loads SKILL.md, optionally runs an action script; at always, no approval, on every channel; at ask, approved with /approve or /decline (Security model item 4); scripts inherit the full environment |
 
 file_write, file_edit, file_copy, web_fetch save_to and archive_extract refuse a write that would leave less than 1 GB free on the workspace's filesystem; file_move and file_delete are not limited, and code the agent runs (skills, shell_exec) writes directly and is not checked.
+
+The agent's `file_write` (overwrite and append) and `file_edit` also check
+root MEMORY.md, WORLD.md, NOW.md and CORE.md against their `memory.limits`
+entries before saving. Counts match rollover: non-blank lines after
+`strip_html_comments`, with length in characters. Exact fits are allowed;
+a missing file counts as empty. A write is refused only if it exceeds
+`max_lines` and increases the current line count, or increases the number
+of lines over `max_line_chars`. A file already over may be trimmed or
+left no worse on either measure, including lengthening an already long
+line without increasing the number of long lines.
+
+A refusal saves nothing and reports each worsened limit once, with the
+proposed line count or the first over-long line's number and character
+count. Line-count refusals ask the agent to remove or shorten lines;
+CORE.md instead asks which line the user wants to retire, then to append
+it to `memory/core-archive.md`, remove it here and add the new line.
+Rollover's separate registry is exempt: unattended settlement must save
+its index changes, with excess reported by the nightly warning.
+`file_copy`, `file_move` and `archive_extract` do not enforce memory size
+limits; the nightly warning covers excess they leave.
 
 ## Configuration
 

@@ -180,8 +180,7 @@ def test_world_follows_identity_as_data(tmp_path, mode, trust):
         "and phrases that have stuck between you and the user, written in the "
         "first person. It changes only when your life does or something new "
         "sticks; where you are and how you feel right now go in NOW.md. When "
-        "either happens, change or add the lines with file_edit. Keep it under "
-        "1,500 tokens, about 3,700 characters."
+        "either happens, change or add the lines with file_edit."
     )
     between = result.text.split("IDENTITY_CONTENT\n\n", 1)[1].split("\n\nUSER_CONTENT", 1)[0]
     line, data, now_line, core_line = between.split("\n\n", 3)
@@ -265,7 +264,7 @@ def test_now_follows_setting_as_data(tmp_path, now_time, mode, with_world, trust
     guidance = (
         "Your current state (NOW.md, yours to edit), last updated today 07:15: "
         + _NOW_DESCRIPTION
-        + " When any of it changes, change that line with file_edit. At most 10 lines."
+        + " When any of it changes, change that line with file_edit."
     )
     assert result.text.index("IDENTITY_CONTENT") < result.text.index(guidance)
     if with_world:
@@ -309,7 +308,7 @@ def test_unwritten_now_has_guidance_without_data(tmp_path, mode, wrap, with_worl
     guidance = (
         "Your current state (NOW.md, yours to create): not written yet. It holds "
         + _NOW_DESCRIPTION
-        + " Create it with file_write; after that, change single lines with file_edit. At most 10 lines."
+        + " Create it with file_write; after that, change single lines with file_edit."
     )
     following = "\n\n" + _EMPTY_CORE_GUIDANCE if with_world else ""
     assert guidance + following + "\n\nUSER_CONTENT" in result.text
@@ -342,19 +341,17 @@ def test_now_timestamp_uses_local_calendar(tmp_path, now_time, mode, zone, age, 
 
 @pytest.mark.parametrize("mode", ["full", "cron"])
 @pytest.mark.parametrize("lines", [10, 11])
-def test_now_line_budget_counts_nonblank_lines(tmp_path, mode, lines):
-    """Only more than ten non-blank state lines prompt removal, without trimming the file."""
+def test_now_has_no_per_turn_budget_guidance(tmp_path, mode, lines):
+    """State guidance omits limits and removal instructions even for oversized files."""
     content = "\n \t\n".join(f"Ongoing: I am on task {i} (since noon)" for i in range(lines))
     original = "<!--\nOperator guidance.\n-->\n" + content
     _make_workspace(tmp_path, {"SOUL.md": "SOUL_CONTENT", "NOW.md": original})
     workspace = tmp_path / "workspace"
     result = load_bootstrap(workspace, _make_config(), mode=mode)
     guidance = next(s for s in result.text.split("\n\n") if s.startswith("Your current state (NOW.md,"))
-    assert "At most 10 lines." in guidance
-    if lines == 11:
-        assert guidance.endswith(" It has 11 lines; remove the ones that no longer hold.")
-    else:
-        assert "It has " not in guidance
+    assert guidance.endswith("When any of it changes, change that line with file_edit.")
+    assert "At most" not in guidance
+    assert "It has " not in guidance
     assert content in result.text
     assert (workspace / "NOW.md").read_text() == original
 
@@ -368,7 +365,7 @@ _CORE_DESCRIPTION = (
 _EMPTY_CORE_GUIDANCE = (
     "Your core memories (CORE.md): none yet. It holds " + _CORE_DESCRIPTION
     + " Add a line only when the user agrees: propose it, and once they say yes "
-    "create the file with file_write; after that, add lines with file_edit. At most 30 lines."
+    "create the file with file_write; after that, add lines with file_edit."
 )
 
 
@@ -402,8 +399,7 @@ def test_core_follows_current_state_as_data(tmp_path, mode, with_setting, trust)
     guidance = (
         "Your core memories (CORE.md): " + _CORE_DESCRIPTION
         + " Add or retire a line only when the user agrees: propose it, and write it with file_edit once "
-        "they say yes. At most 30 lines; when it is full, ask the user which "
-        "line to retire, append that line to memory/core-archive.md and remove it here."
+        "they say yes."
     )
     if with_setting:
         assert (
@@ -472,22 +468,32 @@ def test_absent_core_and_world_omit_core_guidance(tmp_path, mode, wrap, with_now
 @pytest.mark.parametrize("mode", ["full", "cron"])
 @pytest.mark.parametrize("wrap", [False, True])
 @pytest.mark.parametrize("lines", [30, 31])
-def test_core_line_budget_counts_nonblank_lines(tmp_path, mode, wrap, lines):
-    """Only more than thirty non-blank memories prompt retirement; bootstrap preserves every line."""
+def test_core_has_no_per_turn_budget_guidance(tmp_path, mode, wrap, lines):
+    """Shared-moment guidance asks for agreement without restating limits or retirement steps."""
     content = "\n \t\n".join(f"2026-10-04: we remember shared moment {i}" for i in range(lines))
     original = "<!--\nOperator guidance.\n-->\n" + content
     _make_workspace(tmp_path, {"SOUL.md": "SOUL_CONTENT", "CORE.md": original})
     workspace = tmp_path / "workspace"
     result = load_bootstrap(workspace, _make_config(), mode=mode, wrap=wrap)
     guidance = next(s for s in result.text.split("\n\n") if s.startswith("Your core memories (CORE.md):"))
-    assert "At most 30 lines;" in guidance
-    if lines == 31:
-        assert guidance.endswith(" It has 31 lines; ask the user which to retire.")
-    else:
-        assert "It has " not in guidance
+    assert guidance.endswith("write it with file_edit once they say yes.")
+    assert "Add or retire a line only when the user agrees" in guidance
+    assert "At most" not in guidance
+    assert "It has " not in guidance
+    assert "core-archive.md" not in guidance
     assert content in result.text
     assert (workspace / "CORE.md").read_text() == original
     assert not (workspace / "memory/core-archive.md").exists()
+
+
+def test_shipped_memory_index_guidance():
+    """The shipped index explains where detail belongs without a fixed budget sentence."""
+    template = Path(__file__).resolve().parents[1] / "templates/workspace/MEMORY.md"
+    assert template.read_text().splitlines()[2] == (
+        "An index, not a log. Detail lives in `memory/people/<Name>.md`, "
+        "`memory/projects/<slug>.md` and the daily logs in `memory/daily/YYYY-MM-DD.md`, "
+        "found with the memory-search skill."
+    )
 
 
 class TestFormatSkills:

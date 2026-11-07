@@ -1861,6 +1861,33 @@ def test_rollover_cleanup_io_failure_preserves_settlement_for_retry(
     provider.assert_exhausted()
 
 
+def test_rollover_can_grow_full_memory_and_reports_excess(rollover_workspace, rollover_config):
+    """Unattended settlement saves its index changes and reports oversize through the heartbeat."""
+    workspace, state, store, live = rollover_workspace
+    original = "a\nb\n"
+    updated = original + "new index line\n"
+    (workspace / "MEMORY.md").write_text(original)
+    rollover_config.memory.limits["MEMORY.md"] = MemoryFileLimit(2, 4)
+    stamp = "2026-10-19T10:00:00+00:00"
+    store.append_message(live.id, "user", "Remember the new project.", timestamp=stamp)
+    _seed_log(workspace, stamp[:10])
+    provider = FauxProvider([
+        faux_response(tool_calls=[{"id": "index", "name": "edit_file", "arguments": {
+            "path": "MEMORY.md", "edits": [{"old_text": original, "new_text": updated}],
+        }}]),
+        faux_response(text="ROLLOVER_DONE"),
+    ])
+    backup = state / "backups/memory-test"
+    run_rollover(rollover_config, lambda _: provider, workspace, state, None, lambda _: None, Event(), backup, {})
+    provider.assert_exhausted()
+    assert (workspace / "MEMORY.md").read_text() == updated
+    assert (backup / "MEMORY.md").read_text() == original
+    assert _flag(workspace, "budget") == (
+        "MEMORY.md: 3 lines, limit 2; lines over 4 characters: 1; left as it is"
+    )
+    assert "Not saved:" not in str(provider.calls)
+
+
 def test_rollover_flags_budget_only_after_cleanup(rollover_workspace, rollover_config):
     """List cleanup runs before size checks and can bring an index back within its limits."""
     workspace, state, _, _ = rollover_workspace

@@ -340,14 +340,15 @@ relationship stands, and changes only when something between them
 changes, not with the mood. Its guidance appears when `WORLD.md` or
 `NOW.md` exists, so a persona without a setting, such as a coach, opts
 in by creating an empty `NOW.md`.
-It loads every turn after `WORLD.md` as data, with its last updated time,
-and asks for at most 10 non-blank lines. Nothing ever clears it.
+It loads every turn after `WORLD.md` as data, with its last updated time.
+The agent's writes enforce its `memory.limits` entry. Nothing ever clears it.
 
 `CORE.md` holds shared moments as dated first-person lines. The operator
 may seed it; after that, the agent adds or retires lines only when the
 user agrees. This is guidance, not a restriction enforced by code. Its
 guidance appears when `WORLD.md` or `CORE.md` exists, so a persona without
-a setting opts in by creating `CORE.md`. Keep at most 30 lines; retired
+a setting opts in by creating `CORE.md`. The agent's writes enforce its
+`memory.limits` entry; a line-count refusal asks which line to retire. Retired
 lines go to `memory/core-archive.md`, found by memory-search rather than
 loaded every turn.
 
@@ -373,8 +374,17 @@ independently. Blank lines and `<!-- -->` comments are not counted. Each
 file is checked when present, regardless of which other files exist. A
 file is over when its line count exceeds the limit or any line is too
 long. Rollover reports each limit a file breaks through the heartbeat; it
-never trims a file to meet these limits. Per-turn guidance
-still gives its fixed limits.
+never trims a file to meet these limits. The agent's `file_write` and
+`file_edit` refuse a result that exceeds a limit the file did not already
+break, or increases its line count or number of over-long lines while
+over that limit. Exact fits and changes that leave both measures no worse
+are allowed; a missing file counts as empty. Nothing is saved on refusal.
+CORE.md's line-count refusal asks the user which line to retire, then
+asks the agent to archive it, remove it and add the new line.
+Rollover's writes are exempt so unattended settlement can save its index
+changes; the nightly warning reports excess. `file_copy`, `file_move`
+and `archive_extract` are also exempt. Per-turn guidance does not restate
+the limits.
 
 Set `memory.warn_every_days` to space out these four files' size warnings.
 The default `1` warns nightly; `7` warns on the first night and again once

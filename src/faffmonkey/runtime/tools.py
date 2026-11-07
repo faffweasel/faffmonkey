@@ -33,7 +33,9 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from faffmonkey import __version__
+from faffmonkey.config import MemoryFileLimit
 from faffmonkey.runtime.blocklist import check_blocklist
+from faffmonkey.runtime.bootstrap import strip_html_comments
 from faffmonkey.runtime.ingest import ingest as ingest_content
 from faffmonkey.runtime.redaction import contains_secret
 from faffmonkey.runtime.retry import run_with_timeout
@@ -749,9 +751,11 @@ class ToolRegistry:
         search_provider: SearchProvider | None = None,
         shell_timeout: int = SHELL_TIMEOUT,
         state_dir: Path | None = None,
+        memory_limits: dict[str, MemoryFileLimit] | None = None,
     ) -> None:
         self._workspace = workspace
         self._state_dir = state_dir
+        self._memory_limits = memory_limits or {}
         self._permissions = dict(permissions)
         self._shell_preapproved = list(shell_preapproved)
         self._shell_preapproved_text = ", ".join(f"`{pattern}`" for pattern in self._shell_preapproved)
@@ -1144,6 +1148,10 @@ class ToolRegistry:
         if refused is not None:
             return refused
 
+        refused = self._check_memory_limits(call_id, resolved, content, append=mode == "append")
+        if refused is not None:
+            return refused
+
         refused = self._check_disk_space(call_id, len(content.encode("utf-8")))
         if refused is not None:
             return refused
@@ -1167,6 +1175,55 @@ class ToolRegistry:
                 ),
             )
         return ToolResult(id=call_id, content=f"{verb} {self._wrap_output(path_str)} ({len(content)} bytes)")
+
+    def _check_memory_limits(
+        self, call_id: str, resolved: Path, content: str, *,
+        append: bool = False, original: str | None = None,
+    ) -> ToolResult | None:
+        if resolved.parent != self._workspace.resolve():
+            return None
+        filename = next((
+            name for name in self._memory_limits if name.casefold() == resolved.name.casefold()
+        ), None)
+        if filename is None:
+            return None
+        limit = self._memory_limits[filename]
+        if original is None:
+            try:
+                original = resolved.read_bytes().decode("utf-8") if resolved.exists() else ""
+            except (OSError, UnicodeError) as error:
+                return ToolResult(id=call_id, content=f"read error: {error}", is_error=True)
+        if append:
+            content = original + content
+        original = original.replace("\r\n", "\n").replace("\r", "\n")
+        content = content.replace("\r\n", "\n").replace("\r", "\n")
+        before = [line for line in strip_html_comments(original).splitlines() if line.strip()]
+        after = [
+            (number, line) for number, line in enumerate(strip_html_comments(content).splitlines(), 1)
+            if line.strip()
+        ]
+        refusals: list[str] = []
+        if len(after) > max(limit.max_lines, len(before)):
+            remedy = (
+                "Ask the user which line to retire, append it to memory/core-archive.md, "
+                "remove it here, then add the new line."
+                if filename == "CORE.md" else
+                "Remove or shorten lines that no longer matter, then try again."
+            )
+            refusals.append(
+                f"Not saved: {filename} would have {len(after)} lines, limit {limit.max_lines}. {remedy}"
+            )
+        long_before = sum(len(line) > limit.max_line_chars for line in before)
+        long_after = [(number, line) for number, line in after if len(line) > limit.max_line_chars]
+        if len(long_after) > long_before:
+            number, line = long_after[0]
+            refusals.append(
+                f"Not saved: line {number} would be {len(line)} characters, limit {limit.max_line_chars}. "
+                "Shorten it, then try again."
+            )
+        if refusals:
+            return ToolResult(id=call_id, content="\n".join(refusals), is_error=True)
+        return None
 
     def _check_disk_space(self, call_id: str, incoming: int) -> ToolResult | None:
         free = shutil.disk_usage(self._workspace).free
@@ -1674,6 +1731,10 @@ class ToolRegistry:
             new_content = new_content.replace("\n", "\r\n")
         elif original_ending == b"\r":
             new_content = new_content.replace("\n", "\r")
+
+        refused = self._check_memory_limits(call_id, resolved, new_content, original=content)
+        if refused is not None:
+            return refused
 
         refused = self._check_disk_space(call_id, len(new_content.encode("utf-8")))
         if refused is not None:

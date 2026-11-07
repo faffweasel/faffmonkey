@@ -3043,6 +3043,36 @@ class TestAgentSession:
         assert (workspace / "out.txt").read_text() == "from agent"
         assert provider.complete.call_count == 2
 
+    @pytest.mark.parametrize("name,arguments", [
+        ("file_write", {"content": "a\nb\n"}),
+        ("file_edit", {"edits": [{"old_text": "old", "new_text": "abcde"}]}),
+    ])
+    def test_agent_session_enforces_configured_memory_limits(self, tmp_path, name, arguments):
+        """Scheduled agent turns enforce configured limits before saving memory."""
+        from faffmonkey.config import MemoryFileLimit
+
+        provider = FauxProvider([
+            faux_response(tool_calls=[{"id": "limit", "name": name, "arguments": {
+                "path": "MEMORY.md", **arguments,
+            }}]),
+            faux_response(text="finished"),
+        ])
+        config = _make_config(tool_permissions={"file_write": "always", "file_edit": "always"})
+        config.memory.limits["MEMORY.md"] = MemoryFileLimit(1, 4)
+        scheduler, workspace, _ = self._setup(tmp_path, provider, config)
+        (workspace / "MEMORY.md").write_bytes(b"old\r\n")
+        job = CronJob(
+            id="memory-limit", schedule="* * * * *", session="agent",
+            prompt="update memory", deliver_mode="none",
+        )
+        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
+            result = scheduler.run_job(job)
+        assert result.status == "success"
+        provider.assert_exhausted()
+        reply = next(message for message in provider.calls[1].messages if message.tool_call_id == "limit")
+        assert reply.content.startswith("Not saved:")
+        assert (workspace / "MEMORY.md").read_bytes() == b"old\r\n"
+
     @pytest.mark.parametrize("patterns", [[], ["git status", "ls *"]])
     def test_agent_tools_match_system_prompt(self, tmp_path, patterns):
         """Cron advertises and describes the same tools and unattended limits."""

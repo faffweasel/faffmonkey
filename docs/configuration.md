@@ -191,7 +191,7 @@ persistence.
 |---|---|---|
 | `rollover_at` | `"04:00"` | When the nightly rollover runs: local time in `timezone`, zero-padded 24-hour `HH:MM` |
 | `retain_days` | `7` | Days to keep retired sessions, compacted messages and memory backups; `0` never deletes them |
-| `limits` | See below | Per-file nightly size checks; only `MEMORY.md`, `WORLD.md`, `NOW.md` and `CORE.md` are accepted |
+| `limits` | See below | Agent write limits and nightly size checks; only `MEMORY.md`, `WORLD.md`, `NOW.md` and `CORE.md` are accepted |
 | `limits.<file>.max_lines` | See below | Maximum non-blank lines, not counting `<!-- -->` comments |
 | `limits.<file>.max_line_chars` | See below | Maximum characters in any of those lines |
 | `warn_every_days` | `1` | Minimum local calendar days between size warnings for each of the four files; `0` disables these warnings |
@@ -215,8 +215,10 @@ integers. Booleans and other types are rejected with the offending key named.
 Each existing file is checked independently, including NOW.md and CORE.md
 without WORLD.md. A count equal to its limit is allowed. Excess produces a
 heartbeat alert in lines and characters, or KB for a daily log; size checks
-never trim a file. These settings control rollover; the per-turn guidance
-and MEMORY.md template retain their fixed limit sentences.
+never trim a file. The agent's `file_write` and `file_edit` also refuse a
+change that takes one of these files over its limits, or further over;
+rollover's writes are exempt. See
+[Identity files and memory](operating.md#identity-files-and-memory).
 
 ### embedding
 

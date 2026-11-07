@@ -3,7 +3,9 @@
 import argparse
 import json
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+
+import pytest
 
 from faffmonkey.cli.__main__ import (
     _base_dir_arg,
@@ -11,10 +13,12 @@ from faffmonkey.cli.__main__ import (
     _workspace_dir_arg,
     build_parser,
     cmd_chat,
+    cmd_run,
 )
 from faffmonkey.config import apply_compose_env, data_root
 from faffmonkey.runtime.scheduler import main_session_lock
 from faffmonkey.runtime.session import MAIN_SESSION_KEY
+from faffmonkey.types import ToolCall
 
 
 class TestDataRoot:
@@ -133,3 +137,36 @@ def test_chat_joins_main_session_under_main_session_lock(tmp_path: Path) -> None
     assert kwargs["session_lock"] is main_session_lock(state_dir)
     assert kwargs["tool_registry"].offered()["shell_exec"] == "ask"
     assert "shell_exec: ask" in kwargs["system_prompt"]
+
+
+@pytest.mark.parametrize("command", [cmd_chat, cmd_run])
+def test_chat_and_channels_enforce_configured_memory_limits(tmp_path, command):
+    """Terminal chat and every channel enforce the operator's memory limits."""
+    state = tmp_path / "state"
+    workspace = tmp_path / "workspace"
+    state.mkdir()
+    workspace.mkdir()
+    (state / "config.json").write_text(json.dumps({
+        "models": {"main": {
+            "provider": "ollama-local", "model": "llama3", "base_url": "http://localhost:11434/v1",
+        }},
+        "memory": {"limits": {"MEMORY.md": {"max_lines": 1, "max_line_chars": 4}}},
+    }))
+    (workspace / "MEMORY.md").write_bytes(b"old\r\n")
+    args = argparse.Namespace(state_dir=str(state), workspace_dir=str(workspace), allow_overflow=False, debug=False)
+    channels = [("telegram", MagicMock()), ("discord", MagicMock())]
+    with patch("faffmonkey.runtime.loop.AgentLoop") as loops, patch(
+        "faffmonkey.cli.__main__._build_channels", return_value=channels,
+    ), patch("faffmonkey.runtime.scheduler.Scheduler"), patch("threading.Thread"), patch("signal.signal"):
+        command(args)
+    assert loops.call_count == (1 if command is cmd_chat else 2)
+    for call in loops.call_args_list:
+        registry = call.kwargs["tool_registry"]
+        for name, arguments in [
+            ("file_write", {"content": "old\nnew"}),
+            ("file_edit", {"edits": [{"old_text": "old", "new_text": "abcde"}]}),
+        ]:
+            result = registry.dispatch(ToolCall("limit", name, {"path": "MEMORY.md", **arguments}))
+            assert result.is_error
+            assert result.content.startswith("Not saved:")
+            assert (workspace / "MEMORY.md").read_bytes() == b"old\r\n"
