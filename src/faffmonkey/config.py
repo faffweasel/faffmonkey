@@ -216,7 +216,7 @@ class MemoryConfig:
     rollover_at: str = "04:00"
     retain_days: int = 7
     limits: dict[str, MemoryFileLimit] = field(default_factory=lambda: {
-        "MEMORY.md": MemoryFileLimit(50, 100),
+        "MEMORY.md": MemoryFileLimit(50, 150),
         "WORLD.md": MemoryFileLimit(30, 120),
         "NOW.md": MemoryFileLimit(10, 160),
         "CORE.md": MemoryFileLimit(30, 150),

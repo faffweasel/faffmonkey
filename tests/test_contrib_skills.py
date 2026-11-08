@@ -301,12 +301,15 @@ class TestSelfie:
         assert ".." not in edit
         assert ".," not in edit
 
-    def test_clothing_sources_override_current_state(self, tmp_path, selfie_env):
+    @pytest.mark.parametrize("note", ["", " (your current outfit)"])
+    def test_clothing_sources_override_current_state(self, tmp_path, selfie_env, note):
         """Clothing follows explicit choice, scene, current outfit, then the usual outfit."""
         workspace = Path(selfie_env["WORKSPACE"])
         (workspace / "NOW.md").write_text(
             "Where: the kitchen (since noon)\n"
-            "Wearing: a moss-green cardigan (wool) (since breakfast)\n"
+            f"Wearing{note}: a moss-green cardigan (wool) (since breakfast)\n"
+            "Wearing tomorrow: a silver cape (since noon)\n"
+            "Wearingness: a silver cape (since noon)\n"
         )
         for prompt, clothing, expected in [
             ("at a desk", None, "a moss-green cardigan (wool)"),
@@ -330,10 +333,13 @@ class TestSelfie:
             )
             assert "since breakfast" not in edit
 
-    def test_mood_sources_override_current_state_without_changing_filename_source(self, tmp_path, selfie_env):
+    @pytest.mark.parametrize("note", ["", " (how you feel right now)"])
+    def test_mood_sources_override_current_state_without_changing_filename_source(self, tmp_path, selfie_env, note):
         """Current mood supplies the expression, while only an explicit mood enters the filename."""
         (Path(selfie_env["WORKSPACE"]) / "NOW.md").write_text(
-            "Mood: quietly hopeful (after tea) (since morning)\n"
+            f"Mood{note}: quietly hopeful (after tea) (since morning)\n"
+            "Mood tomorrow: furious (since noon)\n"
+            "Moodiness: furious (since noon)\n"
         )
         for mood, expression, suffix in [
             (None, "quietly hopeful (after tea) expression", "-at-a-desk.png"),
@@ -2740,16 +2746,9 @@ class TestWeeklyStateOfMe:
             {"WORKSPACE": str(tmp_path), "TZ": "UTC"},
         )
 
-    @pytest.mark.parametrize("files", [("CORE.md",), ("WORLD.md",), ("CORE.md", "WORLD.md")])
+    @pytest.mark.parametrize("files", [(), ("CORE.md",), ("WORLD.md",), ("CORE.md", "WORLD.md")])
     def test_core_candidates_section(self, tmp_path: Path, files: tuple[str, ...]) -> None:
-        """Either root file enables core candidates; neither leaves them out."""
-        without = tmp_path / "without"
-        without.mkdir()
-        result = self._run_generate(without)
-        assert result.returncode == 0, result.stderr
-        content = Path(result.stdout.strip()).read_text()
-        assert "## Part 7: Core Candidates" not in content
-
+        """Only CORE.md enables candidates, with no assumed line limit."""
         workspace = tmp_path / "with"
         workspace.mkdir()
         for name in files:
@@ -2757,14 +2756,22 @@ class TestWeeklyStateOfMe:
         result = self._run_generate(workspace)
         assert result.returncode == 0, result.stderr
         content = Path(result.stdout.strip()).read_text()
+        assert "NOW.md" not in content
+        if "CORE.md" not in files:
+            assert "## Part 7: Core Candidates" not in content
+            assert "CORE.md" not in content
+            return
+        core_section = content.split("## Part 7:", 1)[1].split("\n## Part 8:", 1)[0]
+        core_section = core_section.split("\n---", 1)[0]
+        assert "30" not in core_section
+        assert "full" not in core_section
         assert """## Part 7: Core Candidates
 
 [To be written: at most two moments from this week that the user and I
 would both still recognise in a year, one line each as
 `YYYY-MM-DD: what happened`. Leave out anything already in CORE.md or
 memory/core-archive.md. None is a fine answer: write "None this week."
-Do not add them to CORE.md; the user chooses. If CORE.md already has 30
-lines, say so here.]""" in content
+Do not add them to CORE.md; the user chooses.]""" in content
         assert content.index("## Part 6:") < content.index("## Part 7:")
         assert content.index("## Part 7:") < content.index("Generated:")
 
@@ -2794,11 +2801,12 @@ lines, say so here.]""" in content
 what it does not show: changes to my setting (a move, a new job, a new
 place or person, a changed routine) and running jokes, nicknames or
 phrases between the user and me that have stuck. Look too for lines the
-week contradicts. WORLD.md changes only when my life does; how I am
-right now belongs in NOW.md. Make each change in WORLD.md with
-file_edit, then list it here: the old line, then the new one. If
-nothing changed, write "No changes this week."]""" in content
-        assert content.index("## Part 7:") < content.index("## Part 8:")
+week contradicts. WORLD.md changes only when my life does. Make each
+change in WORLD.md with file_edit, then list it here: the old line,
+then the new one. If nothing changed, write "No changes this week."]""" in content
+        previous = "## Part 7:" if core_exists else "## Part 6:"
+        assert content.index(previous) < content.index("## Part 8:")
+        assert ("## Part 7:" in content) == core_exists
         assert content.index("## Part 8:") < content.index("Generated:")
 
     def test_scaffold_has_no_relationship_file(self, tmp_path: Path) -> None:

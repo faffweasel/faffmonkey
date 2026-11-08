@@ -54,10 +54,11 @@ def load_now() -> CurrentState:
         return state
     for line in lines:
         label, separator, value = line.partition(":")
-        if not separator or label not in ("Wearing", "Mood"):
+        match = re.fullmatch(r"(Wearing|Mood)(?: \([^()]*\))?", label)
+        if not separator or match is None:
             continue
         value = re.sub(r"\s*\(since\b[^()]*\)\s*$", "", value).strip()
-        if label == "Wearing":
+        if match[1] == "Wearing":
             state.clothing = value
         else:
             state.mood = value

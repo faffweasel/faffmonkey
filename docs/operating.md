@@ -332,22 +332,24 @@ check as memory files, so `faff trust WORLD.md` lasts only until the
 next edit. Rollover checks its configured line and character limits and
 flags excess; it never edits WORLD.md or sends it to its model.
 
-`NOW.md` holds the character's current state. The character creates and
-keeps it in the first person, using labelled lines for Where, Doing,
-Wearing, Mood, Between us and Ongoing, with when each became true.
-Mood is how the character feels right now; Between us is where the
-relationship stands, and changes only when something between them
-changes, not with the mood. Its guidance appears when `WORLD.md` or
-`NOW.md` exists, so a persona without a setting, such as a coach, opts
-in by creating an empty `NOW.md`.
-It loads every turn after `WORLD.md` as data, with its last updated time.
+`NOW.md` holds the agent's current state, what is true now that should
+shape its next reply or action. The user creates it, optionally empty.
+Whoever writes it chooses the labels, with any guidance in brackets in
+the label: `Mood (how you feel right now): content (since 14:00)`.
+The agent keeps it in the first person as `Label: value (since when)`,
+preserving each label including its brackets, and changes, adds or removes
+individual lines with `file_edit` as things change.
+Its guidance and content are offered only when `NOW.md` exists,
+independently of other files. It loads every turn after the optional
+`WORLD.md` section as data, with its last updated time, or "empty" when
+no non-blank lines remain after comment removal.
 The agent's writes enforce its `memory.limits` entry. Nothing ever clears it.
 
-`CORE.md` holds shared moments as dated first-person lines. The operator
-may seed it; after that, the agent adds or retires lines only when the
-user agrees. This is guidance, not a restriction enforced by code. Its
-guidance appears when `WORLD.md` or `CORE.md` exists, so a persona without
-a setting opts in by creating `CORE.md`. The agent's writes enforce its
+`CORE.md` holds shared moments as dated first-person lines. The user
+creates it and may seed it; after that, the agent adds or retires lines
+only when the user agrees. This is guidance, not a restriction enforced by code. Its
+guidance and content are offered only when `CORE.md` exists,
+independently of other files. The agent's writes enforce its
 `memory.limits` entry; a line-count refusal asks which line to retire. Retired
 lines go to `memory/core-archive.md`, found by memory-search rather than
 loaded every turn.
@@ -364,7 +366,7 @@ Set nightly size limits in [`memory`](configuration.md#memory) in
 
 | File | Non-blank lines | Characters per line |
 |---|---|---|
-| `MEMORY.md` | 50 | 100 |
+| `MEMORY.md` | 50 | 150 |
 | `WORLD.md` | 30 | 120 |
 | `NOW.md` | 10 | 160 |
 | `CORE.md` | 30 | 150 |

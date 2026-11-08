@@ -1337,7 +1337,7 @@ class TestMemoryConfig:
             name: (limit.max_lines, limit.max_line_chars)
             for name, limit in config.memory.limits.items()
         } == {
-            "MEMORY.md": (50, 100), "WORLD.md": (30, 120),
+            "MEMORY.md": (50, 150), "WORLD.md": (30, 120),
             "NOW.md": (10, 160), "CORE.md": (30, 150),
         }
 
@@ -1362,7 +1362,7 @@ class TestMemoryConfig:
                 config.memory.closed_issue_days) == (22, 8, 45)
 
     @pytest.mark.parametrize("filename, defaults", [
-        ("MEMORY.md", (50, 100)), ("WORLD.md", (30, 120)),
+        ("MEMORY.md", (50, 150)), ("WORLD.md", (30, 120)),
         ("NOW.md", (10, 160)), ("CORE.md", (30, 150)),
     ])
     @pytest.mark.parametrize("key", [None, "max_lines", "max_line_chars"])

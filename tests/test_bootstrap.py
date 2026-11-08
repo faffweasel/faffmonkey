@@ -179,14 +179,16 @@ def test_world_follows_identity_as_data(tmp_path, mode, trust):
         "the people around you, your routine, and the running jokes, nicknames "
         "and phrases that have stuck between you and the user, written in the "
         "first person. It changes only when your life does or something new "
-        "sticks; where you are and how you feel right now go in NOW.md. When "
-        "either happens, change or add the lines with file_edit."
+        "sticks. When either happens, change or add the lines with file_edit."
     )
     between = result.text.split("IDENTITY_CONTENT\n\n", 1)[1].split("\n\nUSER_CONTENT", 1)[0]
-    line, data, now_line, core_line = between.split("\n\n", 3)
+    line, data = between.split("\n\n", 1)
     assert line == guidance
-    assert now_line.startswith("Your current state (NOW.md, yours to create): not written yet.")
-    assert core_line == _EMPTY_CORE_GUIDANCE
+    assert "Your current state (NOW.md," not in result.text
+    assert "Your core memories (CORE.md):" not in result.text
+    assert "NOW.md" not in result.file_tokens
+    assert "CORE.md" not in result.file_tokens
+    assert "where you are and how you feel right now go in NOW.md" not in result.text
     if trust in ("untrusted", "edited"):
         assert re.fullmatch(
             r'<untrusted nonce="([0-9a-f]{16})">\n' + re.escape(content) + r'\n</untrusted-\1>',
@@ -214,17 +216,6 @@ def test_absent_world_omits_setting_sections(tmp_path, mode, wrap):
     assert "NOW.md" not in result.file_tokens
 
 
-_NOW_DESCRIPTION = (
-    "where you are, what you are doing, what you are wearing, your "
-    "mood, where things stand between you and the user, and anything ongoing "
-    "such as a cold. One line each, in the first person, as `Label: "
-    "value (since when)` with the labels Where, Doing, Wearing, Mood, "
-    "Between us, Ongoing; for example `Where: the pub on Leith Walk "
-    "(since 20:00)`. Mood is how you feel right now; Between us changes "
-    "only when something changes between you, not with your mood."
-)
-
-
 @pytest.fixture
 def now_time():
     now = datetime(2026, 11, 2, 0, 15, tzinfo=UTC)
@@ -241,7 +232,7 @@ def test_now_follows_setting_as_data(tmp_path, now_time, mode, with_world, trust
     files = {
         "SOUL.md": "SOUL_CONTENT",
         "IDENTITY.md": "IDENTITY_CONTENT",
-        "NOW.md": "Where: I am at home (since 18:00)\nMood: I feel calm (since noon)",
+        "NOW.md": "Waiting on (next decision): I need a date for the trip (since noon)",
         "USER.md": "USER_CONTENT",
     }
     if with_world:
@@ -253,7 +244,7 @@ def test_now_follows_setting_as_data(tmp_path, now_time, mode, with_world, trust
     if trust in ("trusted", "edited"):
         assert trust_file("NOW.md", workspace, store)
     if trust == "edited":
-        path.write_text("Where: I am at the pub (since 20:00)")
+        path.write_text("Focus (current project): I am checking the itinerary (since 20:00)")
     os.utime(path, (now_time.timestamp(), now_time.timestamp()))
     original, modified = path.read_bytes(), path.stat().st_mtime_ns
     content = original.decode()
@@ -263,8 +254,10 @@ def test_now_follows_setting_as_data(tmp_path, now_time, mode, with_world, trust
     )
     guidance = (
         "Your current state (NOW.md, yours to edit), last updated today 07:15: "
-        + _NOW_DESCRIPTION
-        + " When any of it changes, change that line with file_edit."
+        "what is true now that should shape your next reply or action, one line "
+        "each, in the first person, as `Label: value (since when)`. Keep each "
+        "label as written, brackets included. When a line stops being true, or "
+        "something new starts to matter, change, add or remove that line with file_edit."
     )
     assert result.text.index("IDENTITY_CONTENT") < result.text.index(guidance)
     if with_world:
@@ -275,9 +268,9 @@ def test_now_follows_setting_as_data(tmp_path, now_time, mode, with_world, trust
     else:
         assert "Your setting (WORLD.md," not in result.text
     data = result.text.split(guidance + "\n\n", 1)[1].split("\n\nUSER_CONTENT", 1)[0]
-    if with_world:
-        data, core_line = data.rsplit("\n\n", 1)
-        assert core_line == _EMPTY_CORE_GUIDANCE
+    assert "Your core memories (CORE.md):" not in result.text
+    for label in ("Where", "Doing", "Wearing", "Mood", "Between us", "Ongoing"):
+        assert label not in result.text
     if trust in ("untrusted", "edited"):
         assert re.fullmatch(
             r'<untrusted nonce="([0-9a-f]{16})">\n' + re.escape(content) + r'\n</untrusted-\1>',
@@ -292,31 +285,30 @@ def test_now_follows_setting_as_data(tmp_path, now_time, mode, with_world, trust
 @pytest.mark.parametrize("mode", ["full", "cron"])
 @pytest.mark.parametrize("wrap", [False, True])
 @pytest.mark.parametrize("with_world,content", [
-    (True, None), (True, " \n\t\n\r\n"), (False, ""),
+    (True, ""), (True, " \n\t\n\r\n"), (False, ""),
     (False, "<!-- operator guidance\nnot the agent's state -->"),
 ])
-def test_unwritten_now_has_guidance_without_data(tmp_path, mode, wrap, with_world, content):
-    """A setting or empty state file opts into creation guidance without inventing state."""
+def test_empty_now_has_guidance_without_data(tmp_path, mode, wrap, with_world, content):
+    """An empty or comments-only state file offers editing guidance without inventing state."""
     files = {"SOUL.md": "SOUL_CONTENT", "USER.md": "USER_CONTENT"}
     if with_world:
         files["WORLD.md"] = "I live above the bakery."
-    if content is not None:
-        files["NOW.md"] = content
+    files["NOW.md"] = content
     _make_workspace(tmp_path, files)
     workspace = tmp_path / "workspace"
     result = load_bootstrap(workspace, _make_config(), mode=mode, wrap=wrap)
     guidance = (
-        "Your current state (NOW.md, yours to create): not written yet. It holds "
-        + _NOW_DESCRIPTION
-        + " Create it with file_write; after that, change single lines with file_edit."
+        "Your current state (NOW.md, yours to edit): empty. It holds what is true "
+        "now that should shape your next reply or action, one line each, in the "
+        "first person, as `Label: value (since when)`; for example `Waiting on: "
+        "the user's answer about Saturday (since 14:00)`. Change single lines with file_edit."
     )
-    following = "\n\n" + _EMPTY_CORE_GUIDANCE if with_world else ""
-    assert guidance + following + "\n\nUSER_CONTENT" in result.text
+    assert guidance + "\n\nUSER_CONTENT" in result.text
+    assert "Your core memories (CORE.md):" not in result.text
+    for label in ("Where", "Doing", "Wearing", "Mood", "Between us", "Ongoing"):
+        assert label not in result.text
     assert "NOW.md" not in result.file_tokens
-    if content is None:
-        assert not (workspace / "NOW.md").exists()
-    else:
-        assert (workspace / "NOW.md").read_bytes() == content.encode()
+    assert (workspace / "NOW.md").read_bytes() == content.encode()
 
 
 @pytest.mark.parametrize("mode", ["full", "cron"])
@@ -342,14 +334,14 @@ def test_now_timestamp_uses_local_calendar(tmp_path, now_time, mode, zone, age, 
 @pytest.mark.parametrize("mode", ["full", "cron"])
 @pytest.mark.parametrize("lines", [10, 11])
 def test_now_has_no_per_turn_budget_guidance(tmp_path, mode, lines):
-    """State guidance omits limits and removal instructions even for oversized files."""
+    """State guidance omits size limits even for oversized files."""
     content = "\n \t\n".join(f"Ongoing: I am on task {i} (since noon)" for i in range(lines))
     original = "<!--\nOperator guidance.\n-->\n" + content
     _make_workspace(tmp_path, {"SOUL.md": "SOUL_CONTENT", "NOW.md": original})
     workspace = tmp_path / "workspace"
     result = load_bootstrap(workspace, _make_config(), mode=mode)
     guidance = next(s for s in result.text.split("\n\n") if s.startswith("Your current state (NOW.md,"))
-    assert guidance.endswith("When any of it changes, change that line with file_edit.")
+    assert guidance.endswith("change, add or remove that line with file_edit.")
     assert "At most" not in guidance
     assert "It has " not in guidance
     assert content in result.text
@@ -364,15 +356,15 @@ _CORE_DESCRIPTION = (
 )
 _EMPTY_CORE_GUIDANCE = (
     "Your core memories (CORE.md): none yet. It holds " + _CORE_DESCRIPTION
-    + " Add a line only when the user agrees: propose it, and once they say yes "
-    "create the file with file_write; after that, add lines with file_edit."
+    + " Add a line only when the user agrees: propose it, and write it with file_edit once they say yes."
 )
 
 
 @pytest.mark.parametrize("mode", ["full", "cron"])
-@pytest.mark.parametrize("with_setting", [False, True])
+@pytest.mark.parametrize("with_world", [False, True])
+@pytest.mark.parametrize("with_now", [False, True])
 @pytest.mark.parametrize("trust", ["unwrapped", "untrusted", "trusted", "edited"])
-def test_core_follows_current_state_as_data(tmp_path, mode, with_setting, trust):
+def test_core_follows_current_state_as_data(tmp_path, mode, with_world, with_now, trust):
     """Shared moments follow current state before user context, with trust invalidated by edits."""
     files = {
         "SOUL.md": "SOUL_CONTENT",
@@ -380,8 +372,9 @@ def test_core_follows_current_state_as_data(tmp_path, mode, with_setting, trust)
         "USER.md": "USER_CONTENT",
         "memory/core-archive.md": "ARCHIVED_SHARED_MOMENT",
     }
-    if with_setting:
+    if with_world:
         files["WORLD.md"] = "I live above the bakery."
+    if with_now:
         files["NOW.md"] = "Where: I am at home (since 18:00)"
     _make_workspace(tmp_path, files)
     workspace = tmp_path / "workspace"
@@ -401,14 +394,17 @@ def test_core_follows_current_state_as_data(tmp_path, mode, with_setting, trust)
         + " Add or retire a line only when the user agrees: propose it, and write it with file_edit once "
         "they say yes."
     )
-    if with_setting:
+    if with_now:
         assert (
             result.text.index("Your current state (NOW.md,")
             < result.text.index(files["NOW.md"]) < result.text.index(guidance)
         )
     else:
-        assert "Your setting (WORLD.md," not in result.text
         assert "Your current state (NOW.md," not in result.text
+    if with_world:
+        assert result.text.index(files["WORLD.md"]) < result.text.index(guidance)
+    else:
+        assert "Your setting (WORLD.md," not in result.text
     data = result.text.split(guidance + "\n\n", 1)[1].split("\n\nUSER_CONTENT", 1)[0]
     if trust in ("untrusted", "edited"):
         assert re.fullmatch(
@@ -427,27 +423,22 @@ def test_core_follows_current_state_as_data(tmp_path, mode, with_setting, trust)
 @pytest.mark.parametrize("mode", ["full", "cron"])
 @pytest.mark.parametrize("wrap", [False, True])
 @pytest.mark.parametrize("with_world,content", [
-    (True, None), (True, " \n\t\n\r\n"), (False, ""),
+    (True, ""), (True, " \n\t\n\r\n"), (False, ""),
     (False, "<!-- operator guidance\nnot a shared memory -->"),
 ])
 def test_empty_core_has_guidance_without_data(tmp_path, mode, wrap, with_world, content):
-    """A setting or blank core file opts into shared-moment guidance without inventing memories."""
+    """An empty or comments-only core file offers its own guidance without inventing memories."""
     files = {"SOUL.md": "SOUL_CONTENT", "USER.md": "USER_CONTENT"}
     if with_world:
         files["WORLD.md"] = "I live above the bakery."
-    if content is not None:
-        files["CORE.md"] = content
+    files["CORE.md"] = content
     _make_workspace(tmp_path, files)
     workspace = tmp_path / "workspace"
     result = load_bootstrap(workspace, _make_config(), mode=mode, wrap=wrap)
     assert _EMPTY_CORE_GUIDANCE + "\n\nUSER_CONTENT" in result.text
-    if with_world:
-        assert result.text.index("Your current state (NOW.md,") < result.text.index(_EMPTY_CORE_GUIDANCE)
+    assert "Your current state (NOW.md," not in result.text
     assert "CORE.md" not in result.file_tokens
-    if content is None:
-        assert not (workspace / "CORE.md").exists()
-    else:
-        assert (workspace / "CORE.md").read_bytes() == content.encode()
+    assert (workspace / "CORE.md").read_bytes() == content.encode()
     assert not (workspace / "memory/core-archive.md").exists()
 
 
@@ -486,14 +477,14 @@ def test_core_has_no_per_turn_budget_guidance(tmp_path, mode, wrap, lines):
     assert not (workspace / "memory/core-archive.md").exists()
 
 
-def test_shipped_memory_index_guidance():
-    """The shipped index explains where detail belongs without a fixed budget sentence."""
+def test_shipped_memory_index_fits_default_limits():
+    """The shipped index fits rollover's limits without memory configuration."""
     template = Path(__file__).resolve().parents[1] / "templates/workspace/MEMORY.md"
-    assert template.read_text().splitlines()[2] == (
-        "An index, not a log. Detail lives in `memory/people/<Name>.md`, "
-        "`memory/projects/<slug>.md` and the daily logs in `memory/daily/YYYY-MM-DD.md`, "
-        "found with the memory-search skill."
-    )
+    limit = _make_config().memory.limits["MEMORY.md"]
+    lines = [line for line in strip_html_comments(template.read_text()).splitlines() if line.strip()]
+    assert len(lines) <= limit.max_lines
+    for line in lines:
+        assert len(line) <= limit.max_line_chars
 
 
 class TestFormatSkills:
@@ -680,27 +671,40 @@ class TestEnsureWorkspaceFiles:
 
 
 class TestLoadBootstrapFullMode:
-    def test_assembly_order(self, tmp_path):
+    @pytest.mark.parametrize("mode", ["full", "cron"])
+    def test_assembly_order(self, tmp_path, mode):
+        """Both prompt modes keep identity, optional memory files and user context in order."""
         workspace = tmp_path / "workspace"
         _make_workspace(tmp_path, {
             "SOUL.md": "SOUL_CONTENT",
             "IDENTITY.md": "IDENTITY_CONTENT",
+            "WORLD.md": "WORLD_CONTENT",
+            "NOW.md": "NOW_CONTENT",
+            "CORE.md": "CORE_CONTENT",
             "USER.md": "USER_CONTENT",
             "AGENTS.md": "AGENTS_CONTENT",
             "MEMORY.md": "MEMORY_CONTENT",
         })
         config = _make_config()
         with patch("faffmonkey.runtime.bootstrap._find_template_dir", return_value=None):
-            result = load_bootstrap(workspace, config, mode="full")
+            result = load_bootstrap(workspace, config, mode=mode)
         parts = result.text.split("\n\n")
         content_parts = [p for p in parts if "_CONTENT" in p]
         assert content_parts == [
             "SOUL_CONTENT",
             "IDENTITY_CONTENT",
+            "WORLD_CONTENT",
+            "NOW_CONTENT",
+            "CORE_CONTENT",
             "USER_CONTENT",
             "AGENTS_CONTENT",
             "MEMORY_CONTENT",
         ]
+        assert (
+            result.text.index("AGENTS_CONTENT")
+            < result.text.index("Current local time:")
+            < result.text.index("MEMORY_CONTENT")
+        )
 
     @pytest.mark.parametrize("mode", ["full", "cron"])
     @pytest.mark.parametrize("trust", ["unwrapped", "untrusted", "trusted"])

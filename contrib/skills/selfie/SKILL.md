@@ -32,7 +32,7 @@ Arguments:
 
 The script prints a `MEDIA:` line on success; the image is attached to your reply automatically. Describe the moment in a sentence when you send it, do not narrate the generation process.
 
-NOW.md is read once from the workspace root. Its `Wearing:` and `Mood:` values have any trailing `(since ...)` removed before use.
+NOW.md is read once from the workspace root. Labels `Wearing` and `Mood` can include a bracketed note before the colon, such as `Mood (how you feel right now): content (since 14:00)`. A different label beginning with the same word is ignored. Values have any trailing `(since ...)` removed before use.
 
 Mood examples, other words are fine:
 

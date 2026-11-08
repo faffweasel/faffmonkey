@@ -134,8 +134,7 @@ CORE_SECTION = """
 would both still recognise in a year, one line each as
 `YYYY-MM-DD: what happened`. Leave out anything already in CORE.md or
 memory/core-archive.md. None is a fine answer: write "None this week."
-Do not add them to CORE.md; the user chooses. If CORE.md already has 30
-lines, say so here.]
+Do not add them to CORE.md; the user chooses.]
 """
 
 WORLD_SECTION = """
@@ -145,10 +144,9 @@ WORLD_SECTION = """
 what it does not show: changes to my setting (a move, a new job, a new
 place or person, a changed routine) and running jokes, nicknames or
 phrases between the user and me that have stuck. Look too for lines the
-week contradicts. WORLD.md changes only when my life does; how I am
-right now belongs in NOW.md. Make each change in WORLD.md with
-file_edit, then list it here: the old line, then the new one. If
-nothing changed, write "No changes this week."]
+week contradicts. WORLD.md changes only when my life does. Make each
+change in WORLD.md with file_edit, then list it here: the old line,
+then the new one. If nothing changed, write "No changes this week."]
 """
 
 
@@ -177,7 +175,7 @@ def main() -> int:
         if (MEMORY_DIR / "issues.md").is_file() else "No issues recorded."
     )
     has_world = (WORKSPACE / "WORLD.md").is_file()
-    has_core = (WORKSPACE / "CORE.md").is_file() or has_world
+    has_core = (WORKSPACE / "CORE.md").is_file()
 
     output.write_text(SCAFFOLD.format(
         today=today,

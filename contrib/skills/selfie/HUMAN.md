@@ -90,7 +90,11 @@ when dreaming invokes the skill.
 
 Selfies read `workspace/NOW.md` once for the character's current outfit and
 mood, from lines written as `Wearing: value (since when)` and
-`Mood: value (since when)`. The trailing `(since ...)` is removed; missing
+`Mood: value (since when)`. A bracketed note in either label is accepted,
+such as `Mood (how you feel right now): content (since 14:00)` or
+`Wearing (your current outfit): a blue shirt (since noon)`. A different
+label beginning with the same word, such as `Mood today`, is ignored.
+The trailing `(since ...)` is removed; missing
 files, missing lines and empty values fall through to the configured defaults.
 `--clothing` overrides scene clothing, which overrides the current outfit.
 `--mood` overrides the current mood. Current and explicit moods become

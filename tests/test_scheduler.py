@@ -4015,7 +4015,7 @@ class TestNightlyRollover:
         scheduler, provider, store = self._make(tmp_path)
         scheduler.config.memory.warn_every_days = interval
         target = scheduler.workspace / "MEMORY.md"
-        target.write_text("x" * 101)
+        target.write_text("x" * 151)
         trigger = scheduler.workspace / "skills-data/heartbeat/triggers.d/memory-budget.json"
         expected_date = None
         try:
@@ -4027,7 +4027,7 @@ class TestNightlyRollover:
                 assert scheduler._rollover_warned_on == (
                     {"MEMORY.md": datetime.fromisoformat(expected_date).date()} if expected_date else {}
                 )
-                target.write_text("ok" if day == 28 else "x" * 101)
+                target.write_text("ok" if day == 28 else "x" * 151)
                 now = self._time(day=day)
                 with patch("faffmonkey.runtime.scheduler.datetime", wraps=datetime) as clock, patch(
                     "faffmonkey.runtime.rollover.datetime", wraps=datetime,

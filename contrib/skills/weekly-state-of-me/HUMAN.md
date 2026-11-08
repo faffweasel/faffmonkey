@@ -3,7 +3,7 @@
 A weekly written self-reflection: what the agent thinks is happening to it,
 the relationship, and whether its SOUL.md still fits. Personality evolution
 happens only through proposals you review; never by direct edits.
-When CORE.md or WORLD.md exists at the workspace root, the reflection also
+When CORE.md exists at the workspace root, the reflection also
 suggests CORE.md lines for you to approve. With WORLD.md, it updates the
 file from the week's daily logs and lists each change in the reflection.
 
@@ -64,18 +64,17 @@ its age in the count.
 
 ## Core candidates and world updates
 
-With CORE.md or WORLD.md at the workspace root, Part 7 suggests at most two
+With CORE.md at the workspace root, Part 7 suggests at most two
 shared moments as `YYYY-MM-DD: what happened`, excluding moments already in
 CORE.md or `memory/core-archive.md`. The agent quotes each candidate in its
-reply and asks which to add; it does not add them itself. If CORE.md has 30
-non-blank lines or more, it says the file is full and asks which line retires
-first. "None this week." is a valid result and does not trigger delivery.
+reply and asks which to add; it does not add them itself. "None this week."
+is a valid result and does not trigger delivery.
 
 With WORLD.md, Part 8 checks the setting against the week's daily logs,
 including lasting shared jokes, nicknames and phrases, and contradictions.
 It changes individual lines in place with `file_edit`, never rewrites the
 whole file, and records each old line followed by its new line in the
-reflection. Current state belongs in NOW.md. If nothing changed, it writes
+reflection. If nothing changed, it writes
 "No changes this week."
 
 ## Optional integrations

@@ -4112,7 +4112,7 @@ class TestFileToolsAreWiredEverywhere:
 
 
 @pytest.mark.parametrize("filename,max_lines,max_chars", [
-    ("MEMORY.md", 50, 100), ("WORLD.md", 30, 120),
+    ("MEMORY.md", 50, 150), ("WORLD.md", 30, 120),
     ("NOW.md", 10, 160), ("CORE.md", 30, 150),
 ])
 class TestMemoryWriteLimits:

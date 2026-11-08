@@ -1913,7 +1913,7 @@ def test_rollover_flags_budget_only_after_cleanup(rollover_workspace, rollover_c
 
 
 @pytest.mark.parametrize("filename, max_lines, max_line_chars", [
-    ("MEMORY.md", 50, 100), ("WORLD.md", 30, 120),
+    ("MEMORY.md", 50, 150), ("WORLD.md", 30, 120),
     ("NOW.md", 10, 160), ("CORE.md", 30, 150),
 ])
 @pytest.mark.parametrize("case", ["absent", "boundary", "extra-line", "extra-character"])
@@ -2139,7 +2139,7 @@ def test_rollover_list_cleanup_uses_configured_days(rollover_workspace, rollover
         sections.append(
             f"## {heading}\n- memory/{directory}/old.md\n- memory/{directory}/missing.md\n"
         )
-    original = "".join(sections) + "## Key facts\n" + "x" * 101 + "\n"
+    original = "".join(sections) + "## Key facts\n" + "x" * 151 + "\n"
     target = workspace / "MEMORY.md"
     target.write_text(original)
     provider = FauxProvider([])
@@ -2157,5 +2157,5 @@ def test_rollover_list_cleanup_uses_configured_days(rollover_workspace, rollover
     else:
         assert not backup.exists()
     assert target.read_text() == expected
-    assert "lines over 100 characters: 1" in _flag(workspace, "budget")
+    assert "lines over 150 characters: 1" in _flag(workspace, "budget")
     provider.assert_exhausted()

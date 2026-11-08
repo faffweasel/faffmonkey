@@ -52,18 +52,7 @@ _WORLD_GUIDANCE = (
     "the people around you, your routine, and the running jokes, nicknames "
     "and phrases that have stuck between you and the user, written in the "
     "first person. It changes only when your life does or something new "
-    "sticks; where you are and how you feel right now go in NOW.md. When "
-    "either happens, change or add the lines with file_edit."
-)
-
-_NOW_DESCRIPTION = (
-    "where you are, what you are doing, what you are wearing, your "
-    "mood, where things stand between you and the user, and anything ongoing "
-    "such as a cold. One line each, in the first person, as `Label: "
-    "value (since when)` with the labels Where, Doing, Wearing, Mood, "
-    "Between us, Ongoing; for example `Where: the pub on Leith Walk "
-    "(since 20:00)`. Mood is how you feel right now; Between us changes "
-    "only when something changes between you, not with your mood."
+    "sticks. When either happens, change or add the lines with file_edit."
 )
 
 _CORE_DESCRIPTION = (
@@ -204,9 +193,11 @@ def _format_now(workspace: Path, tz: ZoneInfo) -> str:
     lines = _count_nonblank_lines(workspace, "NOW.md")
     if not lines:
         return (
-            "Your current state (NOW.md, yours to create): not written yet. It "
-            f"holds {_NOW_DESCRIPTION} Create it with file_write; after that, change "
-            "single lines with file_edit."
+            "Your current state (NOW.md, yours to edit): empty. It holds what is "
+            "true now that should shape your next reply or action, one line each, "
+            "in the first person, as `Label: value (since when)`; for example "
+            "`Waiting on: the user's answer about Saturday (since 14:00)`. "
+            "Change single lines with file_edit."
         )
     updated = datetime.fromtimestamp((workspace / "NOW.md").stat().st_mtime, tz)
     today = datetime.now(tz).date()
@@ -218,7 +209,10 @@ def _format_now(workspace: Path, tz: ZoneInfo) -> str:
         when = f"on {updated:%Y-%m-%d %H:%M}"
     return (
         f"Your current state (NOW.md, yours to edit), last updated {when}: "
-        f"{_NOW_DESCRIPTION} When any of it changes, change that line with file_edit."
+        "what is true now that should shape your next reply or action, one line "
+        "each, in the first person, as `Label: value (since when)`. Keep each "
+        "label as written, brackets included. When a line stops being true, or "
+        "something new starts to matter, change, add or remove that line with file_edit."
     )
 
 
@@ -227,9 +221,8 @@ def _format_core(workspace: Path) -> str:
     if not lines:
         return (
             f"Your core memories (CORE.md): none yet. It holds {_CORE_DESCRIPTION} "
-            "Add a line only when the user agrees: propose it, and once they say yes "
-            "create the file with file_write; after that, add lines with "
-            "file_edit."
+            "Add a line only when the user agrees: propose it, and write it with "
+            "file_edit once they say yes."
         )
     return (
         f"Your core memories (CORE.md): {_CORE_DESCRIPTION} "
@@ -552,38 +545,25 @@ def load_bootstrap(
             if content:
                 sections.append(content)
 
+    _add_file(workspace / "SOUL.md", warn_missing=True)
+    _add_file(workspace / "IDENTITY.md")
+    if (workspace / "WORLD.md").exists():
+        sections.append(_WORLD_GUIDANCE)
+        _add_untrusted(workspace / "WORLD.md")
+    if (workspace / "NOW.md").exists():
+        sections.append(_format_now(workspace, config.timezone))
+        _add_untrusted(workspace / "NOW.md")
+    if (workspace / "CORE.md").exists():
+        sections.append(_format_core(workspace))
+        _add_untrusted(workspace / "CORE.md")
+    _add_file(workspace / "USER.md")
+    _add_file(workspace / "AGENTS.md")
+
     if mode == "cron":
-        _add_file(workspace / "SOUL.md", warn_missing=True)
-        _add_file(workspace / "IDENTITY.md")
-        if (workspace / "WORLD.md").exists():
-            sections.append(_WORLD_GUIDANCE)
-            _add_untrusted(workspace / "WORLD.md")
-        if (workspace / "NOW.md").exists() or (workspace / "WORLD.md").exists():
-            sections.append(_format_now(workspace, config.timezone))
-            _add_untrusted(workspace / "NOW.md")
-        if (workspace / "CORE.md").exists() or (workspace / "WORLD.md").exists():
-            sections.append(_format_core(workspace))
-            _add_untrusted(workspace / "CORE.md")
-        _add_file(workspace / "USER.md")
-        _add_file(workspace / "AGENTS.md")
         sections.append(_format_time(config.timezone))
         _add_untrusted(workspace / "MEMORY.md")
 
     else:
-        _add_file(workspace / "SOUL.md", warn_missing=True)
-        _add_file(workspace / "IDENTITY.md")
-        if (workspace / "WORLD.md").exists():
-            sections.append(_WORLD_GUIDANCE)
-            _add_untrusted(workspace / "WORLD.md")
-        if (workspace / "NOW.md").exists() or (workspace / "WORLD.md").exists():
-            sections.append(_format_now(workspace, config.timezone))
-            _add_untrusted(workspace / "NOW.md")
-        if (workspace / "CORE.md").exists() or (workspace / "WORLD.md").exists():
-            sections.append(_format_core(workspace))
-            _add_untrusted(workspace / "CORE.md")
-        _add_file(workspace / "USER.md")
-        _add_file(workspace / "AGENTS.md")
-
         tool_text = _format_tools(tools or {})
         if tool_text:
             sections.append(tool_text)

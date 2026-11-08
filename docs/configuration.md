@@ -26,7 +26,7 @@ traceback. `faff doctor` validates the whole file.
     "rollover_at": "04:00",
     "retain_days": 7,
     "limits": {
-      "MEMORY.md": { "max_lines": 50, "max_line_chars": 100 },
+      "MEMORY.md": { "max_lines": 50, "max_line_chars": 150 },
       "WORLD.md": { "max_lines": 30, "max_line_chars": 120 },
       "NOW.md": { "max_lines": 10, "max_line_chars": 160 },
       "CORE.md": { "max_lines": 30, "max_line_chars": 150 }
@@ -201,7 +201,7 @@ persistence.
 
 | File | `max_lines` | `max_line_chars` |
 |---|---|---|
-| `MEMORY.md` | `50` | `100` |
+| `MEMORY.md` | `50` | `150` |
 | `WORLD.md` | `30` | `120` |
 | `NOW.md` | `10` | `160` |
 | `CORE.md` | `30` | `150` |
