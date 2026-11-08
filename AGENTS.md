@@ -112,6 +112,7 @@ contrib/
 ├── transcriber_openai.py        ← OpenAI-compatible STT (stdlib-only)
 ├── synthesiser_openai.py        ← OpenAI-compatible TTS (stdlib-only)
 ├── skills/                      ← optional skills, installed via faff skill install
+├── personas/                    ← sample personas
 └── providers/
     └── openai-compatible/
         ├── ollama-local.json
