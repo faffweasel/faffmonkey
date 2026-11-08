@@ -1,17 +1,7 @@
 # USER.md
 
-## Name
+Name: <!-- Your name -->
 
-<!-- Your name -->
-
-## Location
-
-<!-- City, timezone -->
-
-## Preferences
-
-<!-- Communication style, topics of interest, things to avoid -->
-
-## Context
-
-<!-- Professional role, key projects, anything the agent should know upfront -->
+<!-- One-line facts as `Label: value` lines, e.g. `Work: physio in Leeds`
+or `Communication style: terse`. A topic with several points gets its own
+`## Heading` and a short list, e.g. `## Running`. -->

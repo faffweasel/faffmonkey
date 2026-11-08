@@ -80,10 +80,6 @@ _AGENT_ROLE_PLACEHOLDER = (
     '<!-- e.g. "research aide", "chief of staff", "coach", "companion" -->'
 )
 _USER_NAME_PLACEHOLDER = "<!-- Your name -->"
-_USER_LOCATION_PLACEHOLDER = "<!-- City, timezone -->"
-_USER_PREFERENCES_PLACEHOLDER = (
-    "<!-- Communication style, topics of interest, things to avoid -->"
-)
 _MEMORY_SEED_PLACEHOLDER = (
     "<!-- Persistent facts: timezone, critical preferences, recurring context -->"
 )
@@ -396,7 +392,7 @@ def run_init(base_path: Path) -> None:
     user_path = workspace / "USER.md"
     memory_path = workspace / "MEMORY.md"
 
-    user_name = agent_name = role = style = seed = ""
+    user_name = agent_name = role = seed = ""
     if not (identity_path.exists() and user_path.exists() and memory_path.exists()):
         print("\nAgent setup (press Enter to skip a question):")
     if not user_path.exists():
@@ -404,8 +400,6 @@ def run_init(base_path: Path) -> None:
     if not identity_path.exists():
         agent_name = _prompt_line("Agent's name")
         role = _prompt_line("Agent's role", "personal assistant")
-    if not user_path.exists():
-        style = _prompt_line("Communication style (terse/normal/detailed)", "normal")
     if not memory_path.exists():
         seed = _prompt_line("One thing the agent should remember about you")
 
@@ -419,11 +413,8 @@ def run_init(base_path: Path) -> None:
             }), root=base_path)
         user_src = template_workspace / "USER.md"
         if user_src.is_file() and not user_path.exists():
-            prefs = f"Communication style: {style}." if style else ""
             _write_if_missing(user_path, _render_template(user_src, {
                 _USER_NAME_PLACEHOLDER: user_name,
-                _USER_LOCATION_PLACEHOLDER: f"Timezone: {tz}",
-                _USER_PREFERENCES_PLACEHOLDER: prefs,
             }), root=base_path)
         memory_src = template_workspace / "MEMORY.md"
         if memory_src.is_file() and not memory_path.exists():

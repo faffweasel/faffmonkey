@@ -9,8 +9,6 @@ from faffmonkey.cli.init import (
     _AGENT_NAME_PLACEHOLDER,
     _AGENT_ROLE_PLACEHOLDER,
     _USER_NAME_PLACEHOLDER,
-    _USER_LOCATION_PLACEHOLDER,
-    _USER_PREFERENCES_PLACEHOLDER,
     _MEMORY_SEED_PLACEHOLDER,
     _parse_active_hours,
     _check_no_symlink_components,
@@ -19,6 +17,7 @@ from faffmonkey.cli.init import (
     ensure_extensions_writable,
     run_init,
 )
+from faffmonkey.runtime.bootstrap import strip_html_comments
 
 
 @pytest.fixture
@@ -157,7 +156,7 @@ class TestInit:
 
     def test_invalid_timezone_rejected_and_reprompted(self, project_dir):
         project_dir.mkdir()
-        inputs = iter(["n", "Nope/Fake", "Europe/London", "", "", "", "", "", ""])
+        inputs = iter(["n", "Nope/Fake", "Europe/London", "", "", "", "", ""])
         with patch("builtins.input", side_effect=inputs):
             run_init(project_dir)
 
@@ -171,7 +170,7 @@ class TestInit:
         config_path = state_dir / "config.json"
         config_path.write_text(json.dumps({"timezone": "UTC", "custom": 42}))
 
-        inputs = iter(["n", "Asia/Tokyo", "", "", "", "", "", ""])
+        inputs = iter(["n", "Asia/Tokyo", "", "", "", "", ""])
         with patch("builtins.input", side_effect=inputs):
             run_init(project_dir)
 
@@ -205,10 +204,10 @@ class TestInit:
 
     def test_gibberish_confirmation_reprompts(self, project_dir):
         project_dir.mkdir()
-        inputs = iter(["gfdgd", "y", "", "", "", "", "", ""])
+        inputs = iter(["gfdgd", "y", "", "", "", "", ""])
         with patch("builtins.input", side_effect=inputs) as mock_input:
             run_init(project_dir)
-        assert mock_input.call_count == 8
+        assert mock_input.call_count == 7
 
     def test_import_does_not_call_find_project_root(self):
         import importlib
@@ -272,7 +271,7 @@ class TestTimezoneSelection:
 
     def test_undetected_timezone_requires_an_answer(self, project_dir, capsys):
         project_dir.mkdir()
-        with patch("builtins.input", side_effect=["", "London", "", *[""] * 6]) as ask:
+        with patch("builtins.input", side_effect=["", "London", "", *[""] * 5]) as ask:
             run_init(project_dir)
 
         config = json.loads((project_dir / "state" / "config.json").read_text())
@@ -298,14 +297,14 @@ class TestTimezoneSelection:
     def test_city_and_zone_names_save_listed_spelling(self, project_dir, answers, expected):
         project_dir.mkdir()
         with (
-            patch("builtins.input", side_effect=[*answers, *[""] * 6]) as ask,
+            patch("builtins.input", side_effect=[*answers, *[""] * 5]) as ask,
             patch("faffmonkey.cli.init.ZoneInfo") as zone_info,
         ):
             run_init(project_dir)
 
         config = json.loads((project_dir / "state" / "config.json").read_text())
         assert config["timezone"] == expected
-        assert ask.call_count == len(answers) + 6
+        assert ask.call_count == len(answers) + 5
         zone_info.assert_not_called()
 
     @pytest.mark.parametrize("number, expected", [
@@ -316,7 +315,7 @@ class TestTimezoneSelection:
     ])
     def test_number_selects_the_displayed_zone(self, project_dir, capsys, number, expected):
         project_dir.mkdir()
-        with patch("builtins.input", side_effect=["san", str(number), *[""] * 6]):
+        with patch("builtins.input", side_effect=["san", str(number), *[""] * 5]):
             run_init(project_dir)
 
         output = capsys.readouterr().out
@@ -327,7 +326,7 @@ class TestTimezoneSelection:
     @pytest.mark.parametrize("choice", ["", "0", "5", "-1", "London", "²"])
     def test_invalid_number_returns_to_city_prompt(self, project_dir, choice):
         project_dir.mkdir()
-        with patch("builtins.input", side_effect=["san", choice, "utc", *[""] * 6]) as ask:
+        with patch("builtins.input", side_effect=["san", choice, "utc", *[""] * 5]) as ask:
             run_init(project_dir)
 
         config = json.loads((project_dir / "state" / "config.json").read_text())
@@ -340,7 +339,7 @@ class TestTimezoneSelection:
     ])
     def test_unresolved_city_asks_again(self, project_dir, capsys, text, message):
         project_dir.mkdir()
-        with patch("builtins.input", side_effect=[text, "utc", *[""] * 6]) as ask:
+        with patch("builtins.input", side_effect=[text, "utc", *[""] * 5]) as ask:
             run_init(project_dir)
 
         output = capsys.readouterr().out
@@ -354,7 +353,7 @@ class TestTimezoneSelection:
 
     def test_configured_utc_is_offered_on_rerun(self, project_dir, capsys):
         project_dir.mkdir()
-        with patch("builtins.input", side_effect=["utc", *[""] * 6]):
+        with patch("builtins.input", side_effect=["utc", *[""] * 5]):
             run_init(project_dir)
         capsys.readouterr()
 
@@ -384,7 +383,7 @@ class TestTimezoneSelection:
     ])
     def test_eof_at_any_timezone_question_saves_utc(self, project_dir, answers):
         project_dir.mkdir()
-        with patch("builtins.input", side_effect=[*answers, *[""] * 6]):
+        with patch("builtins.input", side_effect=[*answers, *[""] * 5]):
             run_init(project_dir)
 
         config = json.loads((project_dir / "state" / "config.json").read_text())
@@ -507,40 +506,45 @@ class TestSymlinkRefusal:
 
 
 class TestInitIdentity:
-    _ANSWERS = ["y", "", "Alex", "Scout", "trip planner", "concise", "Based in Lisbon"]
+    _ANSWERS = ["n", "Pacific/Auckland", "6-21", "Alex", "Scout", "trip planner", "Based in Lisbon"]
 
     @pytest.mark.parametrize("template, placeholder, answer", [
         ("IDENTITY.md", _AGENT_NAME_PLACEHOLDER, "Scout"),
         ("IDENTITY.md", _AGENT_ROLE_PLACEHOLDER, "trip planner"),
         ("USER.md", _USER_NAME_PLACEHOLDER, "Alex"),
-        ("USER.md", _USER_LOCATION_PLACEHOLDER, "Pacific/Auckland"),
-        ("USER.md", _USER_PREFERENCES_PLACEHOLDER, "concise"),
         ("MEMORY.md", _MEMORY_SEED_PLACEHOLDER, "Based in Lisbon"),
     ])
     def test_renders_answers_without_placeholders(self, project_dir, template, placeholder, answer):
         """Each setup answer replaces its placeholder in the installed file."""
         project_dir.mkdir()
-        answers = ["n", "Pacific/Auckland", *self._ANSWERS[1:]]
-        with patch("builtins.input", side_effect=iter(answers)):
+        with patch("builtins.input", side_effect=iter(self._ANSWERS)):
             run_init(project_dir)
 
         rendered = (project_dir / "workspace" / template).read_text()
         assert answer in rendered
         assert placeholder not in rendered
 
-    def test_identity_values_written(self, project_dir):
+    def test_only_answered_identity_facts_reach_the_model(self, project_dir):
+        """Setup exposes identity facts while optional guidance stays out of the prompt."""
         project_dir.mkdir()
-        with patch("builtins.input", side_effect=iter(self._ANSWERS)):
+        with patch("builtins.input", side_effect=iter(self._ANSWERS)) as ask:
             run_init(project_dir)
 
+        assert ask.call_count == len(self._ANSWERS)
+        assert all("communication style" not in call.args[0].lower() for call in ask.call_args_list)
+
         identity = (project_dir / "workspace" / "IDENTITY.md").read_text()
-        assert "Scout" in identity
-        assert "trip planner" in identity
+        assert [line.strip() for line in strip_html_comments(identity).splitlines() if line.strip()] == [
+            "# IDENTITY.md", "Name: Scout", "Role: trip planner",
+        ]
 
         user = (project_dir / "workspace" / "USER.md").read_text()
-        assert "Alex" in user
-        assert "Communication style: concise." in user
-        assert "Timezone:" in user
+        assert [line.strip() for line in strip_html_comments(user).splitlines() if line.strip()] == [
+            "# USER.md", "Name: Alex",
+        ]
+        config = json.loads((project_dir / "state" / "config.json").read_text())
+        assert config["timezone"] == "Pacific/Auckland"
+        assert "Pacific/Auckland" not in user
 
         memory = (project_dir / "workspace" / "MEMORY.md").read_text()
         assert "- Based in Lisbon" in memory
@@ -552,12 +556,11 @@ class TestInitIdentity:
         _run_init_noninteractive(project_dir)
 
         identity = (project_dir / "workspace" / "IDENTITY.md").read_text()
-        assert "<!-- Your agent's name -->" in identity
-        assert "personal assistant" in identity
+        assert "Name: <!-- Your agent's name -->" in identity
+        assert "Role: personal assistant" in identity
 
         user = (project_dir / "workspace" / "USER.md").read_text()
-        assert "<!-- Your name -->" in user
-        assert "Communication style: normal." in user
+        assert "Name: <!-- Your name -->" in user
 
         memory = (project_dir / "workspace" / "MEMORY.md").read_text()
         assert "## Key facts" in memory

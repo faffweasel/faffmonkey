@@ -70,11 +70,10 @@ mounts, and each `./bin/faff` writes only to its own data root.
 
 `faff init` asks a short setup: timezone (detected and confirmed),
 the heartbeat's active hours (the window in which it may
-message you), your name, the agent's name, its role, your preferred
-communication style, and one thing the agent should remember about
-you. Every question can be skipped with Enter except the timezone
-when detection fails, as in the container: you must type a city or
-zone name. Skipped identity answers leave template placeholders to
+message you), your name, the agent's name, its role, and one thing the
+agent should remember about you. Every question can be skipped with
+Enter except the timezone when detection fails, as in the container:
+you must type a city or zone name. Skipped identity answers leave template placeholders to
 edit later. Re-running init offers the
 configured values as defaults and never touches identity files that
 already exist.
@@ -251,8 +250,8 @@ backups/                Snapshots from faff backup, faff update and restore (070
 | File | Source | Content |
 |---|---|---|
 | `workspace/SOUL.md` | template | Values, personality, boundaries |
-| `workspace/IDENTITY.md` | template | Name and role; optional appearance and backstory |
-| `workspace/USER.md` | template | Who you are |
+| `workspace/IDENTITY.md` | template | Name and role as `Label: value` lines; optional fields in a comment; longer content under its own `##` heading |
+| `workspace/USER.md` | template | Your name as a `Label: value` line; optional facts in a comment; longer topics under their own `##` headings |
 | `workspace/AGENTS.md` | template | Working rules: output style, tool use, memory, its own files |
 | `workspace/HEARTBEAT.md` | template | What the heartbeat watches for |
 | `workspace/skills/*` | template | Built-in skills |
