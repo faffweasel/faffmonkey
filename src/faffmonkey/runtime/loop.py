@@ -23,6 +23,7 @@ from faffmonkey.config import (
     read_json_object,
     write_json_object,
 )
+from faffmonkey.runtime.bootstrap import BootstrapResult, with_style_reminder
 from faffmonkey.runtime.goal import (
     GoalState,
     check_goal_done,
@@ -524,9 +525,10 @@ class AgentLoop:
         transcriber: Transcriber | None = None,
         synthesiser: Synthesiser | None = None,
         state_dir: Path | None = None,
-        system_prompt_fn: Callable[[], str] | None = None,
+        system_prompt_fn: Callable[[], BootstrapResult] | None = None,
         conversation_slot: str | None = None,
         config_readonly: bool = False,
+        reminder: str = "",
     ) -> None:
         self.resolve_provider = resolve_provider
         self.config = config
@@ -537,6 +539,7 @@ class AgentLoop:
         self.last_response_empty = False
         self.channel = channel
         self.system_prompt = system_prompt
+        self._reminder = reminder
         self._system_prompt_fn = system_prompt_fn
         self._workspace = workspace
         self._context_window = context_window
@@ -880,7 +883,7 @@ class AgentLoop:
     def _complete_once(self, model_config: ModelConfig) -> CompletionResponse:
         messages = self._build_messages()
         request = CompletionRequest(
-            messages=messages,
+            messages=with_style_reminder(messages, self._reminder, model_config.reminder_role),
             model=model_config.model,
             tools=self._tools.schemas() if self._tools is not None else None,
         )
@@ -900,7 +903,7 @@ class AgentLoop:
         for fb_model in self.config.fallback_models:
             fb_provider = self.resolve_provider(fb_model)
             fb_request = CompletionRequest(
-                messages=messages,
+                messages=with_style_reminder(messages, self._reminder, fb_model.reminder_role),
                 model=fb_model.model,
                 tools=self._tools.schemas() if self._tools is not None else None,
             )
@@ -1232,7 +1235,9 @@ class AgentLoop:
         if self._system_prompt_fn is None:
             return
         try:
-            self.system_prompt = self._system_prompt_fn()
+            bootstrap = self._system_prompt_fn()
+            self.system_prompt = bootstrap.text
+            self._reminder = bootstrap.reminder
         except Exception:
             # A broken workspace file must not take the turn down; the
             # previous prompt is stale but usable.

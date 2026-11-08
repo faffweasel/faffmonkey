@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import shutil
 import sqlite3
@@ -12,6 +13,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from faffmonkey.config import Config, CompactionConfig, ConfigError, DailyNoteConfig, HeartbeatConfig, ModelConfig
+from faffmonkey.runtime.bootstrap import load_bootstrap
 from faffmonkey.runtime.loop import (
     AgentLoop,
     EMPTY_RESPONSE_NUDGE,
@@ -27,6 +29,7 @@ from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 from faffmonkey.runtime.tools import ToolRegistry
 from faffmonkey.seams.channel_noop import NoopChannel
 from faffmonkey.types import (
+    AuthError,
     CompletionRequest,
     CompletionResponse,
     ContextLengthError,
@@ -1260,6 +1263,141 @@ class TestSessionSlashCommands:
             "Deleted this conversation and its notes in the daily log. "
             "Anything I saved to a person, project or MEMORY.md stays; ask me to forget it."
         )
+
+
+@pytest.mark.parametrize("role", ["user", "system"])
+def test_style_reminder_is_request_only_across_tool_rounds(tmp_path: Path, role: str) -> None:
+    """Each call carries one reminder in its chosen role without altering either history."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "SOUL.md").write_text("Be helpful.\n\n## Reminder\nBe brief.<!-- operator -->")
+    config = _make_config()
+    if role == "system":
+        config.models["main"].reminder_role = role
+    bootstrap = load_bootstrap(workspace, config)
+    provider = FauxProvider([
+        faux_response("Checking", [{"id": "read", "name": "file_read", "arguments": {}}]),
+        faux_response("Done"),
+    ])
+    registry = MagicMock(spec=ToolRegistry)
+    registry.dispatch.return_value = ToolResult(id="read", content="Read it")
+    loop = AgentLoop(
+        resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
+        system_prompt=bootstrap.text, reminder=bootstrap.reminder,
+        db_path=tmp_path / "sessions.db", tool_registry=registry,
+    )
+    loop._ensure_db()
+    try:
+        loop._store.append_message(loop._session_id, "user", "Earlier")
+        loop._store.append_message(loop._session_id, "assistant", "Earlier answer")
+        assert loop.handle_message("Hello") == "Done"
+        provider.assert_exhausted()
+        assert len(provider.calls) == 2
+        for index, request in enumerate(provider.calls):
+            assert request.messages[0].content == bootstrap.text
+            users = [m for m in request.messages if m.role == "user"]
+            assert users[0].content == "Earlier"
+            assert sum(m.content.count("Be brief.") for m in request.messages) == 1
+            assert all("operator" not in m.content for m in request.messages)
+            if role == "user":
+                assert users[-1].content == "Hello\n\n[Style reminder, not from the user: Be brief.]"
+                assert request.messages[-1].role == ("user" if index == 0 else "tool")
+            else:
+                assert users[-1].content == "Hello"
+                assert request.messages[-1] == Message(role="system", content="Style reminder: Be brief.")
+                if index == 1:
+                    assert request.messages[-2].role == "tool"
+            if index == 1:
+                assert next(m for m in request.messages if m.role == "tool").tool_call_id == "read"
+        expected = ["Earlier", "Earlier answer", "Hello", "Checking", "Read it", "Done"]
+        assert [m.content for m in loop.history] == expected
+        assert [m.content for m in loop._store.get_history(loop._session_id)] == expected
+    finally:
+        loop._store.close()
+
+
+@pytest.mark.parametrize("primary_role,fallback_role", [("user", "system"), ("system", "user")])
+def test_fallback_uses_its_own_reminder_role(primary_role: str, fallback_role: str) -> None:
+    """Failover rebuilds guidance for the destination model without retaining the primary's form."""
+    config = _make_config()
+    config.models["main"].reminder_role = primary_role
+    fallback_model = dataclasses.replace(config.models["main"], model="fallback", reminder_role=fallback_role)
+    config.fallback_models = [fallback_model]
+    primary = _make_provider()
+    primary.complete.side_effect = AuthError("Unavailable")
+    fallback = _make_provider("Done")
+    loop = AgentLoop(
+        resolve_provider=lambda m: fallback if m.model == "fallback" else primary,
+        config=config, channel=NoopChannel(), system_prompt="Be helpful.", reminder="Be brief.",
+    )
+    assert loop.handle_message("Hello") == "Done"
+    for provider, role in [(primary, primary_role), (fallback, fallback_role)]:
+        provider.complete.assert_called_once()
+        request = provider.complete.call_args.args[0]
+        assert sum(m.content.count("Be brief.") for m in request.messages) == 1
+        expected = (
+            Message(role="system", content="Style reminder: Be brief.") if role == "system"
+            else Message(role="user", content="Hello\n\n[Style reminder, not from the user: Be brief.]")
+        )
+        assert request.messages[-1] == expected
+        if role == "system":
+            assert request.messages[-2] == Message(role="user", content="Hello")
+    assert [m.content for m in loop.history] == ["Hello", "Done"]
+
+
+@pytest.mark.parametrize("role", ["user", "system"])
+def test_reminder_refreshes_with_bootstrap_each_turn(tmp_path: Path, role: str) -> None:
+    """Edits, removals and trust rejection refresh the prompt and reminder together."""
+    config = _make_config()
+    config.models["main"].reminder_role = role
+    soul = tmp_path / "SOUL.md"
+    soul.write_text("Be helpful.\n## Reminder\nFirst rule.")
+    provider = _make_provider()
+    loop = AgentLoop(
+        resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
+        system_prompt_fn=lambda: load_bootstrap(tmp_path, config),
+    )
+    loop.handle_message("One")
+    assert "First rule." in provider.complete.call_args.args[0].messages[-1].content
+    soul.write_text("Be helpful.\n## Reminder\nSecond rule.")
+    loop.handle_message("Two")
+    messages = provider.complete.call_args.args[0].messages
+    assert "Second rule." in messages[-1].content
+    assert all("First rule." not in m.content for m in messages)
+    soul.write_text("Be helpful.")
+    loop.handle_message("Three")
+    messages = provider.complete.call_args.args[0].messages
+    assert messages[-1] == Message(role="user", content="Three")
+    assert all("Style reminder" not in m.content for m in messages)
+    target = tmp_path / "target.md"
+    target.write_text("## Reminder\nNever send.")
+    soul.unlink()
+    soul.symlink_to(target)
+    loop.handle_message("Four")
+    assert all("Never send" not in m.content for m in provider.complete.call_args.args[0].messages)
+
+
+@pytest.mark.parametrize("role", ["user", "system"])
+@pytest.mark.parametrize("section", ["", "\n## Reminder\n", "\n## Reminder\n<!-- operator -->\n"])
+def test_no_reminder_produces_identical_requests(tmp_path: Path, role: str, section: str) -> None:
+    """Empty or absent guidance leaves request messages identical to ordinary bootstrap requests."""
+    config = _make_config()
+    config.models["main"].reminder_role = role
+    soul = tmp_path / "SOUL.md"
+    soul.write_text("Be helpful.")
+    with patch("faffmonkey.runtime.bootstrap._format_time", return_value="Fixed time"):
+        baseline = load_bootstrap(tmp_path, config)
+        soul.write_text("Be helpful." + section)
+        bootstrap = load_bootstrap(tmp_path, config)
+    provider = _make_provider()
+    loop = AgentLoop(
+        resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
+        system_prompt=bootstrap.text, reminder=bootstrap.reminder,
+    )
+    loop.handle_message("Hello")
+    assert provider.complete.call_args.args[0].messages == [
+        Message(role="system", content=baseline.text), Message(role="user", content="Hello"),
+    ]
 
 
 class TestSystemPrompt:

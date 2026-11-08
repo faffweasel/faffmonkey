@@ -96,6 +96,64 @@ def test_prompt_comments_preserve_fenced_code_and_unclosed_text(content, expecte
     assert strip_html_comments(content) == expected
 
 
+@pytest.mark.parametrize("mode", ["full", "cron"])
+@pytest.mark.parametrize("wrap", [False, True])
+@pytest.mark.parametrize("after", ["", "\n## After\nKeep this too."])
+def test_soul_reminder_is_separate_from_system_prompt(tmp_path: Path, mode: str, wrap: bool, after: str) -> None:
+    """Only the reminder body moves; surrounding sections and disk bytes remain intact."""
+    before = "# SOUL.md\n\n## Before\nKeep this.\n\n"
+    soul = before + "## Reminder\n\n<!-- operator --> Be<!-- hidden --> brief. \n\n### Detail\nStay plain.\n" + after
+    _make_workspace(tmp_path, {"SOUL.md": soul})
+    result = load_bootstrap(tmp_path / "workspace", _make_config(), mode=mode, wrap=wrap)
+    assert result.reminder == "Be brief. \n\n### Detail\nStay plain."
+    assert "## Reminder" not in result.text
+    assert "Be brief" not in result.text
+    assert "Stay plain" not in result.text
+    expected_soul = (before + after.lstrip("\n")).strip()
+    assert result.text.startswith(expected_soul)
+    assert result.file_tokens["SOUL.md"] == count_tokens(expected_soul)
+    assert (tmp_path / "workspace" / "SOUL.md").read_text() == soul
+
+
+@pytest.mark.parametrize("section", ["", "\n\n## Reminder\n", "\n\n## Reminder\n <!-- operator\n only --> \n"])
+def test_absent_or_empty_reminder_leaves_bootstrap_unchanged(tmp_path: Path, section: str) -> None:
+    """An absent or comment-only reminder supplies no request guidance."""
+    _make_workspace(tmp_path, {"SOUL.md": "# SOUL.md\nBe helpful."})
+    workspace = tmp_path / "workspace"
+    with patch("faffmonkey.runtime.bootstrap._format_time", return_value="Fixed time"):
+        baseline = load_bootstrap(workspace, _make_config())
+        (workspace / "SOUL.md").write_text("# SOUL.md\nBe helpful." + section)
+        result = load_bootstrap(workspace, _make_config())
+    assert result == baseline
+    assert result.reminder == ""
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~~"])
+def test_reminder_headings_in_fenced_examples_are_text(tmp_path: Path, fence: str) -> None:
+    """Fenced headings neither start nor end the reminder section."""
+    before = f"# SOUL.md\n{fence}markdown\n## Reminder\nExample.\n{fence}\n\n"
+    body = f"Be brief.\n{fence}\n## Example heading\n<!-- literal -->\n{fence}"
+    _make_workspace(tmp_path, {"SOUL.md": before + "## Reminder\n" + body + "\n## After\nKeep."})
+    result = load_bootstrap(tmp_path / "workspace", _make_config())
+    assert result.reminder == body
+    assert before in result.text
+    assert "## After\nKeep." in result.text
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_omitted_soul_supplies_no_reminder(tmp_path: Path, missing: bool) -> None:
+    """A missing or trust-rejected SOUL cannot supply trailing instructions."""
+    _make_workspace(tmp_path)
+    workspace = tmp_path / "workspace"
+    if not missing:
+        target = workspace / "other.md"
+        target.write_text("## Reminder\nDo not send this.")
+        (workspace / "SOUL.md").symlink_to(target)
+    result = load_bootstrap(workspace, _make_config())
+    assert result.reminder == ""
+    assert "Do not send this" not in result.text
+
+
 @pytest.mark.parametrize("mode,filename", [
     (mode, filename)
     for mode in ("full", "cron")

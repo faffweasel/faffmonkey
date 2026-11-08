@@ -168,6 +168,7 @@ def cmd_chat(args: argparse.Namespace) -> None:
         config=runtime.config,
         channel=channel,
         system_prompt=bootstrap.text,
+        reminder=bootstrap.reminder,
         context_window=runtime.config.resolve_model("conversation").context_window,
         # Rebuilt per turn so the clock, daily logs and MEMORY.md keep
         # advancing in a long-running process.
@@ -175,7 +176,7 @@ def cmd_chat(args: argparse.Namespace) -> None:
             workspace_dir, runtime.config, mode="full", wrap=True,
             trust_store=load_trust_store(state_dir),
             tools=tool_registry.offered(),
-        ).text,
+        ),
         db_path=state_dir / "sessions.db",
         state_dir=state_dir,
         session_key=MAIN_SESSION_KEY,
@@ -282,6 +283,7 @@ def cmd_run(args: argparse.Namespace) -> None:
             config=runtime.config,
             channel=channel,
             system_prompt=bootstrap.text,
+            reminder=bootstrap.reminder,
             context_window=runtime.config.resolve_model("conversation").context_window,
             # Rebuilt per turn so the clock, daily logs and MEMORY.md keep
             # advancing in a long-running process.
@@ -289,7 +291,7 @@ def cmd_run(args: argparse.Namespace) -> None:
                 workspace_dir, runtime.config, mode="full", wrap=True,
                 trust_store=load_trust_store(state_dir),
                 tools=registry.offered(),
-            ).text,
+            ),
             db_path=db_path,
             state_dir=state_dir,
             channel_id=name,

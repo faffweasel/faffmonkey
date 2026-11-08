@@ -130,6 +130,17 @@ The gap stays fixed across provider calls in the turn, rounds down to
 whole minutes under an hour, hours under a day, then days (singular for
 one), and the marker is never stored or added to in-memory history.
 
+Every request using bootstrap also carries SOUL.md's non-empty `## Reminder`
+body, with comments removed, in the form chosen by that model's
+`reminder_role`. The default `user` appends a blank line and
+`[Style reminder, not from the user: <text>]` to the latest user message,
+before any following tool calls and results. With `system`, the last
+message is `Style reminder: <text>`, after tool results too. Each fallback
+gets its own form. Like the gap marker, the reminder exists only in the
+request, never in stored or in-memory history. This includes cron and
+heartbeat requests and their follow-ups. Compaction, daily capture and
+rollover build their own system prompts and receive no reminder.
+
 A failing turn does not take the channel with it. `run()` contains
 errors per message, replies with the failure, and keeps listening, so
 a provider outage is visible in the conversation rather than killing
@@ -221,6 +232,12 @@ bootstrap; main jobs include conversation history but have no tools.
 The heartbeat runs the watchdog first. When triggered, it starts an
 agent turn with the full bootstrap and adds the triggers, readings,
 HEARTBEAT.md and recent announcements to the job prompt.
+
+SOUL.md's level-two `## Reminder` section, through the next level-two
+heading or the end of the file, is left out of the system prompt. Its
+body is trimmed after the same HTML comment removal as the rest of the
+file and passed separately to request assembly. Missing or empty sections
+add nothing. If bootstrap skips SOUL.md, it supplies no reminder either.
 
 Four places remove every complete HTML comment (`<!-- ... -->`),
 including multiline comments, outside backtick or tilde fenced code

@@ -7,7 +7,7 @@ import shutil
 import tempfile
 import threading
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -17,6 +17,7 @@ from faffmonkey.runtime.ingest import ingest as ingest_content
 from faffmonkey.runtime.skills import parse_frontmatter, scan_skills
 from faffmonkey.runtime.tokens import count_tokens
 from faffmonkey.runtime.trust import ALWAYS_TRUSTED, TrustEntry, read_and_check_trust
+from faffmonkey.types import Message
 
 logger = logging.getLogger(__name__)
 
@@ -67,10 +68,58 @@ _CORE_DESCRIPTION = (
 class BootstrapResult:
     text: str
     file_tokens: dict[str, int] = field(default_factory=dict)
+    reminder: str = ""
 
 
 _MAX_FILE_BYTES = 1024 * 1024
 _PROMPT_MARKUP = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)|<!--", re.MULTILINE)
+_SOUL_MARKUP = re.compile(
+    r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)|^ {0,3}##[ \t]+([^\r\n]*)", re.MULTILINE,
+)
+
+
+def _split_reminder(content: str) -> tuple[str, str]:
+    """Separate SOUL's reminder without treating fenced examples as sections."""
+    fence = ""
+    start: int | None = None
+    body_start = 0
+    for match in _SOUL_MARKUP.finditer(content):
+        marker, suffix, heading = match.groups()
+        if marker is not None:
+            if fence:
+                if marker[0] == fence[0] and len(marker) >= len(fence) and not suffix.strip():
+                    fence = ""
+            elif marker[0] == "~" or "`" not in suffix:
+                fence = marker
+        elif not fence:
+            if start is not None:
+                return (
+                    (content[:start] + content[match.start():]).strip(),
+                    content[body_start:match.start()].strip(),
+                )
+            if heading.strip() == "Reminder":
+                start, body_start = match.start(), match.end()
+    if start is not None:
+        return content[:start].strip(), content[body_start:].strip()
+    return content, ""
+
+
+def with_style_reminder(messages: list[Message], reminder: str, role: str) -> list[Message]:
+    """Add bootstrap guidance to a request copy, keeping conversation history verbatim."""
+    if not reminder:
+        return messages
+    result = list(messages)
+    if role == "system":
+        result.append(Message(role="system", content=f"Style reminder: {reminder}"))
+    else:
+        for i in range(len(result) - 1, -1, -1):
+            if result[i].role == "user":
+                result[i] = replace(
+                    result[i],
+                    content=f"{result[i].content or ''}\n\n[Style reminder, not from the user: {reminder}]",
+                )
+                break
+    return result
 
 
 def strip_html_comments(content: str) -> str:
@@ -500,8 +549,10 @@ def load_bootstrap(
     _trust = trust_store or {}
     file_tokens: dict[str, int] = {}
     sections: list[str] = []
+    reminder = ""
 
     def _add_file(path: Path, warn_missing: bool = False) -> None:
+        nonlocal reminder
         name = path.name
         if name in ALWAYS_TRUSTED:
             rel = str(path.relative_to(workspace))
@@ -516,6 +567,8 @@ def load_bootstrap(
                 )
                 return
             content = strip_html_comments(result.content).strip()
+            if name == "SOUL.md":
+                content, reminder = _split_reminder(content)
             if content:
                 file_tokens[name] = count_tokens(content)
                 sections.append(content)
@@ -613,4 +666,4 @@ def load_bootstrap(
             sections.append(preconscious)
 
     text = "\n\n".join(s for s in sections if s)
-    return BootstrapResult(text=text, file_tokens=file_tokens)
+    return BootstrapResult(text=text, file_tokens=file_tokens, reminder=reminder)

@@ -54,7 +54,7 @@ from faffmonkey.runtime.scheduler import (
     _record_delivery,
     MAX_RECORDED_PROMPT_CHARS,
 )
-from faffmonkey.types import CompletionResponse, TokenUsage
+from faffmonkey.types import CompletionResponse, Message, TokenUsage
 from tests.faux_provider import FauxProvider, faux_response
 
 
@@ -82,6 +82,95 @@ def _make_config(**overrides) -> Config:
     }
     defaults.update(overrides)
     return Config(**defaults)
+
+
+@pytest.mark.parametrize("mode", ["isolated", "main"])
+@pytest.mark.parametrize("role", ["user", "system"])
+@pytest.mark.parametrize("initial", ["Done", "On it.", "", "<tool_call>read</tool_call>"])
+def test_cron_reminder_on_every_request(tmp_path: Path, mode: str, role: str, initial: str) -> None:
+    """Cron initial calls and acknowledgement, empty and syntax retries each carry one reminder."""
+    from faffmonkey.runtime.session import SessionStore
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "SOUL.md").write_text("Be helpful.\n## Reminder\nBe<!-- operator --> brief.")
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    config = _make_config()
+    config.models["main"].reminder_role = role
+    responses = [faux_response(initial)]
+    if initial != "Done":
+        responses.append(faux_response("Done"))
+    provider = FauxProvider(responses)
+    job = CronJob(id="reminder", prompt="Check the weather.", session=mode)
+    if mode == "main":
+        store = SessionStore(state_dir / "sessions.db")
+        try:
+            session = store.get_or_create_main_session(MAIN_SESSION_KEY)
+            store.append_message(session.id, "user", "Earlier")
+            store.append_message(session.id, "assistant", "Earlier answer")
+        finally:
+            store.close()
+    runner = _run_main if mode == "main" else _run_isolated
+    text, _ = runner(job, config, lambda m: provider, workspace, state_dir)
+    assert text == "Done"
+    provider.assert_exhausted()
+    assert len(provider.calls) == (1 if initial == "Done" else 2)
+    for request in provider.calls:
+        assert "## Reminder" not in request.messages[0].content
+        assert "Be brief." not in request.messages[0].content
+        assert sum(m.content.count("Be brief.") for m in request.messages) == 1
+        assert all("operator" not in m.content for m in request.messages)
+        users = [m for m in request.messages if m.role == "user"]
+        if mode == "main":
+            assert users[0].content == "Earlier"
+        if role == "system":
+            assert request.messages[-1] == Message(role="system", content="Style reminder: Be brief.")
+            assert all("Style reminder" not in m.content for m in users)
+        else:
+            assert request.messages[-1].role == "user"
+            assert users[-1].content.endswith("\n\n[Style reminder, not from the user: Be brief.]")
+            assert all("Style reminder" not in m.content for m in users[:-1])
+    if mode == "main":
+        store = SessionStore(state_dir / "sessions.db")
+        try:
+            session = store.get_or_create_main_session(MAIN_SESSION_KEY)
+            history = store.get_history(session.id)
+        finally:
+            store.close()
+        assert all("Style reminder" not in m.content and "Be brief." not in m.content for m in history)
+        assert history[-1].content == "Done"
+        assert history[2].content == "Check the weather."
+    else:
+        assert not (state_dir / "sessions.db").exists()
+
+
+@pytest.mark.parametrize("role", ["user", "system"])
+def test_agent_cron_reminder_on_followup(tmp_path: Path, role: str) -> None:
+    """The ephemeral loop used by agent jobs and heartbeat retains its reminder on a second turn."""
+    from faffmonkey.runtime.scheduler import _run_agent
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "SOUL.md").write_text("Be helpful.\n## Reminder\nBe brief.")
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    config = _make_config()
+    config.models["main"].reminder_role = role
+    provider = FauxProvider([faux_response("On it."), faux_response("Done")])
+    text, _ = _run_agent(
+        CronJob(id="reminder", prompt="Check the weather."), config,
+        lambda m: provider, workspace, state_dir,
+    )
+    assert text == "Done"
+    provider.assert_exhausted()
+    assert len(provider.calls) == 2
+    for request in provider.calls:
+        assert sum(m.content.count("Be brief.") for m in request.messages) == 1
+        assert "Be brief." in request.messages[-1].content
+        assert request.messages[-1].role == role
+        assert "## Reminder" not in request.messages[0].content
+    assert not (state_dir / "sessions.db").exists()
 
 
 # -- cron parsing --

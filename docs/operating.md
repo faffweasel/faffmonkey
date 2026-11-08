@@ -323,6 +323,18 @@ scanning and wrapping. Per-file prompt token counts and NOW.md/CORE.md
 non-blank-line counts use the filtered text, so a file holding only comments
 counts as empty.
 
+Put the style rule your agent drifts from first in SOUL.md's `## Reminder`
+section, ideally one line. Its body runs through the next level-two heading
+or the end of the file. Bootstrap removes it from the system prompt and
+sends it near the end of every request instead, with HTML comments removed,
+without storing it in conversation history. An absent or empty section
+sends nothing. Each model slot and `fallback_models` entry in
+`state/config.json` can set `reminder_role`: `"user"` (the default) appends
+a labelled line to the latest user message and works on every model;
+`"system"` sends a final system instruction, after tool results too,
+but fails the request on providers or chat templates that require system
+messages first. Compaction, daily capture and rollover receive no reminder.
+
 `WORLD.md` is optional, for character agents. The operator creates it in
 `workspace/`, in the first person: home, job, places, people, routine,
 and the running jokes, nicknames and phrases shared with the user.

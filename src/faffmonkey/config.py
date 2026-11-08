@@ -152,6 +152,7 @@ class ModelConfig:
     # The bootstrap budget and the compaction threshold are fractions of
     # the model's context window, so each model carries its own.
     context_window: int = 128000
+    reminder_role: str = "user"
 
 
 @dataclass
@@ -335,6 +336,10 @@ def _parse_model(raw: dict, label: str) -> ModelConfig:
             f"model {label!r}: context_window must be a positive integer"
         )
 
+    reminder_role = raw.get("reminder_role", "user")
+    if reminder_role not in ("user", "system"):
+        raise ConfigError(f"model {label!r}: reminder_role must be 'user' or 'system'")
+
     return ModelConfig(
         provider=provider,
         model=model,
@@ -344,6 +349,7 @@ def _parse_model(raw: dict, label: str) -> ModelConfig:
         timeout=timeout,
         allow_insecure=allow_insecure,
         context_window=context_window,
+        reminder_role=reminder_role,
     )
 
 

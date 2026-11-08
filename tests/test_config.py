@@ -70,6 +70,33 @@ def test_load_valid_config(config_file):
     assert str(config.timezone) == "UTC"
 
 
+@pytest.mark.parametrize("settings,expected", [({}, "user"), ({"reminder_role": "user"}, "user"), ({"reminder_role": "system"}, "system")])
+def test_model_reminder_role_defaults_and_overrides(tmp_path: Path, settings: dict, expected: str) -> None:
+    """Slots and fallback entries independently accept the same reminder roles."""
+    model = {**MAIN_MODEL, **settings}
+    config = load_config(_write_config(
+        tmp_path, models={"main": MAIN_MODEL, "other": model}, fallback_models=[model],
+    ))
+    assert config.models["main"].reminder_role == "user"
+    assert config.models["other"].reminder_role == expected
+    assert config.fallback_models[0].reminder_role == expected
+
+
+@pytest.mark.parametrize("slot", ["main", "other", "fallback[1]"])
+@pytest.mark.parametrize("value", ["assistant", "USER", "", None, True, 1, [], {}])
+def test_invalid_reminder_role_names_slot(tmp_path: Path, slot: str, value: object) -> None:
+    """Every invalid reminder role is a ConfigError identifying its slot."""
+    model = {**MAIN_MODEL, "reminder_role": value}
+    settings = (
+        {"fallback_models": [MAIN_MODEL, model]}
+        if slot == "fallback[1]"
+        else {"models": {"main": MAIN_MODEL, slot: model}}
+    )
+    with pytest.raises(ConfigError) as exc:
+        load_config(_write_config(tmp_path, **settings))
+    assert f"model {slot!r}: reminder_role" in str(exc.value)
+
+
 @pytest.mark.parametrize("settings, expected", [
     ({}, (1, 24)),
     ({"on_failure": {}}, (1, 24)),

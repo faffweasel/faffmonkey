@@ -19,7 +19,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 from faffmonkey.config import Config, ConfigError, ModelConfig, OnFailureConfig, parse_on_failure
-from faffmonkey.runtime.bootstrap import strip_html_comments
+from faffmonkey.runtime.bootstrap import strip_html_comments, with_style_reminder
 from faffmonkey.runtime.ingest import scan_patterns, strip_invisible
 from faffmonkey.runtime.retry import run_with_timeout
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
@@ -780,6 +780,7 @@ def _ensure_plain_text(
     usage: TokenUsage,
     job_id: str,
     allow_no_reply: bool = False,
+    reminder: str = "",
 ) -> tuple[str, TokenUsage]:
     """One re-prompt if a no-tools completion emitted tool-call syntax;
     raises rather than delivering raw tool XML if it does it again."""
@@ -797,7 +798,10 @@ def _ensure_plain_text(
         Message(role="assistant", content=text),
         Message(role="user", content=nudge),
     ]
-    request = CompletionRequest(messages=retry_messages, model=model_config.model)
+    request = CompletionRequest(
+        messages=with_style_reminder(retry_messages, reminder, model_config.reminder_role),
+        model=model_config.model,
+    )
     response = _complete_with_timeout(provider, request, timeout=model_config.timeout)
     usage = usage + response.usage
     if _has_tool_syntax(response.text):
@@ -831,7 +835,7 @@ def _run_isolated(
 
     provider = resolve_provider(model_config)
     request = CompletionRequest(
-        messages=messages,
+        messages=with_style_reminder(messages, bootstrap.reminder, model_config.reminder_role),
         model=model_config.model,
     )
     response = _complete_with_timeout(provider, request, timeout=model_config.timeout)
@@ -842,16 +846,21 @@ def _run_isolated(
         logger.info("stale ack detected for job %s, re-prompting", job.id)
         messages.append(Message(role="assistant", content=text))
         messages.append(Message(role="user", content="Please provide the actual result, not just an acknowledgement."))
-        request = CompletionRequest(messages=messages, model=model_config.model)
+        request = CompletionRequest(
+            messages=with_style_reminder(messages, bootstrap.reminder, model_config.reminder_role),
+            model=model_config.model,
+        )
         response = _complete_with_timeout(provider, request, timeout=model_config.timeout)
         text = response.text
         usage = usage + response.usage
 
     text, usage = _retry_if_empty(
         provider, messages, model_config, text, usage, job.id,
+        reminder=bootstrap.reminder,
     )
     text, usage = _ensure_plain_text(
         provider, messages, model_config, text, usage, job.id,
+        reminder=bootstrap.reminder,
     )
     return text, usage
 
@@ -863,6 +872,7 @@ def _retry_if_empty(
     text: str,
     usage: TokenUsage,
     job_id: str,
+    reminder: str = "",
 ) -> tuple[str, TokenUsage]:
     """Up to EMPTY_RESPONSE_RETRIES nudges while the reply is blank."""
     for attempt in range(EMPTY_RESPONSE_RETRIES):
@@ -871,7 +881,10 @@ def _retry_if_empty(
         logger.warning("empty response for job %s, attempt %d/%d", job_id, attempt + 1, EMPTY_RESPONSE_RETRIES)
         messages.append(Message(role="assistant", content=""))
         messages.append(Message(role="user", content="(continue)"))
-        request = CompletionRequest(messages=messages, model=model_config.model)
+        request = CompletionRequest(
+            messages=with_style_reminder(messages, reminder, model_config.reminder_role),
+            model=model_config.model,
+        )
         response = _complete_with_timeout(provider, request, timeout=model_config.timeout)
         text = response.text
         usage = usage + response.usage
@@ -918,7 +931,10 @@ def _run_main(
             messages.append(Message(role="user", content=prompt))
 
             provider = resolve_provider(model_config)
-            request = CompletionRequest(messages=messages, model=model_config.model)
+            request = CompletionRequest(
+                messages=with_style_reminder(messages, bootstrap.reminder, model_config.reminder_role),
+                model=model_config.model,
+            )
             response = _complete_with_timeout(provider, request, timeout=model_config.timeout)
             text = response.text
             usage = response.usage
@@ -936,16 +952,21 @@ def _run_main(
                 exchange.append(("user", reprompt))
                 messages.append(Message(role="assistant", content=text))
                 messages.append(Message(role="user", content=reprompt))
-                request = CompletionRequest(messages=messages, model=model_config.model)
+                request = CompletionRequest(
+                    messages=with_style_reminder(messages, bootstrap.reminder, model_config.reminder_role),
+                    model=model_config.model,
+                )
                 response = _complete_with_timeout(provider, request, timeout=model_config.timeout)
                 text = response.text
                 usage = usage + response.usage
 
             text, usage = _retry_if_empty(
                 provider, messages, model_config, text, usage, job.id,
+                reminder=bootstrap.reminder,
             )
             text, usage = _ensure_plain_text(
                 provider, messages, model_config, text, usage, job.id,
+                reminder=bootstrap.reminder,
             )
             if text.strip():
                 exchange.append(("assistant", _redact_for_history(text, job.id)))
@@ -1314,6 +1335,7 @@ def _run_agent(
         config=config,
         channel=NoopChannel(),
         system_prompt=bootstrap.text,
+        reminder=bootstrap.reminder,
         tool_registry=registry,
         workspace=workspace,
         allow_overflow=True,
