@@ -10,9 +10,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-SKILL_DIR = os.path.dirname(SCRIPT_DIR)
-SKILL_NAME = os.path.basename(SKILL_DIR)
+SCRIPT_DIR = Path(__file__).absolute().parent
+SKILL_DIR = SCRIPT_DIR.parent
+SKILL_NAME = SKILL_DIR.name
 
 DEFAULT_API_URL = "https://openrouter.ai/api/v1/chat/completions"
 
@@ -23,11 +23,11 @@ def config_file() -> str:
     whichever script imported first."""
     workspace = os.environ.get("WORKSPACE", "")
     if not workspace:
-        workspace = os.path.dirname(os.path.dirname(SKILL_DIR))
+        workspace = SKILL_DIR.parent.parent
     # Never SKILL_DATA: as another skill's subprocess (IMAGE_GEN_CMD) this
     # inherits the caller's SKILL_DATA and would read the wrong skill's
     # config.
-    return os.path.join(workspace, "skills-data", SKILL_NAME, "config.json")
+    return str(Path(workspace) / "skills-data" / SKILL_NAME / "config.json")
 
 
 def load_config() -> dict:
@@ -35,11 +35,11 @@ def load_config() -> dict:
     skill's seed/config.json on first run and the only config read after
     that. The seed is never consulted again, so editing the installed
     skill directory changes nothing except its install hash."""
-    path = config_file()
-    if not os.path.isfile(path):
-        seed = os.path.join(SKILL_DIR, "seed", "config.json")
-        if os.path.isfile(seed):
-            os.makedirs(os.path.dirname(path), exist_ok=True)
+    path = Path(config_file())
+    if not path.is_file():
+        seed = SKILL_DIR / "seed" / "config.json"
+        if seed.is_file():
+            path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(seed, path)
             print(f"seeded {path}", file=sys.stderr)
     try:
@@ -119,15 +119,15 @@ def post_chat(
 def append_prompt_log(out_path: str, prompt: str, model: str) -> None:
     """Append {time, file, model, prompt} to prompts.jsonl beside the image,
     matching venice-ai-media, so a flat folder keeps its prompts on record."""
-    path = os.path.abspath(out_path)
+    path = Path(out_path).absolute()
     entry = {
         "time": datetime.datetime.now().isoformat(timespec="seconds"),
-        "file": os.path.basename(path),
+        "file": path.name,
         "model": model,
         "prompt": prompt,
     }
     try:
-        with open(os.path.join(os.path.dirname(path), "prompts.jsonl"), "a", encoding="utf-8") as f:
+        with open(path.parent / "prompts.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(entry) + "\n")
     except OSError as e:
         print(f"warning: could not record prompt: {e}", file=sys.stderr)

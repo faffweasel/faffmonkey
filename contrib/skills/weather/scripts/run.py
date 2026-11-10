@@ -28,8 +28,8 @@ FORECAST_STEP_SECONDS = 3 * 3600
 def _workspace() -> Path:
     workspace = os.environ.get("WORKSPACE", "")
     if not workspace:
-        script_dir = os.path.dirname(os.path.abspath(__file__))
-        workspace = os.path.normpath(os.path.join(script_dir, "..", "..", ".."))
+        script_dir = Path(__file__).absolute().parent
+        workspace = script_dir.parents[2]
     return Path(workspace)
 
 

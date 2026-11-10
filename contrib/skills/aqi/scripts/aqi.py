@@ -18,6 +18,7 @@ import os
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 TOKEN = os.environ.get("AQICN_API_KEY", "")
 BASE = "https://api.waqi.info"
@@ -163,10 +164,9 @@ def _load_location():
     candidates = []
     workspace = os.environ.get("WORKSPACE", "")
     if not workspace:
-        script_dir = os.path.dirname(os.path.abspath(__file__))
-        workspace = os.path.normpath(os.path.join(script_dir, "..", "..", ".."))
-    candidates.append(os.path.join(workspace, "config", "location.json"))
-    candidates.append(os.path.join(workspace, "location.json"))
+        workspace = Path(__file__).absolute().parents[3]
+    candidates.append(Path(workspace) / "config" / "location.json")
+    candidates.append(Path(workspace) / "location.json")
 
     for path in candidates:
         try:
@@ -189,10 +189,9 @@ def _pin_path():
     if not data_dir:
         workspace = os.environ.get("WORKSPACE", "")
         if not workspace:
-            script_dir = os.path.dirname(os.path.abspath(__file__))
-            workspace = os.path.normpath(os.path.join(script_dir, "..", "..", ".."))
-        data_dir = os.path.join(workspace, "skills-data", "aqi")
-    return os.path.join(data_dir, "config.json")
+            workspace = Path(__file__).absolute().parents[3]
+        data_dir = Path(workspace) / "skills-data" / "aqi"
+    return Path(data_dir) / "config.json"
 
 
 def load_pin():
@@ -223,7 +222,7 @@ def save_pin(pin):
         data.pop("pinned_station", None)
     else:
         data["pinned_station"] = pin
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w") as f:
         json.dump(data, f, indent=2)
         f.write("\n")

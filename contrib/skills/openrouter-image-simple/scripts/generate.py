@@ -101,7 +101,7 @@ def generate_image(prompt: str, output_path: str, input_image_path: str | None =
     model = resolve_model(model or DEFAULT_MODEL)
 
     if input_image_path:
-        if not os.path.exists(input_image_path):
+        if not Path(input_image_path).exists():
             print(f"Error: Input image not found: {input_image_path}", file=sys.stderr)
             sys.exit(1)
         data_url = load_image_as_base64(input_image_path)
@@ -179,9 +179,9 @@ def default_output() -> str:
     so both skills' output sits together and the filename says when it was
     made.
     """
-    workspace = os.environ.get("WORKSPACE", "") or os.getcwd()
+    workspace = Path(os.environ.get("WORKSPACE", "") or Path.cwd())
     stamp = dt.datetime.now().strftime("%Y-%m-%d-%H%M%S")
-    return os.path.join(workspace, "shared", "media", "openrouter", f"{stamp}.png")
+    return str(workspace / "shared" / "media" / "openrouter" / f"{stamp}.png")
 
 
 def main() -> None:

@@ -36,21 +36,22 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-SKILL_DIR = os.path.dirname(SCRIPT_DIR)
+SCRIPT_DIR = Path(__file__).absolute().parent
+SKILL_DIR = SCRIPT_DIR.parent
 
 WORKSPACE = os.environ.get("WORKSPACE", "")
 if not WORKSPACE:
-    WORKSPACE = os.path.dirname(os.path.dirname(SKILL_DIR))
+    WORKSPACE = str(SKILL_DIR.parent.parent)
 
-SKILL_DATA = os.environ.get(
-    "SKILL_DATA", os.path.join(WORKSPACE, "skills-data", "digest-engine"),
-)
+SKILL_DATA = Path(os.environ.get(
+    "SKILL_DATA", str(Path(WORKSPACE) / "skills-data" / "digest-engine"),
+))
 # Single-consumer config lives in the skill's own data dir; config/ is for
 # cross-skill files like location.json.
-DIGESTS_FILE = os.path.join(SKILL_DATA, "digests.json")
-SEEN_DIR = os.path.join(SKILL_DATA, "seen")
+DIGESTS_FILE = SKILL_DATA / "digests.json"
+SEEN_DIR = SKILL_DATA / "seen"
 
 USER_AGENT = "faffmonkey"
 
@@ -68,7 +69,7 @@ DEFAULT_DAYS = 7
 def _seen_path(digest_name):
     """Path to the seen-items file for a digest."""
     safe_name = re.sub(r'[^a-zA-Z0-9_-]', '_', digest_name.lower())
-    return os.path.join(SEEN_DIR, f"{safe_name}.json")
+    return SEEN_DIR / f"{safe_name}.json"
 
 
 def load_seen(digest_name):
@@ -77,7 +78,7 @@ def load_seen(digest_name):
     Keys are item hashes or URL hashes prefixed with "url:".
     """
     path = _seen_path(digest_name)
-    if not os.path.isfile(path):
+    if not path.is_file():
         return {}
     try:
         with open(path, encoding="utf-8") as f:
@@ -94,7 +95,7 @@ def _prune_seen(seen: dict) -> dict:
 
 def save_seen(digest_name, seen):
     """Save seen items for a digest. Auto-prunes old entries."""
-    os.makedirs(SEEN_DIR, exist_ok=True)
+    SEEN_DIR.mkdir(parents=True, exist_ok=True)
     path = _seen_path(digest_name)
 
     try:
@@ -107,8 +108,8 @@ def save_seen(digest_name, seen):
 def reset_seen(digest_name):
     """Clear seen history for a digest."""
     path = _seen_path(digest_name)
-    if os.path.isfile(path):
-        os.remove(path)
+    if path.is_file():
+        path.unlink()
         print(f"Cleared seen history: {path}")
     else:
         print(f"No seen history found for: {digest_name}")
@@ -181,7 +182,7 @@ def filter_unseen(items, seen):
 
 def load_digests():
     """Load digests config."""
-    if not os.path.isfile(DIGESTS_FILE):
+    if not DIGESTS_FILE.is_file():
         print(f"Config not found: {DIGESTS_FILE}", file=sys.stderr)
         return []
     try:

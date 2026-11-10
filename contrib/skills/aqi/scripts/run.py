@@ -26,8 +26,7 @@ READINGS_KEEP_DAYS = 7
 def _workspace() -> Path:
     workspace = os.environ.get("WORKSPACE", "")
     if not workspace:
-        script_dir = os.path.dirname(os.path.abspath(__file__))
-        workspace = os.path.normpath(os.path.join(script_dir, "..", "..", ".."))
+        workspace = Path(__file__).absolute().parents[3]
     return Path(workspace)
 
 

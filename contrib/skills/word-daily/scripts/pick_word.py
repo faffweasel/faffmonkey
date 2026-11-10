@@ -27,19 +27,18 @@ import os
 import random
 import sys
 from datetime import datetime, timedelta
+from pathlib import Path
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-SKILL_DIR = os.path.dirname(SCRIPT_DIR)
+SCRIPT_DIR = Path(__file__).absolute().parent
+SKILL_DIR = SCRIPT_DIR.parent
 
-WORKSPACE = os.environ.get("WORKSPACE", "")
-if not WORKSPACE:
-    WORKSPACE = os.path.dirname(os.path.dirname(SKILL_DIR))
-SKILL_DATA = os.environ.get(
-    "SKILL_DATA", os.path.join(WORKSPACE, "skills-data", "word-daily"),
-)
+WORKSPACE = Path(os.environ.get("WORKSPACE") or SKILL_DIR.parent.parent)
+SKILL_DATA = Path(os.environ.get(
+    "SKILL_DATA", WORKSPACE / "skills-data" / "word-daily",
+))
 
-WORDS_PATH = os.path.join(SKILL_DATA, "words.json")
-STATE_PATH = os.path.join(SKILL_DATA, "word-state.json")
+WORDS_PATH = SKILL_DATA / "words.json"
+STATE_PATH = SKILL_DATA / "word-state.json"
 
 # User scores: 0=skip, 1=no idea, 2=hard, 3=ok, 4=easy, 5=already know.
 # 1 is an SM-2 fail; 2-5 are passes at this SM-2 quality (0-5 scale).
@@ -104,7 +103,7 @@ def load_state() -> dict:
 
 
 def save_state(state: dict) -> None:
-    os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
+    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
     with open(STATE_PATH, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2, ensure_ascii=False)
 

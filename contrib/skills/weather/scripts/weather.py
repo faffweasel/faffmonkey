@@ -23,12 +23,10 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-SKILL_DIR = os.path.dirname(SCRIPT_DIR)
+SCRIPT_DIR = Path(__file__).absolute().parent
+SKILL_DIR = SCRIPT_DIR.parent
 
-WORKSPACE = os.environ.get("WORKSPACE", "")
-if not WORKSPACE:
-    WORKSPACE = os.path.dirname(os.path.dirname(SKILL_DIR))
+WORKSPACE = Path(os.environ.get("WORKSPACE") or SKILL_DIR.parent.parent)
 
 API_KEY = os.environ.get("OPENWEATHERMAP_API_KEY", "")
 BASE = "https://api.openweathermap.org"
@@ -64,7 +62,7 @@ def coordinate_problem(lat: float, lng: float) -> str:
 
 def _load_location():
     """Return (lat, lon, city) from workspace/config/location.json or None."""
-    path = Path(WORKSPACE) / "config" / "location.json"
+    path = WORKSPACE / "config" / "location.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):

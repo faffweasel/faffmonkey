@@ -16,11 +16,11 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-SKILL_DIR = os.path.dirname(SCRIPT_DIR)
+SCRIPT_DIR = Path(__file__).absolute().parent
+SKILL_DIR = SCRIPT_DIR.parent
 
 WORKSPACE = Path(os.environ.get("WORKSPACE", "")) if os.environ.get("WORKSPACE") \
-    else Path(SKILL_DIR).parent.parent
+    else SKILL_DIR.parent.parent
 MEMORY_DIR = WORKSPACE / "memory"
 DAILY_DIR = MEMORY_DIR / "daily"
 STATE_DIR = MEMORY_DIR / "state-of-me"

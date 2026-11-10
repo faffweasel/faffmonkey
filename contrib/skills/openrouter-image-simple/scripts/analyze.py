@@ -11,9 +11,9 @@ Requires OPENROUTER_API_KEY environment variable.
 Vision model configured in skills-data/openrouter-image-simple/config.json.
 """
 
-import os
 import sys
 import json
+from pathlib import Path
 
 from openrouter_common import (
     DEFAULT_API_URL,
@@ -32,7 +32,7 @@ def analyze_image(image_path: str, prompt: str, model: str | None = None) -> str
     api_key = get_api_key()
     model = model or DEFAULT_VISION_MODEL
 
-    if not os.path.exists(image_path):
+    if not Path(image_path).exists():
         print(f"Error: Image not found: {image_path}", file=sys.stderr)
         sys.exit(1)
 

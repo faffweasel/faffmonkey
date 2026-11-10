@@ -10,11 +10,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-SKILL_DIR = os.path.dirname(SCRIPT_DIR)
-WORKSPACE = os.environ.get("WORKSPACE", "")
-if not WORKSPACE:
-    WORKSPACE = os.path.dirname(os.path.dirname(SKILL_DIR))
+SCRIPT_DIR = Path(__file__).absolute().parent
+SKILL_DIR = SCRIPT_DIR.parent
+WORKSPACE = Path(os.environ.get("WORKSPACE") or SKILL_DIR.parent.parent)
 
 USER_AGENT = "faffmonkey"
 API_BASE = "https://api.venice.ai/api/v1"
@@ -201,7 +199,7 @@ def default_out_dir(prefix: str = "venice") -> Path:
     A flat folder with timestamped filenames matches openrouter-image-simple
     and stays browsable; a folder per run scatters images and gallery files.
     """
-    base = Path(WORKSPACE) / "shared" / "media"
+    base = WORKSPACE / "shared" / "media"
     base.mkdir(parents=True, exist_ok=True)
     return base / prefix
 
@@ -246,7 +244,7 @@ def file_to_data_url(filepath: Path) -> str:
 SKILL_NAME = "venice-ai-media"
 
 
-def _config_file() -> str:
+def _config_file() -> Path:
     """Always this skill's own data dir, resolved from WORKSPACE.
 
     SKILL_DATA must not be consulted: when a script here runs as another
@@ -256,10 +254,8 @@ def _config_file() -> str:
     baking the path in at import time would pin it to whichever script
     imported first.
     """
-    workspace = os.environ.get("WORKSPACE", "")
-    if not workspace:
-        workspace = os.path.dirname(os.path.dirname(SKILL_DIR))
-    return os.path.join(workspace, "skills-data", SKILL_NAME, "config.json")
+    workspace = Path(os.environ.get("WORKSPACE") or SKILL_DIR.parent.parent)
+    return workspace / "skills-data" / SKILL_NAME / "config.json"
 
 
 def load_config() -> dict:
@@ -271,10 +267,10 @@ def load_config() -> dict:
     hash. No model id lives in code.
     """
     path = _config_file()
-    if not os.path.isfile(path):
-        seed = Path(SKILL_DIR) / "seed" / "config.json"
+    if not path.is_file():
+        seed = SKILL_DIR / "seed" / "config.json"
         if seed.is_file():
-            os.makedirs(os.path.dirname(path), exist_ok=True)
+            path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(seed, path)
             print(f"seeded {path}", file=sys.stderr)
     try:

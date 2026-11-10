@@ -25,26 +25,27 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-SKILL_DIR = os.path.dirname(SCRIPT_DIR)
+SCRIPT_DIR = Path(__file__).absolute().parent
+SKILL_DIR = SCRIPT_DIR.parent
 
 WORKSPACE = os.environ.get("WORKSPACE", "")
 if not WORKSPACE:
-    WORKSPACE = os.path.dirname(os.path.dirname(SKILL_DIR))
-SKILL_DATA = os.environ.get(
-    "SKILL_DATA", os.path.join(WORKSPACE, "skills-data", "github-deps"),
-)
+    WORKSPACE = str(SKILL_DIR.parent.parent)
+SKILL_DATA = Path(os.environ.get(
+    "SKILL_DATA", str(Path(WORKSPACE) / "skills-data" / "github-deps"),
+))
 # Single-consumer config belongs in the skill's own data dir, as in
 # memory-search; config/ is for cross-skill files such as location.json.
-REPOS_FILE = os.path.join(SKILL_DATA, "repos.json")
+REPOS_FILE = SKILL_DATA / "repos.json"
 
 USER_AGENT = "faffmonkey"
 
 
 def load_repos():
     """Load repos config. Returns list of repo dicts."""
-    if not os.path.isfile(REPOS_FILE):
+    if not REPOS_FILE.is_file():
         print(f"Config not found: {REPOS_FILE}", file=sys.stderr)
         return []
     try:

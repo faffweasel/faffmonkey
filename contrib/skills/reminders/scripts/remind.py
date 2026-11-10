@@ -24,12 +24,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-SKILL_DIR = os.path.dirname(SCRIPT_DIR)
+SCRIPT_DIR = Path(__file__).absolute().parent
+SKILL_DIR = SCRIPT_DIR.parent
 
 WORKSPACE = os.environ.get("WORKSPACE", "")
 if not WORKSPACE:
-    WORKSPACE = os.path.dirname(os.path.dirname(SKILL_DIR))
+    WORKSPACE = str(SKILL_DIR.parent.parent)
 
 SKILL_DATA = Path(os.environ.get(
     "SKILL_DATA", str(Path(WORKSPACE) / "skills-data" / "reminders"),
