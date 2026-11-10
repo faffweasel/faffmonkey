@@ -22,7 +22,6 @@ import urllib.request
 import urllib.error
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent))
 from openrouter_common import (
     DEFAULT_API_URL,
     get_api_key,

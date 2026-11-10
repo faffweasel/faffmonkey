@@ -1472,24 +1472,22 @@ class TestVeniceMedia:
         """Config set in the installed skill's own directory marks the skill
         modified and is lost on reinstall; only the skills-data copy
         counts."""
-        import importlib
+        import importlib.util
         import shutil
         skill = tmp_path / "skills" / "venice-ai-media"
         shutil.copytree(_CONTRIB_SKILLS / "venice-ai-media", skill)
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
         monkeypatch.delenv("SKILL_DATA", raising=False)
-        sys.path.insert(0, str(skill / "scripts"))
-        try:
-            import venice_common
-            importlib.reload(venice_common)
-            venice_common.load_config()
-            (skill / "seed" / "config.json").write_text(json.dumps({
-                "edit": {"model": "seedream-v5-pro-edit"},
-            }))
-            assert venice_common.load_config()["edit"]["model"] == "firered-image-edit-1.1"
-        finally:
-            sys.path.pop(0)
-            importlib.reload(venice_common)
+        spec = importlib.util.spec_from_file_location(
+            "venice_common_under_test", skill / "scripts" / "venice_common.py",
+        )
+        venice_common = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(venice_common)
+        venice_common.load_config()
+        (skill / "seed" / "config.json").write_text(json.dumps({
+            "edit": {"model": "seedream-v5-pro-edit"},
+        }))
+        assert venice_common.load_config()["edit"]["model"] == "firered-image-edit-1.1"
 
     def test_config_ignores_foreign_skill_data_env(self, monkeypatch, tmp_path):
         """venice-edit run as another skill's IMAGE_EDIT_CMD subprocess

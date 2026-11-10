@@ -16,7 +16,6 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent))
 from providers import EmbeddingError, embed, load_config, vec_to_blob
 
 

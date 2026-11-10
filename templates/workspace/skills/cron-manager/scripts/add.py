@@ -5,7 +5,6 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from jobs_io import locked_jobs
 
 VALID_SESSIONS = {"isolated", "main", "none", "agent"}
