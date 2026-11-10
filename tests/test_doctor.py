@@ -156,6 +156,11 @@ class TestCheckLocation:
         assert _check_location(tmp_path) == GREEN
         assert "optional" in capsys.readouterr().out
 
+    def test_missing_current_flagged(self, tmp_path, capsys):
+        self._write(tmp_path, {"city": "Lisbon"})
+        assert _check_location(tmp_path) == YELLOW
+        assert "current" in capsys.readouterr().out
+
     def test_unreadable_file_flagged(self, tmp_path, capsys):
         (tmp_path / "config").mkdir()
         (tmp_path / "config" / "location.json").write_text("{not json")

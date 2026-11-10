@@ -601,7 +601,7 @@ class TestFormatTime:
 
 class TestReadLocation:
     """Bootstrap reads the nested location schema used by the shipped
-    location skills and also accepts the flat city form."""
+    location skills."""
 
     def test_reads_documented_nested_city(self, tmp_path):
         config = tmp_path / "config"
@@ -609,12 +609,6 @@ class TestReadLocation:
         (config / "location.json").write_text(json.dumps(
             {"current": {"city": "Lisbon", "lat": 38.722, "lng": -9.139}}
         ))
-        assert _read_location(tmp_path) == "User's location: Lisbon"
-
-    def test_reads_flat_city(self, tmp_path):
-        config = tmp_path / "config"
-        config.mkdir()
-        (config / "location.json").write_text(json.dumps({"city": "Lisbon"}))
         assert _read_location(tmp_path) == "User's location: Lisbon"
 
     def test_missing_file(self, tmp_path):
@@ -687,7 +681,7 @@ class TestCoordinateProblem:
     def test_read_location_is_quiet_without_coordinates(self, tmp_path, caplog):
         config = tmp_path / "config"
         config.mkdir()
-        (config / "location.json").write_text(json.dumps({"city": "Lisbon"}))
+        (config / "location.json").write_text(json.dumps({"current": {"city": "Lisbon"}}))
         with caplog.at_level(logging.WARNING, logger="faffmonkey.runtime.bootstrap"):
             assert _read_location(tmp_path) == "User's location: Lisbon"
         assert caplog.text == ""

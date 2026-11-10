@@ -469,10 +469,7 @@ def _read_location(workspace: Path) -> str:
         data = json.loads(raw)
         if not isinstance(data, dict):
             return ""
-        # Every documented recipe and all three shipped location skills
-        # write and read a nested "current" object; the flat form is still
-        # accepted for older files.
-        loc = data.get("current") or data
+        loc = data.get("current")
         if not isinstance(loc, dict):
             return ""
         city = loc.get("city", "")

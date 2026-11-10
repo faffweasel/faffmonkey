@@ -567,9 +567,12 @@ def _check_location(workspace_dir: Path) -> str:
     except (OSError, json.JSONDecodeError) as e:
         _print_check("Location", YELLOW, f"location.json is unreadable: {e}")
         return YELLOW
-    loc = (data.get("current") or data) if isinstance(data, dict) else None
-    if not isinstance(loc, dict):
+    if not isinstance(data, dict):
         _print_check("Location", YELLOW, "location.json must hold a JSON object")
+        return YELLOW
+    loc = data.get("current")
+    if not isinstance(loc, dict):
+        _print_check("Location", YELLOW, "location.json is missing a current object")
         return YELLOW
     city = loc.get("city") or "unnamed"
     problem = coordinate_problem(loc)
