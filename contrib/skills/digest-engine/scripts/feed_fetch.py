@@ -18,7 +18,7 @@ Usage:
   feed_fetch.py --reset Boxing           — clear seen history for a digest
   feed_fetch.py --seen-stats             — show dedup stats per digest
 
-Config: workspace/skills-data/digest-engine/digests.json (legacy config/digests.json still honoured)
+Config: workspace/skills-data/digest-engine/digests.json
 Seen data: skills-data/digest-engine/seen/DIGEST_NAME.json
 
 This script handles the RSS/Atom parsing that web_fetch does poorly. The
@@ -48,9 +48,8 @@ SKILL_DATA = os.environ.get(
     "SKILL_DATA", os.path.join(WORKSPACE, "skills-data", "digest-engine"),
 )
 # Single-consumer config lives in the skill's own data dir; config/ is for
-# cross-skill files like location.json. Legacy location still reads.
+# cross-skill files like location.json.
 DIGESTS_FILE = os.path.join(SKILL_DATA, "digests.json")
-LEGACY_DIGESTS_FILE = os.path.join(WORKSPACE, "config", "digests.json")
 SEEN_DIR = os.path.join(SKILL_DATA, "seen")
 
 USER_AGENT = "faffmonkey"
@@ -182,26 +181,17 @@ def filter_unseen(items, seen):
 
 def load_digests():
     """Load digests config."""
-    digests_file = DIGESTS_FILE
-    if not os.path.isfile(digests_file):
-        if os.path.isfile(LEGACY_DIGESTS_FILE):
-            digests_file = LEGACY_DIGESTS_FILE
-            print(
-                f"note: reading legacy {LEGACY_DIGESTS_FILE}; move it to "
-                f"{DIGESTS_FILE}",
-                file=sys.stderr,
-            )
-        else:
-            print(f"Config not found: {DIGESTS_FILE}", file=sys.stderr)
-            return []
+    if not os.path.isfile(DIGESTS_FILE):
+        print(f"Config not found: {DIGESTS_FILE}", file=sys.stderr)
+        return []
     try:
-        with open(digests_file, encoding="utf-8") as f:
+        with open(DIGESTS_FILE, encoding="utf-8") as f:
             data = json.load(f)
     except (json.JSONDecodeError, OSError) as e:
-        print(f"Cannot read {digests_file}: {e}", file=sys.stderr)
+        print(f"Cannot read {DIGESTS_FILE}: {e}", file=sys.stderr)
         return []
     if not isinstance(data, dict):
-        print(f"{digests_file} must contain a JSON object", file=sys.stderr)
+        print(f"{DIGESTS_FILE} must contain a JSON object", file=sys.stderr)
         return []
     digests = data.get("digests", [])
     return digests if isinstance(digests, list) else []

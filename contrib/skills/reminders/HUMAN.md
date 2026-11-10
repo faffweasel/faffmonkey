@@ -1,8 +1,8 @@
 # reminders: setup and configuration
 
 "Remind me to X at Y" with stdlib natural-language time parsing. Reminders
-live in `workspace/skills-data/reminders/reminders.json` (legacy
-`config/reminders.json` is still read); delivery rides the cron system.
+live in `workspace/skills-data/reminders/reminders.json`; delivery rides
+the cron system.
 
 ## After installation
 

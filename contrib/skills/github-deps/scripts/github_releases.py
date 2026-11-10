@@ -14,7 +14,7 @@ Usage:
   github_releases.py --list              — list configured repos
   github_releases.py --json              — output as JSON
 
-Config: reads repos from skills-data/github-deps/repos.json (legacy config/repos.json still honoured).
+Config: reads repos from skills-data/github-deps/repos.json.
 """
 
 import json
@@ -37,35 +37,24 @@ SKILL_DATA = os.environ.get(
 )
 # Single-consumer config belongs in the skill's own data dir, as in
 # memory-search; config/ is for cross-skill files such as location.json.
-# The old location still reads, with a nudge to move it.
 REPOS_FILE = os.path.join(SKILL_DATA, "repos.json")
-LEGACY_REPOS_FILE = os.path.join(WORKSPACE, "config", "repos.json")
 
 USER_AGENT = "faffmonkey"
 
 
 def load_repos():
     """Load repos config. Returns list of repo dicts."""
-    repos_file = REPOS_FILE
-    if not os.path.isfile(repos_file):
-        if os.path.isfile(LEGACY_REPOS_FILE):
-            repos_file = LEGACY_REPOS_FILE
-            print(
-                f"note: reading legacy {LEGACY_REPOS_FILE}; move it to "
-                f"{REPOS_FILE}",
-                file=sys.stderr,
-            )
-        else:
-            print(f"Config not found: {REPOS_FILE}", file=sys.stderr)
-            return []
+    if not os.path.isfile(REPOS_FILE):
+        print(f"Config not found: {REPOS_FILE}", file=sys.stderr)
+        return []
     try:
-        with open(repos_file, encoding="utf-8") as f:
+        with open(REPOS_FILE, encoding="utf-8") as f:
             data = json.load(f)
     except (json.JSONDecodeError, OSError) as e:
-        print(f"Cannot read {repos_file}: {e}", file=sys.stderr)
+        print(f"Cannot read {REPOS_FILE}: {e}", file=sys.stderr)
         return []
     if not isinstance(data, dict):
-        print(f"{repos_file} must contain a JSON object", file=sys.stderr)
+        print(f"{REPOS_FILE} must contain a JSON object", file=sys.stderr)
         return []
     repos = data.get("repos", [])
     return repos if isinstance(repos, list) else []

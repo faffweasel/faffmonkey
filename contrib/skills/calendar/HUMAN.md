@@ -11,8 +11,7 @@ Read-only ICS calendar viewer. No OAuth, no CalDAV, no dependencies.
 
 ## Config
 
-`workspace/skills-data/calendar/calendars.json` (the agent can write it;
-legacy `config/calendars.json` still honoured):
+`workspace/skills-data/calendar/calendars.json` (the agent can write it):
 
 ```json
 {

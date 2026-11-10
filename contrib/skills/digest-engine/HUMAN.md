@@ -16,7 +16,7 @@ agent-side filtering, delivery on your schedule.
 
 1. Tell the agent what to watch and it writes
    `workspace/skills-data/digest-engine/digests.json` itself, or create
-   the file by hand (legacy `config/digests.json` still honoured):
+   the file by hand:
 
    ```json
    {

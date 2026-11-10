@@ -15,9 +15,9 @@ No setup required. Optional configuration, with paths relative to
   { "current": { "city": "Hanoi", "timezone": "Asia/Bangkok" } }
   ```
 
-- `skills-data/timezone/aliases.json` (legacy `config/aliases.json` still
-  read): custom aliases merged over the 70+ built-ins. Keys starting
-  with `_` are ignored (use `_comment` for notes).
+- `skills-data/timezone/aliases.json`: custom aliases merged over the
+  70+ built-ins. Keys starting with `_` are ignored (use `_comment` for
+  notes).
 
   ```json
   { "_comment": "personal shortcuts", "mum": "Europe/London", "office": "Asia/Singapore" }

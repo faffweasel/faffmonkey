@@ -27,8 +27,7 @@ def _workspace() -> Path:
         return Path(ws)
     return Path(__file__).resolve().parent.parent.parent.parent
 
-# Default aliases — overridden by skills-data/timezone/aliases.json if
-# present (legacy config/aliases.json still honoured)
+# Default aliases — overridden by skills-data/timezone/aliases.json if present
 DEFAULT_ALIASES = {
     # Common abbreviations → IANA names (DST-aware)
     "uk": "Europe/London",
@@ -93,13 +92,8 @@ DEFAULT_ALIASES = {
 
 
 def load_aliases():
-    """Load aliases from skills-data/timezone/aliases.json (legacy
-    config/aliases.json still honoured), falling back to defaults."""
+    """Load aliases from skills-data/timezone/aliases.json, falling back to defaults."""
     config_path = _workspace() / "skills-data" / "timezone" / "aliases.json"
-    if not config_path.is_file():
-        legacy = _workspace() / "config" / "aliases.json"
-        if legacy.is_file():
-            config_path = legacy
     aliases = DEFAULT_ALIASES.copy()
     if config_path.exists():
         try:

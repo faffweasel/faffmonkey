@@ -11,8 +11,7 @@ Usage:
   remind.py remove <id>
   remind.py check          — fire due reminders (called by cron)
 
-Reminders are stored in workspace/skills-data/reminders/reminders.json
-(legacy config/reminders.json is still read; writes go to the new path). Timezone comes from
+Reminders are stored in workspace/skills-data/reminders/reminders.json. Timezone comes from
 config/location.json (current.timezone), else the TZ env var, else UTC.
 """
 from __future__ import annotations
@@ -35,10 +34,7 @@ if not WORKSPACE:
 SKILL_DATA = Path(os.environ.get(
     "SKILL_DATA", str(Path(WORKSPACE) / "skills-data" / "reminders"),
 ))
-# Reads fall back to the legacy location; writes always go to the new one,
-# so the store migrates itself on the first change.
 REMINDERS_FILE = SKILL_DATA / "reminders.json"
-LEGACY_REMINDERS_FILE = Path(WORKSPACE) / "config" / "reminders.json"
 
 _WEEKDAYS = {
     "monday": 0, "mon": 0, "tuesday": 1, "tue": 1, "tues": 1,
@@ -213,22 +209,19 @@ def load_reminders() -> dict:
     so validate the shape here and name the file, rather than let a
     TypeError surface downstream.
     """
-    reminders_file = REMINDERS_FILE
-    if not reminders_file.is_file() and LEGACY_REMINDERS_FILE.is_file():
-        reminders_file = LEGACY_REMINDERS_FILE
-    if not reminders_file.is_file():
+    if not REMINDERS_FILE.is_file():
         return {"reminders": []}
     try:
-        data = json.loads(reminders_file.read_text(encoding="utf-8"))
+        data = json.loads(REMINDERS_FILE.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError) as e:
-        print(f"Cannot read {reminders_file}: {e}", file=sys.stderr)
+        print(f"Cannot read {REMINDERS_FILE}: {e}", file=sys.stderr)
         return {"reminders": []}
     if not isinstance(data, dict) or not isinstance(data.get("reminders"), list):
-        print(f"Ignoring malformed {reminders_file}", file=sys.stderr)
+        print(f"Ignoring malformed {REMINDERS_FILE}", file=sys.stderr)
         return {"reminders": []}
     entries = [r for r in data["reminders"] if isinstance(r, dict)]
     if len(entries) != len(data["reminders"]):
-        print(f"Ignoring non-object entries in {reminders_file}", file=sys.stderr)
+        print(f"Ignoring non-object entries in {REMINDERS_FILE}", file=sys.stderr)
     data["reminders"] = entries
     return data
 

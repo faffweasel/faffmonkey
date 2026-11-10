@@ -722,8 +722,8 @@ class TestTimezone:
         assert tz.resolve_tz("not-a-zone-xyz", aliases) is None
 
     def test_custom_aliases_from_workspace(self, tmp_path, monkeypatch):
-        config = tmp_path / "config"
-        config.mkdir()
+        config = tmp_path / "skills-data" / "timezone"
+        config.mkdir(parents=True)
         (config / "aliases.json").write_text(json.dumps(
             {"_comment": "test", "office": "Asia/Singapore"}
         ))
@@ -1059,15 +1059,6 @@ class TestDigestEngine:
         assert (tmp_path / "sd" / "seen" / "my_digest.json").is_file()
         assert "h1" in ff.load_seen("My Digest")
 
-    def test_config_read_from_workspace(self, monkeypatch, tmp_path):
-        config = tmp_path / "config"
-        config.mkdir()
-        (config / "digests.json").write_text(json.dumps(
-            {"digests": [{"name": "T", "sources": {"rss": []}}]}
-        ))
-        ff = self._import(monkeypatch, tmp_path)
-        assert [d["name"] for d in ff.load_digests()] == ["T"]
-
     # The freshness window is a field of the digest, not of a cron job's
     # prompt, so pointing jobs at SKILL.md cannot lose it to the skill's
     # fixed default.
@@ -1094,10 +1085,9 @@ class TestDigestEngine:
 class TestSkillDataConfigLocations:
     """Single-consumer skill configs live in skills-data/<name>/, not
     config/: the agent treats config/ as off-limits (the jobs.json rule
-    bleeds over) and it is for cross-skill configuration. The legacy
-    location is still honoured."""
+    bleeds over) and it is for cross-skill configuration."""
 
-    def test_github_deps_reads_skills_data_first(self, tmp_path):
+    def test_github_deps_reads_skills_data(self, tmp_path):
         sd = tmp_path / "skills-data" / "github-deps"
         sd.mkdir(parents=True)
         (sd / "repos.json").write_text(json.dumps({
@@ -1109,8 +1099,9 @@ class TestSkillDataConfigLocations:
         )
         assert result.returncode == 0
         assert "XY" in result.stdout
+        assert "x/y" in result.stdout
 
-    def test_digest_engine_reads_skills_data_first(self, tmp_path, monkeypatch):
+    def test_digest_engine_reads_skills_data(self, tmp_path, monkeypatch):
         import importlib
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
         monkeypatch.setenv("SKILL_DATA", str(tmp_path / "skills-data" / "digest-engine"))
@@ -1138,6 +1129,62 @@ class TestSkillDataConfigLocations:
         aliases = tz.load_aliases()
         assert aliases["gotham"] == "America/New_York"
 
+    def test_calendar_reads_skills_data(self, tmp_path):
+        sd = tmp_path / "skills-data" / "calendar"
+        sd.mkdir(parents=True)
+        (sd / "calendars.json").write_text(json.dumps({
+            "calendars": [{"name": "Personal", "type": "file", "path": "cal/p.ics"}],
+        }))
+        result = _run(
+            "calendar", "cal.py", ["list"], {"WORKSPACE": str(tmp_path)},
+        )
+        assert result.returncode == 0
+        assert "Personal" in result.stdout
+        assert "cal/p.ics" in result.stdout
+
+    def test_reminders_reads_skills_data(self, tmp_path, monkeypatch):
+        import runpy
+
+        monkeypatch.setenv("WORKSPACE", str(tmp_path))
+        monkeypatch.delenv("SKILL_DATA", raising=False)
+        sd = tmp_path / "skills-data" / "reminders"
+        sd.mkdir(parents=True)
+        data = {"reminders": [{"id": "rem_001", "text": "call mum"}]}
+        (sd / "reminders.json").write_text(json.dumps(data))
+        script = runpy.run_path(str(_CONTRIB_SKILLS / "reminders" / "scripts" / "remind.py"))
+        assert script["load_reminders"]() == data
+
+    @pytest.mark.parametrize("skill,script,reader,filename,data,empty", [
+        ("calendar", "cal.py", "load_config", "calendars.json",
+         {"calendars": [{"name": "Personal"}]}, []),
+        ("digest-engine", "feed_fetch.py", "load_digests", "digests.json",
+         {"digests": [{"name": "News"}]}, []),
+        ("github-deps", "github_releases.py", "load_repos", "repos.json",
+         {"repos": [{"owner": "a", "repo": "b"}]}, []),
+        ("reminders", "remind.py", "load_reminders", "reminders.json",
+         {"reminders": [{"text": "call mum"}]}, {"reminders": []}),
+        ("timezone", "tz.py", "load_aliases", "aliases.json",
+         {"office": "Asia/Singapore"}, None),
+    ])
+    def test_config_directory_is_not_read(
+        self, tmp_path, monkeypatch, capsys, skill, script, reader, filename, data, empty,
+    ):
+        """Missing skill data uses defaults even when config/ contains a matching file."""
+        import runpy
+
+        monkeypatch.setenv("WORKSPACE", str(tmp_path))
+        monkeypatch.delenv("SKILL_DATA", raising=False)
+        config = tmp_path / "config"
+        config.mkdir()
+        (config / filename).write_text(json.dumps(data))
+        namespace = runpy.run_path(str(_CONTRIB_SKILLS / skill / "scripts" / script))
+        if skill == "timezone":
+            empty = namespace["DEFAULT_ALIASES"]
+        assert namespace[reader]() == empty
+        if skill in ("digest-engine", "github-deps"):
+            path = tmp_path / "skills-data" / skill / filename
+            assert capsys.readouterr().err == f"Config not found: {path}\n"
+
 
 class TestGithubDeps:
     def _import(self, monkeypatch, tmp_path):
@@ -1154,20 +1201,6 @@ class TestGithubDeps:
         assert gh.classify_version("v2.0.0") == ("2.0.0", "major")
         assert gh.classify_version("v1.3.0") == ("1.3.0", "minor")
         assert gh.classify_version("v1.3.7") == ("1.3.7", "patch")
-
-    def test_list_reads_workspace_config(self, tmp_path):
-        config = tmp_path / "config"
-        config.mkdir()
-        (config / "repos.json").write_text(json.dumps({
-            "repos": [{"owner": "a", "repo": "b", "label": "AB"}],
-        }))
-        result = _run(
-            "github-deps", "github_releases.py", ["--list"],
-            {"WORKSPACE": str(tmp_path)},
-        )
-        assert result.returncode == 0
-        assert "AB" in result.stdout
-        assert "a/b" in result.stdout
 
     def test_missing_config_handled(self, tmp_path):
         result = _run(
@@ -1842,7 +1875,7 @@ class TestCalendar:
     def _import(self, monkeypatch, tmp_path):
         import importlib
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
-        monkeypatch.setenv("SKILL_DATA", str(tmp_path / "sd"))
+        monkeypatch.setenv("SKILL_DATA", str(tmp_path / "skills-data" / "calendar"))
         monkeypatch.setenv("TZ", "UTC")
         sys.path.insert(0, str(_CONTRIB_SKILLS / "calendar" / "scripts"))
         import cal as cal_mod
@@ -1940,10 +1973,11 @@ class TestCalendar:
 
     def test_file_calendar_and_day_filtering(self, monkeypatch, tmp_path):
         cal = self._import(monkeypatch, tmp_path)
-        (tmp_path / "config").mkdir()
+        config = tmp_path / "skills-data" / "calendar"
+        config.mkdir(parents=True)
         (tmp_path / "cal").mkdir()
         (tmp_path / "cal" / "p.ics").write_text(_ICS_SAMPLE)
-        (tmp_path / "config" / "calendars.json").write_text(json.dumps({
+        (config / "calendars.json").write_text(json.dumps({
             "calendars": [{"name": "P", "type": "file", "path": "cal/p.ics"}],
         }))
         events = cal.events_in_window(*self._window("2026-08-05"))

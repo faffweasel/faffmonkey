@@ -15,7 +15,7 @@ Usage:
   cal.py refresh          — re-fetch URL calendars
   cal.py list             — configured calendars
 
-Config: workspace/skills-data/calendar/calendars.json (legacy config/calendars.json still honoured). File calendars are read fresh from
+Config: workspace/skills-data/calendar/calendars.json. File calendars are read fresh from
 workspace-relative paths; URL calendars cache in skills-data/calendar/cache/
 with a per-calendar refresh_minutes TTL.
 
@@ -47,7 +47,6 @@ SKILL_DATA = Path(os.environ.get(
 ))
 CACHE_DIR = SKILL_DATA / "cache"
 CONFIG_FILE = SKILL_DATA / "calendars.json"
-LEGACY_CONFIG_FILE = Path(WORKSPACE) / "config" / "calendars.json"
 
 USER_AGENT = "faffmonkey"
 _MAX_ICS_BYTES = 10 * 1024 * 1024
@@ -301,17 +300,10 @@ def _cmp_after(occ, until, tz: ZoneInfo) -> bool:
 # --- Calendar sources ---
 
 def load_config() -> list[dict]:
-    config_file = CONFIG_FILE
-    if not config_file.is_file() and LEGACY_CONFIG_FILE.is_file():
-        config_file = LEGACY_CONFIG_FILE
-        print(
-            f"note: reading legacy {LEGACY_CONFIG_FILE}; move it to {CONFIG_FILE}",
-            file=sys.stderr,
-        )
-    if not config_file.is_file():
+    if not CONFIG_FILE.is_file():
         return []
     try:
-        data = json.loads(config_file.read_text(encoding="utf-8"))
+        data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError) as e:
         print(f"warning: calendars.json unreadable: {e}", file=sys.stderr)
         return []

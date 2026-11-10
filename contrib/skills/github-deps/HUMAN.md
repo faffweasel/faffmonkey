@@ -17,7 +17,7 @@ No API key, no rate-limit trouble at personal scale.
 
 Tell the agent which repos to watch and it writes
 `workspace/skills-data/github-deps/repos.json` itself, or create the
-file by hand (a legacy `config/repos.json` is still honoured):
+file by hand:
 
 ```json
 {
