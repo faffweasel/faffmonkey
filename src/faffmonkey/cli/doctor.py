@@ -100,13 +100,12 @@ def _check_provider(config: object) -> str:
             f"{main.provider} ({main.model}) -- configured",
         )
         return GREEN
-    else:
-        _print_check(
-            "LLM provider", RED,
-            f"{main.provider} ({main.model}) -- not reachable",
-            f"Check base_url: {_safe_url(main.base_url)}",
-        )
-        return RED
+    _print_check(
+        "LLM provider", RED,
+        f"{main.provider} ({main.model}) -- not reachable",
+        f"Check base_url: {_safe_url(main.base_url)}",
+    )
+    return RED
 
 
 def _check_routing(config: object, state_dir: Path, workspace_dir: Path) -> str:
@@ -460,13 +459,12 @@ def _check_database(state_dir: Path) -> str:
         if version == SCHEMA_VERSION:
             _print_check("Database", GREEN, f"state/sessions.db -- schema v{version}")
             return GREEN
-        else:
-            _print_check(
-                "Database", YELLOW,
-                f"schema v{version}, expected v{SCHEMA_VERSION}",
-                "Run: faff update",
-            )
-            return YELLOW
+        _print_check(
+            "Database", YELLOW,
+            f"schema v{version}, expected v{SCHEMA_VERSION}",
+            "Run: faff update",
+        )
+        return YELLOW
     except Exception as e:
         _print_check("Database", RED, f"error reading database: {e}")
         return RED

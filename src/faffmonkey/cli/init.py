@@ -138,7 +138,6 @@ def _detect_timezone() -> str:
 
 
 def _existing_timezone(config_path: Path) -> str | None:
-    """The timezone already configured, if it is usable."""
     try:
         existing = json.loads(config_path.read_text())
     except (json.JSONDecodeError, OSError):
@@ -224,7 +223,6 @@ def _prompt_timezone(current: str | None = None) -> str:
 
 
 def _existing_active_hours(config_path: Path) -> tuple[int, int] | None:
-    """The heartbeat active hours already configured, if usable."""
     try:
         existing = json.loads(config_path.read_text())
     except (json.JSONDecodeError, OSError):

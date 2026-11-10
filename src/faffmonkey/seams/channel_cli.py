@@ -52,8 +52,7 @@ class CLIChannel:
             self._closed = True
             return None
         if not text.strip():
-            # Nothing to do, not the end of the session: returning None here
-            # reads as EOF and quits the chat.
+            # A blank line returns None and leaves the channel open.
             return None
         return InboundMessage(
             sender_id="cli-user",

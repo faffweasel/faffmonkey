@@ -874,7 +874,6 @@ def _retry_if_empty(
     job_id: str,
     reminder: str = "",
 ) -> tuple[str, TokenUsage]:
-    """Up to EMPTY_RESPONSE_RETRIES nudges while the reply is blank."""
     for attempt in range(EMPTY_RESPONSE_RETRIES):
         if text.strip():
             break

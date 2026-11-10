@@ -179,7 +179,6 @@ def _handle_status(status_fn: Callable[[], str] | None) -> str:
 
 
 def _find_provider_preset(provider_key: str) -> dict | None:
-    """The contrib preset for a provider key, or None."""
     from faffmonkey.cli.init import _find_project_root
     try:
         preset_dir = _find_project_root() / "contrib" / "providers" / "openai-compatible"

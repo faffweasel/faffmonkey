@@ -153,7 +153,6 @@ class TestBackup:
         run_backup(tmp_path)
 
         backups_dir = tmp_path / "backups"
-        # only .tar.gz files, no staging directories
         entries = list(backups_dir.iterdir())
         for entry in entries:
             assert entry.suffix == ".gz"

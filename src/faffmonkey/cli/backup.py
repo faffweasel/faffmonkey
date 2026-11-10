@@ -17,9 +17,9 @@ def snapshot_data(root: Path, backups_dir: Path, prefix: str = "") -> Path:
     """Stage the data root (safe SQLite copy for sessions.db), tar with
     0o600 perms, and return the tarball path.
 
-    Members are prefixed (state/..., workspace/...) so a snapshot is
-    self-describing; restore recognises the old state-only layout by the
-    absence of those prefixes.
+    Directory members are prefixed state/, workspace/ and extensions/;
+    requirements.extra.txt is at the top level. A tarball with no state
+    member or state/ prefix restores into state/.
     """
     try:
         backups_dir.mkdir(parents=True, exist_ok=True)
@@ -67,10 +67,11 @@ def snapshot_data(root: Path, backups_dir: Path, prefix: str = "") -> Path:
             src.close()
         print("  backed up: state/sessions.db")
 
-    # state/backups is skipped: on the legacy layout it holds older
-    # snapshots (a snapshot must not contain its predecessors). sessions.db*
-    # is skipped because the safe copy above supersedes it (along with its
-    # -wal and -shm, which are meaningless on their own).
+    # state/backups is skipped: it holds rollover's memory backups, which
+    # snapshots leave out, and any snapshots kept there, which a snapshot
+    # must not contain. The root backups/ directory is outside the
+    # snapshotted paths. sessions.db and its -wal and -shm files are
+    # skipped because the safe copy above supersedes them.
     skip_names = {"backups", "sessions.db", "sessions.db-wal", "sessions.db-shm"}
     for item in sorted(state_dir.iterdir()):
         if item.is_symlink():
@@ -134,8 +135,9 @@ def run_restore(base: Path, name: str, force: bool = False) -> int:
     """Restore a snapshot over the data root.
 
     The existing data is snapshotted first, so a restore of the wrong
-    tarball is itself recoverable. Old state-only tarballs (top-level
-    config.json) still restore, into state/.
+    tarball is itself recoverable. Tarballs with no state member or state/
+    prefix restore into state/. A named snapshot not found in backups/ is
+    looked for in state/backups/.
     """
     state_dir = base / "state"
     backups_dir = base / "backups"
@@ -186,9 +188,9 @@ def run_restore(base: Path, name: str, force: bool = False) -> int:
 
         # Only once the archive is known good. Clear first: extracting over
         # the existing tree is a merge, so anything absent from the tarball
-        # (cron-state.json, say) would survive. backups/ is never cleared:
-        # it holds snapshots, including older ones under state/ on the
-        # legacy layout.
+        # (cron-state.json, say) would survive. Both backups/ and
+        # state/backups/ are preserved: they hold snapshots and memory
+        # backups excluded from snapshots.
         def _clear_state_contents(d: Path) -> None:
             for entry in d.iterdir():
                 if entry.name == "backups":
