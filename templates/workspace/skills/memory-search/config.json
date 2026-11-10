@@ -3,6 +3,5 @@
     "memory/"
   ],
   "max_chunk_chars": 1600,
-  "search_top_k": 10,
   "recency_half_life_days": 30
 }

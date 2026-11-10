@@ -24,9 +24,7 @@ file by hand (a legacy `config/repos.json` is still honoured):
   "repos": [
     {"owner": "facebook", "repo": "react", "label": "React"},
     {"owner": "tailwindlabs", "repo": "tailwindcss", "label": "Tailwind CSS"}
-  ],
-  "rss_pattern": "https://github.com/{owner}/{repo}/releases.atom",
-  "watch_for": ["releases", "security"]
+  ]
 }
 ```
 

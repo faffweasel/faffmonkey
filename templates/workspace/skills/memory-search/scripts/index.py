@@ -356,7 +356,6 @@ def ensure_config(skill_data: Path) -> None:
     default = {
         "index_paths": ["memory/"],
         "max_chunk_chars": 1600,
-        "search_top_k": 10,
         "recency_half_life_days": 30,
     }
     config_path.write_text(json.dumps(default, indent=2) + "\n")

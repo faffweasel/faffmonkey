@@ -1102,7 +1102,6 @@ class TestSkillDataConfigLocations:
         sd.mkdir(parents=True)
         (sd / "repos.json").write_text(json.dumps({
             "repos": [{"owner": "x", "repo": "y", "label": "XY"}],
-            "rss_pattern": "https://github.com/{owner}/{repo}/releases.atom",
         }))
         result = _run(
             "github-deps", "github_releases.py", ["--list"],
@@ -1161,7 +1160,6 @@ class TestGithubDeps:
         config.mkdir()
         (config / "repos.json").write_text(json.dumps({
             "repos": [{"owner": "a", "repo": "b", "label": "AB"}],
-            "rss_pattern": "https://github.com/{owner}/{repo}/releases.atom",
         }))
         result = _run(
             "github-deps", "github_releases.py", ["--list"],

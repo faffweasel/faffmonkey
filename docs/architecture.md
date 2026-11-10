@@ -633,9 +633,8 @@ perform cleanup.
 
 After list maintenance, even when cleanup is disabled, rollover checks
 each existing MEMORY.md, WORLD.md, NOW.md and CORE.md independently against
-`memory.limits.<file>.max_lines` and `max_line_chars`. Defaults are
-50 lines and 150 characters for MEMORY.md, 30 and 120 for WORLD.md,
-10 and 160 for NOW.md, and 30 and 150 for CORE.md. Missing files are skipped;
+`memory.limits.<file>.max_lines` and `max_line_chars`; see the
+[memory-limit defaults](configuration.md#memory). Missing files are skipped;
 NOW.md and CORE.md do not require WORLD.md to exist.
 
 Checks count non-blank lines after `strip_html_comments`, using the same
@@ -729,8 +728,8 @@ Rollover retention reaches only the live `sessions.db` and `state/backups`.
 Tarballs in `$FAFF_HOME/backups/` hold `sessions.db` as it was when taken.
 `faff update` keeps the newest five `update-<timestamp>.tar.gz` and
 `pre-restore-<timestamp>.tar.gz` tarballs together, ordered by timestamp,
-and deletes older ones. Unprefixed tarballs from `faff backup` and older
-versions stay until the operator deletes them.
+and prunes only these prefixed tarballs. Other tarballs stay until the
+operator deletes them.
 
 ### Goal loop
 
@@ -1079,8 +1078,8 @@ saw them.
 - **WORLD.md**: the character's setting, written in the first person by
   the character and the operator. Optional; loaded every turn after
   IDENTITY.md as data. Rollover never edits it or sends it to its model,
-  and flags it over its configured line or character limit (defaults:
-  30 non-blank lines, 120 characters per line).
+  and flags it over its configured line or character limit; see the
+  [memory-limit defaults](configuration.md#memory).
 - **NOW.md**: the agent's current state, written in the first person
   as labelled lines. The user creates it; whoever writes it chooses the
   labels, with guidance in brackets in each label. Only when it exists,
@@ -1088,17 +1087,17 @@ saw them.
   section as data, with when it was last updated. Shown as "empty" when
   no non-blank lines remain after comment removal. The runtime never
   clears it. Rollover flags excess over its configured
-  limits (defaults: 10 non-blank lines, 160 characters per line).
+  limits; see the [memory-limit defaults](configuration.md#memory).
 - **CORE.md**: shared moments in dated first-person lines. The user
   creates it; only when it exists, its guidance and content load every
   turn after the optional NOW.md section as data. Lines are added or
   retired only when the user agrees; the guidance asks for agreement, but code cannot enforce
   it. Retired lines go to `memory/core-archive.md`, which is not loaded
   into bootstrap and is found by memory-search. Rollover flags excess
-  over its configured limits (defaults: 30 non-blank lines, 150 characters
-  per line).
-- **MEMORY.md**: condensed index with configurable limits (defaults:
-  50 non-blank lines, 150 characters per line), agent-written
+  over its configured limits; see the
+  [memory-limit defaults](configuration.md#memory).
+- **MEMORY.md**: condensed index with
+  [configurable limits and defaults](configuration.md#memory), agent-written
   into the template's skeleton (key facts, active projects, key
   people). Rollover keeps the active projects and key people
   lists current using `memory.list_cleanup_days` (default 30; `0` disables

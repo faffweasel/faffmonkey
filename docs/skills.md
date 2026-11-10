@@ -53,7 +53,7 @@ Built-in skills are installed by `faff init` and kept current by `faff update`. 
 - **Missing**: installed, with provenance recorded.
 - **Unmodified since install, template changed**: replaced with the new template version. Your copy is byte-identical to what shipped, so this is always safe.
 - **Modified locally**: left unchanged. If the template has also changed, update prints a warning.
-- **No provenance** (installed before provenance existed): adopted silently if identical to the current template, otherwise flagged as unverifiable and left alone.
+- **No provenance**: adopted silently if identical to the current template, otherwise flagged as unverifiable and left alone.
 
 ```bash
 faff update

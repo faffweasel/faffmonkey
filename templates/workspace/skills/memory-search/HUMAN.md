@@ -24,8 +24,8 @@ for semantic search.
 - Scores are recency-weighted: each chunk carries a date (a YYYY-MM-DD in
   the filename for daily logs, otherwise the file's mtime) and its score
   is halved for every `recency_half_life_days` of age. This keeps stale
-  notes from outranking the current state of things. Undated legacy
-  chunks are unweighted until re-indexed.
+  notes from outranking the current state of things. A chunk with no date
+  is unweighted until re-indexed.
 
 ## Configuration
 
@@ -37,7 +37,6 @@ first search builds it):
 {
   "index_paths": ["memory/"],
   "max_chunk_chars": 1600,
-  "search_top_k": 10,
   "recency_half_life_days": 30
 }
 ```
@@ -49,8 +48,7 @@ first search builds it):
   halved. 0 disables recency weighting entirely.
 
 Embeddings are set in the `embedding` block of `state/config.json`,
-outside the agent's file tools, by `faff setup embeddings`; see
-`docs/installation.md`, "Embeddings (optional)". Absent means keyword
+outside the agent's file tools, by `faff setup embeddings`. Absent means keyword
 search only.
 
 **Embeddings send indexed memory content to the configured endpoint.**

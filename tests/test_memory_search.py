@@ -722,7 +722,6 @@ class TestAutoIndexOnSearch:
         (skill_data / "config.json").write_text(json.dumps({
             "index_paths": ["memory/"],
             "max_chunk_chars": 1600,
-            "search_top_k": 10,
             "recency_half_life_days": 0,
         }))
         monkeypatch.setenv("WORKSPACE", str(workspace))

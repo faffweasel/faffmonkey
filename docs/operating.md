@@ -281,9 +281,7 @@ So "the heartbeat never messages me" is usually one of:
 - **Outside active hours.** `faff cron history heartbeat` shows
   `skipped outside-active-hours`.
 - **The wake said NO_REPLY.** `faff cron run heartbeat` shows what the
-  wake answered. A job created before 0.2.0 still runs the old
-  tool-less gate over a checklist; `faff update` rewrites it, or set
-  `"session": "agent"` on it yourself.
+  wake answered.
 - **`faff run` is not up.** No tick in `faff status` since the last
   start means the scheduler never ran.
 
@@ -373,15 +371,8 @@ skill), plus `memory/issues.md` for recurring issues. Everything you say
 in conversation beats what the files say, and the agent corrects the
 files rather than arguing with them.
 
-Set nightly size limits in [`memory`](configuration.md#memory) in
-`state/config.json`. The defaults are:
-
-| File | Non-blank lines | Characters per line |
-|---|---|---|
-| `MEMORY.md` | 50 | 150 |
-| `WORLD.md` | 30 | 120 |
-| `NOW.md` | 10 | 160 |
-| `CORE.md` | 30 | 150 |
+Set nightly size limits in `state/config.json`; see
+[`memory`](configuration.md#memory) for the defaults.
 
 `memory.limits.<file>.max_lines` and `max_line_chars` override each value
 independently. Blank lines and `<!-- -->` comments are not counted. Each
@@ -587,8 +578,8 @@ Symlinks anywhere in the data root are skipped, neither followed nor
 stored, and listed in the output. The backup is never deleted by faff.
 `faff update` keeps the newest five
 `update-<timestamp>.tar.gz` and `pre-restore-<timestamp>.tar.gz` tarballs
-together, ordered by timestamp, and deletes older ones. Tarballs from
-before this version have no prefix and are never pruned. `backups/`
+together, ordered by timestamp, and prunes only these prefixed tarballs.
+Other tarballs stay until the operator deletes them. `backups/`
 sits outside everything it protects, and on-disk is still one disk:
 copy snapshots off the machine. Code the agent runs can change or
 delete the snapshots in `backups/`, which is mounted read-write.
@@ -596,14 +587,14 @@ After a suspected compromise, restore from a copy kept off the machine
 and reinstall extensions with `./bin/faff update-extension <name>`.
 Retention deletes from the live database only; a tarball keeps
 `sessions.db` as it was when taken, until `faff update` prunes it
-(update and pre-restore) or you delete it (`faff backup` and older ones).
+(`update-` and `pre-restore-` only) or you delete it.
 
 `faff restore` replaces the data root's contents (except `backups/`)
 with the tarball's, including `extensions/`, which the container mounts
 read-only. The current data is snapshotted first as
 `pre-restore-<timestamp>.tar.gz` unless you pass `--force`.
-Old state-only tarballs from before the data root
-existed restore into `state/`. A name that does not exist lists the available snapshots. Run
+Tarballs with no `state` member or `state/` prefix restore into `state/`.
+A name that does not exist lists the available snapshots. Run
 `faff doctor` afterwards.
 
 Rollover's memory backups live in `state/backups/memory-<time>/`, with

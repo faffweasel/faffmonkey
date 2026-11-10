@@ -7,7 +7,7 @@ morning routine.
 
 ## Install
 
-Install it like any contrib skill (docs/skills.md, "Contrib skills"):
+Install it like any contrib skill:
 
 ```bash
 docker compose exec faffmonkey faff skill install dreaming

@@ -4,7 +4,7 @@ Runtime settings in `state/config.json`, secrets supplied through
 environment variables, and the provider setup that configures them.
 
 Validation is strict. Unknown top-level keys warn; `tool_permissions`
-and `permissions` (old names for `tools`) are hard errors; wrong types,
+and `permissions` are hard errors (use `tools` instead); wrong types,
 bad `api_key_env` names and insecure base URLs are errors. A config
 error reaches you as one line and exit 1; `faff --debug` shows the
 traceback. `faff doctor` validates the whole file.
@@ -157,8 +157,8 @@ request fails.
 | `ack_max_chars` | `300` | A cron response shorter than this that looks like "on it" is re-prompted once |
 
 The schedule itself is the heartbeat job's cron expression in
-`workspace/config/jobs.json`; there is no interval here, and a leftover
-`interval_minutes` is a config error. The wizard sets a five-minute
+`workspace/config/jobs.json`; there is no interval here, and an
+`interval_minutes` key is a config error. The wizard sets a five-minute
 schedule. Each active tick runs the watchdog; only a trigger starts
 an agent turn and calls a model.
 
@@ -166,7 +166,7 @@ an agent turn and calls a model.
 
 | Field | Default | Description |
 |---|---|---|
-| `threshold` | `0.5` | Fraction of `context_window` the whole request (system prompt plus history) may reach before compaction. An existing config that sets it keeps its value |
+| `threshold` | `0.5` | Fraction of `context_window` the whole request (system prompt plus history) may reach before compaction |
 | `target_ratio` | `0.2` | Target size after compaction, as a fraction |
 | `protect_last_n` | `20` | Most recent messages kept verbatim (minimum 1) |
 | `hard_message_limit` | `400` | Uncompacted message count that triggers compaction regardless of tokens |
