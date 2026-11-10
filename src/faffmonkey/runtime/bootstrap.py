@@ -3,7 +3,6 @@ import json
 import logging
 import os
 import re
-import shutil
 import tempfile
 import threading
 from contextlib import contextmanager
@@ -508,33 +507,6 @@ def _find_template_dir() -> Path | None:
             return td if td.is_dir() else None
         current = current.parent
     return None
-
-
-def _ensure_workspace_files(workspace: Path, template_dir: Path) -> None:
-    template_workspace = template_dir / "workspace"
-    if not template_workspace.is_dir():
-        return
-    for src in sorted(template_workspace.iterdir()):
-        if src.is_file():
-            dst = workspace / src.name
-            if not dst.exists():
-                shutil.copy2(src, dst)
-                logger.info("copied template %s to workspace", src.name)
-
-    template_skills = template_workspace / "skills"
-    if template_skills.is_dir():
-        skills_dir = workspace / "skills"
-        skills_dir.mkdir(exist_ok=True)
-        for skill_src in sorted(template_skills.iterdir()):
-            if not skill_src.is_dir():
-                continue
-            skill_dst = skills_dir / skill_src.name
-            if not skill_dst.exists():
-                shutil.copytree(
-                    skill_src, skill_dst,
-                    ignore=shutil.ignore_patterns("__pycache__", ".*"),
-                )
-                logger.info("copied skill template %s to workspace", skill_src.name)
 
 
 def load_bootstrap(

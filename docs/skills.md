@@ -46,7 +46,7 @@ for installation and update rules.
 
 ## Installation
 
-Built-in skills are installed by `faff init` and kept current by `faff update`. Bootstrap also copies any missing skill directories at first boot as a fallback.
+Built-in skills are installed by `faff init` and kept current by `faff update`.
 
 `faff init` and `faff update` record provenance for each installed built-in in `workspace/skills/.origin.json` (source path plus a content hash of what was installed), the same mechanism `faff skill install` uses for contrib skills. On each run, `faff update` reconciles built-ins against the templates:
 
