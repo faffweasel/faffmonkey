@@ -18,16 +18,6 @@ def project_root(tmp_path: Path) -> Path:
     return root
 
 
-@pytest.fixture
-def state_and_base(tmp_path: Path) -> tuple[Path, Path]:
-    base_dir = tmp_path / "base"
-    base_dir.mkdir()
-    state_dir = base_dir / "state"
-    state_dir.mkdir()
-    (state_dir / "config.json").write_text(json.dumps({"timezone": "UTC"}))
-    return state_dir, base_dir
-
-
 class TestExtensionsDirUsesBaseDir:
     @patch("faffmonkey.cli.setup_provider._find_project_root")
     @patch("faffmonkey.cli.setup_search._read_input")

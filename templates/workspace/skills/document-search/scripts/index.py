@@ -110,11 +110,8 @@ def _part_locator(locator: str, part: int) -> str:
 
 
 def _file_hash(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for block in iter(lambda: f.read(65536), b""):
-            h.update(block)
-    return h.hexdigest()[:16]
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()[:16]
 
 
 def _reindex_file(conn: sqlite3.Connection, rel: str, path: Path, content_hash: str) -> int:

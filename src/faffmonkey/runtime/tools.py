@@ -343,7 +343,7 @@ TOOL_SCHEMAS: list[dict] = [
                 "properties": {
                     "path": {"type": "string", "description": "Relative path within workspace."},
                     "offset": {"type": "integer", "description": "Line offset to start reading from (0-based). A negative value counts back from the end (-50 reads the last 50 lines).", "default": 0},
-                    "limit": {"type": "integer", "description": "Maximum number of lines to return.", "default": 2000},
+                    "limit": {"type": "integer", "description": "Maximum number of lines to return.", "default": MAX_LINES},
                 },
                 "required": ["path"],
             },
@@ -393,7 +393,7 @@ TOOL_SCHEMAS: list[dict] = [
                     "path": {"type": "string", "description": "Directory to search, relative to the workspace root.", "default": "."},
                     "glob": {"type": "string", "description": "Only search files whose name matches, e.g. *.md.", "default": ""},
                     "regex": {"type": "boolean", "description": "Treat pattern as a regular expression.", "default": False},
-                    "max_results": {"type": "integer", "description": "Maximum matches to return.", "default": 100},
+                    "max_results": {"type": "integer", "description": "Maximum matches to return.", "default": _MAX_SEARCH_RESULTS},
                 },
                 "required": ["pattern"],
             },
