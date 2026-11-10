@@ -15,6 +15,7 @@ from venice_common import (
     make_request,
     require_api_key,
     print_media_line,
+    default_out_dir,
     get_mime_type,
     detect_image_ext,
     USER_AGENT,
@@ -178,7 +179,7 @@ def main() -> int:
                     help="Creativity level 0.0-1.0 (requires --enhance)")
     ap.add_argument("--replication", type=float,
                     help="Replication factor 0.0-1.0 (preserves lines/noise, API default: 0.35)")
-    ap.add_argument("--out-dir", help="Output directory (default: same as input or current dir for URLs)")
+    ap.add_argument("--out-dir", help="Output directory (default: shared/media/venice-upscale/)")
     ap.add_argument("--output", "-o", help="Output filename (default: auto-generated)")
     args = ap.parse_args()
 
@@ -195,68 +196,51 @@ def main() -> int:
         if not args.url.startswith(("http://", "https://")):
             print("Error: URL must start with http:// or https://", file=sys.stderr)
             return 2
-        
-        if args.output:
-            out_path = Path(args.output).expanduser()
-        else:
-            out_dir = Path(args.out_dir).expanduser() if args.out_dir else Path.cwd()
-            out_dir.mkdir(parents=True, exist_ok=True)
-            timestamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-            out_path = out_dir / f"upscaled-{args.scale}x-{timestamp}.png"
-        
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        
-        print(f"Upscaling: {args.url[:60]}{'...' if len(args.url) > 60 else ''}")
-        print(f"  Scale: {args.scale}x")
-        print(f"  Enhance: {args.enhance}")
-        
-        try:
-            result = upscale_image_from_url(
-                api_key=api_key,
-                image_url=args.url,
-                scale=args.scale,
-                enhance=args.enhance,
-                enhance_prompt=args.enhance_prompt,
-                enhance_creativity=args.enhance_creativity,
-                replication=args.replication,
-            )
-        except RuntimeError as e:
-            print(f"Error: {e}", file=sys.stderr)
-            return 1
+        source = {"image_url": args.url}
+        upscale_image = upscale_image_from_url
+        source_label = f"{args.url[:60]}{'...' if len(args.url) > 60 else ''}"
+        filename_prefix = f"upscaled-{args.scale}x"
+        suffix = ".png"
     else:
         image_path = Path(args.image).expanduser()
         if not image_path.exists():
             print(f"Error: Image not found: {image_path}", file=sys.stderr)
             return 2
-        
-        if args.output:
-            out_path = Path(args.output).expanduser()
-        else:
-            out_dir = Path(args.out_dir).expanduser() if args.out_dir else image_path.parent
-            out_dir.mkdir(parents=True, exist_ok=True)
-            timestamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-            suffix = image_path.suffix or ".png"
-            out_path = out_dir / f"{image_path.stem}-upscaled-{args.scale}x-{timestamp}{suffix}"
-        
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        
-        print(f"Upscaling: {image_path.name}")
-        print(f"  Scale: {args.scale}x")
-        print(f"  Enhance: {args.enhance}")
-        
-        try:
-            result = upscale_image_from_file(
-                api_key=api_key,
-                image_path=image_path,
-                scale=args.scale,
-                enhance=args.enhance,
-                enhance_prompt=args.enhance_prompt,
-                enhance_creativity=args.enhance_creativity,
-                replication=args.replication,
-            )
-        except RuntimeError as e:
-            print(f"Error: {e}", file=sys.stderr)
-            return 1
+        source = {"image_path": image_path}
+        upscale_image = upscale_image_from_file
+        source_label = image_path.name
+        filename_prefix = f"{image_path.stem}-upscaled-{args.scale}x"
+        suffix = image_path.suffix or ".png"
+
+    if args.output:
+        out_path = Path(args.output).expanduser()
+    else:
+        # HUMAN.md documents shared/media as the default. The input's own
+        # directory may be identity/, which must not collect upscaled copies.
+        out_dir = Path(args.out_dir).expanduser() if args.out_dir else default_out_dir("venice-upscale")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        timestamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        out_path = out_dir / f"{filename_prefix}-{timestamp}{suffix}"
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    print(f"Upscaling: {source_label}")
+    print(f"  Scale: {args.scale}x")
+    print(f"  Enhance: {args.enhance}")
+
+    try:
+        result = upscale_image(
+            api_key=api_key,
+            scale=args.scale,
+            enhance=args.enhance,
+            enhance_prompt=args.enhance_prompt,
+            enhance_creativity=args.enhance_creativity,
+            replication=args.replication,
+            **source,
+        )
+    except RuntimeError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
     
     actual_ext = detect_image_ext(result)
     if out_path.suffix.lower() != actual_ext:

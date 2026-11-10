@@ -1309,12 +1309,281 @@ class TestVeniceMedia:
         path = _CONTRIB_SKILLS / "venice-ai-media" / "scripts" / f"{script}.py"
         sys.path.insert(0, str(path.parent))
         try:
+            import venice_common
+            importlib.reload(venice_common)
             spec = importlib.util.spec_from_file_location(script.replace("-", "_") + "_under_test", path)
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
         finally:
             sys.path.pop(0)
         return mod
+
+    @pytest.mark.parametrize("mode, custom_dir", [
+        ("single", False), ("batch", False), ("batch", True),
+        ("random", False), ("random", True),
+    ])
+    def test_image_cli_settings_and_files(self, monkeypatch, tmp_path, capsys, mode, custom_dir):
+        """Every generation mode preserves CLI settings, batch limits and output bytes."""
+        import base64
+        from unittest.mock import patch
+
+        mod = self._load_venice_script(monkeypatch, tmp_path)
+        capsys.readouterr()
+        args = [
+            "venice-image", "--no-validate", "--model", "custom-image",
+            "--width", "640", "--height", "384", "--format", "png",
+            "--cfg-scale", "6.25", "--seed", "0", "--negative-prompt", "avoid blur",
+            "--style-preset", "cinematic", "--resolution", "2K", "--aspect-ratio", "3:2",
+            "--safe-mode", "--hide-watermark", "--embed-exif", "--lora-strength", "0",
+            "--enable-web-search", "--steps", "23",
+        ]
+        out_dir = tmp_path / "shared" / "media" / "venice-image"
+        if custom_dir:
+            out_dir = tmp_path / "chosen" / "batch"
+            args += ["--out-dir", str(out_dir)]
+        if mode == "single":
+            out_dir = tmp_path / "chosen" / "single"
+            args += ["--output", str(out_dir / "result.jpg"), "--out-dir", str(tmp_path / "ignored")]
+        prompts = ["A bright fox!"] if mode != "random" else ["A bright fox!", "Blue moon"]
+        if mode != "random":
+            args += ["--prompt", prompts[0]]
+        args += ["--count", "2" if mode == "random" else "5"]
+        monkeypatch.setattr(sys, "argv", args)
+        monkeypatch.setenv("VENICE_API_KEY", "test-key")
+        batches = [[b"first"]]
+        if mode == "batch":
+            batches = [[b"first", b"second", b"third", b"fourth"], [b"fifth"]]
+        elif mode == "random":
+            batches = [[b"first", b"second"], [b"third"]]
+        with (
+            patch.object(mod, "pick_prompts", return_value=prompts) as pick,
+            patch.object(mod.dt, "datetime", wraps=datetime) as clock,
+            patch("urllib.request.urlopen") as urlopen,
+        ):
+            clock.now.return_value = datetime(2026, 11, 10, 12, 34, 56)
+            urlopen.return_value.__enter__.return_value.read.side_effect = [
+                json.dumps({"images": [base64.b64encode(data).decode() for data in batch]}).encode()
+                for batch in batches
+            ]
+            assert mod.main() == 0
+        if mode == "random":
+            pick.assert_called_once_with(2)
+        else:
+            pick.assert_not_called()
+        expected = {
+            "model": "custom-image", "width": 640, "height": 384,
+            "format": "jpeg" if mode == "single" else "png",
+            "cfg_scale": 6.25, "seed": 0, "negative_prompt": "avoid blur",
+            "style_preset": "cinematic", "resolution": "2K", "aspect_ratio": "3:2",
+            "safe_mode": True, "hide_watermark": True, "embed_exif_metadata": True,
+            "lora_strength": 0, "enable_web_search": True, "steps": 23,
+        }
+        assert urlopen.call_count == len(batches)
+        for index, call in enumerate(urlopen.call_args_list):
+            request = call.args[0]
+            assert request.full_url == "https://api.venice.ai/api/v1/image/generate"
+            assert request.get_method() == "POST"
+            assert request.get_header("Authorization") == "Bearer test-key"
+            assert request.get_header("Content-type") == "application/json"
+            assert call.kwargs == {"timeout": 120}
+            payload = {**expected, "prompt": prompts[index] if mode == "random" else prompts[0]}
+            if mode == "batch" and index == 0:
+                payload["variants"] = 4
+            assert json.loads(request.data) == payload
+        stamp = "20261110-123456"
+        if mode == "single":
+            names = ["result.jpg"]
+        elif mode == "batch":
+            names = [f"{stamp}-{i:03d}-a-bright-fox.png" for i in range(1, 6)]
+        else:
+            names = [f"{stamp}-001-1-a-bright-fox.png", f"{stamp}-002-2-a-bright-fox.png",
+                     f"{stamp}-003-blue-moon.png"]
+        assert sorted(path.name for path in out_dir.iterdir()) == sorted([*names, "prompts.jsonl"])
+        for name, data in zip(names, [data for batch in batches for data in batch], strict=True):
+            assert (out_dir / name).read_bytes() == data
+        entries = [json.loads(line) for line in (out_dir / "prompts.jsonl").read_text().splitlines()]
+        assert [entry["file"] for entry in entries] == names
+        assert all(entry["model"] == "custom-image" for entry in entries)
+        assert [entry["prompt"] for entry in entries] == (
+            [prompts[0], prompts[0], prompts[1]] if mode == "random" else prompts * len(names)
+        )
+        output = capsys.readouterr()
+        assert output.err == ""
+        assert f"MEDIA: {out_dir / names[0]}" in output.out
+        assert not (tmp_path / "ignored").exists()
+
+    @pytest.mark.parametrize("command", ["edit", "upscale"])
+    @pytest.mark.parametrize("source", ["url", "file"])
+    @pytest.mark.parametrize("destination", ["default", "out-dir", "output", "both"])
+    @pytest.mark.parametrize("suffix, result, extension", [
+        pytest.param(".jpg", b"\xff\xd8\xffresult", ".jpg", id="jpeg"),
+        pytest.param("", b"\x89PNG\r\n\x1a\nresult", ".png", id="no-suffix"),
+        pytest.param(".png", b"RIFF1234WEBPresult", ".webp", id="changed-format"),
+    ])
+    def test_edit_upscale_cli_settings_and_files(
+        self, monkeypatch, tmp_path, capsys, command, source, destination, suffix, result, extension,
+    ):
+        """Source formats retain their wire fields and explicit output choices take precedence."""
+        import base64
+        import email.policy
+        from email.parser import BytesParser
+        from unittest.mock import patch
+
+        mod = self._load_venice_script(monkeypatch, tmp_path, f"venice-{command}")
+        capsys.readouterr()
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("VENICE_API_KEY", "test-key")
+        image = tmp_path / "identity" / f"portrait{suffix}"
+        image.parent.mkdir()
+        image.write_bytes(b"source-image-bytes")
+        url = "https://example.com/" + "long-image-name-" * 4 + "portrait.png"
+        args = [f"venice-{command}"]
+        if source == "url":
+            args += ["--url", url]
+        else:
+            args += ["--input", str(image)] if command == "edit" else [str(image)]
+        prompt = "Change the lighting and preserve all of the details in the original portrait. " * 2
+        if command == "edit":
+            args += ["--no-validate", "--model", "custom-edit", "--prompt", prompt,
+                     "--aspect-ratio", "16:9", "--safe-mode"]
+            fields = {"model": "custom-edit", "prompt": prompt, "aspect_ratio": "16:9", "safe_mode": True}
+            prefix = "edited"
+        else:
+            args += ["--scale", "3", "--enhance", "--enhance-prompt", prompt,
+                     "--enhance-creativity", "0.65", "--replication", "0.8"]
+            fields = {"scale": 3, "enhance": True, "enhancePrompt": prompt,
+                      "enhanceCreativity": 0.65, "replication": 0.8}
+            prefix = "upscaled-3x"
+        out_dir = tmp_path / "shared" / "media" / f"venice-{command}"
+        if destination in ("out-dir", "both"):
+            args += ["--out-dir", str(tmp_path / "chosen" / "directory")]
+            out_dir = tmp_path / "chosen" / "directory"
+        name = f"{prefix}-20261110-123456{extension}"
+        if source == "file":
+            name = f"portrait-{name}"
+        if destination in ("output", "both"):
+            args += ["--output", str(tmp_path / "chosen" / "file" / "result.png")]
+            out_dir = tmp_path / "chosen" / "file"
+            name = f"result{extension}"
+        monkeypatch.setattr(sys, "argv", args)
+        with (
+            patch.object(mod.dt, "datetime", wraps=datetime) as clock,
+            patch("urllib.request.urlopen") as urlopen,
+        ):
+            clock.now.return_value = datetime(2026, 11, 10, 12, 34, 56)
+            urlopen.return_value.__enter__.return_value.read.side_effect = (
+                [image.read_bytes(), result] if command == "upscale" and source == "url" else [result]
+            )
+            assert mod.main() == 0
+        if command == "upscale" and source == "url":
+            assert urlopen.call_count == 2
+            download = urlopen.call_args_list[0]
+            assert download.args[0].full_url == url
+            assert download.args[0].get_method() == "GET"
+            assert download.kwargs == {"timeout": 60}
+        else:
+            urlopen.assert_called_once()
+        call = urlopen.call_args_list[-1]
+        request = call.args[0]
+        assert request.full_url == f"https://api.venice.ai/api/v1/image/{command}"
+        assert request.get_method() == "POST"
+        assert request.get_header("Authorization") == "Bearer test-key"
+        assert call.kwargs == {"timeout": 180}
+        if source == "url":
+            assert request.get_header("Content-type") == "application/json"
+            expected_image = url if command == "edit" else base64.b64encode(image.read_bytes()).decode()
+            assert json.loads(request.data) == {**fields, "image": expected_image}
+        else:
+            content_type = request.get_header("Content-type")
+            assert content_type.startswith("multipart/form-data; boundary=")
+            message = BytesParser(policy=email.policy.default).parsebytes(
+                f"Content-Type: {content_type}\r\n\r\n".encode() + request.data
+            )
+            parts = list(message.iter_parts())
+            actual = {part.get_param("name", header="content-disposition"): part.get_payload(decode=True)
+                      for part in parts}
+            expected = {key: (str(value).lower() if isinstance(value, bool) else str(value)).encode()
+                        for key, value in fields.items()}
+            assert actual == {**expected, "image": image.read_bytes()}
+            assert parts[0].get_filename() == image.name
+            assert parts[0].get_content_type() == {
+                ".jpg": "image/jpeg", ".png": "image/png", "": "application/octet-stream",
+            }[suffix]
+        out_path = out_dir / name
+        assert out_path.read_bytes() == result
+        assert list(image.parent.iterdir()) == [image]
+        expected_files = [name, "prompts.jsonl"] if command == "edit" else [name]
+        assert sorted(path.name for path in out_dir.iterdir()) == sorted(expected_files)
+        if destination == "both":
+            assert not (tmp_path / "chosen" / "directory").exists()
+        output = capsys.readouterr()
+        assert output.err == ""
+        label = url[:60] + "..." if source == "url" else image.name
+        progress = (f"Editing: {label}\n  Model: custom-edit\n  Prompt: {prompt[:80]}...\n"
+                    if command == "edit" else f"Upscaling: {label}\n  Scale: 3x\n  Enhance: True\n")
+        assert output.out == (f"{progress}\nSaved: {out_path}\nSize: {len(result) / 1024:.1f}KB\n"
+                              f"\nMEDIA: {out_path}\n")
+
+    @pytest.mark.parametrize("command", ["edit", "upscale"])
+    @pytest.mark.parametrize("case, message", [
+        ("neither", "Either image path or --url is required"),
+        ("both", "Provide either image path or --url, not both"),
+        ("invalid-url", "URL must start with http:// or https://"),
+        ("missing-file", "Image not found: missing.png"),
+    ])
+    def test_edit_upscale_source_validation(self, monkeypatch, tmp_path, capsys, command, case, message):
+        """Invalid sources fail with a usage error before any request or output setup."""
+        from unittest.mock import patch
+
+        mod = self._load_venice_script(monkeypatch, tmp_path, f"venice-{command}")
+        capsys.readouterr()
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("VENICE_API_KEY", "test-key")
+        args = [f"venice-{command}", "--output", str(tmp_path / "unused" / "output.png")]
+        if command == "edit":
+            args += ["--prompt", "Change lighting", "--model", "custom-edit", "--no-validate"]
+        args += {
+            "neither": [], "both": ["missing.png", "--url", "https://example.com/image.png"],
+            "invalid-url": ["--url", "ftp://example.com/image.png"], "missing-file": ["missing.png"],
+        }[case]
+        monkeypatch.setattr(sys, "argv", args)
+        with patch("urllib.request.urlopen") as urlopen:
+            assert mod.main() == 2
+        urlopen.assert_not_called()
+        output = capsys.readouterr()
+        assert output.out == ""
+        assert output.err == f"Error: {message}\n"
+        assert not (tmp_path / "unused").exists()
+
+    @pytest.mark.parametrize("command", ["edit", "upscale"])
+    @pytest.mark.parametrize("source", ["url", "file"])
+    def test_edit_upscale_request_failure(self, monkeypatch, tmp_path, capsys, command, source):
+        """A transport failure prints one error, returns failure and saves no image."""
+        from unittest.mock import patch
+        from urllib.error import URLError
+
+        mod = self._load_venice_script(monkeypatch, tmp_path, f"venice-{command}")
+        capsys.readouterr()
+        monkeypatch.setenv("VENICE_API_KEY", "test-key")
+        image = tmp_path / "input.png"
+        image.write_bytes(b"source bytes")
+        out_path = tmp_path / "output" / "result.png"
+        args = [f"venice-{command}", "--output", str(out_path)]
+        if command == "edit":
+            args += ["--prompt", "Change lighting", "--model", "custom-edit", "--no-validate"]
+        args += ["--url", "https://example.com/image.png"] if source == "url" else [str(image)]
+        monkeypatch.setattr(sys, "argv", args)
+        with patch("urllib.request.urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = image.read_bytes()
+            urlopen.side_effect = (
+                [urlopen.return_value, URLError("offline")]
+                if command == "upscale" and source == "url" else URLError("offline")
+            )
+            assert mod.main() == 1
+        output = capsys.readouterr()
+        assert output.err == "Error: Venice API unreachable: <urlopen error offline>\n"
+        assert "MEDIA:" not in output.out
+        assert list(out_path.parent.iterdir()) == []
 
     def test_sizing_params_sent_only_when_requested(self, monkeypatch, tmp_path):
         """Unconditional width/height defaults break every aspect-ratio
@@ -1448,12 +1717,12 @@ class TestVeniceMedia:
         assert "VENICE_API_KEY" not in result.stderr
         assert "Traceback" not in result.stderr
 
-    def test_edit_defaults_to_shared_media(self):
-        """Edits go to shared/media as HUMAN.md documents, not beside the
-        input image."""
-        result = _run("venice-ai-media", "venice-edit.py", ["--help"], {})
+    @pytest.mark.parametrize("command", ["edit", "upscale"])
+    def test_media_help_documents_default_directory(self, command):
+        """Help states the command's shared/media default directory."""
+        result = _run("venice-ai-media", f"venice-{command}.py", ["--help"], {})
         assert result.returncode == 0
-        assert "shared/media" in result.stdout
+        assert f"shared/media/venice-{command}/" in "".join(result.stdout.split())
 
     def test_failed_batch_run_leaves_no_empty_folder(self, monkeypatch, tmp_path):
         """A failed generation must not leave an empty timestamped folder

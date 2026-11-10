@@ -223,6 +223,25 @@ def main() -> int:
             print(f"Available image models: {', '.join(available)}", file=sys.stderr)
             return 2
 
+    request_settings = {
+        "api_key": api_key,
+        "model": args.model,
+        "width": args.width,
+        "height": args.height,
+        "cfg_scale": args.cfg_scale,
+        "seed": args.seed,
+        "negative_prompt": args.negative_prompt,
+        "style_preset": args.style_preset,
+        "resolution": args.resolution,
+        "aspect_ratio": args.aspect_ratio,
+        "safe_mode": args.safe_mode,
+        "hide_watermark": args.hide_watermark,
+        "embed_exif": args.embed_exif,
+        "lora_strength": args.lora_strength,
+        "enable_web_search": args.enable_web_search,
+        "steps": args.steps,
+    }
+
     # --- Single-file output mode (IMAGE_GEN_CMD compatible) ---
     if args.output:
         if not args.prompt:
@@ -241,24 +260,9 @@ def main() -> int:
 
         try:
             res = generate_image(
-                api_key=api_key,
                 prompt=args.prompt,
-                model=args.model,
-                width=args.width,
-                height=args.height,
                 fmt=fmt,
-                cfg_scale=args.cfg_scale,
-                seed=args.seed,
-                negative_prompt=args.negative_prompt,
-                style_preset=args.style_preset,
-                resolution=args.resolution,
-                aspect_ratio=args.aspect_ratio,
-                safe_mode=args.safe_mode,
-                hide_watermark=args.hide_watermark,
-                embed_exif=args.embed_exif,
-                lora_strength=args.lora_strength,
-                enable_web_search=args.enable_web_search,
-                steps=args.steps,
+                **request_settings,
             )
         except RuntimeError as e:
             print(f"Error: {e}", file=sys.stderr)
@@ -297,25 +301,10 @@ def main() -> int:
             
             try:
                 res = generate_image(
-                    api_key=api_key,
                     prompt=args.prompt,
-                    model=args.model,
-                    width=args.width,
-                    height=args.height,
                     fmt=args.fmt,
-                    cfg_scale=args.cfg_scale,
-                    seed=args.seed,
-                    negative_prompt=args.negative_prompt,
-                    style_preset=args.style_preset,
-                    resolution=args.resolution,
-                    aspect_ratio=args.aspect_ratio,
-                    safe_mode=args.safe_mode,
-                    hide_watermark=args.hide_watermark,
                     variants=variants,
-                    embed_exif=args.embed_exif,
-                    lora_strength=args.lora_strength,
-                    enable_web_search=args.enable_web_search,
-                    steps=args.steps,
+                    **request_settings,
                 )
             except RuntimeError as e:
                 print(f"  Error: {e}", file=sys.stderr)
@@ -351,24 +340,9 @@ def main() -> int:
 
             try:
                 res = generate_image(
-                    api_key=api_key,
                     prompt=prompt,
-                    model=args.model,
-                    width=args.width,
-                    height=args.height,
                     fmt=args.fmt,
-                    cfg_scale=args.cfg_scale,
-                    seed=args.seed,
-                    negative_prompt=args.negative_prompt,
-                    style_preset=args.style_preset,
-                    resolution=args.resolution,
-                    aspect_ratio=args.aspect_ratio,
-                    safe_mode=args.safe_mode,
-                    hide_watermark=args.hide_watermark,
-                    embed_exif=args.embed_exif,
-                    lora_strength=args.lora_strength,
-                    enable_web_search=args.enable_web_search,
-                    steps=args.steps,
+                    **request_settings,
                 )
             except RuntimeError as e:
                 print(f"  Error: {e}", file=sys.stderr)

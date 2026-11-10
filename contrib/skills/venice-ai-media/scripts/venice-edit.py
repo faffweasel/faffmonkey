@@ -189,68 +189,50 @@ def main() -> int:
         if not args.url.startswith(("http://", "https://")):
             print("Error: URL must start with http:// or https://", file=sys.stderr)
             return 2
-        
-        if args.output:
-            out_path = Path(args.output).expanduser()
-        else:
-            out_dir = Path(args.out_dir).expanduser() if args.out_dir else default_out_dir("venice-edit")
-            out_dir.mkdir(parents=True, exist_ok=True)
-            timestamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-            out_path = out_dir / f"edited-{timestamp}.png"
-        
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        
-        print(f"Editing: {args.url[:60]}{'...' if len(args.url) > 60 else ''}")
-        print(f"  Model: {args.model}")
-        print(f"  Prompt: {args.prompt[:80]}{'...' if len(args.prompt) > 80 else ''}")
-        
-        try:
-            result = edit_image_from_url(
-                api_key=api_key,
-                image_url=args.url,
-                prompt=args.prompt,
-                model_id=args.model,
-                aspect_ratio=args.aspect_ratio,
-                safe_mode=args.safe_mode,
-            )
-        except RuntimeError as e:
-            print(f"Error: {e}", file=sys.stderr)
-            return 1
+        source = {"image_url": args.url}
+        edit_image = edit_image_from_url
+        source_label = f"{args.url[:60]}{'...' if len(args.url) > 60 else ''}"
+        filename_prefix = "edited"
+        suffix = ".png"
     else:
         image_path = Path(args.image).expanduser()
         if not image_path.exists():
             print(f"Error: Image not found: {image_path}", file=sys.stderr)
             return 2
-        
-        if args.output:
-            out_path = Path(args.output).expanduser()
-        else:
-            # HUMAN.md documents shared/media as the default. The input's own
-            # directory may be identity/, which must not collect edited copies.
-            out_dir = Path(args.out_dir).expanduser() if args.out_dir else default_out_dir("venice-edit")
-            out_dir.mkdir(parents=True, exist_ok=True)
-            timestamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-            suffix = image_path.suffix or ".png"
-            out_path = out_dir / f"{image_path.stem}-edited-{timestamp}{suffix}"
-        
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        
-        print(f"Editing: {image_path.name}")
-        print(f"  Model: {args.model}")
-        print(f"  Prompt: {args.prompt[:80]}{'...' if len(args.prompt) > 80 else ''}")
-        
-        try:
-            result = edit_image_from_file(
-                api_key=api_key,
-                image_path=image_path,
-                prompt=args.prompt,
-                model_id=args.model,
-                aspect_ratio=args.aspect_ratio,
-                safe_mode=args.safe_mode,
-            )
-        except RuntimeError as e:
-            print(f"Error: {e}", file=sys.stderr)
-            return 1
+        source = {"image_path": image_path}
+        edit_image = edit_image_from_file
+        source_label = image_path.name
+        filename_prefix = f"{image_path.stem}-edited"
+        suffix = image_path.suffix or ".png"
+
+    if args.output:
+        out_path = Path(args.output).expanduser()
+    else:
+        # HUMAN.md documents shared/media as the default. The input's own
+        # directory may be identity/, which must not collect edited copies.
+        out_dir = Path(args.out_dir).expanduser() if args.out_dir else default_out_dir("venice-edit")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        timestamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        out_path = out_dir / f"{filename_prefix}-{timestamp}{suffix}"
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    print(f"Editing: {source_label}")
+    print(f"  Model: {args.model}")
+    print(f"  Prompt: {args.prompt[:80]}{'...' if len(args.prompt) > 80 else ''}")
+
+    try:
+        result = edit_image(
+            api_key=api_key,
+            prompt=args.prompt,
+            model_id=args.model,
+            aspect_ratio=args.aspect_ratio,
+            safe_mode=args.safe_mode,
+            **source,
+        )
+    except RuntimeError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
     
     actual_ext = detect_image_ext(result)
     if out_path.suffix.lower() != actual_ext:
