@@ -25,13 +25,6 @@ BUILTIN_CHANNELS: dict[str, str] = {
     "discord": "extensions.channel_discord.DiscordChannel",
 }
 
-# The contrib sources those extensions are installed from. Kept beside the
-# map above so the two cannot drift.
-CONTRIB_CHANNEL_SOURCES: dict[str, str] = {
-    "telegram": "contrib.channel_telegram.TelegramChannel",
-    "discord": "contrib.channel_discord.DiscordChannel",
-}
-
 
 def _state_dir_arg(value: str | None) -> Path:
     return Path(value).resolve() if value else data_root() / "state"

@@ -177,7 +177,6 @@ def _save_attempt(
             tools=[tool_schema],
         )
         response = provider.complete(request)
-    return None
 
 
 MAX_DAILY_NOTE_CHARS = 2000

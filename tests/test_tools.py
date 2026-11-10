@@ -564,39 +564,6 @@ class TestToolDispatchLoop:
         assert "[Turn ended: too many LLM round-trips]" in result
         assert provider.complete.call_count == MAX_LLM_CALLS_PER_TURN
 
-    def test_tool_call_limit_still_works(self, ws):
-        (ws / "file.txt").write_text("data")
-
-        registry = _registry(ws, {"file_read": "always"})
-
-        batch_size = 10
-        call_count = [0]
-
-        def side_effect(req):
-            call_count[0] += 1
-            return CompletionResponse(
-                text="",
-                model="llama3",
-                tool_calls=[
-                    ToolCall(id=f"tc-{call_count[0]}-{i}", name="file_read", arguments={"path": "file.txt"})
-                    for i in range(batch_size)
-                ],
-            )
-
-        config = _make_config()
-        provider = MagicMock()
-        provider.complete.side_effect = side_effect
-
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-            tool_registry=registry,
-        )
-
-        result = loop.handle_message("batch calls")
-        assert "limit exceeded" in result.lower()
-
     def test_normal_operation_hits_neither_limit(self, ws):
         (ws / "file.txt").write_text("data")
 

@@ -43,8 +43,6 @@ LEGACY_REPOS_FILE = os.path.join(WORKSPACE, "config", "repos.json")
 
 USER_AGENT = "faffmonkey"
 
-ATOM_NS = {"atom": "http://www.w3.org/2005/Atom"}
-
 
 def load_repos():
     """Load repos config. Returns list of repo dicts."""

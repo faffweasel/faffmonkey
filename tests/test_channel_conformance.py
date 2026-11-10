@@ -17,9 +17,16 @@ for _mod in ("telegram", "telegram.ext", "discord"):
     if _mod not in sys.modules:
         sys.modules[_mod] = MagicMock()
 
-from faffmonkey.cli.__main__ import BUILTIN_CHANNELS, CONTRIB_CHANNEL_SOURCES
+from faffmonkey.cli.__main__ import BUILTIN_CHANNELS
 from faffmonkey.seams.channel import Channel
 from faffmonkey.wiring import WiringError, _import_class, _validate_protocol
+
+# The contrib sources the BUILTIN_CHANNELS extensions are installed from.
+# TestChannelMapsAgree checks that both name the same channels.
+CONTRIB_CHANNEL_SOURCES: dict[str, str] = {
+    "telegram": "contrib.channel_telegram.TelegramChannel",
+    "discord": "contrib.channel_discord.DiscordChannel",
+}
 
 _ENV = {
     "TELEGRAM_BOT_TOKEN": "test-token",

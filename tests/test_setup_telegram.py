@@ -14,10 +14,6 @@ def _file_hash(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()[:12]
 
 
-
-import pytest
-
-
 @pytest.fixture(autouse=True)
 def _no_requirements_mirror(request, monkeypatch):
     """install_extension mirrors requirements.extra.txt into the real

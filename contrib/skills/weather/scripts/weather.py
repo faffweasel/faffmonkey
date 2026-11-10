@@ -29,9 +29,6 @@ SKILL_DIR = os.path.dirname(SCRIPT_DIR)
 WORKSPACE = os.environ.get("WORKSPACE", "")
 if not WORKSPACE:
     WORKSPACE = os.path.dirname(os.path.dirname(SKILL_DIR))
-SKILL_DATA = os.environ.get(
-    "SKILL_DATA", os.path.join(WORKSPACE, "skills-data", "weather"),
-)
 
 API_KEY = os.environ.get("OPENWEATHERMAP_API_KEY", "")
 BASE = "https://api.openweathermap.org"

@@ -4,8 +4,6 @@ import unicodedata
 
 from faffmonkey.runtime.ingest import _INVISIBLE
 
-_WHITESPACE_RUN = re.compile(r"\s+")
-
 _LOOKALIKE_TRANSLATE = str.maketrans(
     '‐‑‒–—―−﹘﹣－'
     '＿﹍﹎﹏',
