@@ -1854,7 +1854,7 @@ class TestCalendar:
         sys.path.pop(0)
         return cal_mod
 
-    def _window(self, cal, day: str):
+    def _window(self, day: str):
         from datetime import datetime, timedelta
         from zoneinfo import ZoneInfo
         start = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=ZoneInfo("UTC"))
@@ -1886,7 +1886,7 @@ class TestCalendar:
         start, all_day = holiday["DTSTART"]
         assert all_day
         occ = cal.expand_event(
-            holiday, *self._window(cal, "2026-08-05"), ZoneInfo("UTC"),
+            holiday, *self._window("2026-08-05"), ZoneInfo("UTC"),
         )
         assert len(occ) == 1
         assert occ[0]["all_day"]
@@ -1898,12 +1898,12 @@ class TestCalendar:
         daily = next(e for e in events if e["SUMMARY"] == "Daily check")
         # within COUNT=10 from Aug 1: occurs Aug 5
         occ = cal.expand_event(
-            daily, *self._window(cal, "2026-08-05"), ZoneInfo("UTC"),
+            daily, *self._window("2026-08-05"), ZoneInfo("UTC"),
         )
         assert len(occ) == 1
         # outside COUNT=10: Aug 15 has no occurrence
         occ = cal.expand_event(
-            daily, *self._window(cal, "2026-08-15"), ZoneInfo("UTC"),
+            daily, *self._window("2026-08-15"), ZoneInfo("UTC"),
         )
         assert occ == []
 
@@ -1918,11 +1918,11 @@ class TestCalendar:
         )
         event = cal.parse_ics(text, ZoneInfo("UTC"))[0]
         occ = cal.expand_event(
-            event, *self._window(cal, "2026-08-05"), ZoneInfo("UTC"),
+            event, *self._window("2026-08-05"), ZoneInfo("UTC"),
         )
         assert len(occ) == 1  # Wednesday
         occ = cal.expand_event(
-            event, *self._window(cal, "2026-08-06"), ZoneInfo("UTC"),
+            event, *self._window("2026-08-06"), ZoneInfo("UTC"),
         )
         assert occ == []  # Thursday
 
@@ -1937,7 +1937,7 @@ class TestCalendar:
         )
         event = cal.parse_ics(text, ZoneInfo("UTC"))[0]
         occ = cal.expand_event(
-            event, *self._window(cal, "2026-08-05"), ZoneInfo("UTC"),
+            event, *self._window("2026-08-05"), ZoneInfo("UTC"),
         )
         assert occ == []
         assert "unsupported RRULE" in capsys.readouterr().err
@@ -1950,13 +1950,13 @@ class TestCalendar:
         (tmp_path / "config" / "calendars.json").write_text(json.dumps({
             "calendars": [{"name": "P", "type": "file", "path": "cal/p.ics"}],
         }))
-        events = cal.events_in_window(*self._window(cal, "2026-08-05"))
+        events = cal.events_in_window(*self._window("2026-08-05"))
         names = [e["summary"] for e in events]
         assert "Team standup" in names
         assert "Holiday" in names
         assert all(e["calendar"] == "P" for e in events)
 
-        events = cal.events_in_window(*self._window(cal, "2026-09-01"))
+        events = cal.events_in_window(*self._window("2026-09-01"))
         assert events == []
 
     def test_url_calendar_cache_ttl(self, monkeypatch, tmp_path):
@@ -1981,7 +1981,7 @@ class TestCalendar:
         events = cal.parse_ics(_ICS_SAMPLE, ZoneInfo("UTC"))
         standup = next(e for e in events if e["SUMMARY"] == "Team standup")
         occ = cal.expand_event(
-            standup, *self._window(cal, "2026-08-05"), ZoneInfo("UTC"),
+            standup, *self._window("2026-08-05"), ZoneInfo("UTC"),
         )
         occ[0]["calendar"] = "P"
         out = json.loads(cal.format_events(occ, as_json=True))

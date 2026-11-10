@@ -163,9 +163,9 @@ class RunLog:
     output: str | None = None
 
 
-def _stagger_offset(job_id: str, max_seconds: int = 300) -> int:
+def _stagger_offset(job_id: str) -> int:
     h = hashlib.md5(job_id.encode()).hexdigest()
-    return int(h, 16) % max_seconds
+    return int(h, 16) % _MAX_STAGGER_SECONDS
 
 
 def _cross_field_error(
@@ -1034,10 +1034,6 @@ def _heartbeat_slot(config: Config, job: CronJob) -> str:
     return job.model or config.routing.get("heartbeat") or config.routing.get("cron_default", "main")
 
 
-def _resolve_heartbeat_model(config: Config, job: CronJob) -> ModelConfig:
-    return config.resolve_model("cron_default", override=_heartbeat_slot(config, job))
-
-
 def _refresh_triggers(workspace: Path, state_dir: Path | None) -> None:
     """Run the watchdog so triggers.json is current before it is read.
 
@@ -1722,7 +1718,9 @@ class Scheduler:
                 # A heartbeat wake routes through the "heartbeat" slot when
                 # one is configured, so that is the endpoint to probe.
                 if job.context == "heartbeat":
-                    model_config = _resolve_heartbeat_model(self.config, job)
+                    model_config = self.config.resolve_model(
+                        "cron_default", override=_heartbeat_slot(self.config, job),
+                    )
                 else:
                     model_config = self.config.resolve_model("cron_default", override=job.model)
             except ConfigError as e:

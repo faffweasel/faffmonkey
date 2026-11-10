@@ -198,7 +198,7 @@ def expand_event(event: dict, window_start, window_end, default_tz: ZoneInfo) ->
     start, all_day = event["DTSTART"]
     dtend = event.get("DTEND")
     if dtend:
-        duration = _as_dt(dtend[0], default_tz, all_day) - _as_dt(start, default_tz, all_day)
+        duration = _as_dt(dtend[0], default_tz) - _as_dt(start, default_tz)
     else:
         duration = timedelta(days=1) if all_day else timedelta(hours=1)
 
@@ -255,7 +255,7 @@ def expand_event(event: dict, window_start, window_end, default_tz: ZoneInfo) ->
                     continue
                 if count is not None and emitted >= count:
                     break
-                if until is not None and _cmp_after(occ, until, default_tz, all_day):
+                if until is not None and _cmp_after(occ, until, default_tz):
                     stop = True
                     break
                 emitted += 1
@@ -269,12 +269,12 @@ def expand_event(event: dict, window_start, window_end, default_tz: ZoneInfo) ->
                     break
                 continue
             current = nxt
-            if _as_dt(current, default_tz, all_day) > window_end + duration:
+            if _as_dt(current, default_tz) > window_end + duration:
                 break
 
     results = []
     for occ in occurrences:
-        occ_start = _as_dt(occ, default_tz, all_day)
+        occ_start = _as_dt(occ, default_tz)
         occ_end = occ_start + duration
         if occ_end <= window_start or occ_start >= window_end:
             continue
@@ -289,16 +289,16 @@ def expand_event(event: dict, window_start, window_end, default_tz: ZoneInfo) ->
     return results
 
 
-def _as_dt(value, tz: ZoneInfo, all_day: bool) -> datetime:
+def _as_dt(value, tz: ZoneInfo) -> datetime:
     if isinstance(value, datetime):
         return value.astimezone(tz)
     return datetime(value.year, value.month, value.day, tzinfo=tz)
 
 
-def _cmp_after(occ, until, tz: ZoneInfo, all_day: bool) -> bool:
+def _cmp_after(occ, until, tz: ZoneInfo) -> bool:
     if isinstance(until, date) and not isinstance(until, datetime):
         until = datetime(until.year, until.month, until.day, 23, 59, tzinfo=tz)
-    return _as_dt(occ, tz, all_day) > _as_dt(until, tz, False)
+    return _as_dt(occ, tz) > _as_dt(until, tz)
 
 
 # --- Calendar sources ---
