@@ -3710,19 +3710,38 @@ references.]""" in content
 
 
 class TestUnitConverter:
-    def test_standard_conversion(self):
-        result = _run("unit-converter", "convert.py", ["100", "kg", "lb"], {})
-        assert result.returncode == 0
-        assert "220.5 lb" in result.stdout
+    @pytest.mark.parametrize(("args", "expected"), [
+        (["1000", "kg", "lb"], "1000 kg = 2,204.6 lb\n"),
+        (["0.1", "l", "ml"], "0.1 l = 100.0 ml\n"),
+        (["72", "f", "c"], "72 f = 22.22 c\n"),
+        (["1000", "ml", "l"], "1000 ml = 1.00 l\n"),
+        (["1", "g", "oz"], "1 g = 0.0353 oz\n"),
+        (["-40", "c", "f"], "-40 c = -40.00 f\n"),
+    ], ids=["thousands", "exactly-100", "between-1-and-100", "exactly-1", "below-1", "negative"])
+    def test_standard_result_formatting(self, args, expected):
+        """Standard output chooses precision and separators by result magnitude."""
+        result = _run("unit-converter", "convert.py", args, {})
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == expected
 
-    def test_temperature(self):
-        result = _run("unit-converter", "convert.py", ["72", "f", "c"], {})
-        assert "22.22 c" in result.stdout
+    @pytest.mark.parametrize(("value", "expected"), [
+        ("16", "16 cups flour = 2,000.0 g"),
+        ("0.8", "0.8 cups flour = 100.0 g"),
+        ("0.2", "0.2 cups flour = 25.00 g"),
+        ("0.008", "0.008 cups flour = 1.00 g"),
+        ("0.002", "0.002 cups flour = 0.2500 g"),
+        ("-0.32", "-0.32 cups flour = -40.00 g"),
+    ], ids=["thousands", "exactly-100", "between-1-and-100", "exactly-1", "below-1", "negative"])
+    def test_ingredient_result_formatting(self, value, expected):
+        """Ingredient output uses magnitude-based precision and retains its density line."""
+        result = _run("unit-converter", "convert.py", [value, "cups", "g", "flour"], {})
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == expected + "\n  (density: 125g per cup)\n"
 
     def test_ingredient_aware(self):
         result = _run("unit-converter", "convert.py", ["2", "cups", "g", "flour"], {})
-        assert "250.0 g" in result.stdout
-        assert "125g per cup" in result.stdout
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "2 cups flour = 250.0 g\n  (density: 125g per cup)\n"
 
     def test_ingredients_listing(self):
         result = _run("unit-converter", "convert.py", ["ingredients"], {})

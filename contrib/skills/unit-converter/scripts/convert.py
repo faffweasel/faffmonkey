@@ -263,6 +263,14 @@ def normalise(unit):
     return ALIASES.get(u, u)
 
 
+def format_result(result: float) -> str:
+    if abs(result) >= 100:
+        return f"{result:,.1f}"
+    if abs(result) >= 1:
+        return f"{result:.2f}"
+    return f"{result:.4f}"
+
+
 def convert_ingredient(value, from_unit, to_unit, ingredient_key):
     """
     Convert between volume and weight using ingredient density.
@@ -322,12 +330,7 @@ def convert_ingredient(value, from_unit, to_unit, ingredient_key):
     else:
         return None, f"Unsupported target unit for ingredient conversion: {t}"
 
-    if abs(result) >= 100:
-        return result, f"{result:,.1f}"
-    elif abs(result) >= 1:
-        return result, f"{result:.2f}"
-    else:
-        return result, f"{result:.4f}"
+    return result, format_result(result)
 
 
 def convert(value, from_unit, to_unit):
@@ -337,12 +340,7 @@ def convert(value, from_unit, to_unit):
     key = (f, t)
     if key in CONVERSIONS:
         result = CONVERSIONS[key](value)
-        if abs(result) >= 100:
-            return f"{result:,.1f}"
-        elif abs(result) >= 1:
-            return f"{result:.2f}"
-        else:
-            return f"{result:.4f}"
+        return format_result(result)
     return None
 
 
