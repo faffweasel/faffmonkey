@@ -253,6 +253,12 @@ To attach files to the response, print `MEDIA:<path>` lines to stdout. The runti
 
 Creates a `.skill` zip file. Validates the skill first, then bundles all files while skipping symlinks, `.git`, `__pycache__`, and `node_modules`. Rejects files that resolve outside the skill root.
 
+By default, saves to `workspace/shared/<name>.skill`, creating `shared/` if missing. Give an output directory after the skill name to save elsewhere:
+
+```
+/skill skill-writer package_skill my-skill /path/to/output
+```
+
 ## Removing a skill
 
 Delete the skill directory from `workspace/skills/`:

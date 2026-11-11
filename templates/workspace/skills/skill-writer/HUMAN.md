@@ -25,7 +25,12 @@ generated files before relying on them; the agent is told to remind you.
 ## Packaging
 
 `package_skill` produces a `.skill` zip for sharing a skill with someone
-else. It validates first and skips symlinks, `.git`, `__pycache__`, and
+else. By default, it saves to `workspace/shared/<name>.skill`, creating
+`shared/` if missing. Give an output directory as the second argument
+to save elsewhere:
+`package_skill my-skill /path/to/output`.
+
+It validates first and skips symlinks, `.git`, `__pycache__`, and
 `node_modules`. To install a received `.skill` file, unzip it into
 `workspace/skills/` and review its contents before the next session
 picks it up.

@@ -100,8 +100,11 @@ Checks: name is kebab-case without consecutive hyphens (max 64 chars), descripti
 
 Packages a skill into a `.skill` zip file for sharing. Validates first, then bundles all files while skipping symlinks, `.git`, `__pycache__`, and `node_modules`. Rejects files that resolve outside the skill root (path traversal prevention).
 
+By default, saves to `workspace/shared/<name>.skill`, creating `shared/` if missing. Give an output directory as the second argument to save elsewhere.
+
 ```
 package_skill my-new-skill
+package_skill my-new-skill /path/to/output
 ```
 
 ## Skill extraction from issues

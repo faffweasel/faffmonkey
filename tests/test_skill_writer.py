@@ -42,6 +42,23 @@ def _run_validate(skill_dir):
     )
 
 
+def _run_package(
+    workspace: Path, args: list[str], cwd: Path | None = None,
+) -> subprocess.CompletedProcess[str]:
+    env = {
+        **os.environ,
+        "WORKSPACE": str(workspace),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    return subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "package_skill.py"), *args],
+        cwd=cwd or workspace,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+
 def _import_package_skill():
     fake_qv = types.ModuleType("quick_validate")
     fake_qv.validate_skill = lambda _path: (True, "Valid")
@@ -398,6 +415,55 @@ class TestPackageSkill:
         )
         (skill_dir / "script.py").write_text("print('ok')\n")
         return skill_dir
+
+    @pytest.mark.parametrize("shared_exists", [False, True])
+    def test_entry_point_defaults_to_workspace_shared(
+        self, tmp_path: Path, shared_exists: bool,
+    ) -> None:
+        """Default packages go to WORKSPACE/shared regardless of the working directory."""
+        workspace = tmp_path / "workspace"
+        skill_dir = self._create_skill(workspace / "skills", "shared-skill")
+        shared = workspace / "shared"
+        if shared_exists:
+            shared.mkdir()
+
+        result = _run_package(workspace, [skill_dir.name], cwd=tmp_path)
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        archive = shared / "shared-skill.skill"
+        assert archive.is_file()
+        with zipfile.ZipFile(archive) as packaged:
+            assert packaged.read("shared-skill/SKILL.md") == (
+                skill_dir / "SKILL.md"
+            ).read_bytes()
+        assert not list(tmp_path.glob("*.skill"))
+
+    def test_entry_point_leaves_workspace_root_clear(self, tmp_path: Path) -> None:
+        """Packaging without an output directory leaves no archive at the workspace root."""
+        workspace = tmp_path / "workspace"
+        skill_dir = self._create_skill(workspace / "skills", "root-clear-skill")
+
+        result = _run_package(workspace, [skill_dir.name])
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert not list(workspace.glob("*.skill"))
+
+    @pytest.mark.parametrize("relative_output", [False, True])
+    def test_entry_point_honours_output_directory(
+        self, tmp_path: Path, relative_output: bool,
+    ) -> None:
+        """An explicit destination receives the archive without creating shared/."""
+        workspace = tmp_path / "workspace"
+        skill_dir = self._create_skill(workspace / "skills", "explicit-skill")
+        out_dir = tmp_path / "exports"
+        output_arg = "../exports" if relative_output else str(out_dir)
+
+        result = _run_package(workspace, [skill_dir.name, output_arg])
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (out_dir / "explicit-skill.skill").is_file()
+        assert not (workspace / "shared").exists()
+        assert not list(workspace.glob("*.skill"))
 
     def test_packages_normal_files(self, tmp_path):
         skill_dir = self._create_skill(tmp_path, "normal-skill")

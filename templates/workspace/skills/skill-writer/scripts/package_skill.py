@@ -46,9 +46,9 @@ def package_skill(
     skill_name = skill_path.name
     if output_dir:
         out = Path(output_dir).resolve()
-        out.mkdir(parents=True, exist_ok=True)
     else:
-        out = Path.cwd()
+        out = (Path(os.environ["WORKSPACE"]) / "shared").resolve()
+    out.mkdir(parents=True, exist_ok=True)
 
     skill_filename = out / f"{skill_name}.skill"
 
