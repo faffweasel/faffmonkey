@@ -2,6 +2,8 @@ import json
 import logging
 import sqlite3
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -147,10 +149,7 @@ class SessionStore:
         # The lookup and the insert are one transaction: two processes opening
         # the same channel concurrently would otherwise both see no row and
         # both create a main session, splitting the conversation across two.
-        own_transaction = not self._in_transaction
-        if own_transaction:
-            self.begin()
-        try:
+        with self._transaction():
             row = self._conn.execute(
                 "SELECT * FROM sessions WHERE channel_id = ? AND type = 'main' AND active = 1 "
                 "ORDER BY updated_at DESC LIMIT 1",
@@ -171,13 +170,7 @@ class SessionStore:
             else:
                 session = self._create_session("main", channel_id)
 
-            if own_transaction:
-                self.commit()
             return session
-        except Exception:
-            if own_transaction:
-                self.rollback()
-            raise
 
     def _create_session(self, session_type: str, channel_id: str) -> Session:
         now = self._now()
@@ -331,41 +324,20 @@ class SessionStore:
 
     def take_approval(self, session_id: str) -> ApprovalRequest | None:
         """Consume a request before running it, including across processes and restarts."""
-        own_transaction = not self._in_transaction
-        if own_transaction:
-            self.begin()
-        try:
+        with self._transaction():
             request = self.get_approval(session_id)
             self._conn.execute("DELETE FROM approval_requests WHERE session_id = ?", (session_id,))
-            if own_transaction:
-                self.commit()
             return request
-        except Exception:
-            if own_transaction:
-                self.rollback()
-            raise
 
     def delete_session(self, session_id: str) -> None:
         """Delete a session and its messages together, within the caller's transaction if any."""
-        own_transaction = not self._in_transaction
-        if own_transaction:
-            self.begin()
-        try:
+        with self._transaction():
             self._conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
             self._conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
-            if own_transaction:
-                self.commit()
-        except Exception:
-            if own_transaction:
-                self.rollback()
-            raise
 
     def delete_expired(self, cutoff: str) -> tuple[int, int]:
         """Delete old retired sessions and old compacted rows; return session and message counts."""
-        own_transaction = not self._in_transaction
-        if own_transaction:
-            self.begin()
-        try:
+        with self._transaction():
             messages = self._conn.execute(
                 "DELETE FROM messages WHERE (compacted = 1 AND timestamp < ?) "
                 "OR session_id IN (SELECT id FROM sessions WHERE active = 0 AND updated_at < ?)",
@@ -374,13 +346,7 @@ class SessionStore:
             sessions = self._conn.execute(
                 "DELETE FROM sessions WHERE active = 0 AND updated_at < ?", (cutoff,),
             ).rowcount
-            if own_transaction:
-                self.commit()
             return sessions, messages
-        except Exception:
-            if own_transaction:
-                self.rollback()
-            raise
 
     def retired_session_ids(self, channel_id: str, since: str) -> list[str]:
         """Inactive sessions for a key retired at or after a UTC timestamp, oldest first."""
@@ -434,31 +400,27 @@ class SessionStore:
         return row[0]
 
     def mark_compacted(self, session_id: str, message_ids: list[str]) -> None:
-        own_transaction = not self._in_transaction
-        if own_transaction:
-            self.begin()
-        try:
+        with self._transaction():
             self._conn.executemany(
                 "UPDATE messages SET compacted = 1 WHERE session_id = ? AND id = ?",
                 ((session_id, message_id) for message_id in message_ids),
             )
-            if own_transaction:
-                self.commit()
-        except Exception:
-            if own_transaction:
-                self.rollback()
-            raise
 
     def delete_messages(self, session_id: str, message_ids: list[str]) -> None:
         """Delete only the named rows in this session, within the caller's transaction if any."""
-        own_transaction = not self._in_transaction
-        if own_transaction:
-            self.begin()
-        try:
+        with self._transaction():
             self._conn.executemany(
                 "DELETE FROM messages WHERE session_id = ? AND id = ?",
                 ((session_id, message_id) for message_id in message_ids),
             )
+
+    @contextmanager
+    def _transaction(self) -> Iterator[None]:
+        own_transaction = not self._in_transaction
+        if own_transaction:
+            self.begin()
+        try:
+            yield
             if own_transaction:
                 self.commit()
         except Exception:

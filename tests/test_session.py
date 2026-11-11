@@ -559,6 +559,45 @@ class TestCallerManagedTransaction:
         assert store.get_history(session.id, include_compacted=True) == history
 
 
+@pytest.mark.parametrize("method", [
+    "get_or_create_main_session", "take_approval", "mark_compacted", "delete_messages",
+])
+def test_own_transaction_failure_restores_data_and_ends_transaction(store, method):
+    """A failed commit restores every write and leaves no transaction open."""
+    session = store.get_or_create_main_session("main")
+    message = store.append_message(session.id, "user", "keep")
+    store.request_approval(session.id, ToolCall(id="ask", name="shell_exec", arguments={}), {})
+    arguments = {
+        "get_or_create_main_session": ("new",),
+        "take_approval": (session.id,),
+        "mark_compacted": (session.id, [message]),
+        "delete_messages": (session.id, [message]),
+    }
+    before = list(store._conn.iterdump())
+    with patch.object(store, "commit", side_effect=sqlite3.OperationalError("commit failed")):
+        with pytest.raises(sqlite3.OperationalError, match="commit failed"):
+            getattr(store, method)(*arguments[method])
+    assert not store._in_transaction
+    assert not store._conn.in_transaction
+    assert list(store._conn.iterdump()) == before
+
+
+@pytest.mark.parametrize("method", ["take_approval", "delete_expired"])
+def test_consumption_and_retention_defer_to_the_callers_transaction(store, method):
+    """The caller's rollback restores a consumed request or expired messages."""
+    session = store.get_or_create_main_session("main")
+    message = store.append_message(session.id, "user", "keep")
+    store.mark_compacted(session.id, [message])
+    store.request_approval(session.id, ToolCall(id="ask", name="shell_exec", arguments={}), {})
+    before = list(store._conn.iterdump())
+    store.begin()
+    getattr(store, method)(session.id if method == "take_approval" else "9999")
+    assert store._in_transaction and store._conn.in_transaction
+    assert list(store._conn.iterdump()) != before
+    store.rollback()
+    assert list(store._conn.iterdump()) == before
+
+
 class _FailingConn:
     """Wraps a real sqlite3.Connection, raising on a target SQL statement."""
 
@@ -740,6 +779,8 @@ class TestDeleteSession:
         )
         with pytest.raises(sqlite3.IntegrityError, match="cannot delete session"):
             store.delete_session(session.id)
+        assert not store._in_transaction
+        assert not store._conn.in_transaction
         assert store.get_history(session.id) == history
         assert store.get_or_create_main_session("cli").id == session.id
 
@@ -826,6 +867,8 @@ def test_retention_failure_rolls_back_all_deletions(store):
     )
     with pytest.raises(sqlite3.IntegrityError, match="cannot delete session"):
         store.delete_expired("2026-10-20T04:00:00+00:00")
+    assert not store._in_transaction
+    assert not store._conn.in_transaction
     assert [m.content for m in store.get_history(retired.id)] == ["retired"]
     assert [m.content for m in store.get_history(live.id, include_compacted=True)] == ["compacted"]
     assert store._conn.execute("SELECT active FROM sessions WHERE id = ?", (retired.id,)).fetchone()[0] == 0
