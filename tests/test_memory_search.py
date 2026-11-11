@@ -536,6 +536,21 @@ class TestConfigLoading:
         assert cfg["index_paths"] == ["memory/"]
         assert cfg["max_chunk_chars"] == 1600
 
+    def test_load_skill_config_unreadable(self, tmp_path):
+        (tmp_path / "config.json").touch()
+        with patch("index.Path.read_text", side_effect=PermissionError):
+            assert load_skill_config(tmp_path) == {"index_paths": ["memory/"], "max_chunk_chars": 1600}
+
+    def test_index_with_missing_chunk_limit(self, install):
+        workspace, skill_data, _ = install
+        (skill_data / "config.json").write_text('{"index_paths": ["memory/"]}')
+        (workspace / "memory" / "note.md").write_text("word " * 400)
+        run_index(workspace, skill_data)
+        with sqlite3.connect(skill_data / "index.sqlite") as conn:
+            lengths = conn.execute("SELECT length(content) FROM chunks ORDER BY chunk_id").fetchall()
+        assert len(lengths) == 2
+        assert all(length <= 1600 for (length,) in lengths)
+
     def test_ensure_config_creates_default(self, tmp_path):
         skill_data = tmp_path / "skill-data"
         skill_data.mkdir()

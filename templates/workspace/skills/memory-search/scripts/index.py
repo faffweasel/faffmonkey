@@ -18,6 +18,8 @@ from pathlib import Path
 
 from providers import EmbeddingError, embed, load_config, vec_to_blob
 
+DEFAULT_CONFIG = {"index_paths": ["memory/"], "max_chunk_chars": 1600}
+
 
 @dataclass(frozen=True)
 class IndexResult:
@@ -100,7 +102,7 @@ def doc_date_for(path: Path) -> str:
     return time.strftime("%Y-%m-%d", time.localtime(mtime))
 
 
-def chunk_markdown(text: str, max_chars: int = 1600) -> list[dict]:
+def chunk_markdown(text: str, max_chars: int = DEFAULT_CONFIG["max_chunk_chars"]) -> list[dict]:
     lines = text.split("\n")
     chunks: list[dict] = []
     current_heading = "(top)"
@@ -334,13 +336,10 @@ def clear_all(conn: sqlite3.Connection) -> None:
 
 
 def load_skill_config(skill_data: Path) -> dict:
-    config_path = skill_data / "config.json"
-    if not config_path.exists():
-        return {"index_paths": ["memory/"], "max_chunk_chars": 1600}
     try:
-        return json.loads(config_path.read_text())
+        return json.loads((skill_data / "config.json").read_text())
     except (json.JSONDecodeError, OSError):
-        return {"index_paths": ["memory/"], "max_chunk_chars": 1600}
+        return DEFAULT_CONFIG.copy()
 
 
 def ensure_config(skill_data: Path) -> None:
@@ -352,12 +351,7 @@ def ensure_config(skill_data: Path) -> None:
     if template.is_file():
         config_path.write_text(template.read_text(encoding="utf-8"))
         return
-    default = {
-        "index_paths": ["memory/"],
-        "max_chunk_chars": 1600,
-        "recency_half_life_days": 30,
-    }
-    config_path.write_text(json.dumps(default, indent=2) + "\n")
+    config_path.write_text(json.dumps(DEFAULT_CONFIG | {"recency_half_life_days": 30}, indent=2) + "\n")
 
 
 def run_index(
@@ -373,8 +367,8 @@ def run_index(
     conn = init_db(skill_data / "index.sqlite")
     try:
         config = load_skill_config(skill_data)
-        index_paths = config.get("index_paths", ["memory/"])
-        max_chars = config.get("max_chunk_chars", 1600)
+        index_paths = config.get("index_paths", DEFAULT_CONFIG["index_paths"])
+        max_chars = config.get("max_chunk_chars", DEFAULT_CONFIG["max_chunk_chars"])
         embedding_config = load_config(workspace)
 
         files = collect_files(workspace, index_paths)
