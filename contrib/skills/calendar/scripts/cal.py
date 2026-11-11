@@ -369,7 +369,9 @@ def events_in_window(window_start: datetime, window_end: datetime) -> list[dict]
 
 # --- Output ---
 
-def format_events(events: list[dict], as_json: bool) -> str:
+def format_events(
+    events: list[dict], as_json: bool, window_start: datetime | None = None,
+) -> str:
     if as_json:
         return json.dumps([
             {**e, "start": e["start"].isoformat(), "end": e["end"].isoformat()}
@@ -380,12 +382,16 @@ def format_events(events: list[dict], as_json: bool) -> str:
     lines: list[str] = []
     current_day = None
     for e in events:
-        day = e["start"].strftime("%A %d %B")
+        display_start = max(e["start"], window_start) if window_start is not None else e["start"]
+        day = display_start.strftime("%A %d %B")
         if day != current_day:
             lines.append(f"{day}:")
             current_day = day
         if e["all_day"]:
             when = "[all day]"
+            last_day = e["end"].date() - timedelta(days=1)
+            if last_day > e["start"].date():
+                when = f"[all day, to {last_day:%a %d}]"
         else:
             when = f"[{e['start']:%H:%M}-{e['end']:%H:%M}]"
         lines.append(f"  {when} {e['summary']} ({e['calendar']})")
@@ -460,7 +466,7 @@ def main() -> int:
         print(f"Unknown command: {cmd}")
         return 1
 
-    print(format_events(events_in_window(start, end), as_json))
+    print(format_events(events_in_window(start, end), as_json, window_start=start))
     return 0
 
 

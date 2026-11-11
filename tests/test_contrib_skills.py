@@ -2140,6 +2140,17 @@ END:VCALENDAR
 """
 
 
+_ICS_MULTIDAY = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+SUMMARY:Holiday
+DTSTART;VALUE=DATE:20260803
+DTEND;VALUE=DATE:20260808
+END:VEVENT
+END:VCALENDAR
+"""
+
+
 class TestCalendar:
     def _import(self, monkeypatch, tmp_path):
         import importlib
@@ -2157,6 +2168,126 @@ class TestCalendar:
         from zoneinfo import ZoneInfo
         start = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=ZoneInfo("UTC"))
         return start, start + timedelta(days=1)
+
+    def _print_window(self, monkeypatch, tmp_path, capsys, text, args):
+        from unittest.mock import patch
+
+        cal = self._import(monkeypatch, tmp_path)
+        # A fixed window lets relative commands use the same ICS dates.
+        with (
+            patch.object(sys, "argv", ["cal.py", *args]),
+            patch.object(cal, "load_config", return_value=[{"name": "P"}]),
+            patch.object(cal, "fetch_calendar", return_value=text),
+            patch.object(cal, "_day_window", return_value=self._window("2026-08-05")),
+        ):
+            assert cal.main() == 0
+        return capsys.readouterr().out
+
+    @pytest.mark.parametrize("args", [["today"], ["tomorrow"], ["on", "2026-08-05"]])
+    def test_multiday_day_window_heading(self, monkeypatch, tmp_path, capsys, args):
+        """An ongoing event appears only under the requested day's heading."""
+        out = self._print_window(monkeypatch, tmp_path, capsys, _ICS_MULTIDAY, args)
+        headings = [line for line in out.splitlines() if not line.startswith(" ")]
+        assert headings == ["Wednesday 05 August:"]
+        assert out.count("Holiday (P)") == 1
+
+    def test_multiday_week_window_once(self, monkeypatch, tmp_path, capsys):
+        """An ongoing event appears once under the seven-day window's first day."""
+        out = self._print_window(monkeypatch, tmp_path, capsys, _ICS_MULTIDAY, ["week"])
+        assert out.count("Holiday (P)") == 1
+        headings = [line for line in out.splitlines() if not line.startswith(" ")]
+        assert headings == ["Wednesday 05 August:"]
+
+    def test_multiday_exclusive_last_day(self, monkeypatch, tmp_path, capsys):
+        """The last all-day date is one day before the exclusive ICS end date."""
+        out = self._print_window(
+            monkeypatch, tmp_path, capsys, _ICS_MULTIDAY, ["on", "2026-08-05"],
+        )
+        assert "  [all day, to Fri 07] Holiday (P)" in out
+
+    def test_overnight_day_window_heading(self, monkeypatch, tmp_path, capsys):
+        """An overnight event appears on its requested second day with its times intact."""
+        text = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+SUMMARY:Night shift
+DTSTART:20260804T233000Z
+DTEND:20260805T003000Z
+END:VEVENT
+END:VCALENDAR
+"""
+        out = self._print_window(
+            monkeypatch, tmp_path, capsys, text, ["on", "2026-08-05"],
+        )
+        assert out == "Wednesday 05 August:\n  [23:30-00:30] Night shift (P)\n"
+
+    @pytest.mark.parametrize("end", ["DTEND;VALUE=DATE:20260806\n", ""])
+    def test_single_day_all_day_label(self, monkeypatch, tmp_path, capsys, end):
+        """A single all-day date keeps its label with an explicit or default end."""
+        text = f"""BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+SUMMARY:Day off
+DTSTART;VALUE=DATE:20260805
+{end}END:VEVENT
+END:VCALENDAR
+"""
+        out = self._print_window(
+            monkeypatch, tmp_path, capsys, text, ["on", "2026-08-05"],
+        )
+        assert out == "Wednesday 05 August:\n  [all day] Day off (P)\n"
+
+    def test_week_event_own_start_day(self, monkeypatch, tmp_path, capsys):
+        """An event starting within the seven-day window stays under its start day."""
+        text = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+SUMMARY:Lunch
+DTSTART:20260807T120000Z
+DTEND:20260807T130000Z
+END:VEVENT
+END:VCALENDAR
+"""
+        out = self._print_window(monkeypatch, tmp_path, capsys, text, ["week"])
+        assert out == "Friday 07 August:\n  [12:00-13:00] Lunch (P)\n"
+
+    def test_multiday_json_keeps_original_dates(self, monkeypatch, tmp_path, capsys):
+        """JSON keeps the occurrence's original dates and fields even outside the window."""
+        out = self._print_window(
+            monkeypatch, tmp_path, capsys, _ICS_MULTIDAY, ["on", "2026-08-05", "--json"],
+        )
+        assert json.loads(out) == [{
+            "summary": "Holiday", "location": "", "description": "",
+            "start": "2026-08-03T00:00:00+00:00", "end": "2026-08-08T00:00:00+00:00",
+            "all_day": True, "calendar": "P",
+        }]
+
+    def test_next_keeps_selection_and_shows_last_day(self, monkeypatch, tmp_path, capsys):
+        """Next excludes ongoing events and labels the chosen event's last all-day date."""
+        today = datetime.now(ZoneInfo("UTC")).date()
+        earlier = today - timedelta(days=2)
+        upcoming = today + timedelta(days=2)
+        last_day = today + timedelta(days=3)
+        end = today + timedelta(days=4)
+        text = f"""BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+SUMMARY:Ongoing holiday
+DTSTART;VALUE=DATE:{earlier:%Y%m%d}
+DTEND;VALUE=DATE:{end:%Y%m%d}
+END:VEVENT
+BEGIN:VEVENT
+SUMMARY:Upcoming holiday
+DTSTART;VALUE=DATE:{upcoming:%Y%m%d}
+DTEND;VALUE=DATE:{end:%Y%m%d}
+END:VEVENT
+END:VCALENDAR
+"""
+        out = self._print_window(monkeypatch, tmp_path, capsys, text, ["next"])
+        assert out == (
+            f"{upcoming:%A %d %B}:\n"
+            f"  [all day, to {last_day:%a %d}] Upcoming holiday (P)\n"
+        )
 
     def test_parses_vevents_and_folding(self, monkeypatch, tmp_path):
         from zoneinfo import ZoneInfo

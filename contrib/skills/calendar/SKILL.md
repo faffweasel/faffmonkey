@@ -26,7 +26,7 @@ cal refresh          force re-fetch of URL calendars
 cal list             configured calendars with event counts
 ```
 
-Times display in the user's timezone; all-day events show `[all day]`. Events with exotic recurrence rules are skipped with a warning on stderr; if the user insists an event is missing, mention that limitation and suggest checking the provider.
+Times display in the user's timezone; one-day all-day events show `[all day]`, and all-day events lasting more than one day show their last day, for example `[all day, to Fri 07]`. Events with exotic recurrence rules are skipped with a warning on stderr; if the user insists an event is missing, mention that limitation and suggest checking the provider.
 
 ## Answering
 
