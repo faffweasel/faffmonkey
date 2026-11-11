@@ -1,4 +1,4 @@
-"""Locked read-modify-write for queue.json.
+"""Priority order, pending-item sorting and locked updates for queue.json.
 
 The runtime reads this same file under an fcntl lock during bootstrap
 (runtime/bootstrap.py, _locked_queue), so a bootstrap and an add cannot
@@ -10,6 +10,20 @@ import json
 import os
 from contextlib import contextmanager
 from pathlib import Path
+
+PRIORITY_ORDER = {"urgent": 0, "normal": 1, "curious": 2, "simmering": 3}
+
+
+def sorted_pending(queue: list[dict]) -> list[dict]:
+    """Return pending items by priority then timestamp, preserving ties."""
+    pending = [item for item in queue if item.get("status") == "pending"]
+    pending.sort(
+        key=lambda x: (
+            PRIORITY_ORDER.get(x.get("priority", "normal"), PRIORITY_ORDER["normal"]),
+            x.get("timestamp", ""),
+        )
+    )
+    return pending
 
 
 @contextmanager

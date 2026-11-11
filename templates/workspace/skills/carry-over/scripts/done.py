@@ -2,18 +2,7 @@ import os
 import sys
 from pathlib import Path
 
-from _queue import locked_queue
-
-PRIORITY_ORDER = {"urgent": 0, "normal": 1, "curious": 2, "simmering": 3}
-
-
-def _sorted_pending(queue: list[dict]) -> list[dict]:
-    """The same order list.py prints, so its numbers mean something here."""
-    pending = [item for item in queue if item.get("status") == "pending"]
-    pending.sort(
-        key=lambda x: (PRIORITY_ORDER.get(x.get("priority", "normal"), 1), x.get("timestamp", ""))
-    )
-    return pending
+from _queue import locked_queue, sorted_pending
 
 
 def main() -> None:
@@ -46,7 +35,7 @@ def main() -> None:
         return
 
     with locked_queue(queue_path) as (queue, write):
-        pending = _sorted_pending(queue)
+        pending = sorted_pending(queue)
         if not pending:
             print("No pending carry-over items.")
             return

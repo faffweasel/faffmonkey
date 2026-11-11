@@ -3,9 +3,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from _queue import locked_queue
+from _queue import locked_queue, sorted_pending
 
-PRIORITY_ORDER = {"urgent": 0, "normal": 1, "curious": 2, "simmering": 3}
 SIMMER_DAYS = 3
 
 
@@ -40,13 +39,9 @@ def main() -> None:
         if _promote_simmering(queue):
             write(queue)
 
-    pending = [item for item in queue if item.get("status") == "pending"]
+    pending = sorted_pending(queue)
     if not pending:
         return
-
-    pending.sort(
-        key=lambda x: (PRIORITY_ORDER.get(x.get("priority", "normal"), 1), x.get("timestamp", ""))
-    )
 
     print("Carry-over from previous sessions:")
     for item in pending:

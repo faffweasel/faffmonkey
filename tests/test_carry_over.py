@@ -85,32 +85,25 @@ class TestAdd:
         assert len(queue) == 1
         assert queue[0]["message"] == "recovery"
 
-    def test_priority_flag(self, skill_data):
-        result = _run_script(skill_data, "add.py", ["--priority", "urgent", "fix now"])
+    @pytest.mark.parametrize("priority", ["urgent", "normal", "curious", "simmering"])
+    def test_priority_flag(self, skill_data, priority):
+        result = _run_script(skill_data, "add.py", ["--priority", priority, "a note"])
         assert result.returncode == 0
-        assert "[urgent]" in result.stdout
+        assert result.stdout == f"Queued carry-over item [{priority}] (1 pending)\n"
 
         queue = json.loads((skill_data / "queue.json").read_text())
-        assert queue[0]["priority"] == "urgent"
+        assert queue[0]["priority"] == priority
 
-    def test_priority_simmering(self, skill_data):
-        result = _run_script(skill_data, "add.py", ["--priority", "simmering", "slow burn"])
-        assert result.returncode == 0
-        assert "[simmering]" in result.stdout
-
-        queue = json.loads((skill_data / "queue.json").read_text())
-        assert queue[0]["priority"] == "simmering"
-
-    def test_priority_curious(self, skill_data):
-        result = _run_script(skill_data, "add.py", ["--priority", "curious", "interesting find"])
-        assert result.returncode == 0
-        queue = json.loads((skill_data / "queue.json").read_text())
-        assert queue[0]["priority"] == "curious"
-
-    def test_invalid_priority(self, skill_data):
-        result = _run_script(skill_data, "add.py", ["--priority", "critical", "nope"])
-        assert result.returncode != 0
-        assert "invalid priority" in result.stderr
+    @pytest.mark.parametrize("priority", ["critical", "", "Normal", "urgent "])
+    def test_invalid_priority(self, skill_data, priority):
+        result = _run_script(skill_data, "add.py", ["--priority", priority, "nope"])
+        assert result.returncode == 1
+        assert result.stdout == ""
+        assert result.stderr == (
+            f"error: invalid priority '{priority}' "
+            "(use urgent, normal, curious, simmering)\n"
+        )
+        assert not (skill_data / "queue.json").exists()
 
     def test_default_priority_is_normal(self, skill_data):
         _run_script(skill_data, "add.py", ["just a note"])
@@ -413,17 +406,57 @@ class TestDone:
             "first": "done", "second": "pending", "third": "done",
         }
 
-    def test_numbering_follows_the_list_order_not_the_file_order(self, skill_data):
-        """list sorts by priority then age, and done has to agree with it."""
+    def test_list_get_and_done_share_pending_order(self, skill_data):
+        """Every list number selects the same item in done; get agrees on order."""
+        recent_ts = datetime.now(timezone.utc).isoformat()
+        older_ts = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
         queue = [
-            {"message": "low", "timestamp": "2026-01-01T00:00:00+00:00",
+            {"message": "curious item", "timestamp": recent_ts,
              "status": "pending", "priority": "curious"},
-            {"message": "high", "timestamp": "2026-01-02T00:00:00+00:00",
+            {"message": "newer normal", "timestamp": recent_ts,
+             "status": "pending", "priority": "normal"},
+            {"message": "simmering item", "timestamp": recent_ts,
+             "status": "pending", "priority": "simmering"},
+            {"message": "urgent item", "timestamp": recent_ts,
              "status": "pending", "priority": "urgent"},
+            {"message": "older normal", "timestamp": older_ts,
+             "status": "pending", "priority": "normal"},
+            {"message": "tied normal", "timestamp": older_ts,
+             "status": "pending", "priority": "normal"},
+            {"message": "resolved item", "timestamp": older_ts,
+             "status": "done", "priority": "urgent"},
         ]
-        (skill_data / "queue.json").write_text(json.dumps(queue))
-        _run_script(skill_data, "done.py", ["1"])
-        assert self._statuses(skill_data) == {"high": "done", "low": "pending"}
+        queue_path = skill_data / "queue.json"
+        queue_path.write_text(json.dumps(queue))
+        listed = _run_script(skill_data, "list.py")
+        assert listed.returncode == 0
+        assert listed.stderr == ""
+        assert listed.stdout.splitlines()[0] == "6 pending item(s):"
+        lines = listed.stdout.splitlines()[1:]
+        messages = [line.rsplit("] ", 1)[1] for line in lines]
+        assert messages == [
+            "urgent item", "older normal", "tied normal", "newer normal",
+            "curious item", "simmering item",
+        ]
+        for number, line in enumerate(lines, 1):
+            assert line.startswith(f"  {number}. ")
+
+        fetched = _run_script(skill_data, "get.py")
+        assert fetched.returncode == 0
+        assert fetched.stderr == ""
+        assert fetched.stdout.splitlines()[0] == "Carry-over from previous sessions:"
+        assert [line.rsplit("] ", 1)[1] for line in fetched.stdout.splitlines()[1:]] == messages
+
+        for number, message in enumerate(messages, 1):
+            queue_path.write_text(json.dumps(queue))
+            result = _run_script(skill_data, "done.py", [str(number)])
+            assert result.returncode == 0
+            assert result.stderr == ""
+            assert result.stdout == f"Done: {message}\n5 pending item(s) left.\n"
+            assert self._statuses(skill_data) == {
+                item["message"]: "done" if item["message"] == message else item["status"]
+                for item in queue
+            }
 
     def test_resolved_items_are_not_numbered(self, skill_data):
         queue = [

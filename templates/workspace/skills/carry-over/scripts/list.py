@@ -3,7 +3,7 @@ import os
 import sys
 from pathlib import Path
 
-PRIORITY_ORDER = {"urgent": 0, "normal": 1, "curious": 2, "simmering": 3}
+from _queue import sorted_pending
 
 
 def main() -> None:
@@ -24,14 +24,10 @@ def main() -> None:
         print("No carry-over items.")
         return
 
-    pending = [item for item in queue if item.get("status") == "pending"]
+    pending = sorted_pending(queue)
     if not pending:
         print("No pending carry-over items.")
         return
-
-    pending.sort(
-        key=lambda x: (PRIORITY_ORDER.get(x.get("priority", "normal"), 1), x.get("timestamp", ""))
-    )
 
     # Numbered, because `done` takes these numbers and there is nothing
     # else to address an item by.

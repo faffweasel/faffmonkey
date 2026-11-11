@@ -3,9 +3,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from _queue import locked_queue
-
-VALID_PRIORITIES = ("urgent", "normal", "curious", "simmering")
+from _queue import PRIORITY_ORDER, locked_queue
 
 
 def main() -> None:
@@ -38,10 +36,10 @@ def main() -> None:
         print("error: message cannot be empty", file=sys.stderr)
         sys.exit(1)
 
-    if priority not in VALID_PRIORITIES:
+    if priority not in PRIORITY_ORDER:
         print(
             f"error: invalid priority '{priority}' "
-            f"(use {', '.join(VALID_PRIORITIES)})",
+            f"(use {', '.join(PRIORITY_ORDER)})",
             file=sys.stderr,
         )
         sys.exit(1)
