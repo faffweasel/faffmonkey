@@ -153,12 +153,20 @@ def parse_ics(text: str, default_tz: ZoneInfo) -> list[dict]:
         if prop is None:
             continue
         name, params, value = prop
-        if name in ("DTSTART", "DTEND"):
+        if name in ("DTSTART", "DTEND", "RECURRENCE-ID"):
             try:
                 current[name] = parse_dt(value, params, default_tz)
             except ValueError:
                 print(f"warning: bad {name}: {value!r}", file=sys.stderr)
-        elif name in ("SUMMARY", "LOCATION", "DESCRIPTION"):
+        elif name == "EXDATE":
+            for item in value.split(","):
+                try:
+                    excluded, _ = parse_dt(item, params, default_tz)
+                except ValueError:
+                    print(f"warning: bad EXDATE: {item!r}", file=sys.stderr)
+                    continue
+                current.setdefault("EXDATE", []).append(excluded)
+        elif name in ("UID", "SUMMARY", "LOCATION", "DESCRIPTION"):
             current[name] = _unescape(value)
         elif name == "RRULE":
             current["RRULE"] = parse_rrule(value)
@@ -166,6 +174,11 @@ def parse_ics(text: str, default_tz: ZoneInfo) -> list[dict]:
 
 
 # --- Recurrence expansion ---
+
+def _occurrence_key(value: date | datetime) -> date | datetime:
+    # UTC preserves distinct instants even during a timezone's repeated hour.
+    return value.astimezone(timezone.utc) if isinstance(value, datetime) else value
+
 
 def _advance(start, rule_freq: str, interval: int):
     if rule_freq == "DAILY":
@@ -268,8 +281,11 @@ def expand_event(event: dict, window_start, window_end, default_tz: ZoneInfo) ->
             if _as_dt(current, default_tz) > window_end + duration:
                 break
 
+    excluded = {_occurrence_key(value) for value in event.get("EXDATE", [])}
     results = []
     for occ in occurrences:
+        if _occurrence_key(occ) in excluded:
+            continue
         occ_start = _as_dt(occ, default_tz)
         occ_end = occ_start + duration
         if occ_end <= window_start or occ_start >= window_end:
@@ -359,7 +375,19 @@ def events_in_window(window_start: datetime, window_end: datetime) -> list[dict]
         text = fetch_calendar(cal)
         if text is None:
             continue
-        for raw_event in parse_ics(text, tz):
+        raw_events = parse_ics(text, tz)
+        replacements: dict[str, list[date | datetime]] = {}
+        for event in raw_events:
+            uid = event.get("UID")
+            recurrence_id = event.get("RECURRENCE-ID")
+            if uid and recurrence_id:
+                replacements.setdefault(uid, []).append(recurrence_id[0])
+        for raw_event in raw_events:
+            if raw_event.get("RRULE") and "RECURRENCE-ID" not in raw_event:
+                # Collect replacements before window filtering: a move can cross its edges.
+                raw_event.setdefault("EXDATE", []).extend(
+                    replacements.get(raw_event.get("UID"), []),
+                )
             for occ in expand_event(raw_event, window_start, window_end, tz):
                 occ["calendar"] = cal.get("name", "unnamed")
                 results.append(occ)

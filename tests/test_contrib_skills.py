@@ -2169,6 +2169,255 @@ class TestCalendar:
         start = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=ZoneInfo("UTC"))
         return start, start + timedelta(days=1)
 
+    def _events_for_ics(self, cal, text, day, tz="UTC"):
+        from unittest.mock import patch
+
+        with (
+            patch.object(cal, "load_config", return_value=[{"name": "P"}]),
+            patch.object(cal, "fetch_calendar", return_value=text),
+            patch.object(cal, "local_tz", return_value=ZoneInfo(tz)),
+        ):
+            return cal.events_in_window(*self._window(day))
+
+    @pytest.mark.parametrize(("start", "exception", "tz", "hour", "all_day"), [
+        pytest.param(";TZID=Europe/London:20260803T100000",
+                     ";TZID=Europe/London:20260804T100000", "UTC", 9, False, id="tzid"),
+        pytest.param(":20260803T090000Z", ":20260804T090000Z",
+                     "UTC", 9, False, id="utc"),
+        pytest.param(";TZID=Europe/London:20260803T100000", ":20260804T090000Z",
+                     "UTC", 9, False, id="tzid-to-utc"),
+        pytest.param(":20260803T090000Z", ";TZID=Europe/London:20260804T100000",
+                     "UTC", 9, False, id="utc-to-tzid"),
+        pytest.param(":20260803T160000", ":20260804T090000Z",
+                     "Asia/Bangkok", 9, False, id="floating-to-utc"),
+        pytest.param(":20260803T090000Z", ":20260804T160000",
+                     "Asia/Bangkok", 9, False, id="utc-to-floating"),
+        pytest.param(";VALUE=DATE:20260803", ";VALUE=DATE:20260804",
+                     "UTC", 0, True, id="all-day"),
+    ])
+    def test_exdate_omits_only_named_start(
+        self, monkeypatch, tmp_path, start, exception, tz, hour, all_day,
+    ):
+        """EXDATE removes the named instant or date while keeping its neighbours."""
+        cal = self._import(monkeypatch, tmp_path)
+        text = (
+            "BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\nUID:daily@example.test\n"
+            f"DTSTART{start}\nRRULE:FREQ=DAILY;COUNT=3\nEXDATE{exception}\n"
+            "SUMMARY:Daily\nEND:VEVENT\nEND:VCALENDAR\n"
+        )
+        listed = {
+            day: self._events_for_ics(cal, text, f"2026-08-{day:02}", tz)
+            for day in (3, 4, 5)
+        }
+        assert listed[4] == []
+        for day in (3, 5):
+            assert len(listed[day]) == 1
+            event = listed[day][0]
+            assert event["summary"] == "Daily"
+            assert event["all_day"] is all_day
+            assert event["start"].astimezone(timezone.utc) == datetime(
+                2026, 8, day, hour, tzinfo=timezone.utc,
+            )
+
+    def test_exdate_multiple_lines_and_values(self, monkeypatch, tmp_path):
+        """Every EXDATE value applies, including folded lists and repeated lines."""
+        cal = self._import(monkeypatch, tmp_path)
+        text = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:daily@example.test
+DTSTART:20260803T090000Z
+RRULE:FREQ=DAILY;COUNT=5
+EXDATE:20260804T090000Z,
+ 20260805T090000Z
+EXDATE;TZID=Europe/London:20260806T100000
+SUMMARY:Daily
+END:VEVENT
+END:VCALENDAR
+"""
+        listed = {
+            day: self._events_for_ics(cal, text, f"2026-08-{day:02}")
+            for day in range(3, 8)
+        }
+        assert [day for day, events in listed.items() if events] == [3, 7]
+        assert len(listed[3]) == len(listed[7]) == 1
+
+    def test_exdate_still_counts_towards_count(self, monkeypatch, tmp_path):
+        """Exclusion never extends a daily COUNT=3 series onto a fourth day."""
+        cal = self._import(monkeypatch, tmp_path)
+        text = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:daily@example.test
+DTSTART:20260803T090000Z
+RRULE:FREQ=DAILY;COUNT=3
+EXDATE:20260804T090000Z
+SUMMARY:Daily
+END:VEVENT
+END:VCALENDAR
+"""
+        listed = [
+            self._events_for_ics(cal, text, f"2026-08-{day:02}")
+            for day in range(3, 7)
+        ]
+        assert [len(events) for events in listed] == [1, 0, 1, 0]
+
+    @pytest.mark.parametrize(("start", "recurrence_id", "tz", "all_day"), [
+        pytest.param(";TZID=Europe/London:20260803T100000",
+                     ";TZID=Europe/London:20260804T100000", "UTC", False, id="tzid"),
+        pytest.param(":20260803T090000Z", ":20260804T090000Z",
+                     "UTC", False, id="utc"),
+        pytest.param(";TZID=Europe/London:20260803T100000", ":20260804T090000Z",
+                     "UTC", False, id="tzid-to-utc"),
+        pytest.param(":20260803T090000Z", ";TZID=Europe/London:20260804T100000",
+                     "UTC", False, id="utc-to-tzid"),
+        pytest.param(":20260803T160000", ":20260804T090000Z",
+                     "Asia/Bangkok", False, id="floating-to-utc"),
+        pytest.param(":20260803T090000Z", ":20260804T160000",
+                     "Asia/Bangkok", False, id="utc-to-floating"),
+        pytest.param(";VALUE=DATE:20260803", ";VALUE=DATE:20260804",
+                     "UTC", True, id="all-day"),
+    ])
+    @pytest.mark.parametrize("new_day", [2, 7], ids=["earlier", "later"])
+    @pytest.mark.parametrize("replacement_first", [False, True], ids=["master-first", "replacement-first"])
+    def test_recurrence_id_moves_to_another_day(
+        self, monkeypatch, tmp_path, start, recurrence_id, tz, all_day,
+        new_day, replacement_first,
+    ):
+        """A moved instance uses its own fields and never extends the master's COUNT."""
+        cal = self._import(monkeypatch, tmp_path)
+        master = (
+            "BEGIN:VEVENT\nUID:daily@example.test\n"
+            f"DTSTART{start}\nRRULE:FREQ=DAILY;COUNT=3\n"
+            "SUMMARY:Original\nLOCATION:Old room\nEND:VEVENT\n"
+        )
+        moved_start = (
+            f";VALUE=DATE:202608{new_day:02}" if all_day
+            else f":202608{new_day:02}T120000Z"
+        )
+        moved_end = (
+            f";VALUE=DATE:202608{new_day + 2:02}" if all_day
+            else f":202608{new_day:02}T143000Z"
+        )
+        replacement = (
+            "BEGIN:VEVENT\nUID:daily@example.test\n"
+            f"RECURRENCE-ID{recurrence_id}\nDTSTART{moved_start}\nDTEND{moved_end}\n"
+            "SUMMARY:Rescheduled\nLOCATION:New room\nEND:VEVENT\n"
+        )
+        blocks = replacement + master if replacement_first else master + replacement
+        text = f"BEGIN:VCALENDAR\nVERSION:2.0\n{blocks}END:VCALENDAR\n"
+        assert self._events_for_ics(cal, text, "2026-08-04", tz) == []
+        moved = self._events_for_ics(cal, text, f"2026-08-{new_day:02}", tz)
+        assert len(moved) == 1
+        assert moved[0]["summary"] == "Rescheduled"
+        assert moved[0]["location"] == "New room"
+        assert moved[0]["all_day"] is all_day
+        assert moved[0]["start"].astimezone(timezone.utc) == datetime(
+            2026, 8, new_day, 0 if all_day else 12, tzinfo=timezone.utc,
+        )
+        assert moved[0]["end"].astimezone(timezone.utc) == (
+            datetime(2026, 8, new_day + 2, tzinfo=timezone.utc) if all_day
+            else datetime(2026, 8, new_day, 14, 30, tzinfo=timezone.utc)
+        )
+        for day in (3, 5):
+            originals = [
+                e for e in self._events_for_ics(cal, text, f"2026-08-{day:02}", tz)
+                if e["summary"] == "Original"
+            ]
+            assert len(originals) == 1
+        assert self._events_for_ics(cal, text, "2026-08-06", tz) == []
+
+    def test_recurrence_id_moves_within_day(self, monkeypatch, tmp_path):
+        """A same-day move appears once at the replacement's time and duration."""
+        cal = self._import(monkeypatch, tmp_path)
+        text = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:daily@example.test
+DTSTART:20260803T090000Z
+DTEND:20260803T100000Z
+RRULE:FREQ=DAILY;COUNT=3
+SUMMARY:Original
+LOCATION:Old room
+END:VEVENT
+BEGIN:VEVENT
+UID:daily@example.test
+RECURRENCE-ID:20260804T090000Z
+DTSTART:20260804T150000Z
+DTEND:20260804T173000Z
+SUMMARY:Rescheduled
+LOCATION:New room
+END:VEVENT
+END:VCALENDAR
+"""
+        listed = self._events_for_ics(cal, text, "2026-08-04")
+        assert len(listed) == 1
+        assert listed[0]["start"] == datetime(2026, 8, 4, 15, tzinfo=timezone.utc)
+        assert listed[0]["end"] == datetime(2026, 8, 4, 17, 30, tzinfo=timezone.utc)
+        assert listed[0]["summary"] == "Rescheduled"
+        assert listed[0]["location"] == "New room"
+
+    def test_recurrence_id_leaves_other_uid(self, monkeypatch, tmp_path):
+        """A replacement cannot suppress a different series at the same instant."""
+        cal = self._import(monkeypatch, tmp_path)
+        text = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:first@example.test
+DTSTART:20260803T090000Z
+RRULE:FREQ=DAILY;COUNT=3
+SUMMARY:First
+END:VEVENT
+BEGIN:VEVENT
+UID:second@example.test
+DTSTART:20260803T090000Z
+RRULE:FREQ=DAILY;COUNT=3
+SUMMARY:Second
+END:VEVENT
+BEGIN:VEVENT
+UID:first@example.test
+RECURRENCE-ID:20260804T090000Z
+DTSTART:20260807T150000Z
+SUMMARY:Moved first
+END:VEVENT
+END:VCALENDAR
+"""
+        listed = self._events_for_ics(cal, text, "2026-08-04")
+        second = [e for e in listed if e["summary"] == "Second"]
+        assert len(second) == 1
+        assert second[0]["start"] == datetime(2026, 8, 4, 9, tzinfo=timezone.utc)
+
+    def test_recurrence_id_without_master_is_ordinary_event(self, monkeypatch, tmp_path):
+        """An unmatched RECURRENCE-ID retains its event at its own DTSTART."""
+        cal = self._import(monkeypatch, tmp_path)
+        text = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:unrelated@example.test
+DTSTART:20260803T090000Z
+RRULE:FREQ=DAILY;COUNT=3
+SUMMARY:Unrelated
+END:VEVENT
+BEGIN:VEVENT
+UID:missing@example.test
+RECURRENCE-ID:20260804T090000Z
+DTSTART:20260807T150000Z
+DTEND:20260807T173000Z
+SUMMARY:Standalone
+LOCATION:Library
+END:VEVENT
+END:VCALENDAR
+"""
+        listed = self._events_for_ics(cal, text, "2026-08-07")
+        assert len(listed) == 1
+        assert listed[0]["summary"] == "Standalone"
+        assert listed[0]["location"] == "Library"
+        assert listed[0]["start"] == datetime(2026, 8, 7, 15, tzinfo=timezone.utc)
+        assert listed[0]["end"] == datetime(2026, 8, 7, 17, 30, tzinfo=timezone.utc)
+        unrelated = self._events_for_ics(cal, text, "2026-08-04")
+        assert len(unrelated) == 1
+        assert unrelated[0]["summary"] == "Unrelated"
+
     def _print_window(self, monkeypatch, tmp_path, capsys, text, args):
         from unittest.mock import patch
 

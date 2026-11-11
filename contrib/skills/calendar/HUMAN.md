@@ -54,7 +54,17 @@ equivalent published-ICS URLs.
 ## Limits
 
 - Recurring events: DAILY/WEEKLY/MONTHLY/YEARLY with INTERVAL, COUNT,
-  UNTIL, and weekly BYDAY are supported; anything fancier (BYSETPOS,
-  exceptions via EXDATE) is skipped with a stderr warning.
+  UNTIL, and weekly BYDAY are supported. Unsupported frequencies are
+  skipped with a stderr warning; other rule parts such as BYSETPOS are ignored.
+- EXDATE excludes the named occurrences, including values on repeated lines
+  and comma-separated lists. Excluded occurrences still count towards COUNT.
+- Moved occurrences: a VEVENT with RECURRENCE-ID suppresses the original
+  occurrence of the repeating event with the same UID in that calendar.
+  The replacement appears once at its own start and end, with its own summary
+  and location. Replaced occurrences still count towards COUNT. Without a
+  matching repeating event, the replacement is listed as an ordinary event.
+- EXDATE and RECURRENCE-ID match timed starts by instant and all-day starts
+  by date. Values without a timezone use your local timezone. RECURRENCE-ID's
+  RANGE parameter is unsupported; only the named occurrence is replaced.
 - Timezones: IANA TZIDs convert properly; proprietary timezone names fall
   back to your local timezone with a warning.
