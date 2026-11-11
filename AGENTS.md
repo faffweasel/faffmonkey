@@ -163,9 +163,12 @@ Do not create files outside these two trees without asking. Do not add subdirect
 
 ## Verification requirements (overrides global)
 
-After any code change:
+After any code change, run the test files the change can make fail. Find
+them by grepping `tests/` for the modules, functions and files the change
+touches. A test that cannot fail from the change proves nothing about it
+and is not run.
 ```bash
-.venv/bin/pytest tests/ -v --tb=short
+.venv/bin/pytest tests/test_<file>.py -v --tb=short
 ```
 
 Do not report tests pass without showing the output.
