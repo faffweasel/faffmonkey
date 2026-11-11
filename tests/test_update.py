@@ -257,12 +257,15 @@ class TestMigrations:
     def test_session_migration_preserves_history_and_retention(
         self, legacy_db, capsys, legacy_column,
     ):
-        """Retirement preserves all history and starts retention at migration time."""
+        """Column drops preserve history, rebuild the active index and retire terminal sessions."""
         conn = sqlite3.connect(legacy_db)
         conn.row_factory = sqlite3.Row
         try:
             if not legacy_column:
                 conn.execute("ALTER TABLE sessions DROP COLUMN memory_flush")
+            assert [row[2] for row in conn.execute("PRAGMA index_info(idx_sessions_active)")] == [
+                "channel_id", "active", "type",
+            ]
             sessions_before = [dict(row) for row in conn.execute("SELECT * FROM sessions ORDER BY id")]
             messages_before = list(conn.execute("SELECT * FROM messages ORDER BY id"))
             started = datetime.now(timezone.utc)
@@ -272,16 +275,21 @@ class TestMigrations:
             finished = datetime.now(timezone.utc)
             output = capsys.readouterr().out
             assert output.count("dropped sessions.memory_flush") == int(legacy_column)
+            assert output.count("dropped sessions.type") == 1
             assert output.count(
                 "retired 2 old faff chat session(s); retention deletes them after memory.retain_days"
             ) == 1
-            assert "memory_flush" not in {
+            assert {"memory_flush", "type"}.isdisjoint(
                 row[1] for row in conn.execute("PRAGMA table_info(sessions)")
-            }
+            )
+            assert [row[2] for row in conn.execute("PRAGMA index_info(idx_sessions_active)")] == [
+                "channel_id", "active",
+            ]
             sessions_after = [dict(row) for row in conn.execute("SELECT * FROM sessions ORDER BY id")]
             assert len(sessions_after) == len(sessions_before)
             for before, after in zip(sessions_before, sessions_after, strict=True):
                 before.pop("memory_flush", None)
+                before.pop("type")
                 if before["channel_id"] == "cli" and before["active"] == 1:
                     retired_at = datetime.fromisoformat(after["updated_at"])
                     assert started <= retired_at <= finished
@@ -296,6 +304,7 @@ class TestMigrations:
             assert list(conn.iterdump()) == migrated
             output = capsys.readouterr().out
             assert "dropped sessions.memory_flush" not in output
+            assert "dropped sessions.type" not in output
             assert "old faff chat session(s)" not in output
         finally:
             conn.close()
@@ -346,18 +355,22 @@ class TestMigrations:
             conn.close()
         output = capsys.readouterr().out
         assert "dropped sessions.memory_flush" not in output
+        assert "dropped sessions.type" not in output
         assert "old faff chat session(s)" not in output
 
-    @pytest.mark.parametrize("failure", ["dependent_view", "retirement_trigger"])
+    @pytest.mark.parametrize("failure", ["dependent_view", "dependent_type_view", "retirement_trigger"])
     def test_session_migration_error_rolls_back_and_update_continues(
         self, legacy_db, tmp_path, capsys, monkeypatch, failure,
     ):
-        """Either migration failure preserves the whole database and allows update to finish."""
+        """A migration failure preserves the whole database and allows update to finish."""
         conn = sqlite3.connect(legacy_db)
         try:
             if failure == "dependent_view":
                 conn.execute("CREATE VIEW flushes AS SELECT memory_flush FROM sessions")
                 error = "error in view flushes"
+            elif failure == "dependent_type_view":
+                conn.execute("CREATE VIEW session_types AS SELECT type FROM sessions")
+                error = "error in view session_types"
             else:
                 conn.executescript("""
                     CREATE TRIGGER prevent_retirement BEFORE UPDATE OF active ON sessions
@@ -374,6 +387,10 @@ class TestMigrations:
             assert list(conn.iterdump()) == before
             if failure == "dependent_view":
                 assert conn.execute("SELECT * FROM flushes").fetchall() == [(1,), (0,), (1,), (1,)]
+            elif failure == "dependent_type_view":
+                assert conn.execute("SELECT * FROM session_types").fetchall() == [
+                    ("main",), ("isolated",), ("main",), ("main",),
+                ]
         finally:
             conn.close()
         output = capsys.readouterr().out
@@ -382,6 +399,7 @@ class TestMigrations:
         assert "); nothing changed\n" in output
         assert "unreadable" not in output
         assert "dropped sessions.memory_flush" not in output
+        assert "dropped sessions.type" not in output
         assert "old faff chat session(s)" not in output
         assert "Done." in output
 

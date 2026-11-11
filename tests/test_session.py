@@ -101,10 +101,13 @@ class TestSchemaVersioning:
         assert len(rows) == 1
         assert rows[0][0] == SCHEMA_VERSION
 
-    def test_fresh_sessions_have_no_memory_flush_column(self, store):
-        """A fresh database has no storage for memory flush progress."""
+    def test_fresh_sessions_have_no_unused_columns(self, store):
+        """A fresh database stores no unused fields and indexes active sessions by key."""
         columns = store._conn.execute("PRAGMA table_info(sessions)").fetchall()
-        assert "memory_flush" not in {row[1] for row in columns}
+        assert {"memory_flush", "type"}.isdisjoint(row[1] for row in columns)
+        assert [row[2] for row in store._conn.execute("PRAGMA index_info(idx_sessions_active)")] == [
+            "channel_id", "active",
+        ]
 
     @pytest.mark.parametrize("has_memory_flush", [True, False])
     def test_existing_database_preserves_history_and_session_lifecycle(
@@ -118,7 +121,6 @@ class TestSchemaVersioning:
             INSERT INTO schema_version (version) VALUES (1);
             CREATE TABLE sessions (
                 id TEXT PRIMARY KEY,
-                type TEXT NOT NULL CHECK(type IN ('main', 'isolated')),
                 channel_id TEXT NOT NULL,
                 active INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL,
@@ -140,9 +142,9 @@ class TestSchemaVersioning:
         """)
         timestamp = "2026-08-25T12:00:00+00:00"
         conn.execute(
-            "INSERT INTO sessions (id, type, channel_id, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?)",
-            ("session", "main", "main", timestamp, timestamp),
+            "INSERT INTO sessions (id, channel_id, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?)",
+            ("session", "main", timestamp, timestamp),
         )
         conn.execute(
             "INSERT INTO messages (id, session_id, role, content, timestamp) "
@@ -194,14 +196,13 @@ class TestSchemaVersioning:
             INSERT INTO schema_version (version) VALUES (1);
             CREATE TABLE sessions (
                 id TEXT PRIMARY KEY,
-                type TEXT NOT NULL CHECK(type IN ('main', 'isolated')),
                 channel_id TEXT NOT NULL,
                 active INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 daily_note_at TEXT
             );
-            CREATE INDEX idx_sessions_active ON sessions(channel_id, active, type);
+            CREATE INDEX idx_sessions_active ON sessions(channel_id, active);
             CREATE TABLE messages (
                 id TEXT PRIMARY KEY,
                 session_id TEXT NOT NULL REFERENCES sessions(id),
@@ -216,9 +217,9 @@ class TestSchemaVersioning:
         """)
         timestamp = "2026-08-25T12:00:00+00:00"
         conn.execute(
-            "INSERT INTO sessions (id, type, channel_id, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?)",
-            ("session", "main", "main", timestamp, timestamp),
+            "INSERT INTO sessions (id, channel_id, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?)",
+            ("session", "main", timestamp, timestamp),
         )
         conn.execute(
             "INSERT INTO messages (id, session_id, role, content, timestamp, images) "
@@ -287,7 +288,6 @@ class TestSchemaVersioning:
 class TestSessionCRUD:
     def test_create_main_session(self, store):
         session = store.get_or_create_main_session("cli")
-        assert session.type == "main"
         assert session.channel_id == "cli"
         assert session.active is True
         assert session.id

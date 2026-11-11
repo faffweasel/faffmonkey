@@ -25,16 +25,15 @@ def _init_db(db_path: Path) -> sqlite3.Connection:
 def _seed_session(
     conn: sqlite3.Connection,
     session_id: str = "sess-1",
-    session_type: str = "main",
     active: int = 1,
     channel_id: str = "cli",
     updated_at: str = "2026-01-01T00:00:00Z",
     created_at: str | None = None,
 ) -> None:
     conn.execute(
-        "INSERT INTO sessions (id, type, channel_id, active, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        (session_id, session_type, channel_id, active, created_at or updated_at, updated_at),
+        "INSERT INTO sessions (id, channel_id, active, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (session_id, channel_id, active, created_at or updated_at, updated_at),
     )
     conn.commit()
 
@@ -215,20 +214,20 @@ class TestExportSessionSelection:
 
         assert data[0]["content"] == "active"
 
-    def test_default_ignores_isolated_sessions(self, tmp_path, capsys):
+    def test_default_uses_latest_active_session_across_keys(self, tmp_path, capsys):
         state_dir = tmp_path / "state"
         state_dir.mkdir()
         conn = _init_db(state_dir / "sessions.db")
-        _seed_session(conn, session_id="iso", session_type="isolated", updated_at="2026-01-02T00:00:00Z")
-        _seed_session(conn, session_id="main", session_type="main", updated_at="2026-01-01T00:00:00Z")
-        _seed_messages(conn, "iso", [{"role": "user", "content": "isolated"}])
+        _seed_session(conn, session_id="group", channel_id="telegram:12345", updated_at="2026-01-02T00:00:00Z")
+        _seed_session(conn, session_id="main", channel_id="main", updated_at="2026-01-01T00:00:00Z")
+        _seed_messages(conn, "group", [{"role": "user", "content": "group"}])
         _seed_messages(conn, "main", [{"role": "user", "content": "main"}])
         conn.close()
 
         run_export(state_dir, None, "openai", None)
         data = json.loads(capsys.readouterr().out)
 
-        assert data[0]["content"] == "main"
+        assert data[0]["content"] == "group"
 
 
 class TestExportErrors:
@@ -334,7 +333,7 @@ def test_list_sessions_with_config_timezone_and_retention(tmp_path, capsys):
     conn = _init_db(state_dir / "sessions.db")
     _seed_session(conn, "active-main", channel_id="main",
                   created_at="2026-10-20T00:00:00Z", updated_at="2026-10-23T00:00:00Z")
-    _seed_session(conn, "empty", session_type="isolated", channel_id="cron:empty",
+    _seed_session(conn, "empty", channel_id="cron:empty",
                   created_at="2026-10-22T00:00:00Z")
     _seed_session(conn, "retired-main", active=0, channel_id="main",
                   created_at="2026-10-19T00:00:00Z", updated_at="2026-10-24T00:00:00Z")

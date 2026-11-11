@@ -1138,9 +1138,12 @@ class TestRetireMainSession:
         store = SessionStore(tmp_path / "sessions.db")
         original = store.get_or_create_main_session(MAIN_SESSION_KEY)
         store.append_message(original.id, "user", "Retain this history.")
-        with patch.object(SessionStore, "_create_session", side_effect=RuntimeError("cannot create session")):
+        with patch.object(
+            SessionStore, "_create_session", side_effect=RuntimeError("cannot create session"),
+        ) as create_session:
             with pytest.raises(RuntimeError, match="cannot create session"):
                 _retire_main_session(store, MAIN_SESSION_KEY, original.id)
+        create_session.assert_called_once_with(MAIN_SESSION_KEY)
         assert store.get_or_create_main_session(MAIN_SESSION_KEY).id == original.id
         assert [m.content for m in store.get_history(original.id)] == ["Retain this history."]
         store.close()

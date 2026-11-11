@@ -67,20 +67,27 @@ def _run_migrations(state_dir: Path) -> None:
         ).fetchone() is None:
             return
 
-        # Explicit BEGIN includes the schema change in the retirement transaction.
+        # Explicit BEGIN includes the schema changes in the retirement transaction.
         conn.execute("BEGIN")
         columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
-        dropped = "memory_flush" in columns
-        if dropped:
+        dropped_memory_flush = "memory_flush" in columns
+        if dropped_memory_flush:
             conn.execute("ALTER TABLE sessions DROP COLUMN memory_flush")
+        dropped_type = "type" in columns
+        if dropped_type:
+            conn.execute("DROP INDEX idx_sessions_active")
+            conn.execute("ALTER TABLE sessions DROP COLUMN type")
+            conn.execute("CREATE INDEX idx_sessions_active ON sessions(channel_id, active)")
         retired = conn.execute(
             "UPDATE sessions SET active = 0, updated_at = ? "
             "WHERE channel_id = 'cli' AND active = 1",
             (datetime.now(timezone.utc).isoformat(),),
         ).rowcount
         conn.commit()
-        if dropped:
+        if dropped_memory_flush:
             print("  dropped sessions.memory_flush")
+        if dropped_type:
+            print("  dropped sessions.type")
         if retired:
             print(
                 f"  retired {retired} old faff chat session(s); "

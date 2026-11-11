@@ -22,7 +22,6 @@ CREATE TABLE IF NOT EXISTS schema_version (
 
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
-    type TEXT NOT NULL CHECK(type IN ('main', 'isolated')),
     channel_id TEXT NOT NULL,
     active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
@@ -31,7 +30,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_sessions_active
-    ON sessions(channel_id, active, type);
+    ON sessions(channel_id, active);
 
 CREATE TABLE IF NOT EXISTS messages (
     id TEXT PRIMARY KEY,
@@ -65,7 +64,6 @@ MAIN_SESSION_KEY = "main"
 @dataclass
 class Session:
     id: str
-    type: str
     channel_id: str
     active: bool
     created_at: str
@@ -151,7 +149,7 @@ class SessionStore:
         # both create a main session, splitting the conversation across two.
         with self._transaction():
             row = self._conn.execute(
-                "SELECT * FROM sessions WHERE channel_id = ? AND type = 'main' AND active = 1 "
+                "SELECT * FROM sessions WHERE channel_id = ? AND active = 1 "
                 "ORDER BY updated_at DESC LIMIT 1",
                 (channel_id,),
             ).fetchone()
@@ -161,31 +159,29 @@ class SessionStore:
                 self._touch_session(row["id"])
                 session = Session(
                     id=row["id"],
-                    type=row["type"],
                     channel_id=row["channel_id"],
                     active=bool(row["active"]),
                     created_at=row["created_at"],
                     updated_at=row["updated_at"],
                 )
             else:
-                session = self._create_session("main", channel_id)
+                session = self._create_session(channel_id)
 
             return session
 
-    def _create_session(self, session_type: str, channel_id: str) -> Session:
+    def _create_session(self, channel_id: str) -> Session:
         now = self._now()
         session_id = uuid.uuid4().hex
         self._conn.execute(
-            "INSERT INTO sessions (id, type, channel_id, active, created_at, updated_at) "
-            "VALUES (?, ?, ?, 1, ?, ?)",
-            (session_id, session_type, channel_id, now, now),
+            "INSERT INTO sessions (id, channel_id, active, created_at, updated_at) "
+            "VALUES (?, ?, 1, ?, ?)",
+            (session_id, channel_id, now, now),
         )
         if not self._in_transaction:
             self._conn.commit()
-        logger.info("created %s session %s for %s", session_type, session_id, channel_id)
+        logger.info("created session %s for %s", session_id, channel_id)
         return Session(
             id=session_id,
-            type=session_type,
             channel_id=channel_id,
             active=True,
             created_at=now,
@@ -298,7 +294,7 @@ class SessionStore:
             "INSERT INTO approval_requests (session_id, tool_name, arguments, file_hashes) "
             "SELECT id, ?, ?, ? FROM sessions WHERE id = ? AND active = 1 "
             "AND id = (SELECT s.id FROM sessions s WHERE s.channel_id = sessions.channel_id "
-            "AND s.type = 'main' AND s.active = 1 ORDER BY s.updated_at DESC LIMIT 1) "
+            "AND s.active = 1 ORDER BY s.updated_at DESC LIMIT 1) "
             "ON CONFLICT(session_id) DO NOTHING",
             (call.name, json.dumps(call.arguments), json.dumps(file_hashes), session_id),
         )
@@ -312,7 +308,7 @@ class SessionStore:
             "SELECT a.* FROM approval_requests a JOIN sessions s ON s.id = a.session_id "
             "WHERE s.id = ? AND s.active = 1 AND s.id = "
             "(SELECT id FROM sessions WHERE channel_id = s.channel_id "
-            "AND type = 'main' AND active = 1 ORDER BY updated_at DESC LIMIT 1)",
+            "AND active = 1 ORDER BY updated_at DESC LIMIT 1)",
             (session_id,),
         ).fetchone()
         if row is None:
@@ -380,7 +376,7 @@ class SessionStore:
         """Mark a settled interval captured in its main sessions, without moving backwards."""
         self._conn.execute(
             "UPDATE sessions SET daily_note_at = ? "
-            "WHERE type = 'main' AND channel_id = ? "
+            "WHERE channel_id = ? "
             "AND (? IS NULL OR id = ?) "
             "AND (daily_note_at IS NULL OR daily_note_at < ?) "
             "AND id IN (SELECT session_id FROM messages "

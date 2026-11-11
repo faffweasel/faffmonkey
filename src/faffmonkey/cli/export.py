@@ -11,7 +11,7 @@ from faffmonkey.runtime.scheduler import render_timestamp
 
 def _find_active_main_session(conn: sqlite3.Connection) -> str | None:
     row = conn.execute(
-        "SELECT id FROM sessions WHERE type = 'main' AND active = 1 "
+        "SELECT id FROM sessions WHERE active = 1 "
         "ORDER BY updated_at DESC LIMIT 1",
     ).fetchone()
     return row[0] if row else None
