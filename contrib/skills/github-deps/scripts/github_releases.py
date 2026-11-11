@@ -201,34 +201,25 @@ def check_repo(owner, repo, label, days=7):
 
     results = []
     for entry in entries:
-        if entry["parsed_date"] and entry["parsed_date"] >= cutoff:
-            version, change_type = classify_version(entry["title"])
-            results.append({
-                "label": label,
-                "owner": owner,
-                "repo": repo,
-                "title": entry["title"],
-                "version": version,
-                "change_type": change_type,
-                "date": entry["updated"][:10] if entry["updated"] else "unknown",
-                "link": entry["link"],
-                "author": entry["author"],
-            })
-        elif entry["parsed_date"] is None:
-            # Can't filter by date — include with a warning
-            version, change_type = classify_version(entry["title"])
-            results.append({
-                "label": label,
-                "owner": owner,
-                "repo": repo,
-                "title": entry["title"],
-                "version": version,
-                "change_type": change_type,
-                "date": "unknown",
-                "link": entry["link"],
-                "author": entry["author"],
-                "warning": "Could not parse date",
-            })
+        if entry["parsed_date"] is not None and entry["parsed_date"] < cutoff:
+            continue
+
+        version, change_type = classify_version(entry["title"])
+        release = {
+            "label": label,
+            "owner": owner,
+            "repo": repo,
+            "title": entry["title"],
+            "version": version,
+            "change_type": change_type,
+            "date": entry["updated"][:10] if entry["updated"] else "unknown",
+            "link": entry["link"],
+            "author": entry["author"],
+        }
+        if entry["parsed_date"] is None:
+            release["date"] = "unknown"
+            release["warning"] = "Could not parse date"
+        results.append(release)
 
     return results
 

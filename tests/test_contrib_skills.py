@@ -1202,6 +1202,70 @@ class TestGithubDeps:
         assert gh.classify_version("v1.3.0") == ("1.3.0", "minor")
         assert gh.classify_version("v1.3.7") == ("1.3.7", "patch")
 
+    @pytest.mark.parametrize("unreadable_date", ["not-a-date", ""])
+    def test_check_repo_release_records(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreadable_date: str,
+    ) -> None:
+        """Recent and undated releases retain complete, ordered records; old ones are excluded."""
+        from unittest.mock import patch
+
+        gh = self._import(monkeypatch, tmp_path)
+        feed = f"""<feed xmlns="http://www.w3.org/2005/Atom">
+            <entry>
+                <title>Release v2.0.0</title>
+                <updated>2026-11-10T15:30:00Z</updated>
+                <link href="https://github.com/example/widget/releases/tag/v2.0.0"/>
+                <author><name>Alice</name></author>
+            </entry>
+            <entry>
+                <title>Release v1.9.0</title>
+                <updated>2026-11-01T15:30:00Z</updated>
+                <link href="https://github.com/example/widget/releases/tag/v1.9.0"/>
+                <author><name>Bob</name></author>
+            </entry>
+            <entry>
+                <title>Release v2.0.1</title>
+                <updated>{unreadable_date}</updated>
+                <link href="https://github.com/example/widget/releases/tag/v2.0.1"/>
+                <author><name>Carol</name></author>
+            </entry>
+        </feed>""".encode()
+        with (
+            patch.object(gh, "fetch_atom", return_value=feed) as fetch,
+            patch.object(gh, "datetime", wraps=datetime) as clock,
+        ):
+            clock.now.return_value = datetime(2026, 11, 11, 12, tzinfo=timezone.utc)
+            releases = gh.check_repo("example", "widget", "Widget", days=3)
+
+        fetch.assert_called_once_with("https://github.com/example/widget/releases.atom")
+        expected = [
+            {
+                "label": "Widget",
+                "owner": "example",
+                "repo": "widget",
+                "title": "Release v2.0.0",
+                "version": "2.0.0",
+                "change_type": "major",
+                "date": "2026-11-10",
+                "link": "https://github.com/example/widget/releases/tag/v2.0.0",
+                "author": "Alice",
+            },
+            {
+                "label": "Widget",
+                "owner": "example",
+                "repo": "widget",
+                "title": "Release v2.0.1",
+                "version": "2.0.1",
+                "change_type": "patch",
+                "date": "unknown",
+                "link": "https://github.com/example/widget/releases/tag/v2.0.1",
+                "author": "Carol",
+                "warning": "Could not parse date",
+            },
+        ]
+        assert releases == expected
+        assert [list(release) for release in releases] == [list(release) for release in expected]
+
     def test_missing_config_handled(self, tmp_path):
         result = _run(
             "github-deps", "github_releases.py", ["--list"],
