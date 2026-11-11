@@ -7,12 +7,14 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from faffmonkey.runtime.scheduler import render_timestamp
+from faffmonkey.runtime.session import MAIN_SESSION_KEY
 
 
 def _find_active_main_session(conn: sqlite3.Connection) -> str | None:
     row = conn.execute(
-        "SELECT id FROM sessions WHERE active = 1 "
+        "SELECT id FROM sessions WHERE channel_id = ? AND active = 1 "
         "ORDER BY updated_at DESC LIMIT 1",
+        (MAIN_SESSION_KEY,),
     ).fetchone()
     return row[0] if row else None
 

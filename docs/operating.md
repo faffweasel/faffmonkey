@@ -58,7 +58,7 @@ and run `docker compose up -d`.
 | `faff trust status` | Which workspace files are trusted, untrusted, or always trusted |
 | `faff trust <path>` / `faff untrust <path>` | Trust or untrust a workspace file or directory |
 | `faff skill install <name>` / `faff skill list` | Optional skills from `contrib/skills/` (weather, reminders, calendar, ...; list in [skills.md](skills.md)) |
-| `faff export [--session ID] [--format json\|openai] [--output FILE]` | Conversation history as JSON, including compacted messages |
+| `faff export [--session ID] [--format json\|openai] [--output FILE]` | Conversation history as JSON, including compacted messages; without `--session`, exports your main conversation |
 | `faff export --list` | Every session with channel, active or retired status, first and last message times, and message count; ends with the retention period |
 | `faff backup` | Tarball of the whole data root into `$FAFF_HOME/backups/` |
 | `faff restore <snapshot> [--force]` | Replace the data root from a tarball |

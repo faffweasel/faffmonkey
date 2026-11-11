@@ -10,7 +10,7 @@ import pytest
 from faffmonkey.cli import export
 from faffmonkey.cli.__main__ import build_parser, cmd_export
 from faffmonkey.cli.export import run_export
-from faffmonkey.runtime.session import SessionStore
+from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 
 
 def _init_db(db_path: Path) -> sqlite3.Connection:
@@ -26,7 +26,7 @@ def _seed_session(
     conn: sqlite3.Connection,
     session_id: str = "sess-1",
     active: int = 1,
-    channel_id: str = "cli",
+    channel_id: str = MAIN_SESSION_KEY,
     updated_at: str = "2026-01-01T00:00:00Z",
     created_at: str | None = None,
 ) -> None:
@@ -214,7 +214,7 @@ class TestExportSessionSelection:
 
         assert data[0]["content"] == "active"
 
-    def test_default_uses_latest_active_session_across_keys(self, tmp_path, capsys):
+    def test_default_uses_main_session_despite_newer_group(self, tmp_path, capsys):
         state_dir = tmp_path / "state"
         state_dir.mkdir()
         conn = _init_db(state_dir / "sessions.db")
@@ -224,10 +224,27 @@ class TestExportSessionSelection:
         _seed_messages(conn, "main", [{"role": "user", "content": "main"}])
         conn.close()
 
-        run_export(state_dir, None, "openai", None)
-        data = json.loads(capsys.readouterr().out)
+        result = run_export(state_dir, None, "openai", None)
+        captured = capsys.readouterr()
 
-        assert data[0]["content"] == "group"
+        assert result == 0
+        assert captured.err == ""
+        assert json.loads(captured.out) == [{"role": "user", "content": "main"}]
+
+    def test_default_fails_when_only_group_session_is_active(self, tmp_path, capsys):
+        state_dir = tmp_path / "state"
+        state_dir.mkdir()
+        conn = _init_db(state_dir / "sessions.db")
+        _seed_session(conn, session_id="group", channel_id="telegram:12345")
+        _seed_messages(conn, "group", [{"role": "user", "content": "group"}])
+        conn.close()
+
+        result = run_export(state_dir, None, "openai", None)
+        captured = capsys.readouterr()
+
+        assert result == 1
+        assert captured.out == ""
+        assert captured.err == "No active main session found.\n"
 
 
 class TestExportErrors:
