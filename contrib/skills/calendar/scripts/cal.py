@@ -397,14 +397,15 @@ def events_in_window(window_start: datetime, window_end: datetime) -> list[dict]
 
 # --- Output ---
 
+def _json_event(event: dict) -> dict:
+    return {**event, "start": event["start"].isoformat(), "end": event["end"].isoformat()}
+
+
 def format_events(
     events: list[dict], as_json: bool, window_start: datetime | None = None,
 ) -> str:
     if as_json:
-        return json.dumps([
-            {**e, "start": e["start"].isoformat(), "end": e["end"].isoformat()}
-            for e in events
-        ], indent=2)
+        return json.dumps([_json_event(e) for e in events], indent=2)
     if not events:
         return "No events."
     lines: list[str] = []
@@ -487,8 +488,28 @@ def main() -> int:
         start, end = _day_window(target, tz)
     elif cmd == "next":
         start, end = now, now + timedelta(days=90)
-        events = [e for e in events_in_window(start, end) if e["start"] >= now]
-        print(format_events(events[:1], as_json) if events else "No upcoming events.")
+        now_events = []
+        next_event = None
+        for event in events_in_window(start, end):
+            if (
+                event["all_day"] and event["start"].date() == now.date()
+                or not event["all_day"] and event["start"] <= now < event["end"]
+            ):
+                now_events.append(event)
+            elif event["start"] >= now and next_event is None:
+                next_event = event
+        if as_json:
+            print(json.dumps({
+                "now": [_json_event(e) for e in now_events],
+                "next": _json_event(next_event) if next_event is not None else None,
+            }, indent=2))
+        else:
+            parts = []
+            if now_events:
+                parts.append(f"Now:\n{format_events(now_events, False, window_start=now)}")
+            if next_event is not None:
+                parts.append(f"Next:\n{format_events([next_event], False)}")
+            print("\n".join(parts) if parts else "No upcoming events.")
         return 0
     else:
         print(f"Unknown command: {cmd}")
