@@ -107,6 +107,69 @@ class TestChunkMarkdown:
         assert chunks[1]["heading"] == "H2"
         assert chunks[2]["heading"] == "H3"
 
+    def test_long_bullet_list_keeps_lines(self):
+        """Every bullet stays whole and its range names the original file lines."""
+        lines = ["# Long bullet lists"] + [
+            f"- item {i}: " + "x" * 36 for i in range(1, 61)
+        ]
+
+        chunks = chunk_markdown("\n".join(lines))
+
+        assert [(c["start_line"], c["end_line"]) for c in chunks] == [(1, 34), (35, 61)]
+        covered = set()
+        for chunk in chunks:
+            first, last = chunk["start_line"], chunk["end_line"]
+            assert chunk["content"] == "\n".join(lines[first - 1:last]).strip()
+            assert len(chunk["content"]) <= 1600
+            assert chunk["heading"] == "Long bullet lists"
+            covered.update(range(first, last + 1))
+        assert covered == set(range(1, 62))
+
+    @pytest.mark.parametrize(("first_line", "heading"), [
+        ("# Mixed", "Mixed"), ("Introduction.", "(top)"),
+    ])
+    def test_mixed_section_keeps_source_line_numbers(self, first_line, heading):
+        """Blank runs preserve offsets and each long-line piece names only its source line."""
+        long_line = "  ".join(f"word{i:02d}" for i in range(30))
+        lines = [
+            "", "", first_line, "First paragraph.", "Still first.",
+            "", "", "", "Second paragraph " + "x" * 45,
+            "", "", long_line, "", "", "", "Last paragraph.", "Tail.",
+        ]
+
+        chunks = chunk_markdown("\n".join(lines), max_chars=80)
+
+        assert [(c["start_line"], c["end_line"]) for c in chunks] == [
+            (3, 5), (9, 9), (12, 12), (12, 12), (12, 12), (16, 17),
+        ]
+        covered = set()
+        long_line_pieces = []
+        for chunk in chunks:
+            first, last = chunk["start_line"], chunk["end_line"]
+            assert len(chunk["content"]) <= 80
+            assert chunk["heading"] == heading
+            if first == last == 12:
+                assert chunk["content"] in lines[11]
+                long_line_pieces.extend(chunk["content"].split())
+            else:
+                assert chunk["content"] == "\n".join(lines[first - 1:last]).strip()
+            covered.update(range(first, last + 1))
+        assert long_line_pieces == long_line.split()
+        assert {i for i, line in enumerate(lines, 1) if line.strip()} <= covered
+
+    def test_blank_runs_inside_chunk_are_preserved(self):
+        """Packed paragraphs retain every intervening blank line."""
+        lines = ["# Test", "First.", "", "", "", "Second.", "", "x" * 70]
+
+        chunks = chunk_markdown("\n".join(lines), max_chars=40)
+
+        assert [(c["start_line"], c["end_line"]) for c in chunks] == [
+            (1, 6), (8, 8), (8, 8),
+        ]
+        assert chunks[0]["content"] == "\n".join(lines[:6])
+        assert "".join(c["content"] for c in chunks[1:]) == lines[7]
+        assert all(len(c["content"]) <= 40 for c in chunks)
+
 
 # --- FTS5 indexing and search ---
 

@@ -123,7 +123,7 @@ def chunk_markdown(text: str, max_chars: int = DEFAULT_CONFIG["max_chunk_chars"]
                 "end_line": current_start + len(current_lines) - 1,
             })
         else:
-            _split_oversized(content, current_heading, current_start, max_chars, chunks)
+            _split_oversized("\n".join(current_lines), current_heading, current_start, max_chars, chunks)
 
     for i, line in enumerate(lines, start=1):
         if re.match(r"^#{1,6}\s", line):
@@ -141,62 +141,64 @@ def chunk_markdown(text: str, max_chars: int = DEFAULT_CONFIG["max_chunk_chars"]
 def _split_oversized(
     content: str, heading: str, start_line: int, max_chars: int, chunks: list[dict]
 ) -> None:
-    paragraphs = re.split(r"\n\n+", content)
-    buf: list[str] = []
-    buf_len = 0
+    buf = ""
     chunk_start = start_line
-    line_offset = 0
+    chunk_end = start_line
 
-    for para in paragraphs:
-        para_len = len(para)
-        if buf and buf_len + para_len + 2 > max_chars:
-            joined = "\n\n".join(buf)
-            line_count = joined.count("\n") + 1
+    def flush() -> None:
+        nonlocal buf
+        if buf.strip():
             chunks.append({
                 "heading": heading,
-                "content": joined,
+                "content": buf.strip(),
                 "start_line": chunk_start,
-                "end_line": chunk_start + line_count - 1,
+                "end_line": chunk_end,
             })
-            chunk_start = chunk_start + line_count
-            buf = []
-            buf_len = 0
+        buf = ""
 
-        if para_len > max_chars:
-            words = para.split()
-            word_buf: list[str] = []
-            word_len = 0
-            for word in words:
-                if word_buf and word_len + len(word) + 1 > max_chars:
-                    text_chunk = " ".join(word_buf)
-                    lc = text_chunk.count("\n") + 1
-                    chunks.append({
-                        "heading": heading,
-                        "content": text_chunk,
-                        "start_line": chunk_start,
-                        "end_line": chunk_start + lc - 1,
-                    })
-                    chunk_start += lc
-                    word_buf = []
-                    word_len = 0
-                word_buf.append(word)
-                word_len += len(word) + (1 if word_len > 0 else 0)
-            if word_buf:
-                buf.append(" ".join(word_buf))
-                buf_len += len(buf[-1])
+    def add_block(block: str, first: int, last: int) -> None:
+        nonlocal buf, chunk_start, chunk_end
+        separator = "\n" * (first - chunk_end) if buf else ""
+        if buf and len(buf) + len(separator) + len(block) > max_chars:
+            flush()
+        if buf:
+            buf += separator + block
         else:
-            buf.append(para)
-            buf_len += para_len + (2 if buf_len > 0 else 0)
+            buf = block
+            chunk_start = first
+        chunk_end = last
 
-    if buf:
-        joined = "\n\n".join(buf)
-        line_count = joined.count("\n") + 1
-        chunks.append({
-            "heading": heading,
-            "content": joined,
-            "start_line": chunk_start,
-            "end_line": chunk_start + line_count - 1,
-        })
+    line_number = start_line
+    for block in re.split(r"(\n\n+)", content):
+        block_start = line_number
+        line_number += block.count("\n")
+        if not block or block.startswith("\n\n"):
+            continue
+        if len(block) <= max_chars:
+            add_block(block, block_start, line_number)
+            continue
+        for offset, line in enumerate(block.split("\n")):
+            source_line = block_start + offset
+            if len(line) <= max_chars:
+                add_block(line, source_line, source_line)
+                continue
+            flush()
+            remaining = line.strip()
+            while remaining:
+                end = max_chars
+                if len(remaining) > max_chars:
+                    boundaries = list(re.finditer(r"\s+", remaining[:max_chars + 1]))
+                    if boundaries:
+                        end = boundaries[-1].start()
+                piece = remaining[:end].rstrip()
+                chunks.append({
+                    "heading": heading,
+                    "content": piece,
+                    "start_line": source_line,
+                    "end_line": source_line,
+                })
+                remaining = remaining[end:].lstrip()
+    flush()
 
 
 def collect_files(workspace: Path, index_paths: list[str]) -> list[Path]:
