@@ -54,7 +54,7 @@ from faffmonkey.runtime.scheduler import (
     _record_delivery,
     MAX_RECORDED_PROMPT_CHARS,
 )
-from faffmonkey.types import CompletionResponse, Message, RetryableError, TokenUsage
+from faffmonkey.types import AuthError, CompletionResponse, Message, RetryableError, TokenUsage
 from tests.faux_provider import FauxProvider, faux_response
 
 
@@ -82,6 +82,166 @@ def _make_config(**overrides) -> Config:
     }
     defaults.update(overrides)
     return Config(**defaults)
+
+
+@pytest.fixture
+def cron_completion(tmp_path: Path) -> tuple[Scheduler, MagicMock, MagicMock]:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "SOUL.md").write_text("Be helpful.\n## Reminder\nBe brief.")
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    config = _make_config(fallback_models=[
+        ModelConfig("test", "fallback-model", "http://unused", "", timeout=7, reminder_role="system"),
+    ])
+    config.models["main"].timeout = 11
+    primary, fallback = MagicMock(), MagicMock()
+    providers = {"test-model": primary, "fallback-model": fallback}
+    scheduler = Scheduler(
+        config=config, workspace=workspace, state_dir=state_dir,
+        resolve_provider=lambda model: providers[model.model], channels={},
+    )
+    return scheduler, primary, fallback
+
+
+@pytest.mark.parametrize("mode", ["isolated", "main"])
+def test_cron_retries_primary(cron_completion: tuple[Scheduler, MagicMock, MagicMock], mode: str) -> None:
+    """A transient rate limit retries the primary before using a fallback."""
+    scheduler, primary, fallback = cron_completion
+    primary.complete.side_effect = [
+        RetryableError("HTTP 429: rate limited", retry_after=0),
+        CompletionResponse(text="Recovered answer", model="test-model"),
+    ]
+    job = CronJob(id="retry-primary", prompt="Check the weather.", session=mode, deliver_mode="none")
+
+    with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
+        result = scheduler.run_job(job)
+
+    assert result.status == "success"
+    assert result.output == "Recovered answer"
+    assert primary.complete.call_count == 2
+    fallback.complete.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["isolated", "main"])
+@pytest.mark.parametrize("initial", ["Done", "On it.", "", "<tool_call>read</tool_call>"])
+def test_cron_falls_back_on_every_request(
+    cron_completion: tuple[Scheduler, MagicMock, MagicMock],
+    caplog: pytest.LogCaptureFixture,
+    mode: str,
+    initial: str,
+) -> None:
+    """Every cron completion starts at the primary and falls back with its own model settings."""
+    from faffmonkey.runtime.session import SessionStore
+
+    scheduler, primary, fallback = cron_completion
+    primary.complete.side_effect = RetryableError("HTTP 429: rate limited", retry_after=0)
+    fallback.complete.side_effect = [
+        CompletionResponse(text=text, model="fallback-model", usage=TokenUsage(total_tokens=5))
+        for text in ([initial] if initial == "Done" else [initial, "Done"])
+    ]
+    job = CronJob(id="weather-fallback", prompt="Check the weather.", session=mode, deliver_mode="none")
+
+    with (
+        patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True),
+        patch("faffmonkey.runtime.scheduler.provider_complete_with_timeout",
+              wraps=provider_complete_with_timeout) as timed_complete,
+    ):
+        result = scheduler.run_job(job)
+
+    completions = 1 if initial == "Done" else 2
+    assert result.status == "success"
+    assert result.output == "Done"
+    assert result.tokens["total_tokens"] == 5 * completions
+    assert primary.complete.call_count == 3 * completions
+    assert fallback.complete.call_count == completions
+    assert [c.args[1].model for c in timed_complete.call_args_list] == [
+        "test-model", "test-model", "test-model", "fallback-model",
+    ] * completions
+    for call in timed_complete.call_args_list:
+        provider, request = call.args
+        assert sum(m.content.count("Be brief.") for m in request.messages) == 1
+        assert request.tools is None
+        if provider is primary:
+            assert call.kwargs["timeout"] == 11
+            assert request.messages[-1].role == "user"
+            assert request.messages[-1].content.endswith("[Style reminder, not from the user: Be brief.]")
+        else:
+            assert provider is fallback
+            assert call.kwargs["timeout"] == 7
+            assert request.messages[-1] == Message(role="system", content="Style reminder: Be brief.")
+    retry_logs = [r.message for r in caplog.records if r.name == "faffmonkey.runtime.retry"]
+    assert len(retry_logs) == 3 * completions
+    assert all(job.id in message for message in retry_logs)
+    assert any("retrying" in message for message in retry_logs)
+    assert any("trying fallbacks" in message for message in retry_logs)
+    if mode == "main":
+        store = SessionStore(scheduler.state_dir / "sessions.db")
+        try:
+            session = store.get_or_create_main_session(MAIN_SESSION_KEY)
+            history = store.get_history(session.id)
+        finally:
+            store.close()
+        assert (history[0].role, history[0].content) == ("user", "Check the weather.")
+        assert history[-1].role == "assistant"
+        assert history[-1].content == "Done"
+        assert all("Style reminder" not in m.content for m in history)
+    else:
+        assert not (scheduler.state_dir / "sessions.db").exists()
+
+
+@pytest.mark.parametrize("mode", ["isolated", "main"])
+@pytest.mark.parametrize("with_fallback", [False, True])
+def test_cron_exhaustion_reports_last_failure(
+    cron_completion: tuple[Scheduler, MagicMock, MagicMock], mode: str, with_fallback: bool,
+) -> None:
+    """An exhausted cron run retains the final provider's error in its run log."""
+    scheduler, primary, fallback = cron_completion
+    final_error = "HTTP 401: authentication failed"
+    if with_fallback:
+        primary.complete.side_effect = RetryableError("HTTP 503: unavailable", retry_after=0)
+        fallback.complete.side_effect = AuthError(final_error)
+    else:
+        scheduler.config.fallback_models = []
+        primary.complete.side_effect = AuthError(final_error)
+    job = CronJob(id="exhausted", prompt="Check the weather.", session=mode, deliver_mode="none")
+
+    with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
+        result = scheduler.run_job(job)
+
+    assert result.status == "error"
+    assert result.error.endswith(final_error)
+    assert primary.complete.call_count == (3 if with_fallback else 1)
+    assert fallback.complete.call_count == (1 if with_fallback else 0)
+    assert recent_cron_runs(scheduler.state_dir)[0].error == result.error
+
+
+@pytest.mark.parametrize("mode", ["isolated", "main"])
+def test_cron_walks_fallbacks_in_order(
+    cron_completion: tuple[Scheduler, MagicMock, MagicMock], mode: str,
+) -> None:
+    """Exhausting one fallback still tries the next configured model."""
+    scheduler, primary, fallback = cron_completion
+    scheduler.config.fallback_models.append(ModelConfig("test", "last-model", "http://unused", ""))
+    scheduler.resolve_provider = lambda model: primary if model.model == "test-model" else fallback
+    primary.complete.side_effect = AuthError("HTTP 401: authentication failed")
+    fallback.complete.side_effect = [
+        RetryableError("HTTP 503: unavailable", retry_after=0),
+        RetryableError("HTTP 503: unavailable", retry_after=0),
+        RetryableError("HTTP 503: unavailable", retry_after=0),
+        CompletionResponse(text="Last model answered", model="last-model"),
+    ]
+    job = CronJob(id="fallback-order", prompt="Check the weather.", session=mode, deliver_mode="none")
+
+    with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
+        result = scheduler.run_job(job)
+
+    assert result.status == "success"
+    assert result.output == "Last model answered"
+    assert primary.complete.call_count == 1
+    assert [c.args[0].model for c in fallback.complete.call_args_list] == [
+        "fallback-model", "fallback-model", "fallback-model", "last-model",
+    ]
 
 
 @pytest.mark.parametrize("mode", ["isolated", "main"])
@@ -2042,18 +2202,21 @@ class TestProviderTimeout:
         provider.complete.side_effect = RuntimeError("provider crashed")
 
         with pytest.raises(RuntimeError, match="provider crashed"):
-            _complete_cron(model, lambda m: provider, [], "")
+            _complete_cron(model, lambda m: provider, [], "", [], "test")
 
     def test_complete_cron_timeout_is_retryable(self):
         """A cron provider timeout raises a retryable error with its timeout text."""
         model = ModelConfig("test", "test-model", "http://unused", "", timeout=1)
         release = threading.Event()
         provider = MagicMock()
-        provider.complete.side_effect = lambda request: release.wait(5)
+        provider.complete.side_effect = lambda request: release.wait()
 
         try:
-            with pytest.raises(RetryableError, match=r"provider\.complete\(\) timed out after 1s"):
-                _complete_cron(model, lambda m: provider, [], "")
+            with (
+                patch("faffmonkey.runtime.retry.BASE_DELAY", 0),
+                pytest.raises(RetryableError, match=r"provider\.complete\(\) timed out after 1s"),
+            ):
+                _complete_cron(model, lambda m: provider, [], "", [], "test")
         finally:
             release.set()
 

@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 from faffmonkey.config import Config, ConfigError, ModelConfig, OnFailureConfig, parse_on_failure
 from faffmonkey.runtime.bootstrap import strip_html_comments, with_style_reminder
 from faffmonkey.runtime.ingest import scan_patterns, strip_invisible
-from faffmonkey.runtime.retry import provider_complete_with_timeout, run_with_timeout
+from faffmonkey.runtime.retry import provider_complete_with_timeout, retry_with_fallback, run_with_timeout
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 from faffmonkey.runtime.trust import load_trust_store, read_and_check_trust
 from faffmonkey.seams.channel import Channel
@@ -763,13 +763,22 @@ def _complete_cron(
     resolve_provider: Callable[[ModelConfig], object],
     messages: list[Message],
     reminder: str,
+    fallback_models: list[ModelConfig],
+    job_id: str,
 ) -> CompletionResponse:
-    request = CompletionRequest(
-        messages=with_style_reminder(messages, reminder, model_config.reminder_role),
-        model=model_config.model,
-    )
-    return provider_complete_with_timeout(
-        resolve_provider(model_config), request, timeout=model_config.timeout,
+    def complete(model: ModelConfig) -> CompletionResponse:
+        request = CompletionRequest(
+            messages=with_style_reminder(messages, reminder, model.reminder_role),
+            model=model.model,
+        )
+        return provider_complete_with_timeout(
+            resolve_provider(model), request, timeout=model.timeout,
+        )
+
+    return retry_with_fallback(
+        lambda: complete(model_config),
+        [lambda model=model: complete(model) for model in fallback_models],
+        label=f"cron job {job_id}",
     )
 
 
@@ -781,6 +790,7 @@ def _ensure_plain_text(
     resolve_provider: Callable[[ModelConfig], object],
     messages: list[Message],
     model_config: ModelConfig,
+    fallback_models: list[ModelConfig],
     text: str,
     usage: TokenUsage,
     job_id: str,
@@ -803,7 +813,9 @@ def _ensure_plain_text(
         Message(role="assistant", content=text),
         Message(role="user", content=nudge),
     ]
-    response = _complete_cron(model_config, resolve_provider, retry_messages, reminder)
+    response = _complete_cron(
+        model_config, resolve_provider, retry_messages, reminder, fallback_models, job_id,
+    )
     usage = usage + response.usage
     if _has_tool_syntax(response.text):
         raise RuntimeError(
@@ -836,6 +848,7 @@ def _run_isolated(
 
     response = _complete_cron(
         model_config, resolve_provider, messages, bootstrap.reminder,
+        config.fallback_models, job.id,
     )
     text = response.text
     usage = response.usage
@@ -846,16 +859,17 @@ def _run_isolated(
         messages.append(Message(role="user", content="Please provide the actual result, not just an acknowledgement."))
         response = _complete_cron(
             model_config, resolve_provider, messages, bootstrap.reminder,
+            config.fallback_models, job.id,
         )
         text = response.text
         usage = usage + response.usage
 
     text, usage = _retry_if_empty(
-        resolve_provider, messages, model_config, text, usage, job.id,
+        resolve_provider, messages, model_config, config.fallback_models, text, usage, job.id,
         reminder=bootstrap.reminder,
     )
     text, usage = _ensure_plain_text(
-        resolve_provider, messages, model_config, text, usage, job.id,
+        resolve_provider, messages, model_config, config.fallback_models, text, usage, job.id,
         reminder=bootstrap.reminder,
     )
     return text, usage
@@ -865,6 +879,7 @@ def _retry_if_empty(
     resolve_provider: Callable[[ModelConfig], object],
     messages: list[Message],
     model_config: ModelConfig,
+    fallback_models: list[ModelConfig],
     text: str,
     usage: TokenUsage,
     job_id: str,
@@ -876,7 +891,9 @@ def _retry_if_empty(
         logger.warning("empty response for job %s, attempt %d/%d", job_id, attempt + 1, EMPTY_RESPONSE_RETRIES)
         messages.append(Message(role="assistant", content=""))
         messages.append(Message(role="user", content="(continue)"))
-        response = _complete_cron(model_config, resolve_provider, messages, reminder)
+        response = _complete_cron(
+            model_config, resolve_provider, messages, reminder, fallback_models, job_id,
+        )
         text = response.text
         usage = usage + response.usage
     return text, usage
@@ -923,6 +940,7 @@ def _run_main(
 
             response = _complete_cron(
                 model_config, resolve_provider, messages, bootstrap.reminder,
+                config.fallback_models, job.id,
             )
             text = response.text
             usage = response.usage
@@ -942,16 +960,17 @@ def _run_main(
                 messages.append(Message(role="user", content=reprompt))
                 response = _complete_cron(
                     model_config, resolve_provider, messages, bootstrap.reminder,
+                    config.fallback_models, job.id,
                 )
                 text = response.text
                 usage = usage + response.usage
 
             text, usage = _retry_if_empty(
-                resolve_provider, messages, model_config, text, usage, job.id,
+                resolve_provider, messages, model_config, config.fallback_models, text, usage, job.id,
                 reminder=bootstrap.reminder,
             )
             text, usage = _ensure_plain_text(
-                resolve_provider, messages, model_config, text, usage, job.id,
+                resolve_provider, messages, model_config, config.fallback_models, text, usage, job.id,
                 reminder=bootstrap.reminder,
             )
             if text.strip():
