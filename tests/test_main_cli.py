@@ -15,10 +15,15 @@ from faffmonkey.cli.__main__ import (
     cmd_chat,
     cmd_run,
 )
-from faffmonkey.config import apply_compose_env, data_root
+from faffmonkey.config import apply_compose_env, data_root, load_config
+from faffmonkey.runtime.bootstrap import load_bootstrap
 from faffmonkey.runtime.scheduler import main_session_lock
 from faffmonkey.runtime.session import MAIN_SESSION_KEY
+from faffmonkey.runtime.tools import ToolRegistry
+from faffmonkey.runtime.trust import save_trust_store, trust_file
 from faffmonkey.types import ToolCall
+from faffmonkey.wiring import Runtime
+from tests.fakes import FakeChannel, FakeSearchProvider, FakeSynthesiser, FakeTranscriber
 
 
 class TestDataRoot:
@@ -170,3 +175,191 @@ def test_chat_and_channels_enforce_configured_memory_limits(tmp_path, command):
             assert result.is_error
             assert result.content.startswith("Not saved:")
             assert (workspace / "MEMORY.md").read_bytes() == b"old\r\n"
+
+
+@pytest.fixture
+def conversation_runtime(tmp_path: Path) -> Runtime:
+    state = tmp_path / "state"
+    workspace = tmp_path / "workspace"
+    state.mkdir()
+    workspace.mkdir()
+    (state / "config.json").write_text(json.dumps({
+        "models": {"main": {
+            "provider": "ollama-local", "model": "llama3",
+            "base_url": "http://localhost:11434/v1", "context_window": 16384,
+        }},
+        "timezone": "Asia/Ho_Chi_Minh",
+        "tools": {
+            "shell_exec": "ask", "skill_invoke": "ask", "web_fetch": "never",
+            "shell_preapproved": ["printf *", "ls *"],
+        },
+        "memory": {"limits": {"MEMORY.md": {"max_lines": 2, "max_line_chars": 40}}},
+    }))
+    (workspace / "SOUL.md").write_text("Be helpful.\n\n## Reminder\nBe brief.\n")
+    return Runtime(
+        config=load_config(state / "config.json"),
+        search_provider=FakeSearchProvider([]),
+        transcriber=FakeTranscriber(), synthesiser=FakeSynthesiser(),
+        workspace=tmp_path,
+    )
+
+
+@pytest.mark.parametrize("debug", [False, True])
+@pytest.mark.parametrize("allow_overflow", [False, True])
+def test_chat_and_run_share_conversation_settings(
+    tmp_path: Path, conversation_runtime: Runtime, debug: bool, allow_overflow: bool,
+) -> None:
+    """Every interactive entry point uses the same tool and conversation settings."""
+    runtime = conversation_runtime
+    state = tmp_path / "state"
+    workspace = tmp_path / "workspace"
+    args = argparse.Namespace(
+        state_dir=str(state), workspace_dir=str(workspace),
+        debug=debug, allow_overflow=allow_overflow,
+    )
+    cli = FakeChannel()
+    channels = [("telegram", FakeChannel()), ("discord", FakeChannel())]
+    with (
+        patch("faffmonkey.wiring.wire", return_value=runtime) as wire,
+        patch("faffmonkey.seams.channel_cli.CLIChannel", return_value=cli),
+        patch("faffmonkey.cli.__main__._build_channels", return_value=channels),
+        patch("faffmonkey.runtime.loop.AgentLoop") as loops,
+        patch("faffmonkey.runtime.tools.ToolRegistry", wraps=ToolRegistry) as registries,
+        patch("faffmonkey.runtime.bootstrap.load_bootstrap", wraps=load_bootstrap) as bootstrap,
+        patch("faffmonkey.runtime.bootstrap._format_time", return_value="Current time: fixed"),
+        patch("faffmonkey.runtime.scheduler.Scheduler") as scheduler,
+        patch("threading.Thread"), patch("signal.signal"),
+    ):
+        cmd_chat(args)
+        cmd_run(args)
+
+    assert wire.call_count == 2
+    for call in wire.call_args_list:
+        assert call.args == (state,)
+        assert call.kwargs == {"workspace": tmp_path}
+    assert registries.call_count == loops.call_count == bootstrap.call_count == 3
+    expected_registry = {
+        "workspace": workspace, "permissions": runtime.config.tool_permissions,
+        "shell_preapproved": ["printf *", "ls *"], "can_request_approval": True,
+        "tz": "Asia/Ho_Chi_Minh", "wrap": True,
+        "search_provider": runtime.search_provider, "state_dir": state,
+        "memory_limits": runtime.config.memory.limits,
+    }
+    for call in registries.call_args_list:
+        assert call.args == ()
+        assert call.kwargs == expected_registry
+
+    chat, *running = [call.kwargs for call in loops.call_args_list]
+    assert chat["channel"] is cli
+    assert chat.get("debug", False) is debug
+    assert chat.get("channel_id", "cli") == "cli"
+    assert chat.get("on_activity") is None
+    for kwargs, (name, channel) in zip(running, channels, strict=True):
+        assert kwargs["channel"] is channel
+        assert kwargs.get("debug", False) is False
+        assert kwargs["channel_id"] == name
+        assert kwargs["on_activity"] is scheduler.return_value.note_activity
+
+    per_loop = {"channel", "debug", "channel_id", "on_activity", "tool_registry", "system_prompt_fn"}
+    shared = {key: value for key, value in chat.items() if key not in per_loop}
+    for kwargs, bootstrap_call in zip(
+        [chat, *running], bootstrap.call_args_list, strict=True,
+    ):
+        assert {key: value for key, value in kwargs.items() if key not in per_loop} == shared
+        assert kwargs["session_key"] == MAIN_SESSION_KEY
+        assert kwargs["session_lock"] is main_session_lock(state)
+        assert kwargs["resolve_provider"] == runtime.resolve_provider
+        assert kwargs["config"] is runtime.config
+        assert kwargs["db_path"] == state / "sessions.db"
+        assert kwargs["state_dir"] == state
+        assert kwargs["workspace"] == workspace
+        assert kwargs["context_window"] == 16384
+        assert kwargs["allow_overflow"] is allow_overflow
+        assert kwargs["transcriber"] is runtime.transcriber
+        assert kwargs["synthesiser"] is runtime.synthesiser
+        assert kwargs["reminder"] == "Be brief."
+        assert kwargs["bootstrap_file_tokens"]["SOUL.md"] > 0
+        assert "Be helpful." in kwargs["system_prompt"]
+        assert "shell_exec: ask" in kwargs["system_prompt"]
+        assert "web_fetch" not in kwargs["tool_registry"].offered()
+        assert bootstrap_call.args == (workspace, runtime.config)
+        assert bootstrap_call.kwargs == {
+            "mode": "full", "wrap": True, "trust_store": {},
+            "tools": kwargs["tool_registry"].offered(),
+        }
+
+
+def test_run_bootstrap_uses_each_channels_own_live_registry(
+    tmp_path: Path, conversation_runtime: Runtime,
+) -> None:
+    """Channel registries are separate and each prompt reflects its own current tools."""
+    args = argparse.Namespace(
+        state_dir=str(tmp_path / "state"), workspace_dir=str(tmp_path / "workspace"),
+        allow_overflow=False,
+    )
+    channels = [("telegram", FakeChannel()), ("discord", FakeChannel())]
+    with (
+        patch("faffmonkey.wiring.wire", return_value=conversation_runtime),
+        patch("faffmonkey.cli.__main__._build_channels", return_value=channels),
+        patch("faffmonkey.runtime.loop.AgentLoop") as loops,
+        patch("faffmonkey.runtime.bootstrap.load_bootstrap", wraps=load_bootstrap) as bootstrap,
+        patch("faffmonkey.runtime.scheduler.Scheduler"),
+        patch("threading.Thread"), patch("signal.signal"),
+    ):
+        cmd_run(args)
+        assert loops.call_count == 2
+        first, second = [call.kwargs for call in loops.call_args_list]
+        assert first["tool_registry"] is not second["tool_registry"]
+        with (
+            patch.object(first["tool_registry"], "offered", return_value={"file_read": "ask"}),
+            patch.object(second["tool_registry"], "offered", return_value={"file_write": "always"}),
+        ):
+            for kwargs, tools in [
+                (first, {"file_read": "ask"}), (second, {"file_write": "always"}),
+            ]:
+                result = kwargs["system_prompt_fn"]()
+                assert bootstrap.call_args.kwargs["tools"] == tools
+                for name, permission in tools.items():
+                    assert f"{name}: {permission}" in result.text
+                assert result.reminder == "Be brief."
+
+
+@pytest.mark.parametrize("command", [cmd_chat, cmd_run])
+def test_conversation_bootstrap_reloads_trust_each_turn(
+    tmp_path: Path, conversation_runtime: Runtime, command,
+) -> None:
+    """Trust changes on disk apply to the next turn of every interactive loop."""
+    state = tmp_path / "state"
+    workspace = tmp_path / "workspace"
+    memory = "Preferred drink: tea."
+    (workspace / "MEMORY.md").write_text(memory)
+    args = argparse.Namespace(
+        state_dir=str(state), workspace_dir=str(workspace),
+        debug=False, allow_overflow=False,
+    )
+    channels = [("telegram", FakeChannel()), ("discord", FakeChannel())]
+    with (
+        patch("faffmonkey.wiring.wire", return_value=conversation_runtime),
+        patch("faffmonkey.cli.__main__._build_channels", return_value=channels),
+        patch("faffmonkey.runtime.loop.AgentLoop") as loops,
+        patch("faffmonkey.runtime.scheduler.Scheduler"),
+        patch("threading.Thread"), patch("signal.signal"),
+    ):
+        command(args)
+
+    assert loops.call_count == (1 if command is cmd_chat else 2)
+    for call in loops.call_args_list:
+        assert '<untrusted nonce="' in call.kwargs["system_prompt"]
+        assert memory in call.kwargs["system_prompt"]
+    store = {}
+    assert trust_file("MEMORY.md", workspace, store)
+    save_trust_store(state, store)
+    for call in loops.call_args_list:
+        result = call.kwargs["system_prompt_fn"]()
+        assert memory in result.text
+        assert '<untrusted nonce="' not in result.text
+    save_trust_store(state, {})
+    for call in loops.call_args_list:
+        result = call.kwargs["system_prompt_fn"]()
+        assert memory in result.text
+        assert '<untrusted nonce="' in result.text

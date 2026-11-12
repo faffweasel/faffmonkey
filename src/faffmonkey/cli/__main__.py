@@ -5,7 +5,9 @@ import inspect
 import json
 import signal
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 # input() only offers line editing (backspace, arrows, history) once the
 # readline module has been imported.
@@ -17,6 +19,11 @@ except ImportError:
 from faffmonkey.cli.init import run_init
 from faffmonkey.config import ConfigError, data_root
 from faffmonkey.wiring import WiringError
+
+if TYPE_CHECKING:
+    from faffmonkey.runtime.loop import AgentLoop
+    from faffmonkey.seams.channel import Channel
+    from faffmonkey.wiring import Runtime
 
 # Where a channel's implementation lands once its extension is installed.
 # Module level and shared with doctor so the two cannot drift.
@@ -120,25 +127,18 @@ def cmd_setup(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
-def cmd_chat(args: argparse.Namespace) -> None:
-    state_dir = _state_dir_arg(args.state_dir)
-    workspace_dir = _workspace_dir_arg(args.workspace_dir)
-    if not _require_config(state_dir):
-        sys.exit(1)
-
-    from faffmonkey.runtime.bootstrap import load_bootstrap
+def _build_agent_loop(
+    runtime: "Runtime", state_dir: Path, workspace_dir: Path, channel: "Channel",
+    *, allow_overflow: bool, debug: bool = False, channel_id: str = "cli",
+    on_activity: Callable[[str], None] | None = None,
+) -> "AgentLoop":
+    from faffmonkey.runtime.bootstrap import BootstrapResult, load_bootstrap
     from faffmonkey.runtime.loop import AgentLoop
     from faffmonkey.runtime.scheduler import main_session_lock
     from faffmonkey.runtime.session import MAIN_SESSION_KEY
     from faffmonkey.runtime.tools import ToolRegistry
     from faffmonkey.runtime.trust import load_trust_store
-    from faffmonkey.seams.channel_cli import CLIChannel
-    from faffmonkey.wiring import wire
 
-    # wiring's workspace is the directory containing extensions/, i.e. the
-    # project base, not the agent workspace
-    runtime = wire(state_dir, workspace=state_dir.parent)
-    trust_store = load_trust_store(state_dir)
     tool_registry = ToolRegistry(
         workspace=workspace_dir,
         permissions=runtime.config.tool_permissions,
@@ -150,37 +150,56 @@ def cmd_chat(args: argparse.Namespace) -> None:
         state_dir=state_dir,
         memory_limits=runtime.config.memory.limits,
     )
-    bootstrap = load_bootstrap(
-        workspace_dir, runtime.config, mode="full", wrap=True,
-        trust_store=trust_store, tools=tool_registry.offered(),
-    )
 
-    channel = CLIChannel()
-    loop = AgentLoop(
+    # Rebuilt per turn so trust decisions, the clock, daily logs and
+    # MEMORY.md keep advancing in a long-running process.
+    def bootstrap_for_turn() -> BootstrapResult:
+        return load_bootstrap(
+            workspace_dir, runtime.config, mode="full", wrap=True,
+            trust_store=load_trust_store(state_dir), tools=tool_registry.offered(),
+        )
+
+    bootstrap = bootstrap_for_turn()
+    return AgentLoop(
         resolve_provider=runtime.resolve_provider,
         config=runtime.config,
         channel=channel,
         system_prompt=bootstrap.text,
         reminder=bootstrap.reminder,
         context_window=runtime.config.resolve_model("conversation").context_window,
-        # Rebuilt per turn so the clock, daily logs and MEMORY.md keep
-        # advancing in a long-running process.
-        system_prompt_fn=lambda: load_bootstrap(
-            workspace_dir, runtime.config, mode="full", wrap=True,
-            trust_store=load_trust_store(state_dir),
-            tools=tool_registry.offered(),
-        ),
+        system_prompt_fn=bootstrap_for_turn,
         db_path=state_dir / "sessions.db",
         state_dir=state_dir,
+        channel_id=channel_id,
+        # Every interactive channel joins the same conversation under its lock.
         session_key=MAIN_SESSION_KEY,
         session_lock=main_session_lock(state_dir),
         tool_registry=tool_registry,
         workspace=workspace_dir,
-        debug=args.debug,
-        allow_overflow=args.allow_overflow,
+        debug=debug,
+        allow_overflow=allow_overflow,
         bootstrap_file_tokens=bootstrap.file_tokens,
+        on_activity=on_activity,
         transcriber=runtime.transcriber,
         synthesiser=runtime.synthesiser,
+    )
+
+
+def cmd_chat(args: argparse.Namespace) -> None:
+    state_dir = _state_dir_arg(args.state_dir)
+    workspace_dir = _workspace_dir_arg(args.workspace_dir)
+    if not _require_config(state_dir):
+        sys.exit(1)
+
+    from faffmonkey.seams.channel_cli import CLIChannel
+    from faffmonkey.wiring import wire
+
+    # wiring's workspace is the directory containing extensions/, i.e. the
+    # project base, not the agent workspace
+    runtime = wire(state_dir, workspace=state_dir.parent)
+    loop = _build_agent_loop(
+        runtime, state_dir, workspace_dir, CLIChannel(),
+        debug=args.debug, allow_overflow=args.allow_overflow,
     )
 
     from faffmonkey import __version__
@@ -205,16 +224,10 @@ def cmd_run(args: argparse.Namespace) -> None:
     if not _check_provider_configured(state_dir):
         sys.exit(1)
 
-    from faffmonkey.runtime.bootstrap import load_bootstrap
-    from faffmonkey.runtime.loop import AgentLoop
-    from faffmonkey.runtime.tools import ToolRegistry
-    from faffmonkey.runtime.trust import load_trust_store
     from faffmonkey.wiring import wire
 
     base_dir = state_dir.parent
     runtime = wire(state_dir, workspace=base_dir)
-    trust_store = load_trust_store(state_dir)
-    db_path = state_dir / "sessions.db"
 
     channels = _build_channels(runtime.config, workspace_dir, base_dir)
     if not channels:
@@ -222,8 +235,7 @@ def cmd_run(args: argparse.Namespace) -> None:
         sys.exit(1)
 
     import threading
-    from faffmonkey.runtime.scheduler import Scheduler, load_jobs, main_session_lock
-    from faffmonkey.runtime.session import MAIN_SESSION_KEY
+    from faffmonkey.runtime.scheduler import Scheduler, load_jobs
 
     channel_senders = {name: ch for name, ch in channels}
     scheduler = Scheduler(
@@ -256,49 +268,10 @@ def cmd_run(args: argparse.Namespace) -> None:
     signal.signal(signal.SIGINT, _shutdown_handler)
     for name, channel in channels:
         print(f"Starting channel: {name}")
-        channel_tool_registry = ToolRegistry(
-            workspace=workspace_dir,
-            permissions=runtime.config.tool_permissions,
-            shell_preapproved=runtime.config.shell_preapproved,
-            can_request_approval=True,
-            tz=str(runtime.config.timezone),
-            wrap=True,
-            search_provider=runtime.search_provider,
-            state_dir=state_dir,
-            memory_limits=runtime.config.memory.limits,
-        )
-        bootstrap = load_bootstrap(
-            workspace_dir, runtime.config, mode="full", wrap=True,
-            trust_store=trust_store, tools=channel_tool_registry.offered(),
-        )
-        loop = AgentLoop(
-            resolve_provider=runtime.resolve_provider,
-            config=runtime.config,
-            channel=channel,
-            system_prompt=bootstrap.text,
-            reminder=bootstrap.reminder,
-            context_window=runtime.config.resolve_model("conversation").context_window,
-            # Rebuilt per turn so the clock, daily logs and MEMORY.md keep
-            # advancing in a long-running process.
-            system_prompt_fn=lambda registry=channel_tool_registry: load_bootstrap(
-                workspace_dir, runtime.config, mode="full", wrap=True,
-                trust_store=load_trust_store(state_dir),
-                tools=registry.offered(),
-            ),
-            db_path=db_path,
-            state_dir=state_dir,
-            channel_id=name,
-            # One conversation, however many channels: every loop shares
-            # the main session and tells the scheduler where the user last spoke.
-            session_key=MAIN_SESSION_KEY,
-            tool_registry=channel_tool_registry,
-            workspace=workspace_dir,
+        loop = _build_agent_loop(
+            runtime, state_dir, workspace_dir, channel, channel_id=name,
             allow_overflow=args.allow_overflow,
-            bootstrap_file_tokens=bootstrap.file_tokens,
-            session_lock=main_session_lock(state_dir),
             on_activity=scheduler.note_activity,
-            transcriber=runtime.transcriber,
-            synthesiser=runtime.synthesiser,
         )
         t = threading.Thread(target=loop.run, daemon=True, name=f"channel-{name}")
         t.start()
