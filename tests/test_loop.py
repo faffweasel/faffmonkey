@@ -21,9 +21,9 @@ from faffmonkey.runtime.loop import (
     _cron_health_line,
     _format_status,
     _handle_model,
-    _provider_complete_with_timeout,
     handle_slash_command,
 )
+from faffmonkey.runtime.retry import provider_complete_with_timeout
 from faffmonkey.runtime.scheduler import _cron_origin_marker
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 from faffmonkey.runtime.tools import ToolRegistry
@@ -2554,7 +2554,7 @@ class TestProviderTimeout:
 
         start = time.monotonic()
         with pytest.raises(RetryableError, match="timed out"):
-            _provider_complete_with_timeout(provider, request, timeout=0.1)
+            provider_complete_with_timeout(provider, request, timeout=0.1)
         elapsed = time.monotonic() - start
         assert elapsed < 1.0
 
@@ -2568,7 +2568,7 @@ class TestProviderTimeout:
             model="llama3",
         )
 
-        result = _provider_complete_with_timeout(provider, request, timeout=5.0)
+        result = provider_complete_with_timeout(provider, request, timeout=5.0)
         assert result.text == "hello"
 
     def test_provider_exception_propagates_through_timeout(self):
@@ -2580,7 +2580,7 @@ class TestProviderTimeout:
         )
 
         with pytest.raises(RuntimeError, match="connection refused"):
-            _provider_complete_with_timeout(provider, request, timeout=5.0)
+            provider_complete_with_timeout(provider, request, timeout=5.0)
 
     def test_complete_once_uses_model_timeout(self):
         config = _make_config(models={

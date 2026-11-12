@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from faffmonkey.config import Config, CompactionConfig, HeartbeatConfig, MemoryConfig, ModelConfig, OnFailureConfig
+from faffmonkey.runtime.retry import provider_complete_with_timeout
 from faffmonkey.runtime.session import MAIN_SESSION_KEY
 from faffmonkey.runtime.scheduler import (
     LAST_CHANNEL,
@@ -22,7 +23,7 @@ from faffmonkey.runtime.scheduler import (
     CronJob,
     Scheduler,
     _build_change_summary,
-    _complete_with_timeout,
+    _complete_cron,
     _convert_dow,
     _diff_jobs,
     _hash_file,
@@ -53,7 +54,7 @@ from faffmonkey.runtime.scheduler import (
     _record_delivery,
     MAX_RECORDED_PROMPT_CHARS,
 )
-from faffmonkey.types import CompletionResponse, Message, TokenUsage
+from faffmonkey.types import CompletionResponse, Message, RetryableError, TokenUsage
 from tests.faux_provider import FauxProvider, faux_response
 
 
@@ -2028,21 +2029,33 @@ class TestProviderTimeout:
         )
 
         with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True), \
-             patch("faffmonkey.runtime.scheduler._complete_with_timeout",
+             patch("faffmonkey.runtime.retry.run_with_timeout",
                    side_effect=TimeoutError("provider.complete() timed out after 120.0s")):
             result = scheduler.run_job(job)
 
         assert result.status == "error"
         assert "timed out" in result.error
 
-    def test_complete_with_timeout_propagates_exception(self):
-        from faffmonkey.types import CompletionRequest
+    def test_complete_cron_propagates_exception(self):
+        model = _make_config().models["main"]
         provider = MagicMock()
         provider.complete.side_effect = RuntimeError("provider crashed")
-        request = CompletionRequest(messages=[], model="test")
 
         with pytest.raises(RuntimeError, match="provider crashed"):
-            _complete_with_timeout(provider, request, timeout=5.0)
+            _complete_cron(model, lambda m: provider, [], "")
+
+    def test_complete_cron_timeout_is_retryable(self):
+        """A cron provider timeout raises a retryable error with its timeout text."""
+        model = ModelConfig("test", "test-model", "http://unused", "", timeout=1)
+        release = threading.Event()
+        provider = MagicMock()
+        provider.complete.side_effect = lambda request: release.wait(5)
+
+        try:
+            with pytest.raises(RetryableError, match=r"provider\.complete\(\) timed out after 1s"):
+                _complete_cron(model, lambda m: provider, [], "")
+        finally:
+            release.set()
 
 
 # -- cron field range validation --
@@ -2737,7 +2750,7 @@ class TestCronStepUpperBound:
         assert result == {0, 30}
 
 
-# -- _complete_with_timeout uses model_config.timeout --
+# -- cron requests use model_config.timeout --
 
 class TestConfiguredTimeout:
     def test_isolated_passes_model_timeout(self, tmp_path):
@@ -2761,9 +2774,10 @@ class TestConfiguredTimeout:
         job = CronJob(id="test", schedule="* * * * *", prompt="hi", session="isolated")
 
         from faffmonkey.runtime.scheduler import _run_isolated
-        with patch("faffmonkey.runtime.scheduler._complete_with_timeout", wraps=_complete_with_timeout) as mock_cwt:
+        with patch("faffmonkey.runtime.scheduler.provider_complete_with_timeout", wraps=provider_complete_with_timeout) as mock_cwt:
             _run_isolated(job, config, lambda m: provider, workspace, state_dir)
 
+        mock_cwt.assert_called_once()
         for call in mock_cwt.call_args_list:
             assert call.kwargs.get("timeout") == 45
 
@@ -2787,10 +2801,10 @@ class TestConfiguredTimeout:
 
         job = CronJob(id="test", schedule="* * * * *", prompt="hi", session="main")
 
-        with patch("faffmonkey.runtime.scheduler._complete_with_timeout", wraps=_complete_with_timeout) as mock_cwt:
+        with patch("faffmonkey.runtime.scheduler.provider_complete_with_timeout", wraps=provider_complete_with_timeout) as mock_cwt:
             _run_main(job, config, lambda m: provider, workspace, state_dir)
 
-        assert mock_cwt.call_args_list
+        mock_cwt.assert_called_once()
         for call in mock_cwt.call_args_list:
             assert call.kwargs.get("timeout") == 90
 

@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 from faffmonkey.config import Config, ConfigError, ModelConfig, OnFailureConfig, parse_on_failure
 from faffmonkey.runtime.bootstrap import strip_html_comments, with_style_reminder
 from faffmonkey.runtime.ingest import scan_patterns, strip_invisible
-from faffmonkey.runtime.retry import run_with_timeout
+from faffmonkey.runtime.retry import provider_complete_with_timeout, run_with_timeout
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 from faffmonkey.runtime.trust import load_trust_store, read_and_check_trust
 from faffmonkey.seams.channel import Channel
@@ -758,13 +758,18 @@ def _clean_cron_prompt(prompt: str, job_id: str) -> str | None:
     return cleaned
 
 
-def _complete_with_timeout(
-    provider: object,
-    request: CompletionRequest,
-    timeout: float = 120.0,
+def _complete_cron(
+    model_config: ModelConfig,
+    resolve_provider: Callable[[ModelConfig], object],
+    messages: list[Message],
+    reminder: str,
 ) -> CompletionResponse:
-    return run_with_timeout(
-        lambda: provider.complete(request), timeout, "provider.complete()"
+    request = CompletionRequest(
+        messages=with_style_reminder(messages, reminder, model_config.reminder_role),
+        model=model_config.model,
+    )
+    return provider_complete_with_timeout(
+        resolve_provider(model_config), request, timeout=model_config.timeout,
     )
 
 
@@ -773,7 +778,7 @@ def _has_tool_syntax(text: str) -> bool:
 
 
 def _ensure_plain_text(
-    provider: object,
+    resolve_provider: Callable[[ModelConfig], object],
     messages: list[Message],
     model_config: ModelConfig,
     text: str,
@@ -798,11 +803,7 @@ def _ensure_plain_text(
         Message(role="assistant", content=text),
         Message(role="user", content=nudge),
     ]
-    request = CompletionRequest(
-        messages=with_style_reminder(retry_messages, reminder, model_config.reminder_role),
-        model=model_config.model,
-    )
-    response = _complete_with_timeout(provider, request, timeout=model_config.timeout)
+    response = _complete_cron(model_config, resolve_provider, retry_messages, reminder)
     usage = usage + response.usage
     if _has_tool_syntax(response.text):
         raise RuntimeError(
@@ -833,12 +834,9 @@ def _run_isolated(
         messages.append(Message(role="system", content=bootstrap.text))
     messages.append(Message(role="user", content=prompt))
 
-    provider = resolve_provider(model_config)
-    request = CompletionRequest(
-        messages=with_style_reminder(messages, bootstrap.reminder, model_config.reminder_role),
-        model=model_config.model,
+    response = _complete_cron(
+        model_config, resolve_provider, messages, bootstrap.reminder,
     )
-    response = _complete_with_timeout(provider, request, timeout=model_config.timeout)
     text = response.text
     usage = response.usage
 
@@ -846,27 +844,25 @@ def _run_isolated(
         logger.info("stale ack detected for job %s, re-prompting", job.id)
         messages.append(Message(role="assistant", content=text))
         messages.append(Message(role="user", content="Please provide the actual result, not just an acknowledgement."))
-        request = CompletionRequest(
-            messages=with_style_reminder(messages, bootstrap.reminder, model_config.reminder_role),
-            model=model_config.model,
+        response = _complete_cron(
+            model_config, resolve_provider, messages, bootstrap.reminder,
         )
-        response = _complete_with_timeout(provider, request, timeout=model_config.timeout)
         text = response.text
         usage = usage + response.usage
 
     text, usage = _retry_if_empty(
-        provider, messages, model_config, text, usage, job.id,
+        resolve_provider, messages, model_config, text, usage, job.id,
         reminder=bootstrap.reminder,
     )
     text, usage = _ensure_plain_text(
-        provider, messages, model_config, text, usage, job.id,
+        resolve_provider, messages, model_config, text, usage, job.id,
         reminder=bootstrap.reminder,
     )
     return text, usage
 
 
 def _retry_if_empty(
-    provider: object,
+    resolve_provider: Callable[[ModelConfig], object],
     messages: list[Message],
     model_config: ModelConfig,
     text: str,
@@ -880,11 +876,7 @@ def _retry_if_empty(
         logger.warning("empty response for job %s, attempt %d/%d", job_id, attempt + 1, EMPTY_RESPONSE_RETRIES)
         messages.append(Message(role="assistant", content=""))
         messages.append(Message(role="user", content="(continue)"))
-        request = CompletionRequest(
-            messages=with_style_reminder(messages, reminder, model_config.reminder_role),
-            model=model_config.model,
-        )
-        response = _complete_with_timeout(provider, request, timeout=model_config.timeout)
+        response = _complete_cron(model_config, resolve_provider, messages, reminder)
         text = response.text
         usage = usage + response.usage
     return text, usage
@@ -929,12 +921,9 @@ def _run_main(
             messages.extend(history)
             messages.append(Message(role="user", content=prompt))
 
-            provider = resolve_provider(model_config)
-            request = CompletionRequest(
-                messages=with_style_reminder(messages, bootstrap.reminder, model_config.reminder_role),
-                model=model_config.model,
+            response = _complete_cron(
+                model_config, resolve_provider, messages, bootstrap.reminder,
             )
-            response = _complete_with_timeout(provider, request, timeout=model_config.timeout)
             text = response.text
             usage = response.usage
 
@@ -951,20 +940,18 @@ def _run_main(
                 exchange.append(("user", reprompt))
                 messages.append(Message(role="assistant", content=text))
                 messages.append(Message(role="user", content=reprompt))
-                request = CompletionRequest(
-                    messages=with_style_reminder(messages, bootstrap.reminder, model_config.reminder_role),
-                    model=model_config.model,
+                response = _complete_cron(
+                    model_config, resolve_provider, messages, bootstrap.reminder,
                 )
-                response = _complete_with_timeout(provider, request, timeout=model_config.timeout)
                 text = response.text
                 usage = usage + response.usage
 
             text, usage = _retry_if_empty(
-                provider, messages, model_config, text, usage, job.id,
+                resolve_provider, messages, model_config, text, usage, job.id,
                 reminder=bootstrap.reminder,
             )
             text, usage = _ensure_plain_text(
-                provider, messages, model_config, text, usage, job.id,
+                resolve_provider, messages, model_config, text, usage, job.id,
                 reminder=bootstrap.reminder,
             )
             if text.strip():

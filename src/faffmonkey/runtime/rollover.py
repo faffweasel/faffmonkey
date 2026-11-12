@@ -12,9 +12,8 @@ from zoneinfo import ZoneInfo
 from faffmonkey.config import Config, ModelConfig
 from faffmonkey.runtime.bootstrap import strip_html_comments
 from faffmonkey.runtime.compaction import load_memory_rules, refresh_memory_index
-from faffmonkey.runtime.loop import _provider_complete_with_timeout
 from faffmonkey.runtime.redaction import redact
-from faffmonkey.runtime.retry import retry_with_fallback
+from faffmonkey.runtime.retry import provider_complete_with_timeout, retry_with_fallback
 from faffmonkey.runtime.scheduler import MEMORY_BACKUP_PATTERN, _retire_main_session, main_session_lock, write_trigger
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 from faffmonkey.runtime.tokens import count_tokens, cut_to_budget
@@ -623,7 +622,7 @@ def settle_chunk(
 
     def complete(model: ModelConfig) -> CompletionResponse:
         request = CompletionRequest(messages=list(messages), model=model.model, tools=schemas)
-        return _provider_complete_with_timeout(resolve_provider(model), request, float(model.timeout))
+        return provider_complete_with_timeout(resolve_provider(model), request, float(model.timeout))
 
     changed: set[str] = set()
     corrected = False

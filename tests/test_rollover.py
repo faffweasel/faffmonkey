@@ -760,7 +760,7 @@ def test_settle_uses_fallback_with_its_model_and_timeout(
     fallback = FauxProvider([faux_response(text="ROLLOVER_DONE")])
     providers = {"memory-model": primary, "backup": fallback}
     with patch.object(primary, "complete", side_effect=ProviderUnavailableError("offline")), patch(
-        "faffmonkey.runtime.rollover._provider_complete_with_timeout",
+        "faffmonkey.runtime.rollover.provider_complete_with_timeout",
     ) as complete:
         def answer(provider, request, timeout):
             if provider is fallback and not fallback_works:

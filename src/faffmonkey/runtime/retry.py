@@ -5,7 +5,14 @@ import time
 from collections.abc import Callable
 from typing import TypeVar
 
-from faffmonkey.types import AuthError, ProviderUnavailableError, RetryableError
+from faffmonkey.seams.provider import Provider
+from faffmonkey.types import (
+    AuthError,
+    CompletionRequest,
+    CompletionResponse,
+    ProviderUnavailableError,
+    RetryableError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +46,19 @@ def run_with_timeout(fn: Callable[[], T], timeout: float, label: str) -> T:
     if exc:
         raise exc[0]
     return result[0]
+
+
+def provider_complete_with_timeout(
+    provider: Provider,
+    request: CompletionRequest,
+    timeout: float,
+) -> CompletionResponse:
+    try:
+        return run_with_timeout(
+            lambda: provider.complete(request), timeout, "provider.complete()"
+        )
+    except TimeoutError as e:
+        raise RetryableError(str(e)) from None
 
 
 def _attempt_with_retries(

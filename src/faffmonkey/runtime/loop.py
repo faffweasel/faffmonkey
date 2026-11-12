@@ -33,7 +33,7 @@ from faffmonkey.runtime.goal import (
 )
 from faffmonkey.runtime.ingest import flag_response, scan_patterns, strip_invisible
 from faffmonkey.runtime.redaction import redact
-from faffmonkey.runtime.retry import retry_with_fallback, run_with_timeout
+from faffmonkey.runtime.retry import provider_complete_with_timeout, retry_with_fallback, run_with_timeout
 from faffmonkey.runtime.scheduler import CRON_DELIVERY_PREFIX, parse_timestamp, recent_cron_runs
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 from faffmonkey.runtime.skills import invoke as skill_invoke, load_full as skill_load_full, scan_skills
@@ -49,7 +49,6 @@ from faffmonkey.types import (
     InboundMessage,
     Message,
     OutboundMessage,
-    RetryableError,
     TokenUsage,
     ToolCall,
     ToolResult,
@@ -491,19 +490,6 @@ def handle_slash_command(
     return f"Unknown command: {cmd}. Type /help for available commands."
 
 
-def _provider_complete_with_timeout(
-    provider: Provider,
-    request: CompletionRequest,
-    timeout: float,
-) -> CompletionResponse:
-    try:
-        return run_with_timeout(
-            lambda: provider.complete(request), timeout, "provider.complete()"
-        )
-    except TimeoutError as e:
-        raise RetryableError(str(e)) from None
-
-
 class AgentLoop:
     def __init__(
         self,
@@ -908,10 +894,10 @@ class AgentLoop:
                 tools=self._tools.schemas() if self._tools is not None else None,
             )
             fb_timeout = float(fb_model.timeout)
-            fallbacks.append(lambda p=fb_provider, r=fb_request, t=fb_timeout: _provider_complete_with_timeout(p, r, t))
+            fallbacks.append(lambda p=fb_provider, r=fb_request, t=fb_timeout: provider_complete_with_timeout(p, r, t))
 
         response = retry_with_fallback(
-            lambda: _provider_complete_with_timeout(provider, request, timeout),
+            lambda: provider_complete_with_timeout(provider, request, timeout),
             fallbacks,
         )
 
