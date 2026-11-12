@@ -8,9 +8,9 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from faffmonkey.config import CompactionConfig, Config, HeartbeatConfig, ModelConfig
-from faffmonkey.runtime.scheduler import CronJob, Scheduler, _load_triggers, _run_heartbeat
+from faffmonkey.runtime.scheduler import CronJob, Scheduler, _load_triggers, _run_heartbeat, recent_cron_runs
 from faffmonkey.runtime.rollover import Chunk, settle_chunk
-from faffmonkey.types import CompletionResponse
+from faffmonkey.types import CompletionResponse, ProviderUnavailableError
 from tests.faux_provider import FauxProvider, faux_response
 
 import importlib
@@ -463,6 +463,42 @@ class TestHeartbeatTick:
             patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True),
         ):
             return scheduler.run_job(job)
+
+    @pytest.mark.parametrize("with_fallback", [False, True])
+    def test_preflight_depends_on_fallbacks(self, tmp_path: Path, with_fallback: bool) -> None:
+        """A heartbeat bypasses preflight and delivers through a fallback only when one is configured."""
+        scheduler, primary, _ = self._scheduler(tmp_path)
+        primary.complete.side_effect = ProviderUnavailableError("connection refused: local primary")
+        fallback = MagicMock()
+        fallback.complete.return_value = CompletionResponse(text="Fallback alert", model="backup")
+        if with_fallback:
+            scheduler.config.fallback_models = [ModelConfig("test", "backup", "https://cloud.invalid/v1", "")]
+        scheduler.resolve_provider = lambda model: primary if model.model == "test-model" else fallback
+        with (
+            patch("faffmonkey.runtime.skills.invoke", side_effect=_fake_watchdog(["Check the alert"])),
+            patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=False) as probe,
+        ):
+            result = scheduler.run_job(self._job())
+
+        channel = scheduler.channels["telegram"]
+        if with_fallback:
+            probe.assert_not_called()
+            assert result.status == "success"
+            assert result.output == "Fallback alert"
+            primary.complete.assert_called_once()
+            fallback.complete.assert_called_once()
+            assert primary.complete.call_args.args[0].model == "test-model"
+            assert fallback.complete.call_args.args[0].model == "backup"
+            channel.send.assert_called_once()
+            assert channel.send.call_args.args[0].text == "Fallback alert"
+        else:
+            probe.assert_called_once_with("http://localhost:11434/v1")
+            assert (result.status, result.error) == ("skipped", "preflight failed")
+            primary.complete.assert_not_called()
+            fallback.complete.assert_not_called()
+            channel.send.assert_not_called()
+        logged, = recent_cron_runs(scheduler.state_dir)
+        assert (logged.status, logged.error) == (result.status, result.error)
 
     def test_clean_tick_calls_no_model_and_writes_no_log_row(self, tmp_path):
         scheduler, provider, workspace = self._scheduler(tmp_path)

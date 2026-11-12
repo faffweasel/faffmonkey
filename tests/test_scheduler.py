@@ -54,7 +54,7 @@ from faffmonkey.runtime.scheduler import (
     _record_delivery,
     MAX_RECORDED_PROMPT_CHARS,
 )
-from faffmonkey.types import AuthError, CompletionResponse, Message, RetryableError, TokenUsage
+from faffmonkey.types import AuthError, CompletionResponse, Message, ProviderUnavailableError, RetryableError, TokenUsage
 from tests.faux_provider import FauxProvider, faux_response
 
 
@@ -102,6 +102,50 @@ def cron_completion(tmp_path: Path) -> tuple[Scheduler, MagicMock, MagicMock]:
         resolve_provider=lambda model: providers[model.model], channels={},
     )
     return scheduler, primary, fallback
+
+
+@pytest.mark.parametrize("mode", ["isolated", "main", "agent"])
+@pytest.mark.parametrize("with_fallback", [False, True])
+def test_due_cron_preflight_depends_on_fallbacks(
+    cron_completion: tuple[Scheduler, MagicMock, MagicMock], mode: str, with_fallback: bool,
+) -> None:
+    """A due job bypasses preflight and delivers through a fallback only when one is configured."""
+    scheduler, primary, fallback = cron_completion
+    primary.complete.side_effect = ProviderUnavailableError("connection refused: local primary")
+    fallback.complete.return_value = CompletionResponse(text="Fallback answer", model="fallback-model")
+    scheduler.config.fallback_models[0].base_url = "https://cloud.invalid/v1"
+    if not with_fallback:
+        scheduler.config.fallback_models = []
+    channel = MagicMock()
+    scheduler.channels["telegram"] = channel
+    jobs_dir = scheduler.workspace / "config"
+    jobs_dir.mkdir()
+    (jobs_dir / "jobs.json").write_text(json.dumps([{
+        "id": "fallback-job", "schedule": "* * * * *", "prompt": "Check the weather.",
+        "session": mode, "deliver": {"mode": "announce", "channel": "telegram"},
+    }]))
+
+    with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=False) as probe:
+        result, = scheduler.tick(DAYTIME)
+
+    if with_fallback:
+        probe.assert_not_called()
+        assert result.status == "success"
+        assert result.output == "Fallback answer"
+        primary.complete.assert_called_once()
+        fallback.complete.assert_called_once()
+        assert primary.complete.call_args.args[0].model == "test-model"
+        assert fallback.complete.call_args.args[0].model == "fallback-model"
+        channel.send.assert_called_once()
+        assert channel.send.call_args.args[0].text == "Fallback answer"
+    else:
+        probe.assert_called_once_with("http://localhost:11434/v1")
+        assert (result.status, result.error) == ("skipped", "preflight failed")
+        primary.complete.assert_not_called()
+        fallback.complete.assert_not_called()
+        channel.send.assert_not_called()
+    logged, = recent_cron_runs(scheduler.state_dir)
+    assert (logged.status, logged.error) == (result.status, result.error)
 
 
 @pytest.mark.parametrize("mode", ["isolated", "main"])
@@ -4718,6 +4762,40 @@ class TestNightlyRollover:
             assert scheduler.tick(self._time())[0].status == "success"
             provider.assert_exhausted()
             assert len(provider.calls) == 2
+        finally:
+            store.close()
+
+    def test_fallback_bypasses_preflight_and_settles_rollover(
+        self, tmp_path: Path, preflight: MagicMock,
+    ) -> None:
+        """A due rollover settles and retires the conversation through its fallback when the primary is down."""
+        scheduler, fallback, store = self._make(tmp_path, [faux_response(text="ROLLOVER_DONE")])
+        primary = MagicMock()
+        primary.complete.side_effect = ProviderUnavailableError("connection refused: local primary")
+        scheduler.config.models["memory"].base_url = "http://localhost:11434/v1"
+        scheduler.config.fallback_models = [ModelConfig("faux", "backup", "https://cloud.invalid/v1", "")]
+        scheduler.resolve_provider = lambda model: primary if model.model == "memory-model" else fallback
+        preflight.return_value = False
+        try:
+            live = store.get_or_create_main_session(MAIN_SESSION_KEY)
+            stamp = "2026-10-19T20:00:00+00:00"
+            store.append_message(live.id, "user", "Remember the conversation.", timestamp=stamp)
+            self._seed_logs(scheduler, stamp)
+
+            run, = scheduler.tick(self._time())
+
+            preflight.assert_not_called()
+            assert run.status == "success"
+            primary.complete.assert_called_once()
+            assert primary.complete.call_args.args[0].model == "memory-model"
+            fallback.assert_exhausted()
+            assert len(fallback.calls) == 1
+            assert fallback.calls[0].model == "backup"
+            assert "Remember the conversation." in fallback.calls[0].messages[1].content
+            assert store.get_or_create_main_session(MAIN_SESSION_KEY).id != live.id
+            entry = self._entry(scheduler)
+            assert entry["settled_through"] == stamp
+            assert "pending" not in entry and "backup" not in entry
         finally:
             store.close()
 

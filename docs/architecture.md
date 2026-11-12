@@ -202,10 +202,12 @@ then walks `fallback_models`; auth errors skip retry and fall through
 immediately.
 
 Before cron, heartbeat and rollover runs, local provider endpoints receive a
-preflight probe without credentials. Reachable results are cached for
-five minutes and failures for one minute. Any HTTP status counts as
+preflight probe without credentials only when no `fallback_models` are configured.
+Reachable results are cached for five minutes and failures for one
+minute. Any HTTP status counts as
 reachable; a transport failure skips the run with `preflight failed`.
-Remote endpoints are not probed.
+With fallbacks configured, the real request's timeout and retries decide
+when to try a fallback. Remote endpoints are not probed.
 
 Cron jobs on `session: "agent"` resolve `cron_default` like every other
 mode, so `"cron_default": "cheap"` covers every job without a `model`.
@@ -434,10 +436,10 @@ rejected in jobs.json. A missed fire outside the window waits until the
 next night; that run reads everything since the last settled chunk.
 Once a fire is pending, failure leaves it pending in cron-state.json
 and retries on later ticks after exponential backoff, including after
-a restart. The memory model's endpoint receives the same preflight as
-cron jobs; an unreachable endpoint records a skipped run with backoff
-and keeps the fire pending. Shutdown prevents new runs and stops work
-between chunks.
+a restart. Only when no `fallback_models` are configured, the memory
+model's local endpoint receives the same preflight as cron jobs;
+an unreachable endpoint records a skipped run with backoff and keeps
+the fire pending. Shutdown prevents new runs and stops work between chunks.
 
 `runtime/rollover.py` takes `main_session_lock(state_dir)` without
 blocking and holds it through reading, settlement, retirement and

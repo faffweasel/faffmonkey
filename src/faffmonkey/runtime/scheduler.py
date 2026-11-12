@@ -1741,7 +1741,7 @@ class Scheduler:
                 )
                 _log_run(self.state_dir, run_log)
                 return run_log
-            if not provider_preflight(model_config.base_url):
+            if not self.config.fallback_models and not provider_preflight(model_config.base_url):
                 # Logging and backing off matter more here than anywhere
                 # else: without them a dead provider leaves no run log, no
                 # backoff, and every operator surface reporting nothing
@@ -1924,7 +1924,7 @@ class Scheduler:
                     self._rollover_backup = datetime.now(timezone.utc).strftime("memory-%Y%m%dT%H%M%SZ")
                     self._save_state()
                 model = self.config.resolve_model("memory")
-                if not provider_preflight(model.base_url):
+                if not self.config.fallback_models and not provider_preflight(model.base_url):
                     run.status, run.error = "skipped", "preflight failed"
                 else:
                     run_rollover(
