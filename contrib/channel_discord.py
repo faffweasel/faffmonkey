@@ -155,6 +155,7 @@ class DiscordChannel:
 
     def _should_respond(self, is_dm: bool, is_mentioned: bool, sender_id: str) -> bool:
         if not self.is_allowed(sender_id):
+            logger.info("dropping discord message from %s", sender_id)
             return False
         if is_dm:
             return True

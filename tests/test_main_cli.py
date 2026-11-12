@@ -2,6 +2,8 @@
 
 import argparse
 import json
+import logging
+import re
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -24,6 +26,23 @@ from faffmonkey.runtime.trust import save_trust_store, trust_file
 from faffmonkey.types import ToolCall
 from faffmonkey.wiring import Runtime
 from tests.fakes import FakeChannel, FakeSearchProvider, FakeSynthesiser, FakeTranscriber
+
+
+@pytest.fixture(autouse=True)
+def restore_logging(monkeypatch):
+    """CLI invocations must not leave logging state attached to another test's stderr."""
+    root = logging.getLogger()
+    original_handlers = root.handlers[:]
+    original_level = root.level
+    monkeypatch.setattr(root, "handlers", original_handlers[:])
+    http_logger = logging.getLogger("httpx")
+    original_http_level = http_logger.level
+    yield
+    for handler in root.handlers:
+        if handler not in original_handlers:
+            handler.close()
+    root.setLevel(original_level)
+    http_logger.setLevel(original_http_level)
 
 
 class TestDataRoot:
@@ -202,6 +221,85 @@ def conversation_runtime(tmp_path: Path) -> Runtime:
         transcriber=FakeTranscriber(), synthesiser=FakeSynthesiser(),
         workspace=tmp_path,
     )
+
+
+@pytest.mark.parametrize("level", [None, "INFO", "DEBUG", "WARNING"])
+def test_run_logs_startup_and_channel_warnings_to_stderr(
+    tmp_path: Path, conversation_runtime: Runtime, capsys, level: str | None,
+) -> None:
+    """Run timestamps startup and warnings, honours verbosity and suppresses HTTP polling."""
+    state = tmp_path / "state"
+    config_path = state / "config.json"
+    raw = json.loads(config_path.read_text())
+    raw["channels"] = {
+        "telegram": {"enabled": True},
+        "discord": {"enabled": True},
+        "unknown": {"enabled": True},
+    }
+    if level is not None:
+        raw["log_level"] = level
+    config_path.write_text(json.dumps(raw))
+    args = argparse.Namespace(
+        state_dir=str(state), workspace_dir=str(tmp_path / "workspace"), allow_overflow=False,
+    )
+    root = logging.getLogger()
+    root.handlers.clear()
+    http_logger = logging.getLogger("httpx")
+    http_logger.setLevel(logging.DEBUG)
+
+    with (
+        patch("faffmonkey.wiring._import_class", side_effect=[FakeChannel, RuntimeError("test failure")]),
+        patch("faffmonkey.cli.__main__._build_agent_loop"),
+        patch("faffmonkey.runtime.scheduler.load_jobs", return_value=[MagicMock(enabled=True)]),
+        patch("faffmonkey.runtime.scheduler.Scheduler"),
+        patch("threading.Thread"),
+        patch("signal.signal"),
+    ):
+        cmd_run(args)
+    assert len(root.handlers) == 1
+    assert http_logger.level == logging.WARNING
+    http_logger.info("polling request")
+    http_logger.debug("polling details")
+    http_logger.warning("HTTP warning")
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    lines = captured.err.splitlines()
+    for line in lines:
+        assert re.fullmatch(
+            r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} (INFO|WARNING) [\w.]+: .+", line,
+        ), line
+    info = [line for line in lines if " INFO " in line]
+    if level == "WARNING":
+        assert info == []
+    else:
+        assert len(info) == 2
+        assert info[0].endswith("INFO faffmonkey.cli.__main__: Cron scheduler: 1 active job(s)")
+        assert info[1].endswith("INFO faffmonkey.cli.__main__: Starting channel: telegram")
+    warnings = [line for line in lines if " WARNING " in line]
+    assert len(warnings) == 3
+    assert warnings[0].endswith("WARNING faffmonkey.cli.__main__: channel 'discord' failed to start: test failure")
+    assert warnings[1].endswith("WARNING faffmonkey.cli.__main__: no module for channel 'unknown', skipping")
+    assert warnings[2].endswith("WARNING httpx: HTTP warning")
+    assert "polling" not in captured.err
+
+
+def test_chat_installs_no_log_handler(tmp_path: Path, conversation_runtime: Runtime) -> None:
+    """Terminal chat leaves logging handlers and levels under the caller's control."""
+    root = logging.getLogger()
+    root.handlers.clear()
+    original_level = root.level
+    http_logger = logging.getLogger("httpx")
+    http_logger.setLevel(logging.NOTSET)
+    args = argparse.Namespace(
+        state_dir=str(tmp_path / "state"), workspace_dir=str(tmp_path / "workspace"),
+        debug=False, allow_overflow=False,
+    )
+    with patch("faffmonkey.cli.__main__._build_agent_loop"):
+        cmd_chat(args)
+    assert root.handlers == []
+    assert root.level == original_level
+    assert http_logger.level == logging.NOTSET
 
 
 @pytest.mark.parametrize("debug", [False, True])

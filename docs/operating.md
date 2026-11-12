@@ -85,7 +85,8 @@ returns it wrapped as data.
 ### Channels
 
 Only senders in a channel's `allowed_users` get a reply; everyone else
-is dropped silently with a log line. Direct messages always work for
+is dropped without a reply. Telegram and Discord log the sender at INFO;
+a `log_level` above `INFO` hides these lines. Direct messages always work for
 allowed users. In Discord guild channels the `group_policy` applies:
 `mention` (default) answers only when the bot is @mentioned, `open`
 answers everything, `dm_only` never answers in a guild. Replies in a

@@ -135,7 +135,7 @@ Do not create files outside these two trees without asking. Do not add subdirect
 - `json` for config. Not YAML.
 - `pathlib.Path` throughout. Not os.path.
 - f-strings for formatting. Not .format(), not %.
-- `logging` module, not print(), for anything the operator reads in a log. Output is the stdlib default format; there is no JSON formatter and adding one is not planned.
+- `logging` module, not print(), for anything the operator reads in a log. `faff run` log lines carry time, level and source; there is no JSON formatter and adding one is not planned.
 - No async. The agent loop is synchronous. urllib.request is synchronous. sqlite3 is synchronous. Adding asyncio doubles complexity for zero benefit in a single-user agent.
 
 ## Testing

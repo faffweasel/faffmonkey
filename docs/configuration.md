@@ -15,6 +15,7 @@ traceback. `faff doctor` validates the whole file.
 {
   "timezone": "Asia/Ho_Chi_Minh",
   "gap_marker_minutes": 30,
+  "log_level": "INFO",
   "models": { "main": {...}, "cheap": {...}, "vision": {...} },
   "routing": { "conversation": "main", "compaction": "cheap", "heartbeat": "cheap",
                "cron_default": "main", "image_understanding": "vision", "memory": "main" },
@@ -57,6 +58,15 @@ To change the scheduling timezone, edit `timezone` in `state/config.json`
 and run `docker compose restart`. A `TZ=` entry in `state/.env` does not
 select the scheduler's timezone. Updating `workspace/config/location.json`
 changes location-aware skill behaviour, not cron timing.
+
+### log_level
+
+Minimum log level for `faff run`: `DEBUG`, `INFO`, `WARNING` or `ERROR`.
+Defaults to `INFO` when missing; other values are config errors. Logs go
+to stderr with the time, level and logger name. Set `WARNING` to hide
+INFO lines, including dropped senders on Telegram and Discord. Telegram's
+HTTP request logger stays at `WARNING` even at `DEBUG` to keep polling quiet.
+Terminal chat, setup wizards and other commands do not configure logging.
 
 ### gap_marker_minutes
 

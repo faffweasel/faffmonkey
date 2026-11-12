@@ -3,6 +3,7 @@
 import argparse
 import inspect
 import json
+import logging
 import signal
 import sys
 from collections.abc import Callable
@@ -19,6 +20,8 @@ except ImportError:
 from faffmonkey.cli.init import run_init
 from faffmonkey.config import ConfigError, data_root
 from faffmonkey.wiring import WiringError
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from faffmonkey.runtime.loop import AgentLoop
@@ -228,6 +231,13 @@ def cmd_run(args: argparse.Namespace) -> None:
 
     base_dir = state_dir.parent
     runtime = wire(state_dir, workspace=base_dir)
+    logging.basicConfig(
+        level=runtime.config.log_level,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        stream=sys.stderr,
+    )
+    # Polling requests otherwise produce an INFO line every few seconds.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
     channels = _build_channels(runtime.config, workspace_dir, base_dir)
     if not channels:
@@ -250,7 +260,7 @@ def cmd_run(args: argparse.Namespace) -> None:
     jobs = load_jobs(workspace_dir)
     if jobs:
         enabled = [j for j in jobs if j.enabled]
-        print(f"Cron scheduler: {len(enabled)} active job(s)")
+        logger.info("Cron scheduler: %d active job(s)", len(enabled))
 
     cron_thread = threading.Thread(target=scheduler.start, daemon=True)
     cron_thread.start()
@@ -267,7 +277,7 @@ def cmd_run(args: argparse.Namespace) -> None:
     signal.signal(signal.SIGTERM, _shutdown_handler)
     signal.signal(signal.SIGINT, _shutdown_handler)
     for name, channel in channels:
-        print(f"Starting channel: {name}")
+        logger.info("Starting channel: %s", name)
         loop = _build_agent_loop(
             runtime, state_dir, workspace_dir, channel, channel_id=name,
             allow_overflow=args.allow_overflow,
@@ -293,7 +303,7 @@ def _build_channels(
             continue
         module = ch_config.module or BUILTIN_CHANNELS.get(name, "")
         if not module:
-            print(f"  Warning: no module for channel {name!r}, skipping")
+            logger.warning("no module for channel %r, skipping", name)
             continue
         # A channel that cannot be built is one broken channel, not a dead
         # process; the others still start.
@@ -310,7 +320,7 @@ def _build_channels(
             instance = cls(**kwargs)
             _validate_protocol(instance, Channel, f"channel({name})")
         except Exception as e:
-            print(f"  Warning: channel {name!r} failed to start: {e}")
+            logger.warning("channel %r failed to start: %s", name, e)
             continue
         result.append((name, instance))
     return result

@@ -173,10 +173,18 @@ class TestAcceptRecordsChatOnlyForAllowedSenders:
         assert ch._accept(_update("1", chat_id=99)) == "1"
         assert ch._last_chat_id == 99
 
-    def test_stranger_is_dropped_and_records_nothing(self):
-        ch = _make_channel(allowed_users=["1"])
-        assert ch._accept(_update("666", chat_id=1234)) is None
+    @pytest.mark.parametrize("allowed_users", [["1"], []])
+    def test_stranger_is_dropped_and_records_nothing(self, allowed_users, caplog):
+        """A refused sender is named once at INFO without changing the reply target."""
+        ch = _make_channel(allowed_users=allowed_users)
+        with caplog.at_level(logging.INFO, logger="contrib.channel_telegram"):
+            assert ch._accept(_update("666", chat_id=1234)) is None
         assert ch._last_chat_id is None
+        assert len(caplog.records) == 1
+        record = caplog.records[0]
+        assert record.name == "contrib.channel_telegram"
+        assert record.levelno == logging.INFO
+        assert "666" in record.getMessage()
 
     def test_stranger_cannot_hijack_an_established_chat(self):
         ch = _make_channel(allowed_users=["1"])

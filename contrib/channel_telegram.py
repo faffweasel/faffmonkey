@@ -313,7 +313,7 @@ class TelegramChannel:
             return None
         sender_id = str(update.effective_user.id)
         if not self.is_allowed(sender_id):
-            logger.debug("dropping telegram update from %s", sender_id)
+            logger.info("dropping telegram update from %s", sender_id)
             return None
         if update.effective_chat is not None and _group_id(update) is None:
             self._remember_chat_id(update.effective_chat.id)

@@ -276,6 +276,7 @@ class Config:
     voice: VoiceConfig = field(default_factory=VoiceConfig)
     gap_marker_minutes: int = 30
     on_failure: OnFailureConfig = field(default_factory=OnFailureConfig)
+    log_level: str = "INFO"
 
     def resolve_model(self, task: str, override: str | None = None) -> ModelConfig:
         slot = override or self.routing.get(task)
@@ -533,7 +534,7 @@ def _parse_channels(raw: dict | None) -> dict[str, ChannelConfig]:
 _KNOWN_CONFIG_KEYS = frozenset({
     "models", "routing", "fallback_models", "timezone",
     "heartbeat", "compaction", "channels", "tools", "search", "voice",
-    "daily_note", "memory", "gap_marker_minutes", "embedding", "on_failure",
+    "daily_note", "memory", "gap_marker_minutes", "embedding", "on_failure", "log_level",
 })
 
 _HARD_ERROR_UNKNOWN_KEYS = frozenset({
@@ -592,6 +593,10 @@ def load_config(path: Path) -> Config:
                 f"unknown config key {key!r} resembles a security-relevant "
                 f"setting; check for typos (did you mean 'tools'?)"
             )
+
+    log_level = raw.get("log_level", "INFO")
+    if not isinstance(log_level, str) or log_level not in ("DEBUG", "INFO", "WARNING", "ERROR"):
+        raise ConfigError("log_level must be one of DEBUG, INFO, WARNING or ERROR")
 
     raw_models = raw.get("models")
     if not raw_models:
@@ -694,4 +699,5 @@ def load_config(path: Path) -> Config:
         memory=_parse_memory(raw.get("memory")),
         gap_marker_minutes=gap_marker_minutes,
         on_failure=parse_on_failure(raw.get("on_failure", {})),
+        log_level=log_level,
     )

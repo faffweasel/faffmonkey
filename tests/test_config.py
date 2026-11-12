@@ -1382,6 +1382,27 @@ class TestGroupPolicy:
             load_config(path)
 
 
+class TestLogLevelConfig:
+    def test_missing_key_defaults_to_info(self, tmp_path: Path) -> None:
+        """Existing configurations show INFO logs without a new setting."""
+        assert load_config(_write_config(tmp_path)).log_level == "INFO"
+
+    @pytest.mark.parametrize("level", ["DEBUG", "INFO", "WARNING", "ERROR"])
+    def test_accepted_levels_are_known_settings(self, tmp_path: Path, level: str) -> None:
+        """Each supported logging level survives config loading without schema warnings."""
+        assert load_config(_write_config(tmp_path, log_level=level)).log_level == level
+        assert validate_config_schema({"log_level": level}) == []
+
+    @pytest.mark.parametrize("value", [
+        "verbose", "info", "WARN", "CRITICAL", "NOTSET", "", " INFO ",
+        True, False, 0, 20, 20.0, None, [], {},
+    ])
+    def test_other_values_are_config_errors(self, tmp_path: Path, value: object) -> None:
+        """Unsupported names and JSON types name log_level in the config error."""
+        with pytest.raises(ConfigError, match="log_level"):
+            load_config(_write_config(tmp_path, log_level=value))
+
+
 class TestGapMarkerConfig:
     def test_missing_key_defaults_to_thirty_minutes(self, tmp_path: Path) -> None:
         """Existing configurations enable markers after thirty minutes."""

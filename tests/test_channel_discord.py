@@ -1,5 +1,6 @@
 """Tests for contrib/channel_discord.py."""
 
+import logging
 import sys
 from unittest.mock import MagicMock
 
@@ -40,6 +41,20 @@ class TestIsAllowed:
     def test_none_list_rejects_all(self):
         ch = _make_channel()
         assert ch.is_allowed("123") is False
+
+
+@pytest.mark.parametrize("allowed_users", [["123"], []])
+@pytest.mark.parametrize("is_dm,is_mentioned", [(True, False), (False, False), (False, True)])
+def test_dropped_sender_is_logged_once_at_info(allowed_users, is_dm, is_mentioned, caplog):
+    """A refused sender is named once at INFO in both DMs and guild channels."""
+    ch = _make_channel(allowed_users=allowed_users)
+    with caplog.at_level(logging.INFO, logger="contrib.channel_discord"):
+        assert ch._should_respond(is_dm, is_mentioned, "999") is False
+    assert len(caplog.records) == 1
+    record = caplog.records[0]
+    assert record.name == "contrib.channel_discord"
+    assert record.levelno == logging.INFO
+    assert "999" in record.getMessage()
 
 
 class TestGroupPolicyMention:
