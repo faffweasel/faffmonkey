@@ -112,30 +112,43 @@ class TestRetryWithFallback:
         )
         assert result == "B-ok"
 
-    def test_all_providers_exhausted(self):
+    @pytest.mark.parametrize("last_error", [
+        AuthError("HTTP 401: authentication failed"),
+        RetryableError("provider.complete() timed out after 120.0s"),
+        ProviderUnavailableError("connection refused"),
+    ])
+    def test_all_providers_exhausted(self, last_error):
+        """Exhaustion reports the last fallback's failure as a RetryableError."""
         def primary():
-            raise RetryableError("fail")
+            raise RetryableError("HTTP 429: rate limited")
 
         def fallback():
-            raise RetryableError("also fail")
+            raise last_error
 
-        with pytest.raises(RetryableError, match="all providers exhausted"):
+        with pytest.raises(RetryableError, match="all providers exhausted") as exc_info:
             retry_with_fallback(
                 primary=primary,
                 fallbacks=[fallback],
                 sleep_fn=lambda _: None,
             )
+        assert str(last_error) in str(exc_info.value)
 
-    def test_no_fallbacks_raises_all_exhausted(self):
+    @pytest.mark.parametrize("last_error", [
+        AuthError("HTTP 401: authentication failed"),
+        RetryableError("provider.complete() timed out after 120.0s"),
+    ])
+    def test_no_fallbacks_raises_all_exhausted(self, last_error):
+        """Exhaustion without fallbacks retains the primary's failure text."""
         def primary():
-            raise RetryableError("primary dead")
+            raise last_error
 
-        with pytest.raises(RetryableError, match="all providers exhausted"):
+        with pytest.raises(RetryableError, match="all providers exhausted") as exc_info:
             retry_with_fallback(
                 primary=primary,
                 fallbacks=[],
                 sleep_fn=lambda _: None,
             )
+        assert str(last_error) in str(exc_info.value)
 
     def test_fallback_retries_before_giving_up(self):
         fallback_calls = []
@@ -193,12 +206,13 @@ class TestRetryWithFallback:
         def primary():
             raise ProviderUnavailableError("connection refused")
 
-        with pytest.raises(RetryableError, match="all providers exhausted"):
+        with pytest.raises(RetryableError, match="all providers exhausted") as exc_info:
             retry_with_fallback(
                 primary=primary,
                 fallbacks=[],
                 sleep_fn=lambda _: None,
             )
+        assert "connection refused" in str(exc_info.value)
 
     def test_provider_unavailable_in_fallback_skips_to_next(self):
         def primary():

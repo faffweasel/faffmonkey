@@ -97,22 +97,27 @@ def retry_with_fallback(
     label: str = "provider",
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> T:
+    last_error: Exception
     try:
         return _attempt_with_retries(primary, f"{label}[primary]", sleep_fn=sleep_fn)
-    except AuthError:
+    except AuthError as e:
+        last_error = e
         logger.warning("%s[primary]: auth error, trying fallbacks", label)
-    except (RetryableError, ProviderUnavailableError):
+    except (RetryableError, ProviderUnavailableError) as e:
+        last_error = e
         logger.warning("%s[primary]: exhausted retries, trying fallbacks", label)
 
     for i, fallback in enumerate(fallbacks):
         fb_label = f"{label}[fallback-{i}]"
         try:
             return _attempt_with_retries(fallback, fb_label, sleep_fn=sleep_fn)
-        except AuthError:
+        except AuthError as e:
+            last_error = e
             logger.warning("%s: auth error, skipping", fb_label)
             continue
-        except (RetryableError, ProviderUnavailableError):
+        except (RetryableError, ProviderUnavailableError) as e:
+            last_error = e
             logger.warning("%s: exhausted retries", fb_label)
             continue
 
-    raise RetryableError(f"{label}: all providers exhausted")
+    raise RetryableError(f"{label}: all providers exhausted: {last_error}")
