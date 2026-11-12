@@ -3874,18 +3874,131 @@ class TestDeliveryFailureIsContained:
         assert "network down" in results[0].error
         assert results[1].status == "success"
 
-    def test_undelivered_one_shot_is_kept_for_the_retry(self, tmp_path):
+    def _reminder(self, tmp_path, session="isolated"):
         channel = MagicMock()
-        channel.send.side_effect = RuntimeError("network down")
+        channel.send.side_effect = [RuntimeError("network down"), None]
         scheduler = self._scheduler(tmp_path, channel)
-        tz = ZoneInfo("Asia/Bangkok")
+        jobs_path = scheduler.workspace / "config" / "jobs.json"
+        job = json.loads(jobs_path.read_text())[0]
+        job["session"] = session
+        if session == "none":
+            job.pop("prompt")
+            job["skill"] = "reminders"
+        jobs_path.write_text(json.dumps([job]))
+        provider = scheduler.resolve_provider(scheduler.config.models["main"])
+        return scheduler, provider, channel
 
-        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
-            scheduler.tick(datetime(2026, 5, 14, 10, 0, 5, tzinfo=tz))
+    @pytest.mark.parametrize("session", ["isolated", "main", "agent", "none"])
+    def test_undelivered_one_shot_resends_without_running_again(self, tmp_path, session):
+        """A retained reminder sends its original text and records delivery only once."""
+        from faffmonkey.runtime.session import SessionStore
 
-        remaining = json.loads((scheduler.workspace / "config" / "jobs.json").read_text())
-        assert any(j["id"] == "first" for j in remaining)
-        assert scheduler._get_backoff("first").is_backed_off()
+        scheduler, provider, channel = self._reminder(tmp_path, session)
+        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True) as preflight, patch(
+            "faffmonkey.runtime.skills.invoke", return_value=("hello", [], False),
+        ) as invoke, patch("faffmonkey.runtime.scheduler.time.monotonic", return_value=1000) as clock:
+            first = scheduler.tick(DAYTIME)
+            assert [r.status for r in first] == ["error"]
+            remaining = json.loads((scheduler.workspace / "config" / "jobs.json").read_text())
+            assert [j["id"] for j in remaining] == ["first"]
+            assert scheduler._get_backoff("first").is_backed_off()
+            assert scheduler._recent.get("first", []) == []
+            assert scheduler.tick(DAYTIME) == []
+            channel.send.assert_called_once()
+
+            preflight.reset_mock()
+            preflight.return_value = False
+            clock.return_value += 31
+            retried = scheduler.tick(DAYTIME)
+
+        assert [r.status for r in retried] == ["success"]
+        assert [c.args[0].text for c in channel.send.call_args_list] == ["hello", "hello"]
+        assert provider.complete.call_count == (0 if session == "none" else 1)
+        assert invoke.call_count == (1 if session == "none" else 0)
+        preflight.assert_not_called()
+        assert retried[0].tokens == {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        assert json.loads((scheduler.workspace / "config" / "jobs.json").read_text()) == []
+        assert [entry["text"] for entry in scheduler._recent["first"]] == ["hello"]
+        assert not scheduler._get_backoff("first").is_backed_off()
+        assert not scheduler._pending_deliveries
+        assert sorted(r.status for r in recent_cron_runs(scheduler.state_dir)) == ["error", "success"]
+        store = SessionStore(scheduler.state_dir / "sessions.db")
+        try:
+            active = store.get_or_create_main_session(MAIN_SESSION_KEY)
+            history = store.get_history(active.id)
+            replies = [m.content for m in history if m.role == "assistant"]
+            assert len(replies) == 1
+            assert replies[0].endswith("hello")
+        finally:
+            store.close()
+
+    def test_failed_resend_keeps_the_message_and_job(self, tmp_path):
+        """Failed resends climb the backoff without regenerating the message; delivery resets it."""
+        scheduler, provider, channel = self._reminder(tmp_path)
+        channel.send.side_effect = [RuntimeError("network down") for _ in range(5)] + [None]
+        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True), patch(
+            "faffmonkey.runtime.scheduler.time.monotonic", return_value=1000,
+        ) as clock:
+            backoff = scheduler._get_backoff("first")
+            for failures, delay in enumerate((30, 60, 300, 900, 3600), 1):
+                failed = scheduler.tick(DAYTIME)
+                assert [r.status for r in failed] == ["error"]
+                assert "network down" in failed[0].error
+                assert backoff.failure_count == failures
+                assert backoff.next_retry_after == clock.return_value + delay
+                assert load_jobs(scheduler.workspace)[0].id == "first"
+                assert scheduler._recent.get("first", []) == []
+                assert [r.status for r in recent_cron_runs(scheduler.state_dir)] == ["error"] * failures
+                clock.return_value += delay - 1
+                assert scheduler.tick(DAYTIME) == []
+                assert channel.send.call_count == failures
+                clock.return_value += 1
+            assert scheduler.tick(DAYTIME)[0].status == "success"
+            assert backoff.failure_count == 0
+            assert backoff.next_retry_after == 0
+            assert backoff.next_retry_at is None
+
+        provider.complete.assert_called_once()
+        assert [c.args[0].text for c in channel.send.call_args_list] == ["hello"] * 6
+        assert load_jobs(scheduler.workspace) == []
+
+    def test_removed_reminder_is_not_resent(self, tmp_path):
+        """Removing a job discards its pending delivery."""
+        scheduler, provider, channel = self._reminder(tmp_path)
+        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True), patch(
+            "faffmonkey.runtime.scheduler.time.monotonic", return_value=1000,
+        ) as clock:
+            scheduler.tick(DAYTIME)
+            channel.send.reset_mock()
+            (scheduler.workspace / "config" / "jobs.json").write_text("[]")
+            clock.return_value += 31
+            assert scheduler.tick(DAYTIME) == []
+
+        provider.complete.assert_called_once()
+        sent = [c.args[0].text for c in channel.send.call_args_list]
+        assert sent == ["Cron jobs modified: removed 'first'"]
+        assert not scheduler._pending_deliveries
+
+    def test_restart_runs_the_retained_job_again(self, tmp_path):
+        """Pending messages are not persisted, so a restart recomputes the retained job."""
+        scheduler, provider, channel = self._reminder(tmp_path)
+        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True), patch(
+            "faffmonkey.runtime.scheduler.time.monotonic", return_value=1000,
+        ) as clock:
+            scheduler.tick(DAYTIME)
+            restarted = Scheduler(
+                config=scheduler.config, workspace=scheduler.workspace,
+                state_dir=scheduler.state_dir, resolve_provider=scheduler.resolve_provider,
+                channels=scheduler.channels,
+            )
+            restarted.load_state()
+            provider.complete.return_value = CompletionResponse(text="fresh reminder", model="test")
+            clock.return_value += 61
+            assert restarted.tick(DAYTIME)[0].status == "success"
+
+        assert provider.complete.call_count == 2
+        assert [c.args[0].text for c in channel.send.call_args_list] == ["hello", "fresh reminder"]
+        assert load_jobs(scheduler.workspace) == []
 
     def test_delivered_one_shot_is_removed_without_announcing_it(self, tmp_path):
         channel = MagicMock()
@@ -5039,6 +5152,7 @@ class TestJobHealth:
         for i, minutes in enumerate((0, 1, 2, 62), 1):
             scheduler._get_backoff("daily").next_retry_after = 0
             assert scheduler.tick(now + timedelta(minutes=minutes))[0].status == "error"
+            assert scheduler._get_backoff("daily").failure_count == i
             assert flag.exists() == (i >= 3)
             if flag.exists():
                 text = json.loads(flag.read_text())["text"]
@@ -5050,6 +5164,7 @@ class TestJobHealth:
         channel.send.side_effect = None
         scheduler._get_backoff("daily").next_retry_after = 0
         assert scheduler.tick(now + timedelta(minutes=63))[0].status == "success"
+        assert scheduler._get_backoff("daily").failure_count == 0
         assert json.loads(flag.read_text())["text"] == "daily working again after 4 failed runs"
 
     @pytest.mark.parametrize("key", ["alert_after", "remind_every_hours"])

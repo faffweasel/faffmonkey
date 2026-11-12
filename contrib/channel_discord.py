@@ -321,7 +321,7 @@ class DiscordChannel:
         caller.
         """
         if self._client is None or self._loop is None:
-            return
+            raise RuntimeError("discord is not connected")
         target = self._target(message.group_id)
         for chunk in _split_message(message.text):
             asyncio.run_coroutine_threadsafe(

@@ -196,7 +196,11 @@ Behaviour worth knowing:
 - Top-of-hour jobs get a 0-5 minute stagger; schedule at minute 1 to
   avoid it.
 - After a failure a job backs off (30s doubling to 60m) and a one-shot
-  stays in the file until it succeeds. By default the first failure alerts,
+  stays in the file until it succeeds. If delivery fails, it resends the
+  message already written without running the model or skill again.
+  The message is kept only in memory, so a restart runs the job again.
+  A channel that is not running still deletes the one-shot with an error.
+  By default the first failure alerts,
   later failed runs remind at most once per 24 hours, and success reports
   recovery with the failed-run count. Set `on_failure.alert_after` and
   `on_failure.remind_every_hours` in `state/config.json`; each job's

@@ -181,13 +181,14 @@ class TestReceive:
 
 
 class TestSend:
-    def test_noop_without_setup(self):
-        """send() before the client connects dispatches nothing and changes nothing."""
+    def test_raises_without_setup(self):
+        """send() before the client connects reports failed delivery."""
         ch = _make_channel(allowed_users=["123"])
         with patch(
             "contrib.channel_discord.asyncio.run_coroutine_threadsafe",
         ) as mock_rcts:
-            ch.send(OutboundMessage(text="hello"))
+            with pytest.raises(RuntimeError, match="not connected"):
+                ch.send(OutboundMessage(text="hello"))
         mock_rcts.assert_not_called()
         assert ch._client is None
         assert ch._reply_channel is None
@@ -225,11 +226,15 @@ class TestSend:
             ch.send(OutboundMessage(text="here", attachments=[Path("/tmp/f.txt")]))
             assert mock_rcts.call_count == 2
 
-    def test_noop_when_loop_missing(self):
+    @pytest.mark.parametrize("missing", ["_client", "_loop"])
+    def test_raises_when_connection_missing(self, missing):
         ch = _make_channel(allowed_users=["123"])
         ch._client = MagicMock()
+        ch._loop = MagicMock()
         ch._reply_channel = MagicMock()
-        ch.send(OutboundMessage(text="hello"))
+        setattr(ch, missing, None)
+        with pytest.raises(RuntimeError, match="not connected"):
+            ch.send(OutboundMessage(text="hello"))
 
     def test_an_undeliverable_send_raises(self):
         """A send that never reaches Discord raises.

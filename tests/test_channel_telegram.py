@@ -123,18 +123,22 @@ class TestSend:
         assert len(buffers) == 2
         assert [b.read() for b in buffers] == [b"OGGDATA", b"OGGDATA"]
 
-    def test_send_noop_without_loop(self):
-        ch = _make_channel(allowed_users=["1"])
-        ch._app = MagicMock()
-        ch._last_chat_id = 42
-        ch.send(OutboundMessage(text="reply"))
-        ch._app.bot.send_message.assert_not_called()
-
-    def test_send_noop_without_chat(self):
+    @pytest.mark.parametrize("missing", ["_app", "_loop"])
+    def test_send_raises_without_connection(self, missing):
         ch = _make_channel(allowed_users=["1"])
         ch._app = MagicMock()
         ch._loop = MagicMock()
-        ch.send(OutboundMessage(text="reply"))
+        ch._last_chat_id = 42
+        setattr(ch, missing, None)
+        with pytest.raises(RuntimeError, match="not connected"):
+            ch.send(OutboundMessage(text="reply"))
+
+    def test_send_raises_without_chat(self):
+        ch = _make_channel(allowed_users=["1"])
+        ch._app = MagicMock()
+        ch._loop = MagicMock()
+        with pytest.raises(RuntimeError, match="no known private chat"):
+            ch.send(OutboundMessage(text="reply"))
         ch._app.bot.send_message.assert_not_called()
 
 

@@ -227,13 +227,13 @@ class TelegramChannel:
 
     def send(self, message: OutboundMessage) -> None:
         if self._app is None or self._loop is None:
-            return
+            raise RuntimeError("telegram is not connected")
         # A reply goes back to the room it answers. Anything else, which is
         # a cron announcement, goes to the owner's private chat, never to the
         # last group the owner spoke in.
         chat_id = int(message.group_id) if message.group_id else self._last_chat_id
         if chat_id is None:
-            return
+            raise RuntimeError("telegram has no known private chat")
         for chunk in _split_message(message.text):
             self._submit(
                 lambda c=chunk: self._app.bot.send_message(chat_id=chat_id, text=c),
@@ -269,11 +269,8 @@ class TelegramChannel:
             )
 
     def _load_chat_id(self) -> int | None:
-        """The chat this bot last replied in, from a previous process.
-
-        Without this, a cron job firing after a restart and before the
-        operator has spoken has no chat id: send() returns without raising
-        and the scheduler records the run as delivered.
+        """Restore the owner's private chat so announcements can arrive
+        before the operator speaks after a restart.
         """
         if self._state_path is None or not self._state_path.is_file():
             return None

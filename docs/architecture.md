@@ -948,12 +948,18 @@ jobs after a long outage. Last-fire and backoff persist to
 `state/cron-state.json`, so a restart neither re-runs a job that has
 already fired nor clears an hour of backoff against a dead provider.
 
-Failure posture: a failed run never deletes a one-shot, since
+Failure posture: a failed model or skill run never deletes a one-shot, since
 cron-manager promises they retry and a reminder destroyed by one
 provider hiccup is unrecoverable. `faff cron run` never deletes one
 either: testing a reminder is when you least expect to lose it. A
 delivery that raises is caught, logged and recorded as a failed run,
-not allowed to abort the rest of the tick. A scheduler-driven deletion
+not allowed to abort the rest of the tick. A one-shot keeps its message
+in memory and resends it after backoff without running its model or skill
+again. A restart runs the retained job again, including its model or
+skill; the pending message is not persisted. Removing the job from
+jobs.json discards its pending message. A channel that is not running
+remains a configuration error: the one-shot is deleted and its output
+is returned on the error RunLog. A scheduler-driven deletion
 does not announce itself as a jobs.json edit. A tick stops at the next
 job boundary once shutdown is signalled.
 

@@ -1478,6 +1478,8 @@ class Scheduler:
     # `faff run`.
     deliver_output: bool = True
     _backoff: dict[str, BackoffState] = field(default_factory=dict)
+    # Delivery retries reuse the composed one-shot message within this process.
+    _pending_deliveries: dict[str, str] = field(default_factory=dict)
     _failure_streaks: dict[str, _FailureStreak] = field(default_factory=dict)
     _last_fire: dict[str, datetime] = field(default_factory=dict)
     _missed_fire: dict[str, datetime] = field(default_factory=dict)
@@ -1709,6 +1711,7 @@ class Scheduler:
         """
         _delete_job(self.workspace, job.id)
         jobs_path = self.workspace / "config" / "jobs.json"
+        self._pending_deliveries.pop(job.id, None)
         self._jobs_hash = _hash_file(jobs_path)
         self._jobs_snapshot = [j for j in self._jobs_snapshot if j.id != job.id]
 
@@ -1721,9 +1724,10 @@ class Scheduler:
         now_str = utc_now_iso()
         backoff = self._get_backoff(job.id)
         one_shot = job.at is not None and delete_one_shot
+        pending = self._pending_deliveries.get(job.id) if one_shot else None
 
         needs_provider = job.session in ("isolated", "main", "agent") or job.context == "heartbeat"
-        if needs_provider:
+        if needs_provider and pending is None:
             try:
                 # A heartbeat wake routes through the "heartbeat" slot when
                 # one is configured, so that is the endpoint to probe.
@@ -1761,7 +1765,9 @@ class Scheduler:
                 return run_log
 
         try:
-            if job.context == "heartbeat":
+            if pending is not None:
+                text, usage = pending, TokenUsage()
+            elif job.context == "heartbeat":
                 text, usage, skip_reason = _run_heartbeat(
                     job, self.config, self.resolve_provider,
                     self.workspace, self.state_dir,
@@ -1841,10 +1847,6 @@ class Scheduler:
 
         send_error: str | None = None
 
-        backoff.record_success()
-        self._save_state()
-        duration = int((time.monotonic() - start) * 1000)
-
         wants_delivery = (
             job.deliver_mode == "announce"
             and not _is_no_reply(text)
@@ -1870,10 +1872,13 @@ class Scheduler:
         if should_deliver:
             from faffmonkey.runtime.ingest import flag_response
             from faffmonkey.runtime.redaction import redact
-            text, scan_hit = flag_response(text, f"<cron:{job.id}>", "cron response")
-            if scan_hit is not None:
-                logger.warning("cron response flagged for job %s: %s", job.id, scan_hit)
-            delivered = redact(text)
+            if pending is None:
+                text, scan_hit = flag_response(text, f"<cron:{job.id}>", "cron response")
+                if scan_hit is not None:
+                    logger.warning("cron response flagged for job %s: %s", job.id, scan_hit)
+                delivered = redact(text)
+            else:
+                delivered = pending
             # Guard the send: an exception escaping here would leave the
             # jobs behind this one unrun, the one-shot in place to re-run
             # next tick, and no run log.
@@ -1882,6 +1887,8 @@ class Scheduler:
             except Exception as e:
                 logger.exception("job %s failed to deliver to %s", job.id, target)
                 send_error = f"delivery to {target!r} failed: {e}"
+                if one_shot:
+                    self._pending_deliveries[job.id] = delivered
             else:
                 self._record_in_conversation(job, delivered)
                 self._remember_delivery(job.id, delivered)
@@ -1901,7 +1908,9 @@ class Scheduler:
 
         if send_error is not None and not permanent:
             backoff.record_failure()
-            self._save_state()
+        else:
+            backoff.record_success()
+        self._save_state()
         run_log = RunLog(
             timestamp=now_str, job_id=job.id,
             status="error" if send_error is not None else "success",
@@ -2018,6 +2027,11 @@ class Scheduler:
         self._check_jobs_changed()
         rejections: list[str] = []
         jobs = load_jobs(self.workspace, rejections, self.config.on_failure)
+        one_shot_ids = {job.id for job in jobs if job.at is not None}
+        self._pending_deliveries = {
+            job_id: text for job_id, text in self._pending_deliveries.items()
+            if job_id in one_shot_ids
+        }
         if rejections != self._rejected_jobs:
             if rejections:
                 write_trigger(self.workspace, "jobs-rejected", "cron", "\n".join(rejections))
