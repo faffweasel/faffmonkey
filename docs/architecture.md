@@ -106,10 +106,11 @@ response. Guards: 50 tool calls per turn, 25 LLM round-trips per turn,
 and two turn clocks: a 600s inactivity timeout that genuinely resets on
 each provider response and each tool result, plus a 3600s absolute cap
 so a turn that keeps making progress cannot run all day. Each provider
-call times out after 120s by default (`timeout` on the model entry), so
-a hung provider spends its 3 attempts inside one inactivity window and
-fails over; messages queue behind a turn, so a long wait here stalls
-every one of them. Empty responses retry up to 3 times with a nudge;
+call uses the model entry's `timeout` and `retries`. With the defaults
+(`timeout: 120`, `retries: 2`), a hung provider spends its 3 tries inside
+one inactivity window and fails over. With a higher timeout or more
+retries it may not. Messages queue behind a turn, so a long wait here
+stalls every one of them. Empty responses retry up to 3 times with a nudge;
 before that can trigger, the provider parser treats a response whose
 content is empty but whose reasoning/reasoning_content field carries
 text (reasoning models over OpenAI-compatible endpoints, e.g. Kimi via
@@ -198,8 +199,10 @@ cron_default, image_understanding, memory. `models` is an open map, so extra
 slots can be added and named by a job's `model` override. Cron jobs can
 override per job. On rate-limit, timeout, or connection errors the
 provider layer retries with exponential backoff (honouring retry_after)
-then walks `fallback_models`; auth errors skip retry and fall through
-immediately.
+then walks `fallback_models`. Chat, rollover and cron give each model
+up to `1 + retries` tries using that slot or fallback entry's setting
+(default `2` retries). Auth errors and refused connections skip retry
+and fall through immediately.
 
 Before cron, heartbeat and rollover runs, local provider endpoints receive a
 preflight probe without credentials only when no `fallback_models` are configured.

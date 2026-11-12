@@ -12,7 +12,6 @@ from faffmonkey.config import (
     validate_config_schema,
 )
 from faffmonkey.runtime.loop import INACTIVITY_TIMEOUT
-from faffmonkey.runtime.retry import MAX_RETRIES
 
 MAIN_MODEL = {
     "provider": "ollama-local", "model": "llama3",
@@ -82,6 +81,33 @@ def test_missing_context_window_defaults_to_128000(config_file: Path) -> None:
     config = load_config(config_file)
     assert config.resolve_model("conversation").context_window == 128000
     assert ModelConfig(**MAIN_MODEL, api_key="").context_window == 128000
+
+
+@pytest.mark.parametrize("settings,expected", [({}, 2), ({"retries": 0}, 0), ({"retries": 4}, 4)])
+def test_model_retries_defaults_and_overrides(tmp_path: Path, settings: dict, expected: int) -> None:
+    """Every slot and fallback independently defaults to two retries or uses its override."""
+    models = {slot: {**MAIN_MODEL, **settings} for slot in ("main", "cheap", "vision", "other")}
+    config = load_config(_write_config(
+        tmp_path, models=models, fallback_models=[MAIN_MODEL, {**MAIN_MODEL, **settings}],
+    ))
+    assert all(model.retries == expected for model in config.models.values())
+    assert [model.retries for model in config.fallback_models] == [2, expected]
+    assert ModelConfig(**MAIN_MODEL, api_key="").retries == 2
+
+
+@pytest.mark.parametrize("slot", ["main", "cheap", "vision", "other", "fallback[1]"])
+@pytest.mark.parametrize("value", [-1, 0.0, 2.5, "2", None, True, False, [], {}])
+def test_invalid_retries_names_model(tmp_path: Path, slot: str, value: object) -> None:
+    """Invalid retry counts fail at config loading and identify the offending model."""
+    model = {**MAIN_MODEL, "retries": value}
+    settings = (
+        {"fallback_models": [MAIN_MODEL, model]}
+        if slot == "fallback[1]"
+        else {"models": {"main": MAIN_MODEL, slot: model}}
+    )
+    with pytest.raises(ConfigError) as exc:
+        load_config(_write_config(tmp_path, **settings))
+    assert f"model {slot!r}: retries must be a non-negative integer" in str(exc.value)
 
 
 @pytest.mark.parametrize("settings,expected", [({}, "user"), ({"reminder_role": "user"}, "user"), ({"reminder_role": "system"}, "system")])
@@ -708,7 +734,7 @@ def test_fallback_models_not_a_list(tmp_path):
 
 
 def test_default_timeout_retries_fit_inside_inactivity_window(tmp_path):
-    """A provider that hangs on every attempt exhausts its retries inside
+    """With default settings a provider that hangs exhausts its retries inside
     one inactivity window, so the turn fails over or reports the failure
     instead of holding every queued message for half an hour."""
     path = _write_config(
@@ -718,8 +744,8 @@ def test_default_timeout_retries_fit_inside_inactivity_window(tmp_path):
             "base_url": "http://localhost:11434/v1",
         }},
     )
-    timeout = load_config(path).models["main"].timeout
-    assert timeout * MAX_RETRIES < INACTIVITY_TIMEOUT
+    model = load_config(path).models["main"]
+    assert model.timeout * (1 + model.retries) < INACTIVITY_TIMEOUT
 
 
 def test_timeout_zero_rejected(tmp_path):

@@ -142,6 +142,9 @@ DEFAULT_TOOL_PERMISSIONS: dict[str, str] = {
 }
 
 
+DEFAULT_RETRIES = 2
+
+
 @dataclass
 class ModelConfig:
     provider: str
@@ -155,6 +158,7 @@ class ModelConfig:
     # the model's context window, so each model carries its own.
     context_window: int = DEFAULT_CONTEXT_WINDOW
     reminder_role: str = "user"
+    retries: int = DEFAULT_RETRIES
 
 
 @dataclass
@@ -332,6 +336,10 @@ def _parse_model(raw: dict, label: str) -> ModelConfig:
     if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
         raise ConfigError(f"model {label!r}: timeout must be a positive integer")
 
+    retries = raw.get("retries", DEFAULT_RETRIES)
+    if isinstance(retries, bool) or not isinstance(retries, int) or retries < 0:
+        raise ConfigError(f"model {label!r}: retries must be a non-negative integer")
+
     context_window = raw.get("context_window", DEFAULT_CONTEXT_WINDOW)
     if isinstance(context_window, bool) or not isinstance(context_window, int) or context_window <= 0:
         raise ConfigError(
@@ -349,6 +357,7 @@ def _parse_model(raw: dict, label: str) -> ModelConfig:
         api_key=api_key,
         module=raw.get("module", ""),
         timeout=timeout,
+        retries=retries,
         allow_insecure=allow_insecure,
         context_window=context_window,
         reminder_role=reminder_role,

@@ -18,7 +18,6 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
-MAX_RETRIES = 3
 BASE_DELAY = 1.0
 MAX_DELAY = 30.0
 
@@ -64,18 +63,19 @@ def provider_complete_with_timeout(
 def _attempt_with_retries(
     fn: Callable[[], T],
     label: str,
-    max_retries: int = MAX_RETRIES,
+    retries: int,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> T:
     last_error: Exception | None = None
-    for attempt in range(max_retries):
+    attempts = 1 + retries
+    for attempt in range(attempts):
         try:
             return fn()
         except AuthError:
             raise
         except RetryableError as e:
             last_error = e
-            if attempt < max_retries - 1:
+            if attempt < attempts - 1:
                 if e.retry_after is not None:
                     delay = e.retry_after
                     if math.isnan(delay):
@@ -85,7 +85,7 @@ def _attempt_with_retries(
                     delay = min(BASE_DELAY * (2 ** attempt), MAX_DELAY)
                 logger.warning(
                     "%s: attempt %d/%d failed (%s), retrying in %.1fs",
-                    label, attempt + 1, max_retries, e, delay,
+                    label, attempt + 1, attempts, e, delay,
                 )
                 sleep_fn(delay)
     raise last_error  # type: ignore[misc]
@@ -93,13 +93,15 @@ def _attempt_with_retries(
 
 def retry_with_fallback(
     primary: Callable[[], T],
-    fallbacks: list[Callable[[], T]],
+    fallbacks: list[tuple[Callable[[], T], int]],
     label: str = "provider",
     sleep_fn: Callable[[float], None] = time.sleep,
+    *,
+    primary_retries: int,
 ) -> T:
     last_error: Exception
     try:
-        return _attempt_with_retries(primary, f"{label}[primary]", sleep_fn=sleep_fn)
+        return _attempt_with_retries(primary, f"{label}[primary]", primary_retries, sleep_fn)
     except AuthError as e:
         last_error = e
         logger.warning("%s[primary]: auth error, trying fallbacks", label)
@@ -109,8 +111,9 @@ def retry_with_fallback(
 
     for i, fallback in enumerate(fallbacks):
         fb_label = f"{label}[fallback-{i}]"
+        call, retries = fallback
         try:
-            return _attempt_with_retries(fallback, fb_label, sleep_fn=sleep_fn)
+            return _attempt_with_retries(call, fb_label, retries, sleep_fn)
         except AuthError as e:
             last_error = e
             logger.warning("%s: auth error, skipping", fb_label)

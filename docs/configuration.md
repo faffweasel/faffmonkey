@@ -120,6 +120,7 @@ that names a slot not in this map.
 | `api_key_env` | `""` | Env var holding the key; empty for keyless local endpoints |
 | `module` | `""` | Dotted path to a custom `Provider` class in `extensions/` |
 | `timeout` | `120` | Request timeout, seconds |
+| `retries` | `2` | Retries after the first try; non-negative integer, booleans refused. `0` tries once before moving to the next model |
 | `allow_insecure` | `false` | Permit `http://` to a non-local host |
 | `context_window` | `128000` | Tokens. Sets the bootstrap budget (60% of it) and the compaction threshold. `faff setup provider` reads it from the provider where it can and asks otherwise; `faff doctor` warns when the conversation slot is running on the default or disagrees with what the provider reports |
 | `reminder_role` | `"user"` | Where SOUL.md's `## Reminder` goes. `user` works on every model, but the model reads the line as part of the user's message, before tool calls and results in a tool round. `system` marks it as an instruction and always puts it last, but a provider or chat template that rejects a system message after the first fails the whole request. Only `user` and `system` are valid; fallback entries have their own setting |
@@ -148,15 +149,16 @@ Change or remove its `model` override in `workspace/config/jobs.json`.
 Array of slot-shaped objects tried in order when the primary fails.
 Applies to every request, whichever route chose the primary.
 
-Per request: the primary gets up to 3 attempts, waiting 1s then 2s
-between them (a `Retry-After` header overrides, capped at 30s). Rate
-limits (429), server errors (500, 502, 503), timeouts and connection
+Per request: each model gets up to `1 + retries` tries, using its own
+`retries` setting (default `2`, giving 3 tries). Between tries, backoff
+starts at 1s and doubles, capped at 30s (a `Retry-After` header overrides,
+also capped at 30s). Rate limits (429), server errors (500, 502, 503), timeouts and connection
 errors retry. Auth errors (401/403) and a refused connection skip
 straight to the fallbacks without retrying. Any other HTTP error (a 404
 for an unknown model, a 400 the provider rejects) fails the request at
 once, with no fallback: it would fail the same way anywhere. Each
-fallback gets the same 3 attempts. When everything is exhausted the
-request fails.
+fallback gets `1 + retries` tries using that entry's setting. When
+everything is exhausted the request fails.
 
 ### heartbeat
 
