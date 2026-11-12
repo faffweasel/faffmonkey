@@ -5,11 +5,10 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from faffmonkey.cli.setup_provider import (
-    DEFAULT_CONTEXT_WINDOW,
     _safe_url,
     detect_context_window,
 )
-from faffmonkey.config import ConfigError, load_config
+from faffmonkey.config import DEFAULT_CONTEXT_WINDOW, ConfigError, load_config
 from faffmonkey.runtime.bootstrap import coordinate_problem
 from faffmonkey.runtime.scheduler import load_jobs
 from faffmonkey.runtime.tokens import count_tokens

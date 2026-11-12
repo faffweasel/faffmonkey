@@ -87,6 +87,9 @@ class TestInit:
         assert "timezone" in config
         assert config["models"] == {}
         assert config["tools"]["shell_exec"] == "ask"
+        assert config["compaction"] == {
+            "threshold": 0.5, "protect_last_n": 20, "hard_message_limit": 400,
+        }
 
     def test_creates_env_file(self, project_dir):
         project_dir.mkdir()

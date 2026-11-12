@@ -10,7 +10,13 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from faffmonkey.config import CompactionConfig, Config, HeartbeatConfig, ModelConfig
+from faffmonkey.config import (
+    DEFAULT_CONTEXT_WINDOW,
+    CompactionConfig,
+    Config,
+    HeartbeatConfig,
+    ModelConfig,
+)
 from faffmonkey.runtime.compaction import (
     _AGGRESSIVE_PROMPT,
     _SUMMARY_PROMPT,
@@ -114,7 +120,7 @@ class TestShouldCompact:
         ))
         assert should_compact(store, session.id, config.compaction, 128000, system_tokens=0)
         provider = FauxProvider([faux_response(text="## Goal\nsummary")])
-        compact(store, session.id, config, lambda mc: provider)
+        compact(store, session.id, config, lambda mc: provider, DEFAULT_CONTEXT_WINDOW)
         provider.assert_exhausted()
         assert store.message_count(session.id, include_compacted=True) > 10
         assert not should_compact(store, session.id, config.compaction, 128000, system_tokens=0)
@@ -128,7 +134,7 @@ class TestShouldCompact:
         config = _make_config(compaction=CompactionConfig(protect_last_n=1))
         assert should_compact(store, session.id, config.compaction, 1000, system_tokens=0)
         provider = FauxProvider([faux_response(text="## Goal\nsummary")])
-        compact(store, session.id, config, lambda mc: provider)
+        compact(store, session.id, config, lambda mc: provider, DEFAULT_CONTEXT_WINDOW)
         provider.assert_exhausted()
         assert not should_compact(store, session.id, config.compaction, 1000, system_tokens=0)
 
@@ -262,14 +268,14 @@ class TestDetermineProtectedTail:
 class TestDeterministicTruncate:
     def test_truncates_and_adds_marker(self):
         messages = [Message(role="user", content="hello " * 5000)]
-        result = _deterministic_truncate(messages)
+        result = _deterministic_truncate(messages, DEFAULT_CONTEXT_WINDOW)
         assert "[Earlier conversation truncated" in result
         assert "[WARNING: conversation heavily truncated" in result
         assert len(result) < len("hello " * 5000) + 200
 
     def test_short_input_preserved(self):
         messages = [Message(role="user", content="short")]
-        result = _deterministic_truncate(messages)
+        result = _deterministic_truncate(messages, DEFAULT_CONTEXT_WINDOW)
         assert "[user]: short" in result
         assert "[Earlier conversation truncated" in result
         assert "[WARNING: conversation heavily truncated" in result
@@ -322,6 +328,7 @@ class TestThreeTierFallback:
         stats = compact(
             store, session.id, config,
             lambda mc: provider,
+            DEFAULT_CONTEXT_WINDOW,
         )
         provider.assert_exhausted()
         assert not stats.get("aborted")
@@ -343,6 +350,7 @@ class TestThreeTierFallback:
         stats = compact(
             store, session.id, config,
             provider_fn,
+            DEFAULT_CONTEXT_WINDOW,
         )
         failing.complete.assert_called_once()
         provider.assert_exhausted()
@@ -358,6 +366,7 @@ class TestThreeTierFallback:
         stats = compact(
             store, session.id, config,
             lambda mc: failing,
+            DEFAULT_CONTEXT_WINDOW,
         )
         assert [call.args[0].model for call in failing.complete.call_args_list] == [
             "faux-main", "faux-cheap",
@@ -378,7 +387,7 @@ class TestCompact:
         summary = "## Goal\nsummary"
         provider = FauxProvider([faux_response(text=summary)])
 
-        stats = compact(store, session.id, config, lambda mc: provider)
+        stats = compact(store, session.id, config, lambda mc: provider, DEFAULT_CONTEXT_WINDOW)
         provider.assert_exhausted()
 
         prompt = store.get_history(session.id)
@@ -402,13 +411,13 @@ class TestCompact:
             faux_response(text="## Goal\nfirst summary"),
             faux_response(text="## Goal\nnewest summary"),
         ])
-        compact(store, session.id, config, lambda mc: provider)
+        compact(store, session.id, config, lambda mc: provider, DEFAULT_CONTEXT_WINDOW)
         first_summary = store.get_history(session.id)[0]
         for i in range(5):
             store.append_message(session.id, "user", f"new message {i}")
         tail = store.get_history(session.id)[-3:]
 
-        stats = compact(store, session.id, config, lambda mc: provider)
+        stats = compact(store, session.id, config, lambda mc: provider, DEFAULT_CONTEXT_WINDOW)
         provider.assert_exhausted()
 
         prompt = store.get_history(session.id)
@@ -436,6 +445,7 @@ class TestCompact:
         stats = compact(
             store, session.id, config,
             lambda mc: provider,
+            DEFAULT_CONTEXT_WINDOW,
         )
         provider.assert_exhausted()
 
@@ -470,6 +480,7 @@ class TestCompact:
         compact(
             store, session.id, config,
             lambda mc: provider,
+            DEFAULT_CONTEXT_WINDOW,
         )
         provider.assert_exhausted()
 
@@ -489,6 +500,7 @@ class TestCompact:
         stats = compact(
             store, session.id, config,
             lambda mc: MagicMock(),
+            DEFAULT_CONTEXT_WINDOW,
         )
 
         assert stats["before_messages"] == 3
@@ -505,6 +517,7 @@ class TestCompact:
         stats = compact(
             store, session.id, config,
             lambda mc: MagicMock(),
+            DEFAULT_CONTEXT_WINDOW,
         )
         assert stats["before_messages"] == 10
         assert stats["after_messages"] == 10
@@ -538,6 +551,7 @@ class TestCompact:
                 compact(
                     store, session.id, config,
                     lambda mc: provider,
+                    DEFAULT_CONTEXT_WINDOW,
                 )
         provider.assert_exhausted()
 
@@ -578,6 +592,7 @@ class TestCompact:
         compact(
             store, session.id, config,
             capturing_provider_fn,
+            DEFAULT_CONTEXT_WINDOW,
         )
 
         summary_req = captured_requests[-1]
@@ -653,6 +668,7 @@ class TestConcurrentWriteDuringSummarisation:
             stats = compact(
                 store, session.id, config,
                 lambda mc: provider,
+                DEFAULT_CONTEXT_WINDOW,
             )
         provider.assert_exhausted()
 
@@ -838,6 +854,7 @@ class TestTimestampPreservation:
         compact(
             store, session.id, config,
             lambda mc: provider,
+            DEFAULT_CONTEXT_WINDOW,
         )
         provider.assert_exhausted()
 
@@ -863,7 +880,7 @@ class TestOrphanedToolMessages:
         config = _make_config(compaction=CompactionConfig(protect_last_n=4))
         provider = FauxProvider([faux_response(text="## Goal\nsummary")])
 
-        stats = compact(store, session.id, config, lambda mc: provider)
+        stats = compact(store, session.id, config, lambda mc: provider, DEFAULT_CONTEXT_WINDOW)
         provider.assert_exhausted()
 
         prompt = store.get_history(session.id)
@@ -996,6 +1013,7 @@ class TestOrphanedToolCalls:
         compact(
             store, session.id, config,
             lambda mc: provider,
+            DEFAULT_CONTEXT_WINDOW,
         )
         provider.assert_exhausted()
 
@@ -1026,7 +1044,7 @@ class TestOrphanStubOrdering:
 
         config = _make_config(compaction=CompactionConfig(protect_last_n=4))
         provider = FauxProvider([faux_response(text="## Goal\nsummary")])
-        stats = compact(store, session.id, config, lambda mc: provider)
+        stats = compact(store, session.id, config, lambda mc: provider, DEFAULT_CONTEXT_WINDOW)
         provider.assert_exhausted()
 
         history = store.get_history(session.id)
@@ -1322,7 +1340,7 @@ class TestDailyNote:
         original = store.get_history(session.id)
         config.compaction = CompactionConfig(protect_last_n=3)
         summariser = FauxProvider([faux_response(text="## Goal\nsummary")])
-        compact(store, session.id, config, lambda mc: summariser)
+        compact(store, session.id, config, lambda mc: summariser, DEFAULT_CONTEXT_WINDOW)
         summariser.assert_exhausted()
         assert len([m for m in store.get_history(session.id) if m.role == "user"]) == 1
         assert daily_note_due(store, session.id, config.daily_note)

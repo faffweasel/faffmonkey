@@ -13,6 +13,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from faffmonkey.cli.init import _find_project_root
 from faffmonkey.config import (
+    DEFAULT_CONTEXT_WINDOW,
     _API_KEY_ENV_RE,
     read_json_object,
     validate_base_url,
@@ -153,8 +154,6 @@ def _list_ollama_models(base_url: str) -> list[str] | None:
     except (urllib.error.URLError, OSError, TimeoutError, ValueError, KeyError):
         return None
 
-
-DEFAULT_CONTEXT_WINDOW = 128000
 
 # Keys an OpenAI-style /models entry may carry the window under:
 # OpenRouter and Venice use context_length, vLLM max_model_len,

@@ -17,6 +17,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from faffmonkey.config import (
+    DEFAULT_CONTEXT_WINDOW,
     Config,
     ConfigError,
     ModelConfig,
@@ -510,7 +511,7 @@ class AgentLoop:
         config: Config,
         channel: Channel,
         system_prompt: str = "",
-        context_window: int = 128000,
+        context_window: int = DEFAULT_CONTEXT_WINDOW,
         db_path: Path | None = None,
         channel_id: str = "cli",
         tool_registry: ToolRegistry | None = None,

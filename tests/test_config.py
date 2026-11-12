@@ -3,7 +3,14 @@ from pathlib import Path
 
 import pytest
 
-from faffmonkey.config import ConfigError, load_config, validate_config_schema
+from faffmonkey.config import (
+    CompactionConfig,
+    ConfigError,
+    HeartbeatConfig,
+    ModelConfig,
+    load_config,
+    validate_config_schema,
+)
 from faffmonkey.runtime.loop import INACTIVITY_TIMEOUT
 from faffmonkey.runtime.retry import MAX_RETRIES
 
@@ -68,6 +75,13 @@ def test_load_valid_config(config_file):
     assert config.models["main"].api_key == ""
     assert config.routing["conversation"] == "main"
     assert str(config.timezone) == "UTC"
+
+
+def test_missing_context_window_defaults_to_128000(config_file: Path) -> None:
+    """Loaded slots and directly constructed models use the same default window."""
+    config = load_config(config_file)
+    assert config.resolve_model("conversation").context_window == 128000
+    assert ModelConfig(**MAIN_MODEL, api_key="").context_window == 128000
 
 
 @pytest.mark.parametrize("settings,expected", [({}, "user"), ({"reminder_role": "user"}, "user"), ({"reminder_role": "system"}, "system")])
@@ -239,11 +253,25 @@ def test_resolve_model_unknown_slot(tmp_path):
         config.resolve_model("conversation")
 
 
-def test_default_heartbeat(config_file):
-    config = load_config(config_file)
+@pytest.mark.parametrize("settings", [{}, {"heartbeat": {}}, {"heartbeat": {"enabled": True}}])
+def test_default_heartbeat(tmp_path: Path, settings: dict) -> None:
+    """Omitted heartbeat keys retain the documented defaults."""
+    config = load_config(_write_config(tmp_path, **settings))
     assert config.heartbeat.active_hours == (9, 22)
     assert config.heartbeat.ack_max_chars == 300
     assert config.heartbeat.enabled is True
+    assert config.heartbeat == HeartbeatConfig()
+
+
+@pytest.mark.parametrize("key,value", [
+    ("active_hours", [8, 20]), ("ack_max_chars", 500), ("enabled", False),
+])
+def test_partial_heartbeat(tmp_path: Path, key: str, value: object) -> None:
+    """Each heartbeat override leaves the other keys at their defaults."""
+    config = load_config(_write_config(tmp_path, heartbeat={key: value}))
+    expected = {"active_hours": (9, 22), "ack_max_chars": 300, "enabled": True}
+    expected[key] = tuple(value) if key == "active_hours" else value
+    assert config.heartbeat == HeartbeatConfig(**expected)
 
 
 def test_custom_heartbeat(tmp_path):
@@ -261,12 +289,65 @@ def test_custom_heartbeat(tmp_path):
     assert config.heartbeat.enabled is False
 
 
-def test_default_compaction(config_file):
-    config = load_config(config_file)
+@pytest.mark.parametrize("settings", [{}, {"compaction": {}}, {"compaction": {"threshold": 0.5}}])
+def test_default_compaction(tmp_path: Path, settings: dict) -> None:
+    """Omitted compaction keys retain the documented defaults."""
+    config = load_config(_write_config(tmp_path, **settings))
     assert config.compaction.threshold == 0.5
-    assert config.compaction.target_ratio == 0.2
     assert config.compaction.protect_last_n == 20
     assert config.compaction.hard_message_limit == 400
+    assert config.compaction == CompactionConfig()
+
+
+@pytest.mark.parametrize("key,value", [
+    ("threshold", 0.7), ("protect_last_n", 5), ("hard_message_limit", 100),
+])
+def test_partial_compaction(tmp_path: Path, key: str, value: object) -> None:
+    """Each compaction override leaves the other keys at their defaults."""
+    config = load_config(_write_config(tmp_path, compaction={key: value}))
+    expected = {"threshold": 0.5, "protect_last_n": 20, "hard_message_limit": 400}
+    expected[key] = value
+    assert config.compaction == CompactionConfig(**expected)
+
+
+@pytest.mark.parametrize("value", [0.2, 0, -1, 1, "0.2", None, True, [], {}])
+def test_target_ratio_is_ignored(tmp_path: Path, value: object) -> None:
+    """Legacy target_ratio values never affect the loaded compaction settings."""
+    path = _write_config(tmp_path, compaction={
+        "threshold": 0.5, "target_ratio": value,
+        "protect_last_n": 20, "hard_message_limit": 400,
+    })
+    config = load_config(path)
+    assert config.compaction == CompactionConfig()
+    assert not hasattr(config.compaction, "target_ratio")
+
+
+@pytest.mark.parametrize("section,key,values,error", [
+    ("heartbeat", "active_hours", [None, [], [9], [9, 22, 23], ["9", 22], "9-22"],
+     "heartbeat active_hours must be a list of two integers"),
+    ("heartbeat", "ack_max_chars", [None, True, 1.5, "300", [], {}],
+     "heartbeat ack_max_chars must be an integer"),
+    ("heartbeat", "enabled", [None, 0, 1, "true", [], {}],
+     "heartbeat enabled must be a boolean"),
+    ("heartbeat", "interval_minutes", [30],
+     "heartbeat interval_minutes has been removed; the heartbeat job's"
+     " cron expression in workspace/config/jobs.json is the schedule"),
+    ("compaction", "threshold", [None, False, True, 0, 1, -0.5, 1.5, "0.5", [], {}],
+     "compaction threshold must be between 0 and 1 (exclusive)"),
+    ("compaction", "protect_last_n", [None, False, True, 0, -1, 1.5, "20", [], {}],
+     "compaction protect_last_n must be a positive integer"),
+    ("compaction", "hard_message_limit", [None, False, 0, -1, 1.5, "400", [], {}],
+     "compaction hard_message_limit must be a positive integer"),
+])
+def test_heartbeat_and_compaction_errors_are_preserved(
+    tmp_path: Path, section: str, key: str, values: list, error: str,
+) -> None:
+    """Invalid settings retain their exact operator-facing error messages."""
+    for value in values:
+        path = _write_config(tmp_path, **{section: {key: value}})
+        with pytest.raises(ConfigError) as exc:
+            load_config(path)
+        assert str(exc.value) == error
 
 
 def test_default_tool_permissions(config_file):
@@ -805,16 +886,6 @@ class TestCompactionRangeValidation:
     def test_threshold_negative_rejected(self, tmp_path):
         path = _write_config(tmp_path, compaction={"threshold": -0.5})
         with pytest.raises(ConfigError, match="threshold must be between 0 and 1"):
-            load_config(path)
-
-    def test_target_ratio_zero_rejected(self, tmp_path):
-        path = _write_config(tmp_path, compaction={"target_ratio": 0})
-        with pytest.raises(ConfigError, match="target_ratio must be between 0 and 1"):
-            load_config(path)
-
-    def test_target_ratio_string_rejected(self, tmp_path):
-        path = _write_config(tmp_path, compaction={"target_ratio": "0.2"})
-        with pytest.raises(ConfigError, match="target_ratio must be between 0 and 1"):
             load_config(path)
 
     def test_protect_last_n_negative_rejected(self, tmp_path):

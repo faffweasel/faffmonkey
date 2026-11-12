@@ -20,7 +20,7 @@ traceback. `faff doctor` validates the whole file.
                "cron_default": "main", "image_understanding": "vision", "memory": "main" },
   "fallback_models": [],
   "heartbeat": { "enabled": true, "active_hours": [9, 22], "ack_max_chars": 300 },
-  "compaction": { "threshold": 0.5, "target_ratio": 0.2, "protect_last_n": 20, "hard_message_limit": 400 },
+  "compaction": { "threshold": 0.5, "protect_last_n": 20, "hard_message_limit": 400 },
   "daily_note": { "every_turns": 10, "every_minutes": 60 },
   "memory": {
     "rollover_at": "04:00",
@@ -167,7 +167,6 @@ an agent turn and calls a model.
 | Field | Default | Description |
 |---|---|---|
 | `threshold` | `0.5` | Fraction of `context_window` the whole request (system prompt plus history) may reach before compaction |
-| `target_ratio` | `0.2` | Target size after compaction, as a fraction |
 | `protect_last_n` | `20` | Most recent messages kept verbatim (minimum 1) |
 | `hard_message_limit` | `400` | Uncompacted message count that triggers compaction regardless of tokens |
 

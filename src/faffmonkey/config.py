@@ -114,6 +114,8 @@ def validate_base_url(base_url: str, allow_insecure: bool = False) -> str | None
     return None
 
 
+DEFAULT_CONTEXT_WINDOW = 128000
+
 DEFAULT_ROUTING: dict[str, str] = {
     "conversation": "main",
     "compaction": "cheap",
@@ -151,7 +153,7 @@ class ModelConfig:
     allow_insecure: bool = False
     # The bootstrap budget and the compaction threshold are fractions of
     # the model's context window, so each model carries its own.
-    context_window: int = 128000
+    context_window: int = DEFAULT_CONTEXT_WINDOW
     reminder_role: str = "user"
 
 
@@ -167,7 +169,6 @@ class HeartbeatConfig:
 @dataclass
 class CompactionConfig:
     threshold: float = 0.5
-    target_ratio: float = 0.2
     protect_last_n: int = 20
     hard_message_limit: int = 400
 
@@ -330,7 +331,7 @@ def _parse_model(raw: dict, label: str) -> ModelConfig:
     if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
         raise ConfigError(f"model {label!r}: timeout must be a positive integer")
 
-    context_window = raw.get("context_window", 128000)
+    context_window = raw.get("context_window", DEFAULT_CONTEXT_WINDOW)
     if isinstance(context_window, bool) or not isinstance(context_window, int) or context_window <= 0:
         raise ConfigError(
             f"model {label!r}: context_window must be a positive integer"
@@ -354,9 +355,10 @@ def _parse_model(raw: dict, label: str) -> ModelConfig:
 
 
 def _parse_heartbeat(raw: dict | None) -> HeartbeatConfig:
+    defaults = HeartbeatConfig()
     if raw is None:
-        return HeartbeatConfig()
-    hours = raw.get("active_hours", [9, 22])
+        return defaults
+    hours = raw.get("active_hours", list(defaults.active_hours))
     if (
         not isinstance(hours, list)
         or len(hours) != 2
@@ -370,10 +372,10 @@ def _parse_heartbeat(raw: dict | None) -> HeartbeatConfig:
             "heartbeat interval_minutes has been removed; the heartbeat job's"
             " cron expression in workspace/config/jobs.json is the schedule"
         )
-    ack_max_chars = raw.get("ack_max_chars", 300)
+    ack_max_chars = raw.get("ack_max_chars", defaults.ack_max_chars)
     if not isinstance(ack_max_chars, int) or isinstance(ack_max_chars, bool):
         raise ConfigError("heartbeat ack_max_chars must be an integer")
-    enabled = raw.get("enabled", True)
+    enabled = raw.get("enabled", defaults.enabled)
     if not isinstance(enabled, bool):
         raise ConfigError("heartbeat enabled must be a boolean")
     return HeartbeatConfig(
@@ -432,25 +434,22 @@ def _parse_memory(raw: dict | None) -> MemoryConfig:
 
 
 def _parse_compaction(raw: dict | None) -> CompactionConfig:
+    defaults = CompactionConfig()
     if raw is None:
-        return CompactionConfig()
-    threshold = raw.get("threshold", 0.5)
+        return defaults
+    threshold = raw.get("threshold", defaults.threshold)
     if not isinstance(threshold, (int, float)) or not (0 < threshold < 1):
         raise ConfigError("compaction threshold must be between 0 and 1 (exclusive)")
-    target_ratio = raw.get("target_ratio", 0.2)
-    if not isinstance(target_ratio, (int, float)) or not (0 < target_ratio < 1):
-        raise ConfigError("compaction target_ratio must be between 0 and 1 (exclusive)")
-    protect_last_n = raw.get("protect_last_n", 20)
+    protect_last_n = raw.get("protect_last_n", defaults.protect_last_n)
     # 0 would index one past the end of the message list on every
     # compaction, so require at least 1.
     if not isinstance(protect_last_n, int) or isinstance(protect_last_n, bool) or protect_last_n < 1:
         raise ConfigError("compaction protect_last_n must be a positive integer")
-    hard_message_limit = raw.get("hard_message_limit", 400)
+    hard_message_limit = raw.get("hard_message_limit", defaults.hard_message_limit)
     if not isinstance(hard_message_limit, int) or hard_message_limit <= 0:
         raise ConfigError("compaction hard_message_limit must be a positive integer")
     return CompactionConfig(
         threshold=threshold,
-        target_ratio=target_ratio,
         protect_last_n=protect_last_n,
         hard_message_limit=hard_message_limit,
     )

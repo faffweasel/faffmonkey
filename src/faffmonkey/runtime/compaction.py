@@ -609,7 +609,7 @@ def _summarise(
     return None
 
 
-def _deterministic_truncate(messages: list[Message], context_window: int = 128000) -> str:
+def _deterministic_truncate(messages: list[Message], context_window: int) -> str:
     serialised = _serialize_messages(messages)
     char_budget = max(int(context_window * 0.3), 4096)
     truncated = serialised[:char_budget]
@@ -624,7 +624,7 @@ def compact(
     session_id: str,
     config: Config,
     provider_fn: Callable[[ModelConfig], Provider],
-    context_window: int = 128000,
+    context_window: int,
 ) -> dict:
     history = session_store.get_history(session_id)
     before_count = len(history)
