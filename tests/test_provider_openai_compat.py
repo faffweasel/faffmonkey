@@ -1,5 +1,6 @@
 import json
 import urllib.error
+from datetime import datetime, timezone
 from io import BytesIO
 from unittest.mock import MagicMock, patch
 
@@ -206,9 +207,10 @@ class TestErrorHandling:
                 provider.complete(_make_request())
         assert exc_info.value.retry_after is None
 
-    def test_429_non_numeric_retry_after_falls_back(self):
+    @pytest.mark.parametrize("header", ["not-a-number", "Thu, 99 Nov 2026 12:10:00 GMT"])
+    def test_429_invalid_retry_after_falls_back(self, header: str) -> None:
         provider = OpenAICompatProvider("http://localhost:8080/v1")
-        err = self._make_http_error(429, headers={"retry-after": "not-a-number"})
+        err = self._make_http_error(429, headers={"retry-after": header})
         with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", side_effect=err):
             with pytest.raises(RetryableError) as exc_info:
                 provider.complete(_make_request())
@@ -222,13 +224,33 @@ class TestErrorHandling:
                 provider.complete(_make_request())
         assert exc_info.value.retry_after == 0.0
 
-    def test_429_large_retry_after_clamped_to_300(self):
+    def test_429_large_retry_after_preserved(self):
         provider = OpenAICompatProvider("http://localhost:8080/v1")
         err = self._make_http_error(429, headers={"retry-after": "9999"})
         with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", side_effect=err):
             with pytest.raises(RetryableError) as exc_info:
                 provider.complete(_make_request())
-        assert exc_info.value.retry_after == 300.0
+        assert exc_info.value.retry_after == 9999.0
+
+    @pytest.mark.parametrize("header,expected", [
+        ("Thu, 12 Nov 2026 12:10:00 GMT", 600.0),
+        ("Thu, 12 Nov 2026 12:00:00 GMT", 0.0),
+        ("Thu, 12 Nov 2026 11:59:00 GMT", 0.0),
+        ("Thu, 12 Nov 2026 14:01:00 +0200", 60.0),
+        ("Thu, 12 Nov 2026 12:01:00 -0000", 60.0),
+    ])
+    def test_429_http_date_retry_after(self, header: str, expected: float) -> None:
+        """HTTP dates give the remaining wait in seconds, with past dates yielding zero."""
+        provider = OpenAICompatProvider("http://localhost:8080/v1")
+        err = self._make_http_error(429, headers={"retry-after": header})
+        with (
+            patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", side_effect=err),
+            patch("faffmonkey.seams.provider_openai_compat.datetime") as clock,
+        ):
+            clock.now.return_value = datetime(2026, 11, 12, 12, tzinfo=timezone.utc)
+            with pytest.raises(RetryableError) as exc_info:
+                provider.complete(_make_request())
+        assert exc_info.value.retry_after == expected
 
     def test_500_raises_retryable(self):
         provider = OpenAICompatProvider("http://localhost:8080/v1")

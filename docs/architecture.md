@@ -198,8 +198,14 @@ rules mapping tasks to slots: conversation, compaction, heartbeat,
 cron_default, image_understanding, memory. `models` is an open map, so extra
 slots can be added and named by a job's `model` override. Cron jobs can
 override per job. On rate-limit, timeout, or connection errors the
-provider layer retries with exponential backoff (honouring retry_after)
-then walks `fallback_models`. Chat, rollover and cron give each model
+provider layer retries with exponential backoff (1s doubling, capped at 30s)
+then walks `fallback_models`. A `Retry-After` header, in seconds or as an
+HTTP date, supplies the wait before every retry; a past date gives zero
+and an invalid value uses ordinary backoff. Requested waits at or below
+the model's `max_retry_wait` (default `120` seconds) are waited in full,
+without another cap. A longer wait ends that model's tries immediately:
+the next fallback uses its own settings, or the request fails if none
+remains. Chat, rollover and cron give each model
 up to `1 + retries` tries using that slot or fallback entry's setting
 (default `2` retries). Auth errors and refused connections skip retry
 and fall through immediately.

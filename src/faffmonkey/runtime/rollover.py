@@ -632,11 +632,12 @@ def settle_chunk(
             response = retry_with_fallback(
                 lambda: complete(model),
                 [
-                    (lambda fallback=fallback: complete(fallback), fallback.retries)
+                    (lambda fallback=fallback: complete(fallback), fallback.retries, fallback.max_retry_wait)
                     for fallback in config.fallback_models
                 ],
                 label="rollover",
                 primary_retries=model.retries,
+                primary_max_retry_wait=model.max_retry_wait,
             )
         except Exception:
             logger.exception("rollover provider failed for %s", chunk.date)

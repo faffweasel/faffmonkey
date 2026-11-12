@@ -885,7 +885,7 @@ class AgentLoop:
         provider = self.resolve_provider(model_config)
         timeout = float(model_config.timeout)
 
-        fallbacks: list[tuple[Callable[[], CompletionResponse], int]] = []
+        fallbacks: list[tuple[Callable[[], CompletionResponse], int, int]] = []
         for fb_model in self.config.fallback_models:
             fb_provider = self.resolve_provider(fb_model)
             fb_request = CompletionRequest(
@@ -897,12 +897,14 @@ class AgentLoop:
             fallbacks.append((
                 lambda p=fb_provider, r=fb_request, t=fb_timeout: provider_complete_with_timeout(p, r, t),
                 fb_model.retries,
+                fb_model.max_retry_wait,
             ))
 
         response = retry_with_fallback(
             lambda: provider_complete_with_timeout(provider, request, timeout),
             fallbacks,
             primary_retries=model_config.retries,
+            primary_max_retry_wait=model_config.max_retry_wait,
         )
 
         usage = response.usage

@@ -110,6 +110,33 @@ def test_invalid_retries_names_model(tmp_path: Path, slot: str, value: object) -
     assert f"model {slot!r}: retries must be a non-negative integer" in str(exc.value)
 
 
+@pytest.mark.parametrize("settings,expected", [({}, 120), ({"max_retry_wait": 1}, 1), ({"max_retry_wait": 600}, 600)])
+def test_model_max_retry_wait_defaults_and_overrides(tmp_path: Path, settings: dict, expected: int) -> None:
+    """Every slot and fallback has its own wait cap, defaulting to 120 seconds."""
+    models = {slot: {**MAIN_MODEL, **settings} for slot in ("main", "cheap", "vision", "other")}
+    config = load_config(_write_config(
+        tmp_path, models=models, fallback_models=[MAIN_MODEL, {**MAIN_MODEL, **settings}],
+    ))
+    assert all(model.max_retry_wait == expected for model in config.models.values())
+    assert [model.max_retry_wait for model in config.fallback_models] == [120, expected]
+    assert ModelConfig(**MAIN_MODEL, api_key="").max_retry_wait == 120
+
+
+@pytest.mark.parametrize("slot", ["main", "cheap", "vision", "other", "fallback[1]"])
+@pytest.mark.parametrize("value", [0, -1, 120.0, 2.5, "120", None, True, False, [], {}])
+def test_invalid_max_retry_wait_names_model(tmp_path: Path, slot: str, value: object) -> None:
+    """Wait caps must be positive integers; invalid values identify their model."""
+    model = {**MAIN_MODEL, "max_retry_wait": value}
+    settings = (
+        {"fallback_models": [MAIN_MODEL, model]}
+        if slot == "fallback[1]"
+        else {"models": {"main": MAIN_MODEL, slot: model}}
+    )
+    with pytest.raises(ConfigError) as exc:
+        load_config(_write_config(tmp_path, **settings))
+    assert f"model {slot!r}: max_retry_wait must be a positive integer" in str(exc.value)
+
+
 @pytest.mark.parametrize("settings,expected", [({}, "user"), ({"reminder_role": "user"}, "user"), ({"reminder_role": "system"}, "system")])
 def test_model_reminder_role_defaults_and_overrides(tmp_path: Path, settings: dict, expected: str) -> None:
     """Slots and fallback entries independently accept the same reminder roles."""

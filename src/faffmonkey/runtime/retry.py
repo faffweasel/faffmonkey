@@ -64,6 +64,7 @@ def _attempt_with_retries(
     fn: Callable[[], T],
     label: str,
     retries: int,
+    max_retry_wait: int,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> T:
     last_error: Exception | None = None
@@ -80,7 +81,13 @@ def _attempt_with_retries(
                     delay = e.retry_after
                     if math.isnan(delay):
                         delay = 0.0
-                    delay = max(0.0, min(delay, MAX_DELAY))
+                    if delay > max_retry_wait:
+                        logger.warning(
+                            "%s: requested wait %.1fs exceeds max_retry_wait %ds",
+                            label, delay, max_retry_wait,
+                        )
+                        raise
+                    delay = max(0.0, delay)
                 else:
                     delay = min(BASE_DELAY * (2 ** attempt), MAX_DELAY)
                 logger.warning(
@@ -93,15 +100,18 @@ def _attempt_with_retries(
 
 def retry_with_fallback(
     primary: Callable[[], T],
-    fallbacks: list[tuple[Callable[[], T], int]],
+    fallbacks: list[tuple[Callable[[], T], int, int]],
     label: str = "provider",
     sleep_fn: Callable[[float], None] = time.sleep,
     *,
     primary_retries: int,
+    primary_max_retry_wait: int,
 ) -> T:
     last_error: Exception
     try:
-        return _attempt_with_retries(primary, f"{label}[primary]", primary_retries, sleep_fn)
+        return _attempt_with_retries(
+            primary, f"{label}[primary]", primary_retries, primary_max_retry_wait, sleep_fn,
+        )
     except AuthError as e:
         last_error = e
         logger.warning("%s[primary]: auth error, trying fallbacks", label)
@@ -111,9 +121,9 @@ def retry_with_fallback(
 
     for i, fallback in enumerate(fallbacks):
         fb_label = f"{label}[fallback-{i}]"
-        call, retries = fallback
+        call, retries, max_retry_wait = fallback
         try:
-            return _attempt_with_retries(call, fb_label, retries, sleep_fn)
+            return _attempt_with_retries(call, fb_label, retries, max_retry_wait, sleep_fn)
         except AuthError as e:
             last_error = e
             logger.warning("%s: auth error, skipping", fb_label)

@@ -121,6 +121,7 @@ that names a slot not in this map.
 | `module` | `""` | Dotted path to a custom `Provider` class in `extensions/` |
 | `timeout` | `120` | Request timeout, seconds |
 | `retries` | `2` | Retries after the first try; non-negative integer, booleans refused. `0` tries once before moving to the next model |
+| `max_retry_wait` | `120` | Maximum requested wait in seconds; positive integer, booleans refused. A wait at or below this cap is waited in full before each retry; a longer wait moves to the next model immediately. Each fallback entry has its own cap |
 | `allow_insecure` | `false` | Permit `http://` to a non-local host |
 | `context_window` | `128000` | Tokens. Sets the bootstrap budget (60% of it) and the compaction threshold. `faff setup provider` reads it from the provider where it can and asks otherwise; `faff doctor` warns when the conversation slot is running on the default or disagrees with what the provider reports |
 | `reminder_role` | `"user"` | Where SOUL.md's `## Reminder` goes. `user` works on every model, but the model reads the line as part of the user's message, before tool calls and results in a tool round. `system` marks it as an instruction and always puts it last, but a provider or chat template that rejects a system message after the first fails the whole request. Only `user` and `system` are valid; fallback entries have their own setting |
@@ -151,8 +152,13 @@ Applies to every request, whichever route chose the primary.
 
 Per request: each model gets up to `1 + retries` tries, using its own
 `retries` setting (default `2`, giving 3 tries). Between tries, backoff
-starts at 1s and doubles, capped at 30s (a `Retry-After` header overrides,
-also capped at 30s). Rate limits (429), server errors (500, 502, 503), timeouts and connection
+starts at 1s and doubles, capped at 30s. A `Retry-After` header overrides
+backoff before every retry: seconds or an HTTP date give the requested
+wait, with a past date giving zero. Invalid headers use ordinary backoff.
+A wait at or below that model's `max_retry_wait` (default `120` seconds)
+is waited in full; a longer wait ends that model's tries immediately and
+moves to the next fallback, or fails the request if none remains.
+Rate limits (429), server errors (500, 502, 503), timeouts and connection
 errors retry. Auth errors (401/403) and a refused connection skip
 straight to the fallbacks without retrying. Any other HTTP error (a 404
 for an unknown model, a 400 the provider rejects) fails the request at

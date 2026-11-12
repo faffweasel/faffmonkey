@@ -3,6 +3,8 @@ import logging
 import math
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
 
 from faffmonkey.config import ConfigError
@@ -145,9 +147,15 @@ class OpenAICompatProvider:
                         parsed = float(retry_after)
                         if not math.isfinite(parsed):
                             parsed = 0.0
-                        delay = max(0.0, min(parsed, 300.0))
+                        delay = max(0.0, parsed)
                     except (ValueError, OverflowError):
-                        pass
+                        try:
+                            deadline = parsedate_to_datetime(retry_after)
+                            if deadline.tzinfo is None:
+                                deadline = deadline.replace(tzinfo=timezone.utc)
+                            delay = max(0.0, (deadline - datetime.now(timezone.utc)).total_seconds())
+                        except (ValueError, TypeError, OverflowError):
+                            pass
                 raise RetryableError(
                     f"HTTP 429: rate limited", retry_after=delay
                 ) from e

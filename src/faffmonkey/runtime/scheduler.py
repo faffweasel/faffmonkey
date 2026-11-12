@@ -777,9 +777,13 @@ def _complete_cron(
 
     return retry_with_fallback(
         lambda: complete(model_config),
-        [(lambda model=model: complete(model), model.retries) for model in fallback_models],
+        [
+            (lambda model=model: complete(model), model.retries, model.max_retry_wait)
+            for model in fallback_models
+        ],
         label=f"cron job {job_id}",
         primary_retries=model_config.retries,
+        primary_max_retry_wait=model_config.max_retry_wait,
     )
 
 
