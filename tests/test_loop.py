@@ -992,6 +992,191 @@ class TestAgentLoop:
         assert "/help" in sent_messages[0].text
 
 
+class TestProviderSizedCompaction:
+    def _loop(self, tmp_path, provider, **kwargs):
+        return AgentLoop(
+            resolve_provider=lambda m: provider,
+            config=_make_config(
+                models={"main": ModelConfig(
+                    provider="faux", model="main", base_url="http://localhost", api_key="",
+                    context_window=4000,
+                )},
+                routing={"conversation": "main", "compaction": "main"},
+                compaction=CompactionConfig(protect_last_n=1),
+            ),
+            channel=NoopChannel(), db_path=tmp_path / "sessions.db",
+            session_key=MAIN_SESSION_KEY, **kwargs,
+        )
+
+    @pytest.mark.parametrize(
+        ("prompt_tokens", "question", "reply", "expected"),
+        [
+            (2000, "small", "small", True),
+            (2100, "small", "small", True),
+            (100, "x" * 10000, "small", False),
+            (100, "small", "x" * 10000, True),
+            (100, "small", "small", False),
+            (0, "x" * 10000, "small", True),
+        ],
+        ids=["at_threshold", "over_threshold", "large_history", "large_reply", "reasoning", "zero"],
+    )
+    def test_reply_check_uses_prompt_usage_and_stored_reply(
+        self, tmp_path, prompt_tokens, question, reply, expected,
+    ):
+        """Only stored reply text is added to prompt usage, never hidden reasoning tokens."""
+        provider = _make_provider()
+        provider.complete.return_value = CompletionResponse(
+            text=reply, model="main",
+            usage=TokenUsage(prompt_tokens=prompt_tokens, completion_tokens=100000),
+        )
+        loop = self._loop(tmp_path, provider)
+        with patch.object(loop, "_do_compact") as compact:
+            assert loop.handle_message(question) == reply
+        assert compact.call_count == int(expected)
+
+    def test_only_the_last_response_supplies_the_prompt_count(self, tmp_path):
+        """Prompt usage replaces the previous baseline rather than accumulating it."""
+        provider = _make_provider()
+        provider.complete.side_effect = [
+            CompletionResponse(text="one", model="main", usage=TokenUsage(prompt_tokens=1900)),
+            CompletionResponse(text="two", model="main", usage=TokenUsage(prompt_tokens=100)),
+        ]
+        loop = self._loop(tmp_path, provider)
+        with patch.object(loop, "_do_compact") as compact:
+            loop.handle_message("first")
+            loop.handle_message("second")
+            compact.assert_not_called()
+
+    @pytest.mark.parametrize("part", ["content", "tool_arguments", "tool_result"])
+    def test_rows_added_after_request_are_estimated(self, tmp_path, part):
+        """Stored additions count in full even when the model has not seen them yet."""
+        provider = _make_provider()
+        provider.complete.return_value = CompletionResponse(
+            text="small", model="main", usage=TokenUsage(prompt_tokens=1200),
+        )
+        loop = self._loop(tmp_path, provider)
+        with patch.object(loop, "_do_compact") as compact:
+            loop.handle_message("question")
+            compact.assert_not_called()
+            large = "x" * 4000
+            loop._persist_message(
+                "tool" if part == "tool_result" else "assistant",
+                large if part in ("content", "tool_result") else "",
+                tool_calls=[ToolCall("call", "file_write", {"content": large})]
+                if part == "tool_arguments" else None,
+            )
+            loop._maybe_compact()
+            compact.assert_called_once_with()
+
+    def test_another_loops_write_during_the_request_is_estimated(self, tmp_path):
+        """The snapshot precedes the response and additions come from the shared store."""
+        provider = _make_provider()
+        loop = self._loop(tmp_path, provider, channel_id="telegram")
+
+        def respond(request):
+            other = self._loop(tmp_path, provider, channel_id="cli")
+            other._ensure_db()
+            try:
+                assert other._session_id == loop._session_id
+                # Insertion, rather than timestamp order, defines what is new.
+                other._store.append_message(
+                    other._session_id, "assistant", "x" * 4000,
+                    timestamp="2000-01-01T00:00:00+00:00",
+                )
+            finally:
+                other._store.close()
+            return CompletionResponse(
+                text="small", model="main", usage=TokenUsage(prompt_tokens=1800),
+            )
+
+        provider.complete.side_effect = respond
+        with patch.object(loop, "_do_compact") as compact:
+            loop.handle_message("question")
+            compact.assert_called_once_with()
+        assert all(m.content != "x" * 4000 for m in loop.history)
+
+    @pytest.mark.parametrize("transition", ["/new", "/clear", "rollover", "switch_back"])
+    def test_session_transition_discards_the_reported_count(self, tmp_path, transition):
+        """A session change discards usage, including a temporary move to another room."""
+        provider = _make_provider()
+        provider.complete.return_value = CompletionResponse(
+            text="small", model="main", usage=TokenUsage(prompt_tokens=2100),
+        )
+        loop = self._loop(tmp_path, provider)
+        with patch.object(loop, "_do_compact") as compact:
+            loop.handle_message("question")
+            compact.assert_called_once_with()
+            compact.reset_mock()
+            if transition.startswith("/"):
+                loop.handle_message(transition)
+            elif transition == "rollover":
+                other = SessionStore(tmp_path / "sessions.db")
+                try:
+                    other.deactivate_session(loop._session_id)
+                    other.get_or_create_main_session(MAIN_SESSION_KEY)
+                finally:
+                    other.close()
+                loop._refresh_history()
+            else:
+                loop._switch_session("telegram:room")
+                loop._switch_session(MAIN_SESSION_KEY)
+            loop._maybe_compact()
+            compact.assert_not_called()
+
+    @pytest.mark.parametrize("compacted_row", ["request", "addition"])
+    def test_external_compaction_invalidates_usage(self, tmp_path, compacted_row):
+        """Compacting any row invalidates usage, even a row added after the request."""
+        provider = _make_provider()
+        provider.complete.return_value = CompletionResponse(
+            text="small", model="main", usage=TokenUsage(prompt_tokens=2100),
+        )
+        loop = self._loop(tmp_path, provider)
+        with patch.object(loop, "_do_compact") as compact:
+            loop.handle_message("question")
+            compact.assert_called_once_with()
+            compact.reset_mock()
+            other = SessionStore(tmp_path / "sessions.db")
+            try:
+                row_id = (
+                    other.get_history(loop._session_id)[0].id
+                    if compacted_row == "request" else
+                    other.append_message(loop._session_id, "assistant", "later")
+                )
+                other.mark_compacted(loop._session_id, [row_id])
+            finally:
+                other.close()
+            loop._maybe_compact()
+            compact.assert_not_called()
+
+    def test_compaction_before_the_request_does_not_invalidate_usage(self, tmp_path):
+        """A new provider count is usable after compaction has already happened."""
+        provider = _make_provider()
+        provider.complete.return_value = CompletionResponse(
+            text="small", model="main", usage=TokenUsage(prompt_tokens=100),
+        )
+        loop = self._loop(tmp_path, provider)
+        loop._ensure_db()
+        old = loop._store.append_message(loop._session_id, "user", "old")
+        loop._store.mark_compacted(loop._session_id, [old])
+        with patch.object(loop, "_do_compact") as compact:
+            loop.handle_message("x" * 10000)
+            compact.assert_not_called()
+
+    def test_local_compaction_discards_usage(self, tmp_path):
+        """A summary is sized afresh until the next conversation response reports usage."""
+        provider = _make_provider()
+        provider.complete.side_effect = [
+            CompletionResponse(text="small", model="main", usage=TokenUsage(prompt_tokens=2100)),
+            CompletionResponse(text="## Goal\nsummary", model="main"),
+        ]
+        loop = self._loop(tmp_path, provider)
+        loop.handle_message("question")
+        assert loop.history[0].content == "## Goal\nsummary"
+        with patch.object(loop, "_do_compact") as compact:
+            loop._maybe_compact()
+            compact.assert_not_called()
+
+
 class TestCompactionWithoutWorkspace:
     def test_compact_command_needs_only_a_session_store(self, tmp_path):
         """Manual compaction needs a session store and no workspace."""

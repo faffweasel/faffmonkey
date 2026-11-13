@@ -25,6 +25,7 @@ from faffmonkey.config import (
     write_json_object,
 )
 from faffmonkey.runtime.bootstrap import BootstrapResult, with_style_reminder
+from faffmonkey.runtime.compaction import PromptUsage
 from faffmonkey.runtime.goal import (
     GoalState,
     check_goal_done,
@@ -540,6 +541,7 @@ class AgentLoop:
         self._session_key = session_key or channel_id
         self._active_key = self._session_key
         self._session_id: str | None = None
+        self._last_prompt_usage: PromptUsage | None = None
         self._tools = tool_registry
         self._debug = debug
         self._turn_start: float = time.monotonic()
@@ -597,6 +599,7 @@ class AgentLoop:
         """
         if key == self._active_key:
             return
+        self._last_prompt_usage = None
         self._active_key = key
         if self._store is not None:
             session = self._store.get_or_create_main_session(key)
@@ -604,6 +607,7 @@ class AgentLoop:
             self.history = self._store.get_history(session.id)
 
     def clear_history(self) -> None:
+        self._last_prompt_usage = None
         if self._store is not None and self._session_id is not None:
             self._store.deactivate_session(self._session_id)
             self._session_id = None
@@ -694,6 +698,8 @@ class AgentLoop:
         )
         if not stats.get("aborted"):
             self.history = self._store.get_history(self._session_id)
+            if not stats.get("skipped"):
+                self._last_prompt_usage = None
         return stats
 
     def _do_status(self) -> str:
@@ -735,6 +741,7 @@ class AgentLoop:
                 self._store, self._session_id,
                 self.config.compaction, self._turn_window(),
                 system_tokens=count_tokens(self.system_prompt or ""),
+                last_request=self._last_prompt_usage,
             ):
                 self._do_compact()
         except Exception:
@@ -867,6 +874,18 @@ class AgentLoop:
         return self.config.resolve_model(task)
 
     def _complete_once(self, model_config: ModelConfig) -> CompletionResponse:
+        last_request = None
+        if self._store is not None and self._session_id is not None:
+            stored = self._store.get_history(self._session_id)
+            last_request = PromptUsage(
+                session_id=self._session_id,
+                prompt_tokens=0,
+                message_ids=frozenset(m.id for m in stored if m.id is not None),
+                compacted_count=(
+                    self._store.message_count(self._session_id, include_compacted=True)
+                    - len(stored)
+                ),
+            )
         messages = self._build_messages()
         request = CompletionRequest(
             messages=with_style_reminder(messages, self._reminder, model_config.reminder_role),
@@ -909,6 +928,10 @@ class AgentLoop:
 
         usage = response.usage
         self.usage_total = self.usage_total + usage
+        self._last_prompt_usage = (
+            dataclasses.replace(last_request, prompt_tokens=usage.prompt_tokens)
+            if last_request is not None else None
+        )
 
         if self._debug:
             tc = response.tool_calls
@@ -939,6 +962,7 @@ class AgentLoop:
             return
         session = self._store.get_or_create_main_session(self._active_key)
         if session.id != self._session_id:
+            self._last_prompt_usage = None
             self._session_id = session.id
             # /status reports usage per session, including after rotation.
             self.usage_total = TokenUsage()

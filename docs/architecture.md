@@ -340,14 +340,21 @@ own reads; bootstrap does not depend on the agent invoking it.
 
 ### Compaction
 
-When the request (system prompt plus history) crosses the threshold
+When the last provider-reported prompt token count plus an estimate of
+messages stored since that request was built reaches the threshold
 (default 0.5 of the context window), the uncompacted message count reaches the
 hard limit (400), the user runs `/compact`, or the provider returns a
-context-length error. The system prompt counts because it can be 60%
-of the window on its own, and tool results count whole, as the
-provider receives them, not at the 2,000-character cut the summariser
-sees. The window is the turn model's: a cron job on another slot or a
-`/model` switch mid-session is sized from its own model.
+context-length error. The provider's count includes tool definitions,
+images and the style reminder that a text estimate misses. Additions
+include messages stored by other loops on the same session; assistant
+replies count from their stored text, since completion tokens can include
+reasoning that is never sent back. A missing or zero count, a session
+change, or any compaction since the request falls back to estimating the
+system prompt plus history. The system prompt counts in the estimate
+because it can be 60% of the window on its own. Both estimates count content and tool-call
+names and arguments, with tool results whole, rather than at the
+summariser's 2,000-character cut. The window is the turn model's: a cron
+job on another slot or a `/model` switch mid-session is sized from its own model.
 
 The summary request is chunked to the compaction model's window (half of
 it per request, measured with `count_tokens`), each chunk folded into the

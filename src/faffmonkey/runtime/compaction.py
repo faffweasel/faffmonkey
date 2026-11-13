@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -73,6 +75,8 @@ def load_memory_rules(state_dir: Path) -> str:
 def _serialize_messages(
     messages: list[Message],
     tool_result_chars: int | None = MAX_TOOL_RESULT_CHARS,
+    *,
+    include_tool_arguments: bool = False,
 ) -> str:
     """Tool results are cut to tool_result_chars for the summariser, where
     a file dump is noise; None keeps them whole, which is what the size
@@ -89,7 +93,8 @@ def _serialize_messages(
             lines.append(f"[{msg.role}]: {content}")
         if msg.tool_calls:
             for tc in msg.tool_calls:
-                lines.append(f"[{msg.role}]: (tool_call: {tc.name})")
+                arguments = f" {json.dumps(tc.arguments)}" if include_tool_arguments else ""
+                lines.append(f"[{msg.role}]: (tool_call: {tc.name}{arguments})")
     return "\n".join(lines)
 
 
@@ -387,23 +392,49 @@ def daily_note(
     return True
 
 
+@dataclass(frozen=True)
+class PromptUsage:
+    session_id: str
+    prompt_tokens: int
+    message_ids: frozenset[str]
+    compacted_count: int
+
+
 def should_compact(
     session_store: SessionStore,
     session_id: str,
     config: CompactionConfig,
     context_window: int,
     system_tokens: int,
+    last_request: PromptUsage | None = None,
 ) -> bool:
-    """The threshold is a fraction of the window for the whole request,
-    system prompt included: the bootstrap may take up to 60% of the
-    window on its own, so history measured alone can pass the window
-    without ever reaching the threshold."""
+    """The provider's count covers tool definitions, images and the style
+    reminder that a text estimate misses.
+
+    The fallback estimate includes the system prompt because it can take
+    60% of the window on its own; history measured alone can pass the
+    window without ever reaching the threshold.
+    """
     count = session_store.message_count(session_id)
     if count >= config.hard_message_limit:
         return True
     history = session_store.get_history(session_id)
-    sent = _serialize_messages(history, tool_result_chars=None)
-    tokens = system_tokens + count_tokens(sent)
+    tokens = system_tokens
+    if (
+        last_request is not None
+        and last_request.prompt_tokens > 0
+        and last_request.session_id == session_id
+        and last_request.compacted_count == (
+            session_store.message_count(session_id, include_compacted=True) - len(history)
+        )
+        and last_request.message_ids <= {m.id for m in history}
+    ):
+        tokens = last_request.prompt_tokens
+        history = [m for m in history if m.id not in last_request.message_ids]
+    sent = _serialize_messages(
+        history, tool_result_chars=None, include_tool_arguments=True,
+    )
+    tokens += count_tokens(sent)
     return tokens >= int(context_window * config.threshold)
 
 

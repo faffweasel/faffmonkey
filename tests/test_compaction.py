@@ -18,6 +18,7 @@ from faffmonkey.config import (
     ModelConfig,
 )
 from faffmonkey.runtime.compaction import (
+    PromptUsage,
     _AGGRESSIVE_PROMPT,
     _SUMMARY_PROMPT,
     _determine_protected_tail,
@@ -110,6 +111,72 @@ def _populate_session(store: SessionStore, session_id: str, count: int) -> None:
 
 
 class TestShouldCompact:
+    @pytest.mark.parametrize("prompt_tokens", [500, 501])
+    def test_reported_prompt_at_threshold_overrides_small_estimate(self, tmp_path, prompt_tokens):
+        """Provider usage includes request costs absent from the text estimate."""
+        store = _make_store(tmp_path)
+        session = store.get_or_create_main_session("test")
+        message_id = store.append_message(session.id, "user", "hello")
+        config = CompactionConfig(threshold=0.5)
+        assert not should_compact(store, session.id, config, 1000, system_tokens=10)
+        usage = PromptUsage(session.id, prompt_tokens, frozenset({message_id}), 0)
+        assert should_compact(
+            store, session.id, config, 1000, system_tokens=10, last_request=usage,
+        )
+
+    def test_reported_prompt_below_threshold_overrides_large_estimate(self, tmp_path):
+        """The provider count is the baseline even when the estimate is larger."""
+        store = _make_store(tmp_path)
+        session = store.get_or_create_main_session("test")
+        message_id = store.append_message(session.id, "user", "x" * 10000)
+        config = CompactionConfig(threshold=0.5)
+        assert should_compact(store, session.id, config, 1000, system_tokens=1000)
+        usage = PromptUsage(session.id, 100, frozenset({message_id}), 0)
+        assert not should_compact(
+            store, session.id, config, 1000, system_tokens=1000, last_request=usage,
+        )
+
+    @pytest.mark.parametrize("prompt_tokens", [None, 0])
+    @pytest.mark.parametrize("part", ["content", "tool_name", "tool_arguments", "tool_result"])
+    def test_without_usage_the_estimate_counts_all_stored_text(self, tmp_path, prompt_tokens, part):
+        """Fallback sizing includes content, every tool name and arguments, and whole results."""
+        store = _make_store(tmp_path)
+        session = store.get_or_create_main_session("test")
+        large = "x" * 10000
+        calls = [
+            ToolCall("one", "small", {"content": "small"}),
+            ToolCall(
+                "two", large if part == "tool_name" else "file_write",
+                {"content": large if part == "tool_arguments" else "small"},
+            ),
+        ]
+        message_id = store.append_message(
+            session.id, "tool" if part == "tool_result" else "assistant",
+            large if part in ("content", "tool_result") else "small",
+            tool_calls=None if part == "tool_result" else calls,
+        )
+        usage = (
+            PromptUsage(session.id, prompt_tokens, frozenset({message_id}), 0)
+            if prompt_tokens is not None else None
+        )
+        assert should_compact(
+            store, session.id, CompactionConfig(), 4000,
+            system_tokens=0, last_request=usage,
+        )
+
+    def test_hard_limit_applies_with_a_small_reported_count(self, tmp_path):
+        """Provider usage cannot override the 400-message limit."""
+        store = _make_store(tmp_path)
+        session = store.get_or_create_main_session("test")
+        _populate_session(store, session.id, 400)
+        usage = PromptUsage(
+            session.id, 1, frozenset(m.id for m in store.get_history(session.id)), 0,
+        )
+        assert should_compact(
+            store, session.id, CompactionConfig(), 128000,
+            system_tokens=0, last_request=usage,
+        )
+
     def test_hard_limit_counts_only_uncompacted_rows(self, tmp_path):
         """Compaction takes a session below the hard limit despite preserving its rows."""
         store = _make_store(tmp_path)
@@ -302,11 +369,12 @@ class TestSerializeMessages:
     def test_tool_calls_serialised(self):
         messages = [
             Message(role="assistant", tool_calls=[
-                ToolCall(id="tc1", name="file_read", arguments={}),
+                ToolCall(id="tc1", name="file_read", arguments={"path": "private-notes.txt"}),
             ]),
         ]
         result = _serialize_messages(messages)
         assert "(tool_call: file_read)" in result
+        assert "private-notes.txt" not in result
 
 
 class TestThreeTierFallback:
