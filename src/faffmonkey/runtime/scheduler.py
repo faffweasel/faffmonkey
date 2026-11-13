@@ -118,6 +118,12 @@ class _FailureStreak:
 
 
 @dataclass
+class _PendingDelivery:
+    text: str
+    remaining: OutboundMessage
+
+
+@dataclass
 class BackoffState:
     failure_count: int = 0
     next_retry_after: float = 0.0
@@ -1141,6 +1147,7 @@ def _run_heartbeat(
     now: datetime | None = None,
     recent: list[dict] | None = None,
     search_provider: SearchProvider | None = None,
+    attachments: list[Path] | None = None,
 ) -> tuple[str, TokenUsage, str | None]:
     """One heartbeat tick: the watchdog, then an agent turn only if it found
     something. Returns (text, usage, skip_reason)."""
@@ -1186,6 +1193,7 @@ def _run_heartbeat(
         search_provider=search_provider,
         prompt="\n\n".join(sections),
         slot=_heartbeat_slot(config, job),
+        attachments=attachments,
     )
     _consume_triggers(workspace, triggers.get("files", []))
     logger.info("heartbeat answered %s", _describe_answer(text))
@@ -1299,6 +1307,7 @@ def _run_agent(
     search_provider: SearchProvider | None = None,
     prompt: str | None = None,
     slot: str | None = None,
+    attachments: list[Path] | None = None,
 ) -> tuple[str, TokenUsage]:
     """One ephemeral tool-capable AgentLoop turn.
 
@@ -1366,6 +1375,8 @@ def _run_agent(
         if loop.last_response_empty:
             return "", loop.usage_total
 
+    if attachments is not None:
+        attachments.extend(loop._turn_attachments)
     return text, loop.usage_total
 
 
@@ -1373,6 +1384,7 @@ def _run_none(
     job: CronJob,
     workspace: Path,
     state_dir: Path | None = None,
+    attachments: list[Path] | None = None,
 ) -> tuple[str, TokenUsage]:
     """Run a skill with no LLM. Raises on skill failure, so a watchdog that
     exits 1 is logged as a failure and its stderr is not delivered as the
@@ -1381,14 +1393,20 @@ def _run_none(
     if not job.skill:
         raise SkillFailed("session=none requires a skill")
     from faffmonkey.runtime.skills import invoke as skill_invoke, _MAX_SKILL_TIMEOUT
-    output, _attachments, is_error = run_with_timeout(
+    output, files, is_error = run_with_timeout(
         lambda: skill_invoke(workspace, job.skill, "run", state_dir=state_dir),
         _MAX_SKILL_TIMEOUT,
         f"skill {job.skill}",
     )
     if is_error:
         raise SkillFailed(f"skill {job.skill!r} failed: {output.strip()[:500]}")
-    return output, TokenUsage()
+    if attachments is not None:
+        attachments.extend(files)
+    text = "".join(
+        line for line in output.splitlines(keepends=True)
+        if not line.lstrip().startswith("MEDIA:")
+    )
+    return text, TokenUsage()
 
 
 # -- main scheduler --
@@ -1479,7 +1497,7 @@ class Scheduler:
     deliver_output: bool = True
     _backoff: dict[str, BackoffState] = field(default_factory=dict)
     # Delivery retries reuse the composed one-shot message within this process.
-    _pending_deliveries: dict[str, str] = field(default_factory=dict)
+    _pending_deliveries: dict[str, _PendingDelivery] = field(default_factory=dict)
     _failure_streaks: dict[str, _FailureStreak] = field(default_factory=dict)
     _last_fire: dict[str, datetime] = field(default_factory=dict)
     _missed_fire: dict[str, datetime] = field(default_factory=dict)
@@ -1725,6 +1743,7 @@ class Scheduler:
         backoff = self._get_backoff(job.id)
         one_shot = job.at is not None and delete_one_shot
         pending = self._pending_deliveries.get(job.id) if one_shot else None
+        attachments: list[Path] = []
 
         needs_provider = job.session in ("isolated", "main", "agent") or job.context == "heartbeat"
         if needs_provider and pending is None:
@@ -1766,7 +1785,7 @@ class Scheduler:
 
         try:
             if pending is not None:
-                text, usage = pending, TokenUsage()
+                text, usage = pending.text, TokenUsage()
             elif job.context == "heartbeat":
                 text, usage, skip_reason = _run_heartbeat(
                     job, self.config, self.resolve_provider,
@@ -1774,6 +1793,7 @@ class Scheduler:
                     now=datetime.now(self.config.timezone),
                     recent=self._recent.get(job.id, []),
                     search_provider=self.search_provider,
+                    attachments=attachments,
                 )
                 if skip_reason:
                     duration = int((time.monotonic() - start) * 1000)
@@ -1799,12 +1819,15 @@ class Scheduler:
                         self.workspace, self.state_dir,
                     )
             elif job.session == "none":
-                text, usage = _run_none(job, self.workspace, state_dir=self.state_dir)
+                text, usage = _run_none(
+                    job, self.workspace, state_dir=self.state_dir, attachments=attachments,
+                )
             elif job.session == "agent":
                 text, usage = _run_agent(
                     job, self.config, self.resolve_provider,
                     self.workspace, self.state_dir,
                     search_provider=self.search_provider,
+                    attachments=attachments,
                 )
             else:
                 text, usage = f"unknown session mode: {job.session}", TokenUsage()
@@ -1877,18 +1900,23 @@ class Scheduler:
                 if scan_hit is not None:
                     logger.warning("cron response flagged for job %s: %s", job.id, scan_hit)
                 delivered = redact(text)
+                delivery = _PendingDelivery(
+                    text=delivered,
+                    remaining=OutboundMessage(text=delivered, attachments=attachments),
+                )
             else:
-                delivered = pending
+                delivery = pending
+                delivered = delivery.text
             # Guard the send: an exception escaping here would leave the
             # jobs behind this one unrun, the one-shot in place to re-run
             # next tick, and no run log.
             try:
-                self.channels[target].send(OutboundMessage(text=delivered))
+                self.channels[target].send(delivery.remaining)
             except Exception as e:
                 logger.exception("job %s failed to deliver to %s", job.id, target)
                 send_error = f"delivery to {target!r} failed: {e}"
                 if one_shot:
-                    self._pending_deliveries[job.id] = delivered
+                    self._pending_deliveries[job.id] = delivery
             else:
                 self._record_in_conversation(job, delivered)
                 self._remember_delivery(job.id, delivered)

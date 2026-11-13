@@ -323,10 +323,16 @@ class DiscordChannel:
         if self._client is None or self._loop is None:
             raise RuntimeError("discord is not connected")
         target = self._target(message.group_id)
-        for chunk in _split_message(message.text):
+        # Leave only unconfirmed parts in the message, so a retained cron
+        # delivery can resume after a partial send.
+        chunks = _split_message(message.text)
+        for index, chunk in enumerate(chunks):
             asyncio.run_coroutine_threadsafe(
                 target.send(chunk), self._loop,
             ).result(timeout=30)
+            message.text = message.text[len(chunk):]
+            if index + 1 < len(chunks):
+                message.text = message.text[message.text.index(chunks[index + 1]):]
         if message.audio is not None:
             ext = "ogg" if message.audio_mime == "audio/ogg" else "wav"
             voice_file = discord.File(
@@ -335,10 +341,12 @@ class DiscordChannel:
             asyncio.run_coroutine_threadsafe(
                 target.send(file=voice_file), self._loop,
             ).result(timeout=30)
-        for path in message.attachments:
+        while message.attachments:
+            path = message.attachments[0]
             asyncio.run_coroutine_threadsafe(
                 target.send(file=discord.File(str(path))), self._loop,
             ).result(timeout=30)
+            del message.attachments[0]
 
     def poll(self) -> InboundMessage | None:
         """Non-blocking variant of receive, so the user can interrupt an

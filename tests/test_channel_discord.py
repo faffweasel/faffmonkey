@@ -273,6 +273,44 @@ class TestSend:
             with pytest.raises(RuntimeError, match="upload rejected"):
                 ch.send(OutboundMessage(text="here", attachments=[Path("/tmp/f.txt")]))
 
+    @pytest.mark.parametrize("failure,split", [
+        ("text", "hard-cut"), ("text", "newline"), ("file", "hard-cut"),
+    ])
+    def test_retry_keeps_only_parts_not_confirmed_sent(self, tmp_path, failure, split):
+        """Retrying a partial send delivers every text chunk and file once."""
+        ch = _make_channel(allowed_users=["123"])
+        ch._client = MagicMock()
+        ch._reply_channel = MagicMock()
+        ch._loop = MagicMock()
+        first, second = tmp_path / "first.png", tmp_path / "second.png"
+        first.write_bytes(b"first")
+        second.write_bytes(b"second")
+        first_chunk = "a" * (1999 if split == "newline" else 2000)
+        text = first_chunk + ("\n" if split == "newline" else "") + "b" * 2000
+        message = OutboundMessage(text=text, attachments=[first, second])
+        delivered = MagicMock()
+        failed = MagicMock()
+        failed.result.side_effect = RuntimeError("network down")
+        successes = 1 if failure == "text" else 3
+        with patch(
+            "contrib.channel_discord.asyncio.run_coroutine_threadsafe",
+            side_effect=[delivered] * successes + [failed],
+        ):
+            with pytest.raises(RuntimeError, match="network down"):
+                ch.send(message)
+        assert message.text == ("b" * 2000 if failure == "text" else "")
+        assert message.attachments == ([first, second] if failure == "text" else [second])
+        initial_text = [c.args[0] for c in ch._reply_channel.send.call_args_list if c.args]
+        assert initial_text[0] == first_chunk
+        assert initial_text.count(first_chunk) == 1
+        ch._reply_channel.send.reset_mock()
+        with patch("contrib.channel_discord.asyncio.run_coroutine_threadsafe", return_value=delivered):
+            ch.send(message)
+        calls = ch._reply_channel.send.call_args_list
+        assert [c.args[0] for c in calls if c.args] == (["b" * 2000] if failure == "text" else [])
+        assert len([c for c in calls if "file" in c.kwargs]) == (2 if failure == "text" else 1)
+        assert message.text == "" and message.attachments == []
+
 
 class TestAnnouncementsNeverGoToAGuild:
     """Replies target their guild room; announcements target the owner's DM."""

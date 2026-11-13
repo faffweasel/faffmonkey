@@ -54,7 +54,7 @@ from faffmonkey.runtime.scheduler import (
     _record_delivery,
     MAX_RECORDED_PROMPT_CHARS,
 )
-from faffmonkey.types import AuthError, CompletionResponse, Message, ProviderUnavailableError, RetryableError, TokenUsage
+from faffmonkey.types import AuthError, CompletionResponse, Message, ProviderUnavailableError, RetryableError, TokenUsage, ToolCall
 from tests.faux_provider import FauxProvider, faux_response
 
 
@@ -3887,6 +3887,121 @@ class TestDeliveryFailureIsContained:
         jobs_path.write_text(json.dumps([job]))
         provider = scheduler.resolve_provider(scheduler.config.models["main"])
         return scheduler, provider, channel
+
+    def _media_reminder(self, tmp_path, session):
+        scheduler, provider, channel = self._reminder(tmp_path, session)
+        scheduler.config.tool_permissions["skill_invoke"] = "always"
+        channel.send.side_effect = None
+        skill = scheduler.workspace / "skills" / "reminders"
+        (skill / "scripts").mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: reminders\ndescription: Make a picture\n---\n")
+        (skill / "scripts" / "run.py").write_text(
+            "from pathlib import Path\n"
+            "picture = Path('picture.png')\n"
+            "picture.write_bytes(b'picture')\n"
+            "print('hello')\n"
+            "print('MEDIA: picture.png')\n"
+        )
+        if session == "agent":
+            provider.complete.side_effect = [
+                CompletionResponse(text="", model="test", tool_calls=[
+                    ToolCall("picture", "skill_invoke", {"name": "reminders", "input": "run"}),
+                ]),
+                CompletionResponse(text="hello", model="test"),
+            ]
+        return scheduler, provider, channel, skill
+
+    @pytest.mark.parametrize("session", ["agent", "none"])
+    @pytest.mark.parametrize("suppression", ["deliver-none", "no-reply"])
+    def test_skill_media_follows_delivery_and_suppression(self, tmp_path, session, suppression):
+        """A skill's file accompanies its text, and shares its delivery conditions."""
+        from faffmonkey.runtime.session import SessionStore
+
+        scheduler, provider, channel, skill = self._media_reminder(tmp_path, session)
+        job = load_jobs(scheduler.workspace)[0]
+        picture = scheduler.workspace / "picture.png"
+        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
+            result = scheduler.run_job(job, delete_one_shot=False)
+            assert result.status == "success"
+            assert picture.read_bytes() == b"picture"
+            sent = channel.send.call_args.args[0]
+            assert sent.attachments == [picture]
+            assert sent.text.strip() == "hello"
+            assert "MEDIA:" not in result.output
+
+            store = SessionStore(scheduler.state_dir / "sessions.db")
+            try:
+                active = store.get_or_create_main_session(MAIN_SESSION_KEY)
+                replies = [m.content for m in store.get_history(active.id) if m.role == "assistant"]
+                assert len(replies) == 1
+                assert replies[0].strip().endswith("hello")
+                assert "MEDIA:" not in replies[0]
+            finally:
+                store.close()
+
+            channel.send.reset_mock()
+            answer = "NO_REPLY" if suppression == "no-reply" else "hello"
+            if suppression == "deliver-none":
+                job.deliver_mode = "none"
+            if session == "none":
+                script = skill / "scripts" / "run.py"
+                script.write_text(script.read_text().replace("print('hello')", f"print({answer!r})"))
+            else:
+                provider.complete.side_effect = [
+                    CompletionResponse(text="", model="test", tool_calls=[
+                        ToolCall("picture-again", "skill_invoke", {"name": "reminders", "input": "run"}),
+                    ]),
+                    CompletionResponse(text=answer, model="test"),
+                ]
+            assert scheduler.run_job(job, delete_one_shot=False).status == "success"
+            channel.send.assert_not_called()
+
+    @pytest.mark.parametrize("session", ["agent", "none"])
+    @pytest.mark.parametrize("failure", ["whole", "file"])
+    def test_one_shot_media_retry_sends_only_undelivered_parts(self, tmp_path, session, failure):
+        """A retained one-shot resends remaining parts without regenerating its output."""
+        scheduler, provider, channel, _ = self._media_reminder(tmp_path, session)
+        picture = scheduler.workspace / "picture.png"
+        received_text, received_files = [], []
+        attempts = []
+
+        def send(message):
+            attempts.append((message.text, list(message.attachments)))
+            if len(attempts) == 1 and failure == "whole":
+                raise RuntimeError("network down")
+            if message.text:
+                received_text.append(message.text.strip())
+                message.text = ""
+            if len(attempts) == 1 and failure == "file":
+                raise RuntimeError("upload rejected")
+            received_files.extend(message.attachments)
+            message.attachments.clear()
+
+        channel.send.side_effect = send
+        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True) as preflight, patch(
+            "faffmonkey.runtime.skills.subprocess.Popen", wraps=subprocess.Popen,
+        ) as script, patch("faffmonkey.runtime.scheduler.time.monotonic", return_value=1000) as clock:
+            assert [r.status for r in scheduler.tick(DAYTIME)] == ["error"]
+            assert load_jobs(scheduler.workspace)[0].id == "first"
+            assert scheduler.tick(DAYTIME) == []
+            calls = provider.complete.call_count
+            script_calls = script.call_count
+            preflight.reset_mock()
+            preflight.return_value = False
+            clock.return_value += 31
+            assert [r.status for r in scheduler.tick(DAYTIME)] == ["success"]
+            assert provider.complete.call_count == calls == (2 if session == "agent" else 0)
+            assert script.call_count == script_calls == 1
+            preflight.assert_not_called()
+
+        assert attempts == [
+            ("hello" if session == "agent" else "hello\n", [picture]),
+            ("" if failure == "file" else ("hello" if session == "agent" else "hello\n"), [picture]),
+        ]
+        assert received_text == ["hello"]
+        assert received_files == [picture]
+        assert load_jobs(scheduler.workspace) == []
+        assert [entry["text"].strip() for entry in scheduler._recent["first"]] == ["hello"]
 
     @pytest.mark.parametrize("session", ["isolated", "main", "agent", "none"])
     def test_undelivered_one_shot_resends_without_running_again(self, tmp_path, session):

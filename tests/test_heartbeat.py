@@ -10,7 +10,7 @@ import pytest
 from faffmonkey.config import CompactionConfig, Config, HeartbeatConfig, ModelConfig
 from faffmonkey.runtime.scheduler import CronJob, Scheduler, _load_triggers, _run_heartbeat, recent_cron_runs
 from faffmonkey.runtime.rollover import Chunk, settle_chunk
-from faffmonkey.types import CompletionResponse, ProviderUnavailableError
+from faffmonkey.types import CompletionResponse, ProviderUnavailableError, ToolCall
 from tests.faux_provider import FauxProvider, faux_response
 
 import importlib
@@ -531,6 +531,49 @@ class TestHeartbeatTick:
         result = self._run(scheduler, self._job(), _fake_watchdog(["poke (occasion): look"]))
 
         assert result.status == "success"
+        scheduler.channels["telegram"].send.assert_not_called()
+
+    @pytest.mark.parametrize("suppression", ["deliver-none", "no-reply"])
+    def test_wake_delivers_its_skill_files_with_its_answer(self, tmp_path, suppression):
+        """Heartbeat files accompany an announced answer and stay silent with a suppressed answer."""
+        scheduler, provider, workspace = self._scheduler(tmp_path)
+        scheduler.config.tool_permissions["skill_invoke"] = "always"
+        skill = workspace / "skills" / "picture"
+        (skill / "scripts").mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: picture\ndescription: Make an image\n---\n")
+        (skill / "scripts" / "run.py").write_text(
+            "from pathlib import Path\n"
+            "Path('heartbeat.png').write_bytes(b'heartbeat')\n"
+            "print('MEDIA: heartbeat.png')\n"
+        )
+        from faffmonkey.runtime.skills import invoke
+
+        watchdog_fn = _fake_watchdog(["picture: ready"])
+
+        def invoke_skill(ws, name, action, **kwargs):
+            if name == "heartbeat":
+                return watchdog_fn(ws, name, action, **kwargs)
+            return invoke(ws, name, action, **kwargs)
+
+        def responses(answer):
+            return [
+                CompletionResponse(text="", model="test", tool_calls=[
+                    ToolCall("picture", "skill_invoke", {"name": "picture", "input": "run"}),
+                ]),
+                CompletionResponse(text=answer, model="test"),
+            ]
+
+        provider.complete.side_effect = responses("Here is the picture.")
+        assert self._run(scheduler, self._job(), invoke_skill).status == "success"
+        sent = scheduler.channels["telegram"].send.call_args.args[0]
+        assert sent.text == "Here is the picture."
+        assert sent.attachments == [workspace / "heartbeat.png"]
+        assert sent.attachments[0].read_bytes() == b"heartbeat"
+
+        scheduler.channels["telegram"].send.reset_mock()
+        provider.complete.side_effect = responses("NO_REPLY" if suppression == "no-reply" else "Here it is.")
+        job = self._job(deliver_mode="none" if suppression == "deliver-none" else "announce")
+        assert self._run(scheduler, job, invoke_skill).status == "success"
         scheduler.channels["telegram"].send.assert_not_called()
 
     def test_wake_consumes_only_the_triggers_it_was_handed(self, tmp_path):

@@ -859,7 +859,10 @@ commands take `--prompt`/`--output` (edit adds `--input`) and print
 channel attachments, so a generated image is sent rather than merely
 named. A direct `/skill <name> <action>` run sends the same files with
 its reply, even when the script exits non-zero, and leaves the `MEDIA:`
-lines out of the reply text. Skills declaring a `requires` block (env
+lines out of the reply text. Cron announcements, including the heartbeat's
+agent turn, send the skill's files with the delivered message too. Files
+share the text's delivery conditions: `announce` and an answer other than
+`NO_REPLY`. Skills declaring a `requires` block (env
 vars, binaries) are filtered out of the catalog when the host does not
 satisfy it, instead
 of being offered and then failing. A required env var counts as
@@ -888,14 +891,15 @@ and is what LLM-written JSON produces), only `session: "none"` reads
 `skill`, and every other mode needs a `prompt`. A rejected job is
 logged and skipped, and its rejection is also raised as a heartbeat trigger.
 
-Session modes: `agent` (ephemeral tool-capable turn, the default, and
-the only mode that can invoke skills or write files), `isolated` (fresh
-context, completion-only), `main` (in the live conversation,
-completion-only), `none` (no LLM; runs the skill's `run` script
-directly, zero tokens). A skill's `run` script is its unattended entry
+Session modes: `agent` (ephemeral tool-capable turn, the default),
+`isolated` (fresh context, completion-only), `main` (in the live
+conversation, completion-only), `none` (no LLM; runs the skill's `run`
+script directly, zero tokens). A skill's `run` script is its unattended entry
 point: it takes no arguments, keeps its settings and state in
 `SKILL_DATA`, and prints either `NO_REPLY` or a message. With `announce`
-the message is delivered as written and `NO_REPLY` sends nothing, which
+the message is delivered with its `MEDIA:` lines removed and their files
+attached; the recorded conversation also leaves those lines out.
+`NO_REPLY` sends neither text nor files, which
 makes a `none` job a zero-token watch; empty output is recorded as a
 failed run.
 
@@ -954,10 +958,14 @@ provider hiccup is unrecoverable. `faff cron run` never deletes one
 either: testing a reminder is when you least expect to lose it. A
 delivery that raises is caught, logged and recorded as a failed run,
 not allowed to abort the rest of the tick. A one-shot keeps its message
-in memory and resends it after backoff without running its model or skill
-again. A restart runs the retained job again, including its model or
-skill; the pending message is not persisted. Removing the job from
-jobs.json discards its pending message. A channel that is not running
+and file paths in memory and resends after backoff without running its
+model or skill again. Telegram and Discord remove confirmed text chunks
+and files from the pending message as each arrives. After a partial send,
+the retry sends only the remaining parts: if text arrived but a file
+failed, the text is not repeated. A restart runs the retained job again,
+including its model or skill; the pending message and file paths are not
+persisted. Removing the job from jobs.json discards its pending delivery.
+A channel that is not running
 remains a configuration error: the one-shot is deleted and its output
 is returned on the error RunLog. A scheduler-driven deletion
 does not announce itself as a jobs.json edit. A tick stops at the next

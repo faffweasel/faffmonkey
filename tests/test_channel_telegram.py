@@ -141,6 +141,43 @@ class TestSend:
             ch.send(OutboundMessage(text="reply"))
         ch._app.bot.send_message.assert_not_called()
 
+    @pytest.mark.parametrize("failure,split", [
+        ("text", "hard-cut"), ("text", "newline"), ("file", "hard-cut"),
+    ])
+    def test_retry_keeps_only_parts_not_confirmed_sent(self, tmp_path, failure, split):
+        """Retrying a partial send delivers every text chunk and file once."""
+        ch = self._sending_channel()
+        first, second = tmp_path / "first.png", tmp_path / "second.png"
+        first.write_bytes(b"first")
+        second.write_bytes(b"second")
+        first_chunk = "a" * (4095 if split == "newline" else 4096)
+        text = first_chunk + ("\n" if split == "newline" else "") + "b" * 4096
+        message = OutboundMessage(text=text, attachments=[first, second])
+        delivered = MagicMock()
+        failed = MagicMock()
+        failed.result.side_effect = RuntimeError("network down")
+        successes = 1 if failure == "text" else 3
+        with patch("contrib.channel_telegram.time.sleep"), patch(
+            "contrib.channel_telegram.asyncio.run_coroutine_threadsafe",
+            side_effect=[delivered] * successes + [failed] * SEND_ATTEMPTS,
+        ):
+            with pytest.raises(RuntimeError, match="network down"):
+                ch.send(message)
+        assert message.text == ("b" * 4096 if failure == "text" else "")
+        assert message.attachments == ([first, second] if failure == "text" else [second])
+        initial_text = [c.kwargs["text"] for c in ch._app.bot.send_message.call_args_list]
+        assert initial_text[0] == first_chunk
+        assert initial_text.count(first_chunk) == 1
+        ch._app.bot.reset_mock()
+        self._patched_send(ch, message)
+        assert [c.kwargs["text"] for c in ch._app.bot.send_message.call_args_list] == (
+            ["b" * 4096] if failure == "text" else []
+        )
+        assert [c.kwargs["filename"] for c in ch._app.bot.send_document.call_args_list] == (
+            ["first.png", "second.png"] if failure == "text" else ["second.png"]
+        )
+        assert message.text == "" and message.attachments == []
+
 
 class TestStop:
     def test_stop_uses_call_soon_threadsafe(self):

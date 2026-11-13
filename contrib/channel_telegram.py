@@ -234,11 +234,17 @@ class TelegramChannel:
         chat_id = int(message.group_id) if message.group_id else self._last_chat_id
         if chat_id is None:
             raise RuntimeError("telegram has no known private chat")
-        for chunk in _split_message(message.text):
+        # Leave only unconfirmed parts in the message, so a retained cron
+        # delivery can resume after a partial send.
+        chunks = _split_message(message.text)
+        for index, chunk in enumerate(chunks):
             self._submit(
                 lambda c=chunk: self._app.bot.send_message(chat_id=chat_id, text=c),
                 "send_message",
             )
+            message.text = message.text[len(chunk):]
+            if index + 1 < len(chunks):
+                message.text = message.text[message.text.index(chunks[index + 1]):]
         if message.audio is not None:
             audio = message.audio
             if message.audio_mime == "audio/ogg":
@@ -256,7 +262,8 @@ class TelegramChannel:
                     ),
                     "send_audio",
                 )
-        for path in message.attachments:
+        while message.attachments:
+            path = message.attachments[0]
             # Read once, wrap per attempt: a retry cannot re-read a buffer
             # the attempt before it consumed.
             data = Path(path).read_bytes()
@@ -267,6 +274,7 @@ class TelegramChannel:
                 ),
                 "send_document",
             )
+            del message.attachments[0]
 
     def _load_chat_id(self) -> int | None:
         """Restore the owner's private chat so announcements can arrive
