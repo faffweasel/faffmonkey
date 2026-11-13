@@ -759,8 +759,8 @@ class TestSummaryFitsTheCompactionModel:
     a fraction of the conversation model's. No single summary request may
     exceed it, whatever the size of the history being summarised."""
 
-    _WINDOW = 1000
-    _BUDGET_CHARS = int(_WINDOW * 0.5 * 3.5)
+    _WINDOW = 4096
+    _BUDGET_TOKENS = _WINDOW // 2
 
     def _config(self, cheap_window: int = 100000):
         return _make_config(models={
@@ -776,32 +776,30 @@ class TestSummaryFitsTheCompactionModel:
             ),
         })
 
-    def _messages(self):
-        return [Message(role="user", content=f"turn {i}: " + "words " * 40) for i in range(40)]
+    def _messages(self, text: str = "words "):
+        return [Message(role="user", content=f"turn {i}: " + text * 40) for i in range(40)]
 
-    def test_a_large_head_is_folded_in_chunks(self):
+    @pytest.mark.parametrize("text", ["words ", "这是中文对话"], ids=["english", "chinese"])
+    def test_a_large_head_is_folded_in_chunks(self, text):
+        messages = self._messages(text)
         provider = FauxProvider([faux_response(text=f"summary {i}") for i in range(1, 30)])
-        result = _summarise(self._messages(), lambda mc: provider, self._config())
+        result = _summarise(messages, lambda mc: provider, self._config())
 
         assert len(provider.calls) > 1
         for req in provider.calls:
-            assert len(req.messages[1].content) <= self._BUDGET_CHARS
-        for previous, req in zip(provider.calls, provider.calls[1:]):
-            assert "<previous-summary>" in req.messages[0].content
+            assert count_tokens(req.messages[1].content) <= self._BUDGET_TOKENS
+        sent = "".join(req.messages[1].content for req in provider.calls)
+        assert sent == _serialize_messages(messages)
+        for i, req in enumerate(provider.calls[1:], start=1):
+            assert req.messages[0].content.startswith(
+                f"<previous-summary>\nsummary {i}\n"
+            )
         assert provider.calls[0].messages[0].content == _SUMMARY_PROMPT
-        assert provider.calls[1].messages[0].content.startswith(
-            "<previous-summary>\nsummary 1\n"
-        )
         assert result == f"summary {len(provider.calls)}"
 
-    def test_nothing_of_the_head_is_dropped(self):
-        provider = FauxProvider([faux_response(text="s")] * 30)
-        _summarise(self._messages(), lambda mc: provider, self._config())
-        sent = "\n".join(req.messages[1].content for req in provider.calls)
-        for i in range(40):
-            assert f"turn {i}:" in sent
-
     def test_the_cheap_tier_is_chunked_to_its_own_window(self):
+        cheap_window = self._WINDOW // 2
+        messages = self._messages("这是中文对话")
         cheap = FauxProvider([faux_response(text=f"cheap {i}") for i in range(1, 30)])
 
         def provider_fn(mc):
@@ -809,14 +807,18 @@ class TestSummaryFitsTheCompactionModel:
                 raise RuntimeError("tier 1 down")
             return cheap
 
-        result = _summarise(self._messages(), provider_fn, self._config(cheap_window=self._WINDOW))
+        result = _summarise(messages, provider_fn, self._config(cheap_window=cheap_window))
         assert len(cheap.calls) > 1
         for req in cheap.calls:
-            assert len(req.messages[1].content) <= self._BUDGET_CHARS
+            assert count_tokens(req.messages[1].content) <= cheap_window // 2
+        assert "".join(req.messages[1].content for req in cheap.calls) == _serialize_messages(messages)
         assert cheap.calls[0].messages[0].content == _AGGRESSIVE_PROMPT
         assert result == f"cheap {len(cheap.calls)}"
 
     def test_an_empty_reply_mid_way_fails_the_tier(self):
+        messages = self._messages() * 3
+        chunks = _input_chunks(_serialize_messages(messages), self._WINDOW)
+        assert len(chunks) >= 3
         provider = FauxProvider([faux_response(text="s1"), faux_response(text="")] + [faux_response(text="never")] * 30)
         config = self._config()
 
@@ -825,13 +827,41 @@ class TestSummaryFitsTheCompactionModel:
                 raise RuntimeError("cheap down")
             return provider
 
-        assert _summarise(self._messages(), provider_fn, config) is None
+        assert _summarise(messages, provider_fn, config) is None
+        assert len(provider.calls) == 2
+        assert [req.messages[1].content for req in provider.calls] == chunks[:2]
 
-    def test_a_single_oversized_line_is_split(self):
-        chunks = _input_chunks("a" * 10000, self._WINDOW)
+    @pytest.mark.parametrize("text", ["a", "中"], ids=["ascii", "chinese"])
+    def test_a_single_oversized_line_is_split(self, text):
+        serialised = text * 10000
+        chunks = _input_chunks(serialised, self._WINDOW)
         assert len(chunks) > 1
-        assert all(len(c) <= self._BUDGET_CHARS for c in chunks)
-        assert "".join(chunks) == "a" * 10000
+        assert all(count_tokens(c) <= self._BUDGET_TOKENS for c in chunks)
+        assert "".join(chunks) == serialised
+
+    def test_lines_that_fit_are_kept_whole(self):
+        lines = [f"turn {i}: " + "中" * 1500 + "\n" for i in range(3)]
+        assert _input_chunks("".join(lines), self._WINDOW) == lines
+
+    @pytest.mark.parametrize(
+        "serialised",
+        [
+            "", "\n\n", "short\n\nlast\n", "first\r\nsecond\r\n",
+            "before\n" + "中" * 5000 + "\n\nafter\n",
+            "中" * 2048 + "\n",
+        ],
+        ids=["empty", "blank", "trailing", "crlf", "oversized", "boundary"],
+    )
+    def test_line_endings_survive_chunking(self, serialised):
+        chunks = _input_chunks(serialised, self._WINDOW)
+        assert all(count_tokens(c) <= self._BUDGET_TOKENS for c in chunks)
+        assert "".join(chunks) == serialised
+
+    def test_the_budget_has_a_floor_of_1024_tokens(self):
+        serialised = "中" * 2048
+        chunks = _input_chunks(serialised, context_window=1000)
+        assert [count_tokens(c) for c in chunks] == [1024, 1024]
+        assert "".join(chunks) == serialised
 
 
 class TestTimestampPreservation:

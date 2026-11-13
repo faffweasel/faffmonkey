@@ -501,33 +501,45 @@ def _strip_orphaned_tool_messages(tail: list[Message]) -> list[Message]:
     return tail
 
 
-# Estimate input size at 3.5 characters per token, targeting half the
-# context window to leave room for prompts, the running summary and
-# the reply. Character-based sizing does not guarantee a token limit.
-_CHARS_PER_TOKEN = 3.5
+# Half the context window leaves room for the prompt, the running summary
+# and the reply.
 _SUMMARY_INPUT_FRACTION = 0.5
 
 
 def _input_chunks(serialised: str, context_window: int) -> list[str]:
-    """Split the summariser's input using a character-based token estimate."""
-    budget = max(int(context_window * _SUMMARY_INPUT_FRACTION * _CHARS_PER_TOKEN), 1024)
+    """Keep lines whole where possible within the summariser's token budget."""
+    budget = max(int(context_window * _SUMMARY_INPUT_FRACTION), 1024)
     chunks: list[str] = []
     current: list[str] = []
     size = 0
-    for line in serialised.split("\n"):
-        while len(line) > budget:
-            if current:
-                chunks.append("\n".join(current))
-                current, size = [], 0
-            chunks.append(line[:budget])
-            line = line[budget:]
-        if current and size + len(line) + 1 > budget:
-            chunks.append("\n".join(current))
+    for line in serialised.splitlines(keepends=True):
+        line_tokens = count_tokens(line)
+        # Per-line rounding makes this sum an upper bound for the joined text.
+        if current and size + line_tokens > budget:
+            chunks.append("".join(current))
             current, size = [], 0
+        if line_tokens > budget:
+            # Bound prefix probes using the line's average token density;
+            # higher local density only requires halving these short probes.
+            piece_chars = len(line) * budget // line_tokens
+            start = 0
+            while start < len(line):
+                end = min(start + piece_chars, len(line))
+                piece = line[start:end]
+                piece_tokens = count_tokens(piece)
+                while piece_tokens > budget:
+                    end = start + (end - start) // 2
+                    piece = line[start:end]
+                    piece_tokens = count_tokens(piece)
+                if end == len(line):
+                    line, line_tokens = piece, piece_tokens
+                    break
+                chunks.append(piece)
+                start = end
         current.append(line)
-        size += len(line) + 1
-    if current:
-        chunks.append("\n".join(current))
+        size += line_tokens
+    if current or not chunks:
+        chunks.append("".join(current))
     return chunks
 
 

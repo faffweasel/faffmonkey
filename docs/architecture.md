@@ -350,8 +350,8 @@ sees. The window is the turn model's: a cron job on another slot or a
 `/model` switch mid-session is sized from its own model.
 
 The summary request is chunked to the compaction model's window (half of
-it per request, in characters through the same ratio `count_tokens`
-uses), each chunk folded into the running summary with the re-summary
+it per request, measured with `count_tokens`), each chunk folded into the
+running summary with the re-summary
 prompt. The compaction slot is normally `cheap`, whose window can be a
 fraction of the conversation model's; a single request holding the whole
 head is refused by exactly the pairings that need summarising most.
