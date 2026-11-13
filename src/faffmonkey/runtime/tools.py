@@ -9,7 +9,6 @@ import json
 import logging
 import lzma
 import os
-import os.path
 import re
 import shlex
 import shutil
@@ -212,18 +211,21 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 # rewriting SOUL.md or IDENTITY.md, and chmod 444 is the opt-in for a file
 # the operator wants frozen.
 _PROTECTED_PATHS = frozenset({
-    "state/.env".casefold(),
-    "state/config.json".casefold(),
-    "config/jobs.json".casefold(),
+    ("state", ".env"),
+    ("state", "config.json"),
+    ("config", "jobs.json"),
 })
+
+
+def _path_parts(relative_path: str) -> tuple[str, ...]:
+    return tuple(part.casefold() for part in Path(relative_path).parts)
 
 
 def _protected_hint(relative_path: str) -> str:
     """What the agent should do instead. Say plainly that no approval
     unlocks the file: a hint that implies one sends the agent to ask,
     retry, and fail again."""
-    normalised = os.path.normpath(relative_path.replace("\\", "/")).casefold()
-    if normalised == "config/jobs.json":
+    if _path_parts(relative_path) == ("config", "jobs.json"):
         return (
             "Cron jobs are managed with the cron-manager skill: "
             "update <id> '<json patch>', add, remove, enable, disable. "
@@ -236,8 +238,7 @@ def _protected_hint(relative_path: str) -> str:
 
 
 def _is_protected(relative_path: str) -> bool:
-    normalised = os.path.normpath(relative_path.replace("\\", "/")).casefold()
-    return normalised in _PROTECTED_PATHS
+    return _path_parts(relative_path) in _PROTECTED_PATHS
 
 
 _SMART_QUOTES = str.maketrans({
@@ -650,12 +651,12 @@ def _safe_write_bytes(path: Path, content: bytes) -> None:
 
 
 def _ignore_symlinks(directory: str, names: list[str]) -> list[str]:
-    return [n for n in names if os.path.islink(os.path.join(directory, n))]
+    return [n for n in names if (Path(directory) / n).is_symlink()]
 
 
 def _contains_protected(relative_dir: str) -> bool:
-    prefix = os.path.normpath(relative_dir).casefold() + "/"
-    return any(p.startswith(prefix) for p in _PROTECTED_PATHS)
+    parts = _path_parts(relative_dir)
+    return any(len(p) > len(parts) and p[:len(parts)] == parts for p in _PROTECTED_PATHS)
 
 
 def _hash_workspace_path(p: Path) -> str:

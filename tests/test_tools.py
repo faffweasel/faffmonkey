@@ -1728,8 +1728,12 @@ class TestIsProtected:
     def test_workspace_subdir_not_protected(self):
         assert _is_protected("docs/readme.md") is False
 
-    def test_backslash_normalised(self):
-        assert _is_protected("state\\.env") is True
+    @pytest.mark.parametrize("path", [
+        r"state\.env", r"State\config.json", r"config\jobs.json",
+        r"x\..\config\jobs.json",
+    ])
+    def test_backslash_is_part_of_a_name(self, path):
+        assert _is_protected(path) is False
 
     def test_dot_slash_normalised(self):
         assert _is_protected("./config/jobs.json") is True
@@ -3520,7 +3524,12 @@ class TestWorkspacePathGuards:
         "file_write", "file_edit", "file_copy", "file_move", "file_delete",
         "archive_extract", "web_fetch",
     ])
-    @pytest.mark.parametrize("path", ["config/jobs.json", "state/commands.json"])
+    @pytest.mark.parametrize("path", [
+        "config/jobs.json", "Config/Jobs.JSON", "CONFIG/JOBS.JSON",
+        "./config/jobs.json", "config//jobs.json", "./Config//Jobs.JSON",
+        "state/commands.json", "state/.env", "State/.ENV",
+        "./state/.env", "state//.env", "./STATE//.ENV",
+    ])
     def test_modifying_tools_refuse_jobs_and_state_without_changing_files(self, ws, tool, path):
         """Every workspace-modifying tool refuses config/jobs.json and state/ paths without changing files."""
         target = ws / path
@@ -3544,21 +3553,67 @@ class TestWorkspacePathGuards:
         with patch.object(registry, "_open_fetch") as fetch:
             result = _call(registry, tool, **arguments)
         assert result.is_error
-        if path == "config/jobs.json":
+        if "jobs.json" in path.casefold():
             assert result.content == (
-                "protected file: config/jobs.json. "
+                f"protected file: {path}. "
                 "Cron jobs are managed with the cron-manager skill: "
                 "update <id> '<json patch>', add, remove, enable, disable. "
                 "File tools never write this file and no approval changes that."
             )
         else:
             assert result.content == (
-                "path rejected: state/commands.json. state/ is "
+                f"path rejected: {path}. state/ is "
                 "outside the workspace and only the operator edits it; "
                 "tell the user what to put there."
             )
         assert {p.relative_to(ws): p.read_bytes() for p in ws.rglob("*") if p.is_file()} == before
         fetch.assert_not_called()
+
+    @pytest.mark.parametrize("path", [
+        r"config\jobs.json", r"x\..\config\jobs.json",
+        r"state\.env", r"State\config.json", r"notes\..\todo.md",
+        "config/other.json",
+    ])
+    def test_file_write_preserves_literal_names_and_the_cron_file(self, ws, path):
+        jobs = ws / "config" / "jobs.json"
+        jobs.parent.mkdir()
+        jobs.write_bytes(b"[]")
+        result = _call(_registry(ws, {"file_write": "always"}, wrap=False),
+                       "file_write", path=path, content="{}")
+        assert not result.is_error, result.content
+        assert (ws / path).read_bytes() == b"{}"
+        assert jobs.read_bytes() == b"[]"
+        assert {p.relative_to(ws) for p in ws.rglob("*") if p.is_file()} == {
+            Path("config/jobs.json"), Path(path),
+        }
+
+    @pytest.mark.parametrize("tool", ["file_copy", "file_move"])
+    def test_backslash_destination_preserves_the_cron_file(self, ws, tool):
+        jobs = ws / "config" / "jobs.json"
+        jobs.parent.mkdir()
+        jobs.write_bytes(b"[]")
+        (ws / "source").write_bytes(b"{}")
+        result = _call(_registry(ws, {tool: "always"}, wrap=False), tool,
+                       source="source", destination=r"config\jobs.json")
+        assert not result.is_error, result.content
+        assert (ws / r"config\jobs.json").read_bytes() == b"{}"
+        assert jobs.read_bytes() == b"[]"
+        assert (ws / "source").exists() == (tool == "file_copy")
+
+    @pytest.mark.parametrize("tool", ["file_delete", "file_move"])
+    @pytest.mark.parametrize("directory", ["config", "Config", "CONFIG", "./Config//"])
+    @pytest.mark.parametrize("stored_directory", ["config", "Config"])
+    def test_directory_containing_cron_file_cannot_be_removed(self, ws, tool, directory, stored_directory):
+        jobs = ws / stored_directory / "jobs.json"
+        jobs.parent.mkdir()
+        jobs.write_bytes(b"[]")
+        arguments = ({"path": directory, "recursive": True} if tool == "file_delete"
+                     else {"source": directory, "destination": "moved"})
+        result = _call(_registry(ws, {tool: "always"}, wrap=False), tool, **arguments)
+        assert result.is_error
+        assert result.content == f"path rejected: {directory} contains a protected file"
+        assert jobs.read_bytes() == b"[]"
+        assert not (ws / "moved").exists()
 
     def test_file_read_extensions_allowed(self, ws):
         ext_dir = ws / "extensions" / "my-ext"
@@ -4658,6 +4713,39 @@ class TestArchiveExtract:
             assert "protected archive member" in result.content and "jobs.json" in result.content
             assert '<untrusted nonce="' in result.content
         assert set(ws.parent.rglob("*")) == before
+
+    @pytest.mark.parametrize("format", ["zip", "tar"])
+    @pytest.mark.parametrize("destination", ["config", "CONFIG", "./Config//"])
+    @pytest.mark.parametrize("member", ["jobs.json", "Jobs.JSON", "./JOBS.json", "./jobs.json//"])
+    def test_protected_members_refuse_case_and_separator_variations(self, ws, format, destination, member):
+        self._archive(ws, format, [("good", b"safe"), (member, b"[]")])
+        before = set(ws.rglob("*"))
+        result = self._extract(ws, path="download", destination=destination)
+        assert result.is_error
+        assert result.content == f"archive error: protected archive member: {member}"
+        assert set(ws.rglob("*")) == before
+
+    @pytest.mark.parametrize("format", ["zip", "tar"])
+    @pytest.mark.parametrize("destination, member", [
+        ("out", "config/jobs.json"), ("out", r"config\jobs.json"),
+        ("x", r"..\config\jobs.json"), ("config", r"sub\..\jobs.json"),
+    ])
+    def test_literal_members_are_written_at_the_destination(self, ws, format, destination, member):
+        jobs = ws / "config" / "jobs.json"
+        if destination != "config":
+            jobs.parent.mkdir()
+            jobs.write_bytes(b"[]")
+        self._archive(ws, format, [(member, b"{}")])
+        result = self._extract(ws, path="download", destination=destination)
+        assert not result.is_error, result.content
+        target = ws / destination / member
+        assert target.read_bytes() == b"{}"
+        assert {p.relative_to(ws / destination) for p in (ws / destination).rglob("*")
+                if p.is_file()} == {Path(member)}
+        if destination == "config":
+            assert not jobs.exists()
+        else:
+            assert jobs.read_bytes() == b"[]"
 
     @pytest.mark.parametrize("directory", [False, True])
     def test_existing_destination_is_never_replaced(self, ws, directory):
