@@ -474,7 +474,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="workspace directory (default: $FAFF_HOME/workspace)",
     )
     chat_parser.add_argument(
-        "--debug", action="store_true", default=False,
+        "--debug", action="store_true", default=argparse.SUPPRESS,
         help="log LLM request/response shape to stderr",
     )
     chat_parser.add_argument(

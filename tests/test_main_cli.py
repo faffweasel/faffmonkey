@@ -134,6 +134,34 @@ class TestArgResolution:
         assert args.path is None
 
 
+@pytest.mark.parametrize(("argv", "debug"), [
+    (["--debug", "chat"], True),
+    (["chat", "--debug"], True),
+    (["chat"], False),
+    (["--debug", "status"], True),
+])
+def test_parser_preserves_debug(argv: list[str], debug: bool) -> None:
+    """Debug works before or after chat and stays off when omitted."""
+    args = build_parser().parse_args(argv)
+    assert args.debug is debug
+
+
+def test_top_level_debug_reaches_chat_loop(
+    tmp_path: Path, conversation_runtime: Runtime, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A debug flag before chat enables request logging in the agent loop."""
+    monkeypatch.setenv("FAFF_HOME", str(tmp_path))
+    args = build_parser().parse_args(["--debug", "chat"])
+    with (
+        patch("faffmonkey.wiring.wire", return_value=conversation_runtime),
+        patch("faffmonkey.cli.__main__._build_agent_loop") as build_loop,
+    ):
+        cmd_chat(args)
+
+    build_loop.assert_called_once()
+    assert build_loop.call_args.kwargs["debug"] is True
+
+
 def test_chat_joins_main_session_under_main_session_lock(tmp_path: Path) -> None:
     """Terminal chat shares the main conversation and its session lock."""
     state_dir = tmp_path / "state"
