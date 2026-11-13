@@ -217,16 +217,6 @@ _PROTECTED_PATHS = frozenset({
     "config/jobs.json".casefold(),
 })
 
-_OPERATOR_PREFIXES = ("extensions/".casefold(),)
-
-
-def _is_operator_controlled(relative_path: str) -> bool:
-    normalised = os.path.normpath(relative_path.replace("\\", "/")).casefold()
-    for prefix in _OPERATOR_PREFIXES:
-        if normalised.startswith(prefix):
-            return True
-    return False
-
 
 def _protected_hint(relative_path: str) -> str:
     """What the agent should do instead. Say plainly that no approval
@@ -247,9 +237,7 @@ def _protected_hint(relative_path: str) -> str:
 
 def _is_protected(relative_path: str) -> bool:
     normalised = os.path.normpath(relative_path.replace("\\", "/")).casefold()
-    if normalised in _PROTECTED_PATHS:
-        return True
-    return any(normalised.startswith(prefix) for prefix in _OPERATOR_PREFIXES)
+    return normalised in _PROTECTED_PATHS
 
 
 _SMART_QUOTES = str.maketrans({
@@ -1268,12 +1256,6 @@ class ToolRegistry:
                 ),
                 is_error=True,
             )
-        if _is_operator_controlled(rel_resolved):
-            return ToolResult(
-                id=call_id,
-                content="extensions/ is operator-controlled and cannot be modified by file tools.",
-                is_error=True,
-            )
         if _is_protected(rel_resolved):
             return ToolResult(
                 id=call_id,
@@ -1431,7 +1413,7 @@ class ToolRegistry:
                     seen.add(member_path)
                     if dst is not None:
                         relative = str(dst.relative_to(self._workspace.resolve()) / member_path)
-                        if _is_protected(relative) or _is_operator_controlled(relative):
+                        if _is_protected(relative):
                             raise ValueError(f"protected archive member: {name}")
                     if len(members) >= MAX_ARCHIVE_MEMBERS:
                         raise ValueError(f"archive exceeds {MAX_ARCHIVE_MEMBERS} entries at member: {name}")

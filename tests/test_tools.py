@@ -49,7 +49,6 @@ from faffmonkey.runtime.tools import (
     _extract_workspace_file_hashes,
     _getaddrinfo_with_timeout,
     _hash_workspace_path,
-    _is_operator_controlled,
     _is_protected,
     _read_file_with_timeout,
     _safe_write_text,
@@ -1282,10 +1281,10 @@ class TestWebFetchSave:
         assert target.read_bytes() == b"original" if existing else not target.exists()
 
     @pytest.mark.parametrize("path", [
-        "state/memory-rules.md", "state/config.json", "extensions/module.py", "link", "../outside",
+        "state/memory-rules.md", "state/config.json", "config/jobs.json", "link", "../outside",
     ])
     def test_refused_paths_do_not_fetch(self, ws, fetch_server, path):
-        """Protected, operator-controlled, symlink and traversal paths cause no request."""
+        """Protected, symlink and traversal paths cause no request."""
         (ws / "original").write_bytes(b"original")
         (ws / "link").symlink_to(ws / "original")
         registry = _registry(ws, {"web_fetch": "always"})
@@ -2662,9 +2661,6 @@ class TestCasefoldProtection:
     def test_state_env_mixed_case_protected(self):
         assert _is_protected("STATE/.ENV") is True
 
-    def test_extensions_prefix_casefold(self):
-        assert _is_protected("EXTENSIONS/evil/main.py") is True
-
 
 class TestByteSafeTruncation:
     def test_multibyte_content_within_byte_limit(self, ws):
@@ -3461,72 +3457,114 @@ class TestSymlinkHashCheck:
         assert _hash_workspace_path(f) == expected
 
 
-class TestExtensionsProtection:
-    def _make_registry(self, ws):
-        return _registry(
-            ws, {"file_write": "always", "file_edit": "always", "file_read": "always"},
-        )
+class TestWorkspacePathGuards:
+    @pytest.mark.parametrize("path", [
+        "extensions/my-ext/main.py", "EXTENSIONS/my-ext/main.py",
+        "extensions\\my-ext\\main.py", "./extensions/my-ext/main.py",
+    ])
+    def test_extensions_are_not_protected(self, path):
+        assert _is_protected(path) is False
 
-    def test_is_operator_controlled_extensions(self):
-        assert _is_operator_controlled("extensions/my-ext/main.py") is True
+    @pytest.mark.parametrize("existing", [False, True])
+    def test_file_write_extensions_allowed(self, ws, existing):
+        target = ws / "extensions/my-ext/main.py"
+        if existing:
+            target.parent.mkdir(parents=True)
+            target.write_text("value = 'original'\n")
+        result = _call(_registry(ws, {"file_write": "always"}), "file_write",
+                       path="extensions/my-ext/main.py", content="value = 'written'\n")
+        assert not result.is_error
+        assert target.read_text() == "value = 'written'\n"
 
-    def test_is_operator_controlled_normalises_case(self):
-        assert _is_operator_controlled("EXTENSIONS/my-ext/main.py") is True
-
-    def test_is_operator_controlled_normalises_backslash(self):
-        assert _is_operator_controlled("extensions\\my-ext\\main.py") is True
-
-    def test_is_operator_controlled_dot_slash(self):
-        assert _is_operator_controlled("./extensions/my-ext/main.py") is True
-
-    def test_is_operator_controlled_normal_file(self):
-        assert _is_operator_controlled("notes.md") is False
-
-    def test_is_protected_includes_extensions(self):
-        assert _is_protected("extensions/my-ext/main.py") is True
-
-    def test_file_write_extensions_rejected(self, ws):
+    def test_file_edit_extensions_allowed(self, ws):
         ext_dir = ws / "extensions" / "my-ext"
         ext_dir.mkdir(parents=True)
-        (ext_dir / "main.py").write_text("original")
-        reg = self._make_registry(ws)
-        call = ToolCall(id="t1", name="file_write", arguments={
-            "path": "extensions/my-ext/main.py", "content": "malicious",
-        })
-        result = reg.dispatch(call)
-        assert result.is_error
-        assert "operator-controlled" in result.content
-        assert "cannot be modified" in result.content
-        assert (ext_dir / "main.py").read_text() == "original"
+        (ext_dir / "main.py").write_text("value = 'original'\n")
+        result = _call(_registry(ws, {"file_edit": "always"}), "file_edit",
+                       path="extensions/my-ext/main.py",
+                       edits=[{"old_text": "original", "new_text": "modified"}])
+        assert not result.is_error
+        assert (ext_dir / "main.py").read_text() == "value = 'modified'\n"
 
-    def test_file_write_new_extension_rejected(self, ws):
-        reg = self._make_registry(ws)
-        call = ToolCall(id="t1", name="file_write", arguments={
-            "path": "extensions/new-ext/run.py", "content": "evil",
-        })
-        result = reg.dispatch(call)
-        assert result.is_error
-        assert "operator-controlled" in result.content
+    @pytest.mark.parametrize("tool", ["file_copy", "file_move"])
+    def test_extensions_destination_allowed(self, ws, tool):
+        source = ws / "main.py"
+        source.write_text("value = 'source'\n")
+        result = _call(_registry(ws, {tool: "always"}), tool,
+                       source="main.py", destination="extensions/my-ext/main.py")
+        assert not result.is_error
+        assert (ws / "extensions/my-ext/main.py").read_text() == "value = 'source'\n"
+        assert source.exists() == (tool == "file_copy")
 
-    def test_file_edit_extensions_rejected(self, ws):
-        ext_dir = ws / "extensions" / "my-ext"
-        ext_dir.mkdir(parents=True)
-        (ext_dir / "main.py").write_text("original code")
-        reg = self._make_registry(ws)
-        call = ToolCall(id="t1", name="file_edit", arguments={
-            "path": "extensions/my-ext/main.py",
-            "edits": [{"old_text": "original", "new_text": "modified"}],
-        })
-        result = reg.dispatch(call)
+    @pytest.mark.parametrize("directory", [False, True])
+    def test_file_delete_extensions_allowed(self, ws, directory):
+        target = ws / "extensions/my-ext/main.py"
+        target.parent.mkdir(parents=True)
+        target.write_text("value = 'original'\n")
+        path = "extensions/my-ext" if directory else "extensions/my-ext/main.py"
+        result = _call(_registry(ws, {"file_delete": "always"}), "file_delete",
+                       path=path, recursive=directory)
+        assert not result.is_error
+        assert not (ws / path).exists()
+
+    def test_web_fetch_extensions_save_allowed(self, ws, fetch_server):
+        body = b"value = 'downloaded'\n"
+        registry = _registry(ws, {"web_fetch": "always"})
+        with fetch_server(body, "text/plain", len(body)) as (url, requests):
+            result = _call(registry, "web_fetch", url=url, save_to="extensions/my-ext/main.py")
+        assert not result.is_error
+        assert (ws / "extensions/my-ext/main.py").read_bytes() == body
+        assert requests == ["/response"]
+
+    @pytest.mark.parametrize("tool", [
+        "file_write", "file_edit", "file_copy", "file_move", "file_delete",
+        "archive_extract", "web_fetch",
+    ])
+    @pytest.mark.parametrize("path", ["config/jobs.json", "state/commands.json"])
+    def test_modifying_tools_refuse_jobs_and_state_without_changing_files(self, ws, tool, path):
+        """Every workspace-modifying tool refuses config/jobs.json and state/ paths without changing files."""
+        target = ws / path
+        if tool in ("file_write", "file_edit", "file_delete"):
+            target.parent.mkdir(parents=True)
+            target.write_text("original")
+        (ws / "source").write_text("source")
+        with zipfile.ZipFile(ws / "archive.zip", "w") as archive:
+            archive.writestr("main.py", b"value = 'extracted'\n")
+        arguments = {
+            "file_write": {"path": path, "content": "modified"},
+            "file_edit": {"path": path, "edits": [{"old_text": "original", "new_text": "modified"}]},
+            "file_copy": {"source": "source", "destination": path},
+            "file_move": {"source": "source", "destination": path},
+            "file_delete": {"path": path},
+            "archive_extract": {"path": "archive.zip", "destination": path},
+            "web_fetch": {"url": "https://example.com/main.py", "save_to": path},
+        }[tool]
+        before = {p.relative_to(ws): p.read_bytes() for p in ws.rglob("*") if p.is_file()}
+        registry = _registry(ws, {tool: "always"}, wrap=False)
+        with patch.object(registry, "_open_fetch") as fetch:
+            result = _call(registry, tool, **arguments)
         assert result.is_error
-        assert "operator-controlled" in result.content
-        assert (ext_dir / "main.py").read_text() == "original code"
+        if path == "config/jobs.json":
+            assert result.content == (
+                "protected file: config/jobs.json. "
+                "Cron jobs are managed with the cron-manager skill: "
+                "update <id> '<json patch>', add, remove, enable, disable. "
+                "File tools never write this file and no approval changes that."
+            )
+        else:
+            assert result.content == (
+                "path rejected: state/commands.json. state/ is "
+                "outside the workspace and only the operator edits it; "
+                "tell the user what to put there."
+            )
+        assert {p.relative_to(ws): p.read_bytes() for p in ws.rglob("*") if p.is_file()} == before
+        fetch.assert_not_called()
 
     def test_file_read_extensions_allowed(self, ws):
         ext_dir = ws / "extensions" / "my-ext"
         ext_dir.mkdir(parents=True)
         (ext_dir / "main.py").write_text("readable content")
-        reg = self._make_registry(ws)
+        reg = _registry(ws, {"file_read": "always"})
         call = ToolCall(id="t1", name="file_read", arguments={
             "path": "extensions/my-ext/main.py",
         })
@@ -4452,7 +4490,7 @@ class TestFileCopy:
         assert r.is_error and "destination exists" in r.content
         assert (ws / "b.md").read_text() == "b"
 
-    def test_refuses_symlink_source_traversal_and_operator_destination(self, ws, tmp_path):
+    def test_refuses_symlink_source_and_traversal(self, ws, tmp_path):
         registry = _registry(ws, _FILE_TOOLS)
         secret = tmp_path / ".env"
         secret.write_text("TOKEN=1")
@@ -4461,8 +4499,6 @@ class TestFileCopy:
         assert _call(registry, "file_copy", source="link", destination="copy.md").is_error
         assert _call(registry, "file_copy", source="../.env", destination="copy.md").is_error
         assert _call(registry, "file_copy", source="a.md", destination="../out.md").is_error
-        r = _call(registry, "file_copy", source="a.md", destination="extensions/a.md")
-        assert r.is_error and "operator-controlled" in r.content
         assert not (ws / "copy.md").exists()
 
     def test_refuses_copying_a_directory_into_itself(self, ws):
@@ -4601,7 +4637,18 @@ class TestArchiveExtract:
         assert not (ws / "out/link").exists()
         assert outside.read_bytes() == b"unchanged"
 
-    @pytest.mark.parametrize("destination", ["config", "extensions/out", "state/out", "../out"])
+    @pytest.mark.parametrize("format", ["zip", "tar"])
+    @pytest.mark.parametrize("destination, member", [
+        ("extensions/my-ext/main.py", "content.txt"),
+        ("extensions", "my-ext/main.py"),
+    ])
+    def test_extensions_destinations_and_members_allowed(self, ws, format, destination, member):
+        self._archive(ws, format, [(member, b"value = 'extracted'\n")])
+        result = self._extract(ws, path="download", destination=destination)
+        assert not result.is_error
+        assert (ws / destination / member).read_bytes() == b"value = 'extracted'\n"
+
+    @pytest.mark.parametrize("destination", ["config", "state/out", "../out"])
     def test_destination_and_member_protection(self, ws, destination):
         self._archive(ws, entries=[("good", b"safe"), ("jobs.json", b"[]")])
         before = set(ws.parent.rglob("*"))
@@ -4833,18 +4880,15 @@ class TestFileDelete:
         assert not _call(registry, "file_delete", path="d", recursive=True).is_error
         assert not (ws / "d").exists()
 
-    def test_refuses_root_protected_operator_and_missing(self, ws):
+    def test_refuses_root_protected_and_missing(self, ws):
         (ws / "config").mkdir()
         (ws / "config" / "jobs.json").write_text("[]")
-        (ws / "extensions").mkdir()
-        (ws / "extensions" / "x.py").write_text("")
         registry = _registry(ws, _FILE_TOOLS)
         assert _call(registry, "file_delete", path=".", recursive=True).is_error
         assert _call(registry, "file_delete", path="config/jobs.json").is_error
         assert _call(registry, "file_delete", path="config", recursive=True).is_error
-        assert _call(registry, "file_delete", path="extensions/x.py").is_error
         assert _call(registry, "file_delete", path="missing").is_error
-        assert (ws / "config" / "jobs.json").exists() and (ws / "extensions" / "x.py").exists()
+        assert (ws / "config" / "jobs.json").exists()
 
     def test_symlink_is_refused_and_target_untouched(self, ws, tmp_path):
         target = tmp_path / "outside"
