@@ -317,7 +317,7 @@ Per-turn guidance does not restate size limits. The agent's `file_write`
 and `file_edit` refuse changes that worsen excess over `memory.limits`;
 rollover's writes are exempt. See [Tools](#tools) for the counting and refusal rules.
 
-Bootstrap tokens are counted (len/3.5 heuristic) against a hard 60%
+Bootstrap tokens are counted (estimated: 1 token per CJK character, 1 per 4 bytes of other UTF-8 text) against a hard 60%
 cap of the model's context window; overflow refuses to start with a
 per-file breakdown (`--allow-overflow` overrides). Per-file counts exclude
 removed comments. Trust verification checks the original bytes, comments

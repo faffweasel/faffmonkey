@@ -80,10 +80,6 @@ def build_chunks(
         if count_tokens(text) > max_tokens:
             content_budget = max_tokens - count_tokens(prefix)
             text = prefix + cut_to_budget(message.content, content_budget)
-            # The prefix's byte cost depends on the content's non-ASCII ratio.
-            while (excess := count_tokens(text) - max_tokens) > 0:
-                content_budget -= excess
-                text = prefix + cut_to_budget(message.content, content_budget)
         if current is not None:
             combined = f"{current.text}\n{text}"
             if current.date == date and count_tokens(combined) <= max_tokens:

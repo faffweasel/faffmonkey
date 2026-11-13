@@ -1,4 +1,16 @@
+import re
 from dataclasses import dataclass
+
+
+_CJK = re.compile(
+    "["
+    "\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
+    "\U00020000-\U0002fa1f\U00030000-\U0003347f"
+    "\u3040-\u30ff\u31f0-\u31ff\U0001aff0-\U0001afff\U0001b000-\U0001b16f"
+    "\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\uac00-\ud7ff"
+    "\uff00-\uffef"
+    "]"
+)
 
 
 @dataclass
@@ -9,17 +21,9 @@ class BudgetResult:
 
 
 def count_tokens(text: str) -> int:
-    utf8 = text.encode("utf-8")
-    utf8_len = len(utf8)
-    char_estimate = int(len(text) / 3.5)
-    # Use a more conservative byte estimate when most bytes are non-ASCII.
-    # This heuristic does not guarantee accuracy for a model's tokenizer.
-    non_ascii = sum(1 for b in utf8 if b > 0x7F)
-    if utf8_len > 0 and non_ascii / utf8_len > 0.5:
-        byte_estimate = int(utf8_len / 1.5)
-    else:
-        byte_estimate = int(utf8_len / 2.5)
-    return max(char_estimate, byte_estimate)
+    """Estimate one token per CJK character and per four other UTF-8 bytes."""
+    other, cjk_count = _CJK.subn("", text)
+    return cjk_count + (len(other.encode("utf-8")) + 3) // 4
 
 
 def cut_to_budget(text: str, max_tokens: int) -> str:

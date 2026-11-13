@@ -6,7 +6,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Event
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -14,7 +14,7 @@ import pytest
 from faffmonkey.config import CompactionConfig, Config, HeartbeatConfig, MemoryFileLimit, ModelConfig
 from faffmonkey.runtime.rollover import Chunk, build_chunks, main_session_chunks, run_rollover, settle_chunk
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
-from faffmonkey.runtime.tokens import count_tokens
+from faffmonkey.runtime.tokens import count_tokens, cut_to_budget
 from faffmonkey.types import Message, ProviderUnavailableError, ToolCall
 from tests.faux_provider import FauxProvider, faux_response
 
@@ -91,7 +91,7 @@ def test_budget_bounds_every_chunk_and_preserves_order_and_timestamps(large_cont
         for i, content in enumerate(contents)
     ]
     chunks = build_chunks(messages, ZoneInfo("UTC"), 2000)
-    expected_groups = [messages[:2], messages[2:4], messages[4:5], messages[5:7], messages[7:]]
+    expected_groups = [messages[:3], messages[3:4], messages[4:5], messages[5:]]
     assert len(chunks) == len(expected_groups)
     for chunk, group in zip(chunks, expected_groups, strict=True):
         assert chunk.date == "2026-10-19"
@@ -113,6 +113,41 @@ def test_budget_bounds_every_chunk_and_preserves_order_and_timestamps(large_cont
                 for message in group
             )
     assert messages[4].content == large_content
+
+
+@pytest.mark.parametrize("content", ["abcd" * 3000, "一二三" * 3000], ids=["ascii", "cjk"])
+@pytest.mark.parametrize("role", ["user", "assistant"])
+def test_oversized_message_fits_with_its_prefix_after_one_cut(content, role):
+    """A cut that fits its content allowance also fits beside the timestamp and role."""
+    budget = 2000
+    prefix = f"[2026-10-19 09:00] {role}: "
+    assert count_tokens(prefix + content) > budget
+    with patch("faffmonkey.runtime.rollover.cut_to_budget", wraps=cut_to_budget) as cut:
+        chunks = build_chunks([
+            Message(role=role, content=content, timestamp="2026-10-19T09:00:00+00:00"),
+        ], ZoneInfo("UTC"), budget)
+    cut.assert_called_once_with(content, budget - count_tokens(prefix))
+    assert len(chunks) == 1
+    assert chunks[0].text.startswith(prefix)
+    assert "characters cut" in chunks[0].text
+    assert count_tokens(chunks[0].text) <= budget
+
+
+def test_budget_smaller_than_prefix_and_marker_returns_one_chunk():
+    """An undersized budget still returns the timestamp prefix and cut marker."""
+    message = Message(
+        role="user", content="x" * 100, timestamp="2026-10-19T09:00:00+00:00",
+    )
+    # A second cut exhausts the side effect and fails instead of hanging the suite.
+    with patch("faffmonkey.runtime.rollover.cut_to_budget", wraps=cut_to_budget,
+               side_effect=[DEFAULT]) as cut:
+        chunks = build_chunks([message], ZoneInfo("UTC"), 10)
+    cut.assert_called_once_with(message.content, 3)
+    assert chunks == [Chunk(
+        date="2026-10-19",
+        text="[2026-10-19 09:00] user: [... 100 characters cut ...]",
+        through=message.timestamp,
+    )]
 
 
 def test_text_exactly_at_budget_fits_in_one_chunk():

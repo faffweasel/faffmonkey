@@ -883,9 +883,9 @@ class TestLoadBootstrapFullMode:
         config = _make_config()
         result = load_bootstrap(workspace, config, mode="full")
         assert "SOUL.md" in result.file_tokens
-        assert result.file_tokens["SOUL.md"] == 140
+        assert result.file_tokens["SOUL.md"] == 88
         assert "AGENTS.md" in result.file_tokens
-        assert result.file_tokens["AGENTS.md"] == 280
+        assert result.file_tokens["AGENTS.md"] == 175
 
     def test_returns_bootstrap_result(self, tmp_path):
         workspace = tmp_path / "workspace"
