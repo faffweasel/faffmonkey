@@ -1,6 +1,5 @@
 """faff trust / faff untrust CLI commands."""
 
-import os
 from pathlib import Path
 
 from faffmonkey.runtime.trust import (
@@ -15,23 +14,22 @@ from faffmonkey.runtime.trust import (
 
 def _walk_files(root: Path):
     """Yield non-symlink file paths under root, pruning symlinked dirs."""
-    for dirpath, dirnames, filenames in os.walk(str(root), followlinks=False):
+    for dirpath, dirnames, filenames in root.walk(follow_symlinks=False):
         dirnames[:] = [
             d for d in dirnames
-            if not os.path.islink(os.path.join(dirpath, d))
+            if not (dirpath / d).is_symlink()
         ]
         for fname in sorted(filenames):
-            full = os.path.join(dirpath, fname)
-            if os.path.islink(full):
+            full = dirpath / fname
+            if full.is_symlink():
                 continue
             yield full
 
 
 def _workspace_files(workspace: Path) -> list[str]:
-    ws = str(workspace)
     result: list[str] = []
     for full in _walk_files(workspace):
-        rel = os.path.relpath(full, ws)
+        rel = full.relative_to(workspace).as_posix()
         if rel.startswith("skills-data/") or rel.startswith("tmp/"):
             continue
         result.append(rel)
@@ -101,8 +99,8 @@ def run_trust(state_dir: Path, workspace: Path, target: str) -> int:
             return 1
         count = 0
         for full in _walk_files(target_dir):
-            file_resolved = Path(full).resolve()
-            rel = os.path.relpath(full, str(workspace))
+            file_resolved = full.resolve()
+            rel = full.relative_to(workspace).as_posix()
             trust_file(rel, workspace, store, resolved=file_resolved)
             count += 1
         save_trust_store(state_dir, store)

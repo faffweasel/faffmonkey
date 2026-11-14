@@ -332,6 +332,21 @@ class TestTrustCLI:
         assert "Untrusted:" in out
         assert "MEMORY.md" in out
 
+    def test_trust_status_excludes_runtime_directories(self, tmp_path, capsys):
+        """Status lists workspace files beside excluded runtime directories."""
+        state_dir = tmp_path / "state"
+        state_dir.mkdir()
+        workspace = tmp_path / "workspace"
+        _make_workspace(tmp_path, {
+            "notes.md": "notes",
+            "skills-data/search/index.sqlite": "index",
+            "tmp/output.txt": "output",
+        })
+
+        run_trust_status(state_dir, workspace)
+
+        assert capsys.readouterr().out == "Untrusted:\n  notes.md\n"
+
     def test_trust_path_traversal_rejected(self, tmp_path):
         state_dir = tmp_path / "state"
         state_dir.mkdir()
