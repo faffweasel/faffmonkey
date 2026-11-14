@@ -335,6 +335,14 @@ class TestValueBasedRedaction:
         assert "longredispassword" not in result
         assert "[REDACTED]" in result
 
+    def test_redis_url_empty_username_password_extracted(self):
+        """A URL variable's password is redacted even when its username is empty."""
+        result = self._redact_with_env(
+            {"REDIS_URL": "redis://:longredispassword@redis.host:6379/0"},
+            "the password is longredispassword",
+        )
+        assert result == "the password is [REDACTED]"
+
     def test_url_short_password_not_extracted(self):
         result = self._redact_with_env(
             {"DATABASE_URL": "postgres://user:short@db.host/app"},
@@ -367,6 +375,12 @@ class TestUrlCredentialRedaction:
         assert "r3d1s_p4ss" not in result
         assert "://default:" in result
         assert "@redis.host" in result
+
+    def test_redis_url_empty_username_password_redacted(self):
+        """An empty username still permits password redaction while preserving the URL."""
+        with patch.dict("os.environ", {}, clear=True):
+            result = redact("connect to redis://:longredispassword@redis.host:6379/0")
+        assert result == "connect to redis://:[REDACTED]@redis.host:6379/0"
 
     def test_mysql_url_password_redacted(self):
         text = "mysql://root:hunter2@localhost:3306/mydb"

@@ -43,7 +43,7 @@ REDACTED = "[REDACTED]"
 
 _SECRET_ENV_NAME_RE = re.compile(r'(API_KEY|TOKEN|SECRET|PASSWORD)$|_KEY$')
 _SECRET_URL_NAME_RE = re.compile(r'_URL$')
-_URL_CREDENTIAL_RE = re.compile(r'(://[^:@/\s]+:)([^@\s]+)(@)')
+_URL_CREDENTIAL_RE = re.compile(r'(://[^:@/\s]*:)([^@\s]+)(@)')
 
 
 def _get_secret_values() -> list[str]:
