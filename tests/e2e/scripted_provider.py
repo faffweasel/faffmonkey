@@ -14,19 +14,18 @@ from __future__ import annotations
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from typing import Any
 
 
 class Script:
     """An ordered list of responses, plus the requests that consumed them."""
 
-    def __init__(self, responses: list[dict[str, Any]]) -> None:
+    def __init__(self, responses: list[dict]) -> None:
         self.responses = list(responses)
-        self.requests: list[dict[str, Any]] = []
+        self.requests: list[dict] = []
         self._index = 0
         self._lock = threading.Lock()
 
-    def next_response(self, request_body: dict[str, Any]) -> dict[str, Any]:
+    def next_response(self, request_body: dict) -> dict:
         with self._lock:
             self.requests.append(request_body)
             if self._index >= len(self.responses):
@@ -67,11 +66,11 @@ class Script:
         return out
 
 
-def message(text: str) -> dict[str, Any]:
+def message(text: str) -> dict:
     return {"role": "assistant", "content": text}
 
 
-def tool_call(name: str, arguments: dict[str, Any], call_id: str = "call_1") -> dict[str, Any]:
+def tool_call(name: str, arguments: dict, call_id: str = "call_1") -> dict:
     return {
         "role": "assistant",
         "content": None,
@@ -125,7 +124,7 @@ class _Handler(BaseHTTPRequestHandler):
 class ScriptedProvider:
     """Context manager yielding a live server and its Script."""
 
-    def __init__(self, responses: list[dict[str, Any]]) -> None:
+    def __init__(self, responses: list[dict]) -> None:
         self.script = Script(responses)
         handler = type("BoundHandler", (_Handler,), {"script": self.script})
         self._server = HTTPServer(("127.0.0.1", 0), handler)

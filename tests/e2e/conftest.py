@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -21,7 +20,7 @@ from faffmonkey.cli.init import run_init
 from faffmonkey.config import Config, load_config
 from faffmonkey.runtime.session import SessionStore
 
-from tests.e2e.scripted_provider import ScriptedProvider
+from tests.e2e.scripted_provider import Script, ScriptedProvider
 
 
 @dataclass
@@ -44,7 +43,7 @@ class Install:
         return self.state / "config.json"
 
     @property
-    def script(self) -> Any:
+    def script(self) -> Script:
         return self.provider.script
 
     def config(self) -> Config:
