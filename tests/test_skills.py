@@ -2,8 +2,9 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -18,7 +19,7 @@ from faffmonkey.runtime.skills import (
     scan_skills,
 )
 from faffmonkey.runtime.tools import ToolRegistry
-from faffmonkey.types import ToolCall
+from faffmonkey.types import OutboundMessage, ToolCall
 
 
 def _make_config(**overrides) -> Config:
@@ -46,6 +47,15 @@ def _make_config(**overrides) -> Config:
     }
     defaults.update(overrides)
     return Config(**defaults)
+
+
+def _slash_command(
+    text: str, config: Config, clear_history: Callable[[], None], **kwargs,
+) -> str | OutboundMessage | None:
+    kwargs.setdefault("new_session", MagicMock())
+    kwargs.setdefault("status_fn", MagicMock())
+    kwargs.setdefault("delete_fn", MagicMock())
+    return handle_slash_command(text, config, clear_history, **kwargs)
 
 
 def _setup_skill(workspace, name, frontmatter, script_name=None, script_content=None):
@@ -387,7 +397,7 @@ class TestSlashSkillCommand:
         script = f"import sys; sys.stdout.write({output!r})"
         _setup_skill(tmp_path, "media", "---\nname: media\n---\n", "run.py", script)
 
-        result = handle_slash_command(
+        result = _slash_command(
             "/skill media run", _make_config(), lambda: None, workspace=tmp_path,
         )
 
@@ -398,7 +408,7 @@ class TestSlashSkillCommand:
         content = "---\nname: weather\ndescription: Check weather\n---\n\n# Full docs"
         _setup_skill(tmp_path, "weather", content)
         config = _make_config()
-        result = handle_slash_command("/skill weather", config, lambda: None, workspace=tmp_path)
+        result = _slash_command("/skill weather", config, lambda: None, workspace=tmp_path)
         assert result.text == f"[SKILL.md for weather]\n\n{content}"
         assert result.attachments == []
 
@@ -406,26 +416,26 @@ class TestSlashSkillCommand:
         script = "print('from slash')"
         _setup_skill(tmp_path, "runner", "---\nname: runner\n---\n", "go.py", script)
         config = _make_config()
-        result = handle_slash_command("/skill runner go", config, lambda: None, workspace=tmp_path)
+        result = _slash_command("/skill runner go", config, lambda: None, workspace=tmp_path)
         assert "from slash" in result.text
         assert result.attachments == []
 
     def test_skill_not_found_lists_available(self, tmp_path):
         _setup_skill(tmp_path, "real-skill", "---\nname: real-skill\ndescription: exists\n---\n")
         config = _make_config()
-        result = handle_slash_command("/skill bogus", config, lambda: None, workspace=tmp_path)
+        result = _slash_command("/skill bogus", config, lambda: None, workspace=tmp_path)
         assert "not found" in result.text
         assert "real-skill" in result.text
 
     def test_skill_not_found_no_skills(self, tmp_path):
         config = _make_config()
-        result = handle_slash_command("/skill bogus", config, lambda: None, workspace=tmp_path)
+        result = _slash_command("/skill bogus", config, lambda: None, workspace=tmp_path)
         assert "not found" in result.text
         assert "No skills installed" in result.text
 
     def test_skill_no_args(self):
         config = _make_config()
-        result = handle_slash_command("/skill", config, lambda: None)
+        result = _slash_command("/skill", config, lambda: None)
         assert "usage" in result.text.lower()
 
 

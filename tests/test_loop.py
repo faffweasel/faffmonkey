@@ -4,7 +4,7 @@ import shutil
 import sqlite3
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import DEFAULT, MagicMock, patch
@@ -74,10 +74,19 @@ def _make_provider(response_text: str = "hello") -> MagicMock:
     return provider
 
 
+def _slash_command(
+    text: str, config: Config, clear_history: Callable[[], None], **kwargs,
+) -> str | OutboundMessage | None:
+    kwargs.setdefault("new_session", MagicMock())
+    kwargs.setdefault("status_fn", MagicMock())
+    kwargs.setdefault("delete_fn", MagicMock())
+    return handle_slash_command(text, config, clear_history, **kwargs)
+
+
 class TestSlashCommands:
     def test_help_lists_commands(self):
         config = _make_config()
-        result = handle_slash_command("/help", config, lambda: None)
+        result = _slash_command("/help", config, lambda: None)
         assert result is not None
         assert "/help" in result
         assert "/model" in result
@@ -92,15 +101,10 @@ class TestSlashCommands:
 
     def test_status_uses_status_fn(self):
         config = _make_config()
-        result = handle_slash_command(
+        result = _slash_command(
             "/status", config, lambda: None, status_fn=lambda: "Status: fine",
         )
         assert result == "Status: fine"
-
-    def test_status_without_status_fn(self):
-        config = _make_config()
-        result = handle_slash_command("/status", config, lambda: None)
-        assert result == "Status unavailable."
 
     @pytest.mark.parametrize("outcome", [True, False, RuntimeError("models down")])
     def test_new_captures_once_before_transition(self, outcome):
@@ -113,10 +117,10 @@ class TestSlashCommands:
                 raise outcome
             return outcome
 
-        result = handle_slash_command(
+        result = _slash_command(
             "/new", _make_config(),
             lambda: order.append("clear"),
-            lambda: order.append("new_session"),
+            new_session=lambda: order.append("new_session"),
             capture_fn=capture,
         )
         assert order == ["capture", "clear", "new_session"]
@@ -131,27 +135,27 @@ class TestSlashCommands:
     def test_new_without_capture_fn(self):
         clear = MagicMock()
         new_session = MagicMock()
-        result = handle_slash_command("/new", _make_config(), clear, new_session)
+        result = _slash_command("/new", _make_config(), clear, new_session=new_session)
         assert result == "Started a new session."
         clear.assert_called_once()
         new_session.assert_called_once()
 
     def test_clear_skips_capture(self):
-        clear = MagicMock()
+        delete = MagicMock()
         capture = MagicMock(return_value=True)
-        result = handle_slash_command(
-            "/clear", _make_config(), clear, capture_fn=capture,
+        result = _slash_command(
+            "/clear", _make_config(), MagicMock(), delete_fn=delete, capture_fn=capture,
         )
         assert result == (
             "Deleted this conversation and its notes in the daily log. "
             "Anything I saved to a person, project or MEMORY.md stays; ask me to forget it."
         )
-        clear.assert_called_once()
+        delete.assert_called_once()
         capture.assert_not_called()
 
     def test_model_show(self):
         config = _make_config()
-        result = handle_slash_command("/model", config, lambda: None)
+        result = _slash_command("/model", config, lambda: None)
         assert result is not None
         assert "llama3" in result
         assert "ollama-local" in result
@@ -159,51 +163,51 @@ class TestSlashCommands:
     def test_model_switch(self):
         config = _make_config()
         with patch("faffmonkey.cli.setup_provider.detect_context_window", return_value=None):
-            result = handle_slash_command("/model main gpt-4o", config, lambda: None)
+            result = _slash_command("/model main gpt-4o", config, lambda: None)
         assert result is not None
         assert "gpt-4o" in result
         assert config.models["main"].model == "gpt-4o"
 
     def test_model_switch_unknown_slot(self):
         config = _make_config()
-        result = handle_slash_command("/model fantasy gpt-4o", config, lambda: None)
+        result = _slash_command("/model fantasy gpt-4o", config, lambda: None)
         assert result is not None
         assert "unknown slot" in result.lower()
 
     def test_model_switch_bad_args(self):
         config = _make_config()
-        result = handle_slash_command("/model main", config, lambda: None)
+        result = _slash_command("/model main", config, lambda: None)
         assert result is not None
         assert "usage" in result.lower()
 
     def test_compact_no_session_store(self):
         config = _make_config()
-        result = handle_slash_command("/compact", config, lambda: None)
+        result = _slash_command("/compact", config, lambda: None)
         assert "not available" in result.lower()
 
     def test_skill_no_args(self):
         config = _make_config()
-        result = handle_slash_command("/skill", config, lambda: None)
+        result = _slash_command("/skill", config, lambda: None)
         assert "usage" in result.text.lower()
 
     def test_skill_no_workspace(self):
         config = _make_config()
-        result = handle_slash_command("/skill weather", config, lambda: None)
+        result = _slash_command("/skill weather", config, lambda: None)
         assert "no workspace" in result.text.lower()
 
     def test_unknown_command(self):
         config = _make_config()
-        result = handle_slash_command("/bogus", config, lambda: None)
+        result = _slash_command("/bogus", config, lambda: None)
         assert "unknown command" in result.lower()
 
     def test_non_slash_returns_none(self):
         config = _make_config()
-        result = handle_slash_command("hello", config, lambda: None)
+        result = _slash_command("hello", config, lambda: None)
         assert result is None
 
     def test_case_insensitive(self):
         config = _make_config()
-        result = handle_slash_command("/HELP", config, lambda: None)
+        result = _slash_command("/HELP", config, lambda: None)
         assert result is not None
         assert "/help" in result
 

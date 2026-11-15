@@ -173,12 +173,6 @@ def _format_status(
     return "\n".join(lines)
 
 
-def _handle_status(status_fn: Callable[[], str] | None) -> str:
-    if status_fn is None:
-        return "Status unavailable."
-    return status_fn()
-
-
 def _find_provider_preset(provider_key: str) -> dict | None:
     from faffmonkey.cli.init import _find_project_root
     preset_dir = _find_project_root() / "contrib" / "providers" / "openai-compatible"
@@ -424,13 +418,13 @@ def handle_slash_command(
     text: str,
     config: Config,
     clear_history: Callable[[], None],
-    new_session: Callable[[], None] | None = None,
+    new_session: Callable[[], None],
+    status_fn: Callable[[], str],
+    delete_fn: Callable[[], None],
     workspace: Path | None = None,
     compact_fn: Callable[[], dict] | None = None,
     capture_fn: Callable[[], bool] | None = None,
-    status_fn: Callable[[], str] | None = None,
     state_dir: Path | None = None,
-    delete_fn: Callable[[], None] | None = None,
 ) -> str | OutboundMessage | None:
     text = text.strip()
     if not text.startswith("/"):
@@ -443,7 +437,7 @@ def handle_slash_command(
     if cmd == "/help":
         return _handle_help()
     if cmd == "/status":
-        return _handle_status(status_fn)
+        return status_fn()
     if cmd == "/new":
         captured = True
         if capture_fn is not None:
@@ -453,8 +447,7 @@ def handle_slash_command(
                 captured = False
                 logger.exception("daily capture failed during /new; starting a new session")
         clear_history()
-        if new_session is not None:
-            new_session()
+        new_session()
         if captured:
             return "Started a new session."
         return (
@@ -462,12 +455,8 @@ def handle_slash_command(
             "today's log yet; it's kept, and I'll note it once the provider is back."
         )
     if cmd == "/clear":
-        if delete_fn is not None:
-            delete_fn()
-        else:
-            clear_history()
-        if new_session is not None:
-            new_session()
+        delete_fn()
+        new_session()
         return (
             "Deleted this conversation and its notes in the daily log. "
             "Anything I saved to a person, project or MEMORY.md stays; ask me to forget it."
