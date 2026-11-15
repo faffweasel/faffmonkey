@@ -126,10 +126,13 @@ ALL_ALWAYS = {
 }
 
 
-def _registry(workspace, permissions=None, **kw):
+def _registry(workspace, permissions=None, *, wrap=True, **kw):
     """ToolRegistry with the defaults most tests want."""
     kw.setdefault("shell_preapproved", [])
-    return ToolRegistry(workspace=workspace, permissions=permissions or {}, **kw)
+    registry = ToolRegistry(workspace=workspace, permissions=permissions or {}, **kw)
+    if not wrap:
+        registry._wrap_output = lambda content: content
+    return registry
 
 
 
@@ -3771,13 +3774,6 @@ class TestWrapDefaultTrue:
         result = registry.dispatch(call)
         assert '<untrusted nonce="' in result.content
         assert "hello" in result.content
-
-    def test_wrap_false_disables_wrapping(self, ws):
-        (ws / "test.txt").write_text("hello")
-        registry = _registry(ws, {"file_read": "always"}, wrap=False)
-        call = ToolCall(id="tc1", name="file_read", arguments={"path": "test.txt"})
-        result = registry.dispatch(call)
-        assert result.content == "hello"
 
 
 class TestIPv6UnspecifiedBlocked:

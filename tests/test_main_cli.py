@@ -367,7 +367,7 @@ def test_chat_and_run_share_conversation_settings(
     expected_registry = {
         "workspace": workspace, "permissions": runtime.config.tool_permissions,
         "shell_preapproved": ["printf *", "ls *"], "can_request_approval": True,
-        "tz": "Asia/Ho_Chi_Minh", "wrap": True,
+        "tz": "Asia/Ho_Chi_Minh",
         "search_provider": runtime.search_provider, "state_dir": state,
         "memory_limits": runtime.config.memory.limits,
     }

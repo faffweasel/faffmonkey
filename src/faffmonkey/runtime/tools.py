@@ -736,7 +736,6 @@ class ToolRegistry:
         shell_preapproved: list[str],
         can_request_approval: bool = False,
         tz: str = "UTC",
-        wrap: bool = True,
         search_provider: SearchProvider | None = None,
         shell_timeout: int = SHELL_TIMEOUT,
         state_dir: Path | None = None,
@@ -750,7 +749,6 @@ class ToolRegistry:
         self._shell_preapproved_text = ", ".join(f"`{pattern}`" for pattern in self._shell_preapproved)
         self._can_request_approval = can_request_approval
         self._tz = tz
-        self._wrap = wrap
         self._search_provider = search_provider
         self._shell_timeout = shell_timeout
         self._approved: dict[str, tuple[dict[str, str], float]] = {}
@@ -956,9 +954,7 @@ class ToolRegistry:
         return None
 
     def _wrap_output(self, content: str) -> str:
-        if self._wrap:
-            return ingest_content(content)
-        return content
+        return ingest_content(content)
 
     @staticmethod
     def _reap_children(pgid: int) -> None:

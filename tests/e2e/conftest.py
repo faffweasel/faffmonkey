@@ -82,7 +82,6 @@ class Install:
             shell_preapproved=runtime.config.shell_preapproved,
             can_request_approval=True,
             tz=str(runtime.config.timezone),
-            wrap=True,
             search_provider=runtime.search_provider,
             state_dir=self.state,
         )

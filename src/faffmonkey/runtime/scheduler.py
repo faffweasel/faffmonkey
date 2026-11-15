@@ -1336,7 +1336,6 @@ def _run_agent(
         shell_preapproved=config.shell_preapproved,
         can_request_approval=False,
         tz=str(config.timezone),
-        wrap=True,
         search_provider=search_provider,
         state_dir=state_dir,
         memory_limits=config.memory.limits,
