@@ -319,9 +319,8 @@ def _write_if_missing(path: Path, content: str, *, root: Path | None = None) -> 
     return True
 
 
-def _copy_if_missing(src: Path, dst: Path, *, root: Path | None = None) -> bool:
-    if root is not None:
-        _check_no_symlink_components(dst, root)
+def _copy_if_missing(src: Path, dst: Path, *, root: Path) -> bool:
+    _check_no_symlink_components(dst, root)
     if src.is_symlink():
         log.warning("refusing to copy symlink source: %s", src)
         return False
