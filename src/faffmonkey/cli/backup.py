@@ -18,8 +18,7 @@ def snapshot_data(root: Path, backups_dir: Path, prefix: str = "") -> Path:
     0o600 perms, and return the tarball path.
 
     Directory members are prefixed state/, workspace/ and extensions/;
-    requirements.extra.txt is at the top level. A tarball with no state
-    member or state/ prefix restores into state/.
+    requirements.extra.txt is at the top level.
     """
     try:
         backups_dir.mkdir(parents=True, exist_ok=True)
@@ -68,8 +67,7 @@ def snapshot_data(root: Path, backups_dir: Path, prefix: str = "") -> Path:
         print("  backed up: state/sessions.db")
 
     # state/backups is skipped: it holds rollover's memory backups, which
-    # snapshots leave out, and any snapshots kept there, which a snapshot
-    # must not contain. The root backups/ directory is outside the
+    # snapshots leave out. The root backups/ directory is outside the
     # snapshotted paths. sessions.db and its -wal and -shm files are
     # skipped because the safe copy above supersedes them.
     skip_names = {"backups", "sessions.db", "sessions.db-wal", "sessions.db-shm"}
@@ -135,26 +133,17 @@ def run_restore(base: Path, name: str, force: bool = False) -> int:
     """Restore a snapshot over the data root.
 
     The existing data is snapshotted first, so a restore of the wrong
-    tarball is itself recoverable. Tarballs with no state member or state/
-    prefix restore into state/. A named snapshot not found in backups/ is
-    looked for in state/backups/.
+    tarball is itself recoverable.
     """
     state_dir = base / "state"
     backups_dir = base / "backups"
-    legacy_backups = state_dir / "backups"
     tar_path = Path(name)
     if not tar_path.is_absolute():
         tar_path = backups_dir / name
-        if not tar_path.is_file() and (legacy_backups / name).is_file():
-            tar_path = legacy_backups / name
 
     if not tar_path.is_file():
         print(f"Not found: {tar_path}")
-        available = sorted({
-            p.name
-            for d in (backups_dir, legacy_backups) if d.is_dir()
-            for p in d.glob("*.tar.gz")
-        })
+        available = sorted(p.name for p in backups_dir.glob("*.tar.gz"))
         if available:
             print("\nAvailable snapshots:")
             for entry in available:
@@ -164,21 +153,17 @@ def run_restore(base: Path, name: str, force: bool = False) -> int:
     allowed_tops = _ROOT_DIRS + _ROOT_FILES
     with tarfile.open(tar_path, "r:gz") as tar:
         members = tar.getmembers()
-        new_format = any(
-            m.name == "state" or m.name.startswith("state/") for m in members
-        )
-        target = base if new_format else state_dir
         for member in members:
             # Never write outside the target. A tarball is untrusted input
             # even when the operator believes they made it.
-            member_path = (target / member.name).resolve()
-            if not member_path.is_relative_to(target.resolve()):
+            member_path = (base / member.name).resolve()
+            if not member_path.is_relative_to(base.resolve()):
                 print(f"  refusing path outside the restore target: {member.name}")
                 return 1
             if member.issym() or member.islnk():
                 print(f"  refusing link in archive: {member.name}")
                 return 1
-            if new_format and member.name.split("/", 1)[0] not in allowed_tops:
+            if member.name.split("/", 1)[0] not in allowed_tops:
                 print(f"  refusing unexpected member: {member.name}")
                 return 1
 
@@ -188,9 +173,9 @@ def run_restore(base: Path, name: str, force: bool = False) -> int:
 
         # Only once the archive is known good. Clear first: extracting over
         # the existing tree is a merge, so anything absent from the tarball
-        # (cron-state.json, say) would survive. Both backups/ and
-        # state/backups/ are preserved: they hold snapshots and memory
-        # backups excluded from snapshots.
+        # (cron-state.json, say) would survive. backups/ holds snapshots;
+        # state/backups/ holds rollover's memory backups. Both are preserved
+        # and excluded from snapshots.
         def _clear_state_contents(d: Path) -> None:
             for entry in d.iterdir():
                 if entry.name == "backups":
@@ -200,23 +185,18 @@ def run_restore(base: Path, name: str, force: bool = False) -> int:
                 else:
                     entry.unlink()
 
-        if new_format:
-            base.mkdir(parents=True, exist_ok=True)
-            for top in allowed_tops:
-                p = base / top
-                if p.name == "state":
-                    if p.is_dir() and not p.is_symlink():
-                        _clear_state_contents(p)
-                elif p.is_dir() and not p.is_symlink():
-                    shutil.rmtree(p)
-                elif p.exists() or p.is_symlink():
-                    p.unlink()
-            tar.extractall(base, filter="data")
-        else:
-            state_dir.mkdir(parents=True, exist_ok=True)
-            _clear_state_contents(state_dir)
-            tar.extractall(state_dir, filter="data")
+        base.mkdir(parents=True, exist_ok=True)
+        for top in allowed_tops:
+            p = base / top
+            if p.name == "state":
+                if p.is_dir() and not p.is_symlink():
+                    _clear_state_contents(p)
+            elif p.is_dir() and not p.is_symlink():
+                shutil.rmtree(p)
+            elif p.exists() or p.is_symlink():
+                p.unlink()
+        tar.extractall(base, filter="data")
 
-    print(f"\n  Restored {tar_path.name} into {target}")
+    print(f"\n  Restored {tar_path.name} into {base}")
     print("  Run: faff doctor")
     return 0
