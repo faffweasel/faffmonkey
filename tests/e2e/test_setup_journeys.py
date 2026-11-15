@@ -28,6 +28,8 @@ def install(install_factory):
         with patch(
             "faffmonkey.cli.setup_provider._find_project_root",
             return_value=REPO_ROOT,
+        ), patch(
+            "faffmonkey.cli.setup_provider._mirror_requirements",
         ):
             yield inst
 
@@ -42,13 +44,14 @@ def _wired(install):
 class TestProviderWizard:
     def test_the_config_it_writes_loads_and_wires(self, install, monkeypatch):
         monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-        inputs = iter(["3", "some-model", "y"])
+        inputs = iter(["3", "some-model", ""])
 
         with patch(
-            "faffmonkey.cli.setup_provider._read_input",
-            side_effect=lambda prompt, default="": next(inputs, default),
+            "builtins.input", side_effect=inputs,
         ), patch(
             "faffmonkey.cli.setup_provider._test_connection", return_value=True,
+        ), patch(
+            "faffmonkey.cli.setup_provider.detect_context_window", return_value=128000,
         ):
             from faffmonkey.cli.setup_provider import run_setup_provider
             run_setup_provider(install.state)
@@ -84,15 +87,7 @@ class TestVoiceWizard:
         self, install, monkeypatch,
     ):
         monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-        answers = {
-            "Enable transcription (speech-to-text)? [y/n]": "y",
-            "Enable synthesis (text-to-speech)? [y/n]": "y",
-        }
-
-        with patch(
-            "faffmonkey.cli.setup_voice._read_input",
-            side_effect=lambda prompt, default="": answers.get(prompt, default),
-        ):
+        with patch("builtins.input", return_value=""):
             from faffmonkey.cli.setup_voice import run_setup_voice
             run_setup_voice(install.state, base_dir=install.base)
 
@@ -107,8 +102,8 @@ class TestChannelWizards:
 
     def _run(self, channel, install, user_id="12345"):
         module = f"faffmonkey.cli.setup_{channel}"
-        inputs = iter(["y", user_id])
-        with patch(f"{module}._read_input", side_effect=lambda p, d="": next(inputs, d)), \
+        inputs = iter(["", user_id])
+        with patch("builtins.input", side_effect=inputs), \
              patch(f"{module}.getpass.getpass", return_value="a-token"), \
              patch(f"{module}._validate_token", return_value=True):
             run = getattr(
@@ -158,8 +153,8 @@ class TestChannelWizards:
 
     def test_a_non_numeric_user_id_is_reprompted(self, channel, install):
         module = f"faffmonkey.cli.setup_{channel}"
-        inputs = iter(["y", "not-a-number", "999"])
-        with patch(f"{module}._read_input", side_effect=lambda p, d="": next(inputs, d)), \
+        inputs = iter(["", "not-a-number", "999"])
+        with patch("builtins.input", side_effect=inputs), \
              patch(f"{module}.getpass.getpass", return_value="a-token"), \
              patch(f"{module}._validate_token", return_value=True):
             run = getattr(
@@ -178,8 +173,8 @@ class TestChannelWizards:
         before = json.loads(install.config_path.read_text())
 
         module = f"faffmonkey.cli.setup_{channel}"
-        inputs = iter(["y", "12345"])
-        with patch(f"{module}._read_input", side_effect=lambda p, d="": next(inputs, d)), \
+        inputs = iter(["", "12345"])
+        with patch("builtins.input", side_effect=inputs), \
              patch(f"{module}.getpass.getpass", return_value="bad"), \
              patch(f"{module}._validate_token", return_value=False):
             run = getattr(

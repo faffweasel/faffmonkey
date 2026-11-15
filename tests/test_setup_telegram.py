@@ -97,7 +97,7 @@ class TestValidateToken:
 class TestSetupTelegramRun:
     @patch("faffmonkey.cli.setup_telegram._validate_token", return_value=True)
     @patch("faffmonkey.cli.setup_telegram.getpass.getpass", return_value="token123")
-    @patch("faffmonkey.cli.setup_telegram._read_input")
+    @patch("builtins.input")
     @patch("faffmonkey.cli.setup_provider._find_project_root")
     def test_adds_the_heartbeat_job_for_telegram(
         self,
@@ -118,16 +118,18 @@ class TestSetupTelegramRun:
             {"models": {"main": {"provider": "t", "model": "m", "base_url": "http://x"}}}
         ))
         base_dir = tmp_path / "base"
-        extensions_dir = base_dir / "extensions"
-        extensions_dir.mkdir(parents=True)
-        (extensions_dir / "channel_telegram.py").write_text("# contrib")
-        (extensions_dir / ".origin.json").write_text(json.dumps({
-            "channel_telegram.py": {"source": "contrib/channel_telegram.py"},
-        }))
-        mock_input.side_effect = ["111222333"]
+        base_dir.mkdir()
+        mock_input.side_effect = ["", "111222333"]
 
         run_setup_telegram(state_dir, base_dir=base_dir)
 
+        assert mock_input.call_args_list[0].args[0] == (
+            "Telegram requires the python-telegram-bot package. "
+            "This will copy the extension from contrib/ and add the "
+            "dependency to requirements.extra.txt. Continue? [Y/n] "
+        )
+        assert (base_dir / "extensions" / "channel_telegram.py").read_text() == "# contrib"
+        assert "python-telegram-bot>=21,<22" in (base_dir / "requirements.extra.txt").read_text()
         jobs = json.loads((base_dir / "workspace" / "config" / "jobs.json").read_text())
         assert [j["id"] for j in jobs] == ["heartbeat", "morning", "preconscious-decay"]
         assert jobs[0]["context"] == "heartbeat"
@@ -164,12 +166,11 @@ class TestProvenanceSourceIsRelative:
 
         with patch(
             "faffmonkey.cli.setup_provider._find_project_root", return_value=base,
-        ):
+        ), patch("builtins.input", return_value=""):
             install_extension(
                 base, "channel_telegram.py",
                 dep_line="python-telegram-bot==21.6",
                 confirm_prompt="Install?",
-                read_input=lambda prompt, default: "y",
             )
 
         origin = json.loads((base / "extensions" / ".origin.json").read_text())

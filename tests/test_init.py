@@ -12,12 +12,52 @@ from faffmonkey.cli.init import (
     _MEMORY_SEED_PLACEHOLDER,
     _parse_active_hours,
     _check_no_symlink_components,
+    _confirm,
     _find_project_root,
     _write_if_missing,
     ensure_extensions_writable,
     run_init,
 )
 from faffmonkey.runtime.bootstrap import strip_html_comments
+
+
+class TestConfirm:
+    @pytest.mark.parametrize("answer, expected", [
+        ("", True), ("y", True), ("Y", True), ("yes", True),
+        ("n", False), ("no", False), ("YES", True), ("N", False),
+        ("NO", False), ("  Yes  ", True),
+    ])
+    def test_answers(self, answer, expected, capsys):
+        """Enter accepts, and explicit answers ignore case and whitespace."""
+        with patch("builtins.input", return_value=answer) as ask:
+            assert _confirm("Continue?") is expected
+        ask.assert_called_once_with("Continue? [Y/n] ")
+        assert capsys.readouterr().out == ""
+
+    def test_unknown_answer_reprompts(self, capsys):
+        """An unrecognised answer cannot silently accept or decline."""
+        with patch("builtins.input", side_effect=["perhaps", "n"]) as ask:
+            assert _confirm("Continue?") is False
+        assert [call.args[0] for call in ask.call_args_list] == [
+            "Continue? [Y/n] ", "Continue? [Y/n] ",
+        ]
+        assert capsys.readouterr().out == "Please answer y or n.\n"
+
+    @pytest.mark.parametrize("interrupt", [EOFError, KeyboardInterrupt])
+    def test_setup_interrupt_exits_with_status_one(self, interrupt, capsys):
+        with patch("builtins.input", side_effect=interrupt):
+            with pytest.raises(SystemExit) as exc:
+                _confirm("Continue?")
+        assert exc.value.code == 1
+        assert capsys.readouterr().out == "\n"
+
+    @pytest.mark.parametrize("interrupt", [EOFError, KeyboardInterrupt])
+    def test_interrupt_is_raised_to_caller(self, interrupt, capsys):
+        """Callers can handle EOF and Ctrl-C without the helper exiting."""
+        with patch("builtins.input", side_effect=interrupt):
+            with pytest.raises(interrupt):
+                _confirm("Continue?", exit_on_eof_or_interrupt=False)
+        assert capsys.readouterr().out == ""
 
 
 @pytest.fixture
@@ -205,12 +245,14 @@ class TestInit:
             run_init(project_dir)
         assert (project_dir / "state" / "config.json").exists()
 
-    def test_gibberish_confirmation_reprompts(self, project_dir):
+    def test_gibberish_confirmation_reprompts(self, project_dir, capsys):
         project_dir.mkdir()
         inputs = iter(["gfdgd", "y", "", "", "", "", ""])
         with patch("builtins.input", side_effect=inputs) as mock_input:
             run_init(project_dir)
         assert mock_input.call_count == 7
+        assert mock_input.call_args_list[0] == mock_input.call_args_list[1]
+        assert "\n  Please answer y or n.\n" in capsys.readouterr().out
 
     def test_import_does_not_call_find_project_root(self):
         import importlib

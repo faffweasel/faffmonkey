@@ -97,6 +97,24 @@ def _prompt_line(prompt: str, default: str = "") -> str:
     return value or default
 
 
+def _confirm(
+    question: str, *, indent: str = "", exit_on_eof_or_interrupt: bool = True,
+) -> bool:
+    while True:
+        try:
+            answer = input(f"{indent}{question} [Y/n] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            if not exit_on_eof_or_interrupt:
+                raise
+            print()
+            raise SystemExit(1)
+        if answer in ("", "y", "yes"):
+            return True
+        if answer in ("n", "no"):
+            return False
+        print(f"{indent}Please answer y or n.")
+
+
 def _abort() -> NoReturn:
     # Only EOF skips a question (non-interactive init); Ctrl-C exits, as
     # in the other setup wizards.
@@ -154,16 +172,6 @@ def _existing_timezone(config_path: Path) -> str | None:
     return tz
 
 
-def _confirm_timezone(zone: str) -> bool:
-    while True:
-        confirm = input(f"  Use {zone}? [Y/n] ").strip().lower()
-        if confirm in ("", "y", "yes"):
-            return True
-        if confirm in ("n", "no"):
-            return False
-        print("  Please answer y or n.")
-
-
 def _prompt_timezone(current: str | None = None) -> str:
     # The configured timezone is the default on a re-run, not the machine
     # one: inside the container detection always yields UTC, and accepting
@@ -175,7 +183,7 @@ def _prompt_timezone(current: str | None = None) -> str:
             label = "Configured" if current else "Detected"
             print(f"\n  {label} timezone: {detected}")
             try:
-                if _confirm_timezone(detected):
+                if _confirm(f"Use {detected}?", indent="  ", exit_on_eof_or_interrupt=False):
                     return detected
             except EOFError:
                 print()
@@ -203,7 +211,7 @@ def _prompt_timezone(current: str | None = None) -> str:
                 print(f"  No timezone is named after that city: {text!r}.")
                 print("  Try a nearby large city, or run timedatectl on the host to see its timezone.")
             elif len(matches) == 1:
-                if _confirm_timezone(matches[0]):
+                if _confirm(f"Use {matches[0]}?", indent="  ", exit_on_eof_or_interrupt=False):
                     return matches[0]
             elif len(matches) <= 10:
                 for number, zone in enumerate(matches, 1):

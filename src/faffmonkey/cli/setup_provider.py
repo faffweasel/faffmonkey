@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
-from faffmonkey.cli.init import _find_project_root
+from faffmonkey.cli.init import _confirm, _find_project_root
 from faffmonkey.config import (
     DEFAULT_CONTEXT_WINDOW,
     _API_KEY_ENV_RE,
@@ -465,17 +465,11 @@ def install_extension(
     contrib_file: str,
     dep_line: str | None = None,
     confirm_prompt: str | None = None,
-    read_input: Callable[[str, str], str] | None = None,
 ) -> None:
     """Copy contrib/<contrib_file> into extensions/ and record provenance.
 
-    dep_line, when given, is appended to requirements.extra.txt. read_input
-    comes from the calling wizard so its test patches apply to the confirm
-    prompt.
+    dep_line, when given, is appended to requirements.extra.txt.
     """
-    if read_input is None:
-        read_input = _read_input
-
     project_root = _find_project_root()
     contrib_src = project_root / "contrib" / contrib_file
     extensions_dir = base_dir / "extensions"
@@ -495,7 +489,7 @@ def install_extension(
         raise SystemExit(1)
 
     if confirm_prompt is not None and not dst.exists():
-        if read_input(confirm_prompt, "y").lower() not in ("y", "yes"):
+        if not _confirm(confirm_prompt):
             print("Aborted.")
             raise SystemExit(0)
 
@@ -677,8 +671,7 @@ def run_setup_provider(state_dir: Path, provider_dir: Path | None = None) -> Non
         cheap_model = _read_input("Cheap model name", preset_cheap)
         vision_model = _read_input("Vision model name", model)
     else:
-        reuse = _read_input("Use the same model for cheap and vision slots? [Y/n]", "y")
-        if reuse.lower() in ("n", "no"):
+        if not _confirm("Use the same model for cheap and vision slots?"):
             cheap_model = _read_input("Cheap model name", model)
             vision_model = _read_input("Vision model name", model)
         else:

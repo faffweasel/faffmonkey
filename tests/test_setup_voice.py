@@ -19,7 +19,7 @@ def project_root(tmp_path: Path) -> Path:
 
 
 @patch("faffmonkey.cli.setup_provider._find_project_root")
-@patch("faffmonkey.cli.setup_voice._read_input")
+@patch("builtins.input")
 class TestSetupVoice:
     def test_both_enabled(
         self, mock_input: MagicMock, mock_root: MagicMock,
@@ -29,7 +29,7 @@ class TestSetupVoice:
         state_dir, base_dir = state_and_base
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         mock_input.side_effect = [
-            "y", "y", "OPENAI_API_KEY",
+            "", "", "OPENAI_API_KEY",
             "https://api.openai.com/v1", "whisper-1", "tts-1", "alloy",
         ]
         # The key is read with getpass, never the echoing prompt, as the
@@ -37,6 +37,10 @@ class TestSetupVoice:
         with patch("faffmonkey.cli.setup_voice.getpass.getpass", return_value="sk-test-123"):
             run_setup_voice(state_dir, base_dir=base_dir)
 
+        assert [call.args[0] for call in mock_input.call_args_list[:2]] == [
+            "Enable transcription (speech-to-text)? [Y/n] ",
+            "Enable synthesis (text-to-speech)? [Y/n] ",
+        ]
         ext_dir = base_dir / "extensions"
         assert (ext_dir / "transcriber_openai.py").exists()
         assert (ext_dir / "synthesiser_openai.py").exists()

@@ -37,7 +37,7 @@ class TestValidateToken:
 
 
 class TestSetupDiscordAbort:
-    @patch("faffmonkey.cli.setup_discord._read_input", return_value="n")
+    @patch("builtins.input", return_value="n")
     @patch("faffmonkey.cli.setup_provider._find_project_root")
     def test_abort_on_deny(
         self,
@@ -55,13 +55,14 @@ class TestSetupDiscordAbort:
         state_dir.mkdir()
         (state_dir / "config.json").write_text("{}")
 
-        with pytest.raises(SystemExit):
+        with pytest.raises(SystemExit) as exc:
             run_setup_discord(state_dir, base_dir=tmp_path)
+        assert exc.value.code == 0
 
 
 class TestSetupDiscordEmptyToken:
     @patch("faffmonkey.cli.setup_discord.getpass.getpass", return_value="")
-    @patch("faffmonkey.cli.setup_discord._read_input", return_value="y")
+    @patch("builtins.input", return_value="")
     @patch("faffmonkey.cli.setup_provider._find_project_root")
     def test_exits_on_empty_token(
         self,
@@ -87,6 +88,13 @@ class TestSetupDiscordEmptyToken:
         with pytest.raises(SystemExit):
             run_setup_discord(state_dir, base_dir=base_dir)
 
+        mock_input.assert_called_once_with(
+            "Discord requires the discord.py package. "
+            "This will copy the extension from contrib/ and add the "
+            "dependency to requirements.extra.txt. Continue? [Y/n] "
+        )
+        assert (base_dir / "extensions" / "channel_discord.py").read_text() == "# stub"
+        assert "discord.py>=2,<3" in (base_dir / "requirements.extra.txt").read_text()
 
 
 

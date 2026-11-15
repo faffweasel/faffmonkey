@@ -52,9 +52,8 @@ def run_setup_telegram(
         confirm_prompt=(
             "Telegram requires the python-telegram-bot package. "
             "This will copy the extension from contrib/ and add the "
-            "dependency to requirements.extra.txt. Continue? [y/n]"
+            "dependency to requirements.extra.txt. Continue?"
         ),
-        read_input=_read_input,
     )
 
     print()

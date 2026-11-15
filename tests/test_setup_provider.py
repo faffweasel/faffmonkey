@@ -334,7 +334,7 @@ class TestWizardWritesContextWindow:
         inputs = iter([
             "2",   # OpenRouter
             "",    # default model
-            "y",   # reuse for cheap/vision
+            "",    # Enter reuses the main model for cheap/vision
         ])
         monkeypatch.setattr("builtins.input", lambda prompt: next(inputs))
         with patch(
@@ -346,6 +346,7 @@ class TestWizardWritesContextWindow:
 
         models = json.loads((state_dir / "config.json").read_text())["models"]
         for slot in ("main", "cheap", "vision"):
+            assert models[slot]["model"] == "google/gemini-2.5-flash"
             assert models[slot]["context_window"] == 1048576
 
     def test_asks_when_the_provider_does_not_report_one(self, tmp_path, provider_dir, monkeypatch, capsys):

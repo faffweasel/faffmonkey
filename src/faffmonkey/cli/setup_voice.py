@@ -2,6 +2,7 @@ import getpass
 import os
 from pathlib import Path
 
+from faffmonkey.cli.init import _confirm
 from faffmonkey.cli.setup_provider import (
     _append_env_var,
     _read_api_key_env_name,
@@ -13,10 +14,6 @@ from faffmonkey.config import validate_base_url
 
 TRANSCRIBER_CONTRIB = "transcriber_openai.py"
 SYNTHESISER_CONTRIB = "synthesiser_openai.py"
-
-
-def _yes(prompt: str, default: str = "y") -> bool:
-    return _read_input(f"{prompt} [y/n]", default).strip().lower() in ("y", "yes")
 
 
 def run_setup_voice(
@@ -34,8 +31,8 @@ def run_setup_voice(
     print("Both use an OpenAI-compatible API. No extra pip packages needed.")
     print()
 
-    want_stt = _yes("Enable transcription (speech-to-text)?")
-    want_tts = _yes("Enable synthesis (text-to-speech)?")
+    want_stt = _confirm("Enable transcription (speech-to-text)?")
+    want_tts = _confirm("Enable synthesis (text-to-speech)?")
     if not want_stt and not want_tts:
         print("Nothing to set up.")
         return
