@@ -51,17 +51,6 @@ def _base_dir_arg(value: str | None) -> Path:
 def _check_config_exists(state_dir: Path) -> bool:
     config_path = state_dir / "config.json"
     if not config_path.exists():
-        # Checkout-local data needs migration so a fresh init does not
-        # create a separate installation beside it.
-        try:
-            from faffmonkey.cli.init import _find_project_root
-            legacy = _find_project_root() / "state" / "config.json"
-        except RuntimeError:
-            legacy = None
-        if legacy is not None and legacy.exists() and legacy.resolve() != config_path.resolve():
-            print(f"Data found in {legacy.parent.parent} (the checkout).")
-            print('Run "./bin/faff update" on the host to move it to the data root.')
-            return False
         print('No config found. Run "faff init" to get started.')
         return False
     return True

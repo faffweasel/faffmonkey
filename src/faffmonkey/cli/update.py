@@ -480,59 +480,6 @@ def _check_skill_staleness(base: Path, workspace: Path) -> None:
             print(f"    Run: faff skill install {name}")
 
 
-def _migrate_data_root(legacy: Path, root: Path) -> bool:
-    """Move workspace/, state/, extensions/ and requirements.extra.txt out
-    of the checkout into the data root. One-time, host-side.
-
-    Data inside the checkout is deleted by whatever replaces the checkout
-    on deploy, backups included. Operator snapshots move to root/backups on
-    the way.
-    """
-    print(f"Data found in {legacy}, and {root} has none.")
-    print("faffmonkey now keeps its data outside the checkout.")
-    print("Stop the container first (docker compose down): moving mounted")
-    print("directories under a running container breaks them.")
-    try:
-        answer = input(f"Move the data to {root} now? [y/N] ")
-    except (EOFError, KeyboardInterrupt):
-        print("\nAborted. Nothing was moved.")
-        return False
-    if answer.strip().lower() not in ("y", "yes"):
-        print("Aborted. Nothing was moved.")
-        return False
-
-    root.mkdir(parents=True, exist_ok=True)
-    os.chmod(root, 0o700)
-    for name in ("workspace", "state", "extensions"):
-        src = legacy / name
-        if src.is_symlink():
-            print(f"  skipped (symlink): {name}")
-            continue
-        if src.is_dir():
-            shutil.move(str(src), str(root / name))
-            print(f"  moved: {name}/")
-    req = legacy / "requirements.extra.txt"
-    if req.is_file() and not req.is_symlink():
-        shutil.move(str(req), str(root / "requirements.extra.txt"))
-        # The Docker build still reads it from the checkout, so leave a
-        # gitignored mirror behind.
-        shutil.copy2(root / "requirements.extra.txt", req)
-        print("  moved: requirements.extra.txt (build mirror left in checkout)")
-
-    old_backups = root / "state" / "backups"
-    new_backups = root / "backups"
-    if old_backups.is_dir():
-        new_backups.mkdir(parents=True, exist_ok=True)
-        os.chmod(new_backups, 0o700)
-        for snap in sorted(old_backups.glob("*.tar.gz")):
-            shutil.move(str(snap), str(new_backups / snap.name))
-            print(f"  moved snapshot: {snap.name}")
-
-    print(f"  data root: {root}")
-    print("  restart with the new mounts: docker compose up -d")
-    return True
-
-
 def _sync_build_inputs(root: Path, project_root: Path) -> None:
     """Mirror requirements.extra.txt into the build context.
 
@@ -562,14 +509,9 @@ def run_update(base: Path) -> int:
     backups_dir = base / "backups"
 
     try:
-        legacy = _find_project_root()
+        checkout = _find_project_root()
     except RuntimeError:
-        legacy = base
-    if (not state_dir.is_dir() and legacy.resolve() != base.resolve()
-            and (legacy / "state").is_dir()):
-        if not _migrate_data_root(legacy, base):
-            return 1
-        print()
+        checkout = base
 
     if not state_dir.is_dir():
         print('No state/ directory. Run "faff init" first.')
@@ -608,7 +550,7 @@ def run_update(base: Path) -> int:
         _check_skill_staleness(base, workspace_dir)
 
     print("\nBuild inputs:")
-    _sync_build_inputs(base, legacy)
+    _sync_build_inputs(base, checkout)
 
     print("\nDone.")
     return 0

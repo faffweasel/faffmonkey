@@ -525,11 +525,10 @@ the container they copy from the image's snapshot of `contrib/`, which
 is only as new as the last build.
 
 `faff update` runs on the host, with the agent stopped, because it
-snapshots and checks the database and the data-root migration and
-build-mirror refresh need the host.
+snapshots and checks the database and the
+build-mirror refresh needs the host.
 
-`faff update`, in order: move a pre-release in-checkout install to the
-data root (one time, with confirmation, container stopped); snapshot
+`faff update`, in order: snapshot
 the data root to `$FAFF_HOME/backups/update-<timestamp>.tar.gz` (keeps
 the last five update and pre-restore tarballs together); check the
 database schema version, drop the unused `sessions.memory_flush` and
