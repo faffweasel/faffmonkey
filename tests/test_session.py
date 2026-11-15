@@ -104,19 +104,17 @@ class TestSchemaVersioning:
     def test_fresh_sessions_have_no_unused_columns(self, store):
         """A fresh database stores no unused fields and indexes active sessions by key."""
         columns = store._conn.execute("PRAGMA table_info(sessions)").fetchall()
-        assert {"memory_flush", "type"}.isdisjoint(row[1] for row in columns)
+        assert "type" not in {row[1] for row in columns}
         assert [row[2] for row in store._conn.execute("PRAGMA index_info(idx_sessions_active)")] == [
             "channel_id", "active",
         ]
 
-    @pytest.mark.parametrize("has_memory_flush", [True, False])
     def test_existing_database_preserves_history_and_session_lifecycle(
-        self, db_path, has_memory_flush,
+        self, db_path,
     ):
-        """Session operations preserve history with or without an unused legacy column."""
-        flush_column = "memory_flush TEXT," if has_memory_flush else ""
+        """Session operations preserve history and lifecycle in an existing database."""
         conn = sqlite3.connect(str(db_path))
-        conn.executescript(f"""\
+        conn.executescript("""\
             CREATE TABLE schema_version (version INTEGER NOT NULL);
             INSERT INTO schema_version (version) VALUES (1);
             CREATE TABLE sessions (
@@ -125,7 +123,6 @@ class TestSchemaVersioning:
                 active INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
-                {flush_column}
                 daily_note_at TEXT
             );
             CREATE TABLE messages (
@@ -151,15 +148,11 @@ class TestSchemaVersioning:
             "VALUES (?, ?, ?, ?, ?)",
             ("message", "session", "user", "Keep this history.", timestamp),
         )
-        if has_memory_flush:
-            conn.execute("UPDATE sessions SET memory_flush = ?", ("unused legacy progress",))
         conn.commit()
         conn.close()
 
         store = SessionStore(db_path)
         try:
-            columns = store._conn.execute("PRAGMA table_info(sessions)").fetchall()
-            assert ("memory_flush" in {row[1] for row in columns}) == has_memory_flush
             assert store.get_or_create_main_session("main").id == "session"
             assert store.get_history("session") == [Message(
                 role="user", content="Keep this history.", timestamp=timestamp,
@@ -178,13 +171,6 @@ class TestSchemaVersioning:
             assert [m.content for m in store.get_history("session")] == [
                 "Keep this history.", "New reply.",
             ]
-            if has_memory_flush:
-                assert store._conn.execute(
-                    "SELECT memory_flush FROM sessions WHERE id = ?", ("session",),
-                ).fetchone()[0] == "unused legacy progress"
-                assert store._conn.execute(
-                    "SELECT memory_flush FROM sessions WHERE id = ?", (replacement.id,),
-                ).fetchone()[0] is None
         finally:
             store.close()
 

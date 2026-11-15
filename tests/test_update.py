@@ -190,8 +190,7 @@ class TestMigrations:
                     active INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
-                    daily_note_at TEXT,
-                    memory_flush INTEGER NOT NULL DEFAULT 0
+                    daily_note_at TEXT
                 );
                 CREATE INDEX idx_sessions_active ON sessions(channel_id, active, type);
                 CREATE TABLE messages (
@@ -208,13 +207,13 @@ class TestMigrations:
                 CREATE INDEX idx_messages_session ON messages(session_id, timestamp);
                 INSERT INTO sessions VALUES
                     ('chat', 'main', 'cli', 1, '2026-01-01T00:00:00+00:00',
-                     '2026-01-02T00:00:00+00:00', '2026-01-01T12:00:00+00:00', 1),
+                     '2026-01-02T00:00:00+00:00', '2026-01-01T12:00:00+00:00'),
                     ('other-chat', 'isolated', 'cli', 1, '2026-01-01T01:00:00+00:00',
-                     '2026-01-02T01:00:00+00:00', NULL, 0),
+                     '2026-01-02T01:00:00+00:00', NULL),
                     ('shared', 'main', 'main', 1, '2026-01-01T02:00:00+00:00',
-                     '2026-01-02T02:00:00+00:00', '2026-01-01T14:00:00+00:00', 1),
+                     '2026-01-02T02:00:00+00:00', '2026-01-01T14:00:00+00:00'),
                     ('retired-chat', 'main', 'cli', 0, '2026-01-01T03:00:00+00:00',
-                     '2026-01-02T03:00:00+00:00', NULL, 1);
+                     '2026-01-02T03:00:00+00:00', NULL);
                 INSERT INTO messages VALUES
                     ('chat-msg', 'chat', 'user', 'terminal history', NULL, NULL,
                      '2026-01-01T10:00:00+00:00', NULL, 0),
@@ -253,16 +252,13 @@ class TestMigrations:
         _run_migrations(state_dir)
         assert "up to date" in capsys.readouterr().out
 
-    @pytest.mark.parametrize("legacy_column", [True, False])
     def test_session_migration_preserves_history_and_retention(
-        self, legacy_db, capsys, legacy_column,
+        self, legacy_db, capsys,
     ):
-        """Column drops preserve history, rebuild the active index and retire terminal sessions."""
+        """The column drop preserves history, rebuilds the active index and retires terminal sessions."""
         conn = sqlite3.connect(legacy_db)
         conn.row_factory = sqlite3.Row
         try:
-            if not legacy_column:
-                conn.execute("ALTER TABLE sessions DROP COLUMN memory_flush")
             assert [row[2] for row in conn.execute("PRAGMA index_info(idx_sessions_active)")] == [
                 "channel_id", "active", "type",
             ]
@@ -274,21 +270,19 @@ class TestMigrations:
 
             finished = datetime.now(timezone.utc)
             output = capsys.readouterr().out
-            assert output.count("dropped sessions.memory_flush") == int(legacy_column)
             assert output.count("dropped sessions.type") == 1
             assert output.count(
                 "retired 2 old faff chat session(s); retention deletes them after memory.retain_days"
             ) == 1
-            assert {"memory_flush", "type"}.isdisjoint(
+            assert "type" not in {
                 row[1] for row in conn.execute("PRAGMA table_info(sessions)")
-            )
+            }
             assert [row[2] for row in conn.execute("PRAGMA index_info(idx_sessions_active)")] == [
                 "channel_id", "active",
             ]
             sessions_after = [dict(row) for row in conn.execute("SELECT * FROM sessions ORDER BY id")]
             assert len(sessions_after) == len(sessions_before)
             for before, after in zip(sessions_before, sessions_after, strict=True):
-                before.pop("memory_flush", None)
                 before.pop("type")
                 if before["channel_id"] == "cli" and before["active"] == 1:
                     retired_at = datetime.fromisoformat(after["updated_at"])
@@ -303,7 +297,6 @@ class TestMigrations:
             _run_migrations(legacy_db.parent)
             assert list(conn.iterdump()) == migrated
             output = capsys.readouterr().out
-            assert "dropped sessions.memory_flush" not in output
             assert "dropped sessions.type" not in output
             assert "old faff chat session(s)" not in output
         finally:
@@ -354,21 +347,17 @@ class TestMigrations:
         finally:
             conn.close()
         output = capsys.readouterr().out
-        assert "dropped sessions.memory_flush" not in output
         assert "dropped sessions.type" not in output
         assert "old faff chat session(s)" not in output
 
-    @pytest.mark.parametrize("failure", ["dependent_view", "dependent_type_view", "retirement_trigger"])
+    @pytest.mark.parametrize("failure", ["dependent_type_view", "retirement_trigger"])
     def test_session_migration_error_rolls_back_and_update_continues(
         self, legacy_db, tmp_path, capsys, monkeypatch, failure,
     ):
         """A migration failure preserves the whole database and allows update to finish."""
         conn = sqlite3.connect(legacy_db)
         try:
-            if failure == "dependent_view":
-                conn.execute("CREATE VIEW flushes AS SELECT memory_flush FROM sessions")
-                error = "error in view flushes"
-            elif failure == "dependent_type_view":
+            if failure == "dependent_type_view":
                 conn.execute("CREATE VIEW session_types AS SELECT type FROM sessions")
                 error = "error in view session_types"
             else:
@@ -385,9 +374,7 @@ class TestMigrations:
             assert run_update(tmp_path) == 0
 
             assert list(conn.iterdump()) == before
-            if failure == "dependent_view":
-                assert conn.execute("SELECT * FROM flushes").fetchall() == [(1,), (0,), (1,), (1,)]
-            elif failure == "dependent_type_view":
+            if failure == "dependent_type_view":
                 assert conn.execute("SELECT * FROM session_types").fetchall() == [
                     ("main",), ("isolated",), ("main",), ("main",),
                 ]
@@ -398,7 +385,6 @@ class TestMigrations:
         assert error in output
         assert "); nothing changed\n" in output
         assert "unreadable" not in output
-        assert "dropped sessions.memory_flush" not in output
         assert "dropped sessions.type" not in output
         assert "old faff chat session(s)" not in output
         assert "Done." in output

@@ -70,9 +70,6 @@ def _run_migrations(state_dir: Path) -> None:
         # Explicit BEGIN includes the schema changes in the retirement transaction.
         conn.execute("BEGIN")
         columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
-        dropped_memory_flush = "memory_flush" in columns
-        if dropped_memory_flush:
-            conn.execute("ALTER TABLE sessions DROP COLUMN memory_flush")
         dropped_type = "type" in columns
         if dropped_type:
             conn.execute("DROP INDEX idx_sessions_active")
@@ -84,8 +81,6 @@ def _run_migrations(state_dir: Path) -> None:
             (datetime.now(timezone.utc).isoformat(),),
         ).rowcount
         conn.commit()
-        if dropped_memory_flush:
-            print("  dropped sessions.memory_flush")
         if dropped_type:
             print("  dropped sessions.type")
         if retired:
