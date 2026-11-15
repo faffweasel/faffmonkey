@@ -87,7 +87,7 @@ class Install:
         )
         bootstrap = load_bootstrap(
             self.workspace, runtime.config, mode="full",
-            wrap=True, trust_store=trust_store, tools=registry.offered(),
+            trust_store=trust_store, tools=registry.offered(),
         )
         kwargs = dict(
             resolve_provider=runtime.resolve_provider,

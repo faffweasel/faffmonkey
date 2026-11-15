@@ -83,8 +83,8 @@ MUTATIONS: list[Mutation] = [
     Mutation(
         name="instruction-policy-missing",
         path="src/faffmonkey/runtime/bootstrap.py",
-        old="            sections.append(INSTRUCTION_SOURCE_POLICY)",
-        new="            pass",
+        old="        sections.append(INSTRUCTION_SOURCE_POLICY)",
+        new="        pass",
         why="Nothing tells the agent which sources may instruct it.",
     ),
     Mutation(

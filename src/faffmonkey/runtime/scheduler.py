@@ -849,7 +849,7 @@ def _run_isolated(
         raise RuntimeError(f"cron job {job.id!r} prompt blocked by injection scan")
 
     trust_store = load_trust_store(state_dir)
-    bootstrap = load_bootstrap(workspace, config, mode="cron", wrap=True, trust_store=trust_store)
+    bootstrap = load_bootstrap(workspace, config, mode="cron", trust_store=trust_store)
     model_config = config.resolve_model("cron_default", override=job.model)
 
     messages: list[Message] = []
@@ -942,7 +942,7 @@ def _run_main(
             history = session_store.get_history(session.id)
 
             trust_store = load_trust_store(state_dir)
-            bootstrap = load_bootstrap(workspace, config, mode="full", wrap=True, trust_store=trust_store)
+            bootstrap = load_bootstrap(workspace, config, mode="full", trust_store=trust_store)
             messages: list[Message] = []
             if bootstrap.text:
                 messages.append(Message(role="system", content=bootstrap.text))
@@ -1341,7 +1341,7 @@ def _run_agent(
         memory_limits=config.memory.limits,
     )
     bootstrap = load_bootstrap(
-        workspace, config, mode="full", wrap=True,
+        workspace, config, mode="full",
         trust_store=trust_store, tools=registry.offered(),
     )
     loop = AgentLoop(

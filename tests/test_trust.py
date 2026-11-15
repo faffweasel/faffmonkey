@@ -168,7 +168,7 @@ class TestBootstrapWithTrust:
         trust_store = {"MEMORY.md": TrustEntry(hash=h, trusted_at="2026-01-01T00:00:00+00:00")}
 
         config = _make_config()
-        result = load_bootstrap(workspace, config, mode="full", wrap=True, trust_store=trust_store)
+        result = load_bootstrap(workspace, config, mode="full", trust_store=trust_store)
         assert "MEMORY_DATA" in result.text
         assert not re.search(r'<untrusted nonce="[^"]+">.*MEMORY_DATA', result.text, re.DOTALL)
 
@@ -181,7 +181,7 @@ class TestBootstrapWithTrust:
         trust_store = {"MEMORY.md": TrustEntry(hash=h, trusted_at="2026-01-01T00:00:00+00:00")}
 
         config = _make_config()
-        result = load_bootstrap(workspace, config, mode="full", wrap=True, trust_store=trust_store)
+        result = load_bootstrap(workspace, config, mode="full", trust_store=trust_store)
         assert "MEMORY_DATA" in result.text
         assert len(re.findall(r'</untrusted-[0-9a-f]{16}>', result.text)) == 0
 
@@ -192,7 +192,7 @@ class TestBootstrapWithTrust:
         trust_store = {"MEMORY.md": TrustEntry(hash="stale_hash", trusted_at="2026-01-01T00:00:00+00:00")}
 
         config = _make_config()
-        result = load_bootstrap(workspace, config, mode="full", wrap=True, trust_store=trust_store)
+        result = load_bootstrap(workspace, config, mode="full", trust_store=trust_store)
         assert "MODIFIED_DATA" in result.text
         assert '<untrusted nonce="' in result.text
 
@@ -201,7 +201,7 @@ class TestBootstrapWithTrust:
         _make_workspace(tmp_path, {"MEMORY.md": "UNTRUSTED_DATA"})
 
         config = _make_config()
-        result = load_bootstrap(workspace, config, mode="full", wrap=True, trust_store={})
+        result = load_bootstrap(workspace, config, mode="full", trust_store={})
         assert "UNTRUSTED_DATA" in result.text
         assert '<untrusted nonce="' in result.text
 
@@ -217,7 +217,7 @@ class TestBootstrapWithTrust:
         trust_store = {"MEMORY.md": TrustEntry(hash=h, trusted_at="2026-01-01T00:00:00+00:00")}
 
         config = _make_config()
-        result = load_bootstrap(workspace, config, mode="full", wrap=True, trust_store=trust_store)
+        result = load_bootstrap(workspace, config, mode="full", trust_store=trust_store)
         assert "TRUSTED_MEM" in result.text
         assert "UNTRUSTED_DAILY" in result.text
         assert len(re.findall(r'</untrusted-[0-9a-f]{16}>', result.text)) == 1
@@ -236,7 +236,7 @@ class TestBootstrapWithTrust:
             f"memory/daily/{datetime.now(ZoneInfo('UTC')).date()}.md": "DAILY",
         })
         config = _make_config()
-        result = load_bootstrap(workspace, config, mode="full", wrap=True)
+        result = load_bootstrap(workspace, config, mode="full")
         assert len(re.findall(r'</untrusted-[0-9a-f]{16}>', result.text)) == 2
 
 

@@ -146,7 +146,7 @@ def _build_agent_loop(
     # MEMORY.md keep advancing in a long-running process.
     def bootstrap_for_turn() -> BootstrapResult:
         return load_bootstrap(
-            workspace_dir, runtime.config, mode="full", wrap=True,
+            workspace_dir, runtime.config, mode="full",
             trust_store=load_trust_store(state_dir), tools=tool_registry.offered(),
         )
 

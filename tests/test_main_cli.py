@@ -410,7 +410,7 @@ def test_chat_and_run_share_conversation_settings(
         assert "web_fetch" not in kwargs["tool_registry"].offered()
         assert bootstrap_call.args == (workspace, runtime.config)
         assert bootstrap_call.kwargs == {
-            "mode": "full", "wrap": True, "trust_store": {},
+            "mode": "full", "trust_store": {},
             "tools": kwargs["tool_registry"].offered(),
         }
 
