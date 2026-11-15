@@ -464,6 +464,11 @@ def test_channel_config(tmp_path):
     assert config.channels["telegram"].allowed_users == ["123", "456"]
 
 
+def test_missing_timezone_defaults_to_utc(tmp_path: Path) -> None:
+    config = load_config(_write_config(tmp_path))
+    assert str(config.timezone) == "UTC"
+
+
 def test_invalid_timezone(tmp_path):
     path = _write_config(tmp_path, timezone="Not/A/Timezone")
     with pytest.raises(ConfigError, match="invalid timezone"):
@@ -1049,20 +1054,15 @@ class TestSearchApiKeyEnvValidation:
 
 
 class TestNonStringTimezone:
-    def test_integer_timezone_falls_back_to_utc(self, tmp_path, caplog):
-        import logging
+    def test_integer_timezone_raises_config_error(self, tmp_path: Path) -> None:
         path = _write_config(tmp_path, timezone=42)
-        with caplog.at_level(logging.ERROR, logger="faffmonkey.config"):
-            config = load_config(path)
-        assert str(config.timezone) == "UTC"
-        assert any("timezone must be a string" in r.message for r in caplog.records)
+        with pytest.raises(ConfigError, match="^timezone must be a string$"):
+            load_config(path)
 
-    def test_list_timezone_falls_back_to_utc(self, tmp_path, caplog):
-        import logging
+    def test_list_timezone_raises_config_error(self, tmp_path: Path) -> None:
         path = _write_config(tmp_path, timezone=["UTC"])
-        with caplog.at_level(logging.ERROR, logger="faffmonkey.config"):
-            config = load_config(path)
-        assert str(config.timezone) == "UTC"
+        with pytest.raises(ConfigError, match="^timezone must be a string$"):
+            load_config(path)
 
 
 class TestNonDictSearch:

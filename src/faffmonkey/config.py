@@ -635,8 +635,7 @@ def load_config(path: Path) -> Config:
 
     tz_str = raw.get("timezone", "UTC")
     if not isinstance(tz_str, str):
-        logger.error("timezone must be a string, got %s; using UTC", type(tz_str).__name__)
-        tz_str = "UTC"
+        raise ConfigError("timezone must be a string")
     if not _TZ_RE.match(tz_str):
         raise ConfigError(f"invalid timezone string: {tz_str!r}")
     try:
