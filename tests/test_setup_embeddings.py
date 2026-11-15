@@ -50,6 +50,9 @@ def scripts():
         with ExitStack() as stack:
             stack.enter_context(patch.dict(os.environ, env, clear=True))
             stack.enter_context(patch.object(sys, "argv", argv))
+            stack.enter_context(patch.object(
+                sys, "path", [str(Path(argv[0]).resolve().parent), *sys.path],
+            ))
             stack.enter_context(patch.object(sys, "stdin", io.StringIO(input or "")))
             if capture_output:
                 stack.enter_context(redirect_stdout(stdout))
