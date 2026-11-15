@@ -58,28 +58,6 @@ class TestSetupDiscordAbort:
         with pytest.raises(SystemExit):
             run_setup_discord(state_dir, base_dir=tmp_path)
 
-    @patch("faffmonkey.cli.setup_provider._find_project_root")
-    def test_missing_contrib_file(
-        self,
-        mock_root: MagicMock,
-        tmp_path: Path,
-    ) -> None:
-        project_root = tmp_path / "project"
-        project_root.mkdir()
-        (project_root / "contrib").mkdir()
-        mock_root.return_value = project_root
-
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text("{}")
-
-        base_dir = tmp_path / "base"
-        base_dir.mkdir()
-        (base_dir / "extensions").mkdir()
-
-        with pytest.raises(SystemExit):
-            run_setup_discord(state_dir, base_dir=base_dir)
-
 
 class TestSetupDiscordEmptyToken:
     @patch("faffmonkey.cli.setup_discord.getpass.getpass", return_value="")

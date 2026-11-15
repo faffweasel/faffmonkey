@@ -401,30 +401,29 @@ def run_init(base_path: Path) -> None:
     if not memory_path.exists():
         seed = _prompt_line("One thing the agent should remember about you")
 
-    if template_workspace.is_dir():
-        print("\nCopying workspace templates:")
-        identity_src = template_workspace / "IDENTITY.md"
-        if identity_src.is_file() and not identity_path.exists():
-            _write_if_missing(identity_path, _render_template(identity_src, {
-                _AGENT_NAME_PLACEHOLDER: agent_name,
-                _AGENT_ROLE_PLACEHOLDER: role,
-            }), root=base_path)
-        user_src = template_workspace / "USER.md"
-        if user_src.is_file() and not user_path.exists():
-            _write_if_missing(user_path, _render_template(user_src, {
-                _USER_NAME_PLACEHOLDER: user_name,
-            }), root=base_path)
-        memory_src = template_workspace / "MEMORY.md"
-        if memory_src.is_file() and not memory_path.exists():
-            _write_if_missing(memory_path, _render_template(memory_src, {
-                _MEMORY_SEED_PLACEHOLDER: f"- {seed}" if seed else "",
-            }), root=base_path)
+    print("\nCopying workspace templates:")
+    identity_src = template_workspace / "IDENTITY.md"
+    if not identity_path.exists():
+        _write_if_missing(identity_path, _render_template(identity_src, {
+            _AGENT_NAME_PLACEHOLDER: agent_name,
+            _AGENT_ROLE_PLACEHOLDER: role,
+        }), root=base_path)
+    user_src = template_workspace / "USER.md"
+    if not user_path.exists():
+        _write_if_missing(user_path, _render_template(user_src, {
+            _USER_NAME_PLACEHOLDER: user_name,
+        }), root=base_path)
+    memory_src = template_workspace / "MEMORY.md"
+    if not memory_path.exists():
+        _write_if_missing(memory_path, _render_template(memory_src, {
+            _MEMORY_SEED_PLACEHOLDER: f"- {seed}" if seed else "",
+        }), root=base_path)
 
-        from faffmonkey.cli.update import _sync_templates
-        try:
-            _sync_templates(workspace)
-        except RuntimeError as e:
-            print(f"  skipped template sync: {e}")
+    from faffmonkey.cli.update import _sync_templates
+    try:
+        _sync_templates(workspace)
+    except RuntimeError as e:
+        print(f"  skipped template sync: {e}")
 
     print("\nGenerating config files:")
 

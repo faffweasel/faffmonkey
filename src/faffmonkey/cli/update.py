@@ -100,29 +100,18 @@ def _run_migrations(state_dir: Path) -> None:
         conn.close()
 
 
-def _find_template_dir() -> Path | None:
-    try:
-        template_dir = _find_project_root() / "templates"
-    except RuntimeError:
-        return None
-    return template_dir if template_dir.is_dir() else None
+def _find_template_dir() -> Path:
+    return _find_project_root() / "templates"
 
 
 def _sync_templates(workspace: Path) -> None:
     template_dir = _find_template_dir()
-    if template_dir is None:
-        print("  templates: template directory not found")
-        return
-
     template_workspace = template_dir / "workspace"
-    if not template_workspace.is_dir():
-        return
 
     root = workspace.parent
     count = 0
     rules = template_dir / "state" / "memory-rules.md"
-    if rules.is_file():
-        count += _copy_if_missing(rules, root / "state" / rules.name, root=root)
+    count += _copy_if_missing(rules, root / "state" / rules.name, root=root)
     for src in sorted(template_workspace.iterdir()):
         if src.is_file():
             if src.name.startswith("."):
@@ -238,11 +227,7 @@ def _migrate_heartbeat_file(workspace: Path) -> None:
     if "Checks evaluated on every heartbeat tick" not in text:
         return
     if "No checks are configured yet: respond with exactly NO_REPLY." in text:
-        template_dir = _find_template_dir()
-        src = template_dir / "workspace" / "HEARTBEAT.md" if template_dir else None
-        if src is None or not src.is_file():
-            print("  HEARTBEAT.md: old checklist template; no template found to replace it")
-            return
+        src = _find_template_dir() / "workspace" / "HEARTBEAT.md"
         path.write_text(src.read_text())
         print("  HEARTBEAT.md: replaced the checklist template with standing instructions")
         return
@@ -340,18 +325,6 @@ def _ext_short_name(filename: str) -> str:
     return stem
 
 
-def _contrib_root(base: Path) -> Path:
-    """Where contrib/ lives: the checkout, not the data root.
-
-    Origin entries record sources relative to the project root, so they
-    resolve against the checkout, not the data root.
-    """
-    try:
-        return _find_project_root()
-    except RuntimeError:
-        return base
-
-
 def classify_origin(base: Path, origin: dict) -> dict[str, list]:
     """Classify .origin.json entries against deployed and contrib files.
 
@@ -360,7 +333,7 @@ def classify_origin(base: Path, origin: dict) -> dict[str, list]:
     An entry can be both tampered and stale.
     """
     extensions_dir = base / "extensions"
-    project_root = _contrib_root(base)
+    project_root = _find_project_root()
     contrib_base = (project_root / "contrib").resolve()
     result: dict[str, list] = {
         "bad_source": [], "unverifiable": [], "tampered": [], "stale": [],
@@ -447,7 +420,7 @@ def _check_skill_staleness(base: Path, workspace: Path) -> None:
     except (json.JSONDecodeError, OSError):
         return
 
-    project_root = _contrib_root(base)
+    project_root = _find_project_root()
     contrib_skills = (project_root / "contrib" / "skills").resolve()
     for name, info in origin.items():
         source = info.get("source", "")
@@ -508,10 +481,7 @@ def run_update(base: Path) -> int:
     workspace_dir = base / "workspace"
     backups_dir = base / "backups"
 
-    try:
-        checkout = _find_project_root()
-    except RuntimeError:
-        checkout = base
+    checkout = _find_project_root()
 
     if not state_dir.is_dir():
         print('No state/ directory. Run "faff init" first.')
@@ -614,10 +584,7 @@ def run_update_extension(base: Path, name: str) -> int:
         )
         return 1
 
-    try:
-        project_root = _find_project_root()
-    except RuntimeError:
-        project_root = base
+    project_root = _find_project_root()
     contrib_path = (project_root / source).resolve()
     contrib_base = (project_root / "contrib").resolve()
     if not str(contrib_path).startswith(str(contrib_base) + "/") and contrib_path != contrib_base:

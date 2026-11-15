@@ -181,12 +181,7 @@ def _handle_status(status_fn: Callable[[], str] | None) -> str:
 
 def _find_provider_preset(provider_key: str) -> dict | None:
     from faffmonkey.cli.init import _find_project_root
-    try:
-        preset_dir = _find_project_root() / "contrib" / "providers" / "openai-compatible"
-    except RuntimeError:
-        return None
-    if not preset_dir.is_dir():
-        return None
+    preset_dir = _find_project_root() / "contrib" / "providers" / "openai-compatible"
     for path in sorted(preset_dir.glob("*.json")):
         try:
             data = json.loads(path.read_text())

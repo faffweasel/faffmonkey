@@ -405,11 +405,17 @@ class TestMigrations:
 
 
 class TestSyncTemplates:
+    @pytest.fixture(autouse=True)
+    def template_state(self, tmp_path):
+        (tmp_path / "state").mkdir()
+        template_state = tmp_path / "templates" / "state"
+        template_state.mkdir(parents=True)
+        (template_state / "memory-rules.md").write_text("Memory rules\n")
+
     def test_memory_rules_are_copied_once(self, tmp_path):
         """Template sync supplies memory rules without replacing operator edits."""
         workspace = tmp_path / "workspace"
         workspace.mkdir()
-        (tmp_path / "state").mkdir()
         template = Path(__file__).resolve().parents[1] / "templates/state/memory-rules.md"
         rules = tmp_path / "state/memory-rules.md"
 
@@ -492,6 +498,10 @@ class TestSyncBuiltinSkills:
     def _setup(self, tmp_path, monkeypatch, template_content="---\nname: sk\n---\n"):
         workspace = tmp_path / "workspace"
         workspace.mkdir(exist_ok=True)
+        (tmp_path / "state").mkdir(exist_ok=True)
+        template_state = tmp_path / "templates" / "state"
+        template_state.mkdir(parents=True, exist_ok=True)
+        (template_state / "memory-rules.md").write_text("Memory rules\n")
         skill_dir = tmp_path / "templates" / "workspace" / "skills" / "sk"
         skill_dir.mkdir(parents=True, exist_ok=True)
         (skill_dir / "SKILL.md").write_text(template_content)
@@ -803,6 +813,10 @@ class TestRunUpdate:
         monkeypatch.setattr(
             "faffmonkey.cli.update._find_project_root", lambda: tmp_path
         )
+        (tmp_path / "templates" / "workspace").mkdir(parents=True)
+        template_state = tmp_path / "templates" / "state"
+        template_state.mkdir()
+        (template_state / "memory-rules.md").write_text("Memory rules\n")
 
     def test_idempotent(self, tmp_path, capsys):
         state_dir = tmp_path / "state"

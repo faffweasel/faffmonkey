@@ -142,19 +142,3 @@ class TestSetupVoice:
 
         with pytest.raises(SystemExit):
             run_setup_voice(state_dir, base_dir=base_dir)
-
-    def test_missing_contrib_file_exits(
-        self, mock_input: MagicMock, mock_root: MagicMock,
-        state_and_base: tuple[Path, Path], tmp_path: Path, monkeypatch,
-    ) -> None:
-        empty_root = tmp_path / "empty-project"
-        (empty_root / "contrib").mkdir(parents=True)
-        mock_root.return_value = empty_root
-        state_dir, base_dir = state_and_base
-        monkeypatch.setenv("OPENAI_API_KEY", "already-set")
-        mock_input.side_effect = [
-            "y", "n", "OPENAI_API_KEY", "https://api.openai.com/v1",
-        ]
-
-        with pytest.raises(SystemExit):
-            run_setup_voice(state_dir, base_dir=base_dir)

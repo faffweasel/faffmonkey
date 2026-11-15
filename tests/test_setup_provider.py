@@ -166,11 +166,6 @@ class TestLoadProviders:
         assert len(providers) == 1
         assert providers[0]["provider_key"] == "custom"
 
-    def test_missing_directory(self, tmp_path):
-        providers = _load_providers(tmp_path / "nonexistent")
-        assert len(providers) == 1
-        assert providers[0]["provider_key"] == "custom"
-
 
 class TestDetectContextWindow:
     """Shapes come from the providers' own responses, not from the parser."""

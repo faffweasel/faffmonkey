@@ -53,10 +53,9 @@ CUSTOM_PROVIDER = {
 
 def _load_providers(provider_dir: Path) -> list[dict]:
     providers: list[dict] = []
-    if provider_dir.is_dir():
-        for path in sorted(provider_dir.glob("*.json")):
-            with open(path) as f:
-                providers.append(json.load(f))
+    for path in sorted(provider_dir.glob("*.json")):
+        with open(path) as f:
+            providers.append(json.load(f))
     providers.append(CUSTOM_PROVIDER)
     return providers
 
@@ -482,10 +481,6 @@ def install_extension(
     extensions_dir = base_dir / "extensions"
     dst = extensions_dir / contrib_file
     origin_path = extensions_dir / ".origin.json"
-
-    if not contrib_src.exists():
-        print(f"contrib/{contrib_file} not found in project.")
-        raise SystemExit(1)
 
     origin: dict = {}
     if origin_path.exists():
