@@ -61,8 +61,6 @@ def _validate_spec_origin(
 ) -> None:
     if spec is None:
         raise WiringError(f"file not found for module {module_path!r}")
-    if spec.origin == "frozen":
-        return
     if spec.origin is None:
         raise WiringError(
             f"import blocked: {module_path!r} has no file origin "
