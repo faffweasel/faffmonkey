@@ -175,8 +175,7 @@ everything is exhausted the request fails.
 | `ack_max_chars` | `300` | A cron response shorter than this that looks like "on it" is re-prompted once |
 
 The schedule itself is the heartbeat job's cron expression in
-`workspace/config/jobs.json`; there is no interval here, and an
-`interval_minutes` key is a config error. The wizard sets a five-minute
+`workspace/config/jobs.json`; there is no interval here. The wizard sets a five-minute
 schedule. Each active tick runs the watchdog; only a trigger starts
 an agent turn and calls a model.
 

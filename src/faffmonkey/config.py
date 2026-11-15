@@ -384,11 +384,6 @@ def _parse_heartbeat(raw: dict | None) -> HeartbeatConfig:
         raise ConfigError(
             "heartbeat active_hours must be a list of two integers"
         )
-    if "interval_minutes" in raw:
-        raise ConfigError(
-            "heartbeat interval_minutes has been removed; the heartbeat job's"
-            " cron expression in workspace/config/jobs.json is the schedule"
-        )
     ack_max_chars = raw.get("ack_max_chars", defaults.ack_max_chars)
     if not isinstance(ack_max_chars, int) or isinstance(ack_max_chars, bool):
         raise ConfigError("heartbeat ack_max_chars must be an integer")
@@ -604,7 +599,7 @@ def load_config(path: Path) -> Config:
     for w in schema_warnings:
         logger.warning(w)
     for key in raw:
-        if key not in _KNOWN_CONFIG_KEYS and key in _HARD_ERROR_UNKNOWN_KEYS:
+        if key in _HARD_ERROR_UNKNOWN_KEYS:
             raise ConfigError(
                 f"unknown config key {key!r} resembles a security-relevant "
                 f"setting; check for typos (did you mean 'tools'?)"

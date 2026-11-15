@@ -382,9 +382,6 @@ def test_target_ratio_is_ignored(tmp_path: Path, value: object) -> None:
      "heartbeat ack_max_chars must be an integer"),
     ("heartbeat", "enabled", [None, 0, 1, "true", [], {}],
      "heartbeat enabled must be a boolean"),
-    ("heartbeat", "interval_minutes", [30],
-     "heartbeat interval_minutes has been removed; the heartbeat job's"
-     " cron expression in workspace/config/jobs.json is the schedule"),
     ("compaction", "threshold", [None, False, True, 0, 1, -0.5, 1.5, "0.5", [], {}],
      "compaction threshold must be between 0 and 1 (exclusive)"),
     ("compaction", "protect_last_n", [None, False, True, 0, -1, 1.5, "20", [], {}],
@@ -915,14 +912,6 @@ class TestSchemaValidationCalledFromLoad:
         with caplog.at_level(logging.WARNING, logger="faffmonkey.config"):
             load_config(path)
         assert any("bogus_key" in r.message for r in caplog.records)
-
-
-class TestHeartbeatRangeValidation:
-    def test_interval_minutes_is_rejected_with_a_pointer_to_the_schedule(self, tmp_path):
-        # Heartbeat timing is configured by the job's cron expression.
-        path = _write_config(tmp_path, heartbeat={"interval_minutes": 30})
-        with pytest.raises(ConfigError, match="cron expression"):
-            load_config(path)
 
 
 class TestCompactionRangeValidation:
