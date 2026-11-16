@@ -1085,13 +1085,9 @@ class AgentLoop:
                     continue
 
                 try:
-                    # Fakes and mocks in tests answer hasattr for anything,
-                    # so trust only a numeric answer.
                     try:
                         dispatch_ceiling = self._tools.dispatch_timeout(tc)
                     except Exception:
-                        dispatch_ceiling = 120.0
-                    if not isinstance(dispatch_ceiling, (int, float)):
                         dispatch_ceiling = 120.0
                     result = self._dispatch_with_timeout(tc, dispatch_ceiling)
                     self._mark_activity()

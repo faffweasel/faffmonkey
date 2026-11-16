@@ -443,6 +443,7 @@ class TestGapMarkers:
         arrived = datetime(2026, 11, 4, 12, tzinfo=timezone.utc)
         provider = _make_provider()
         registry = MagicMock(spec=ToolRegistry)
+        registry.dispatch_timeout.return_value = 120.0
         registry.dispatch.return_value = ToolResult(id="tc1", content="Read it")
         loop = AgentLoop(
             resolve_provider=lambda m: provider, config=_make_config(), channel=NoopChannel(),
@@ -1469,6 +1470,7 @@ def test_style_reminder_is_request_only_across_tool_rounds(tmp_path: Path, role:
         faux_response("Done"),
     ])
     registry = MagicMock(spec=ToolRegistry)
+    registry.dispatch_timeout.return_value = 120.0
     registry.dispatch.return_value = ToolResult(id="read", content="Read it")
     loop = AgentLoop(
         resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
@@ -1743,6 +1745,7 @@ class TestDebugFlag:
         ]
         from faffmonkey.runtime.tools import ToolRegistry
         registry = MagicMock(spec=ToolRegistry)
+        registry.dispatch_timeout.return_value = 120.0
         registry.dispatch.return_value = MagicMock(content="ok", is_error=False)
 
         loop = AgentLoop(
@@ -1964,6 +1967,7 @@ class TestToolCallInjectionScanning:
             CompletionResponse(text="done", model="llama3"),
         ]
         registry = MagicMock(spec=ToolRegistry)
+        registry.dispatch_timeout.return_value = 120.0
         registry.dispatch.return_value = MagicMock(content="ok", is_error=False)
 
         loop = AgentLoop(
@@ -2014,6 +2018,7 @@ class TestToolOutputRedaction:
             CompletionResponse(text="done", model="llama3"),
         ]
         registry = MagicMock(spec=ToolRegistry)
+        registry.dispatch_timeout.return_value = 120.0
         registry.dispatch.return_value = MagicMock(
             content="key is sk-proj-abc123xyzABCDEFGHIJK",
             is_error=False,
@@ -2286,6 +2291,7 @@ class TestLockNotHeldDuringDispatch:
             return ToolResult(id=tc.id, content="ok")
 
         registry = MagicMock(spec=ToolRegistry)
+        registry.dispatch_timeout.return_value = 120.0
         registry.dispatch.side_effect = checking_dispatch
 
         loop = AgentLoop(
@@ -2356,6 +2362,7 @@ class TestInactivityTimeout:
             CompletionResponse(text="done", model="llama3"),
         ]
         registry = MagicMock(spec=ToolRegistry)
+        registry.dispatch_timeout.return_value = 120.0
         registry.dispatch.return_value = MagicMock(content="ok", is_error=False)
 
         loop = AgentLoop(
@@ -2506,6 +2513,7 @@ class TestTurnBoundaryHistory:
 
         provider = MagicMock()
         registry = MagicMock(spec=ToolRegistry)
+        registry.dispatch_timeout.return_value = 120.0
         registry.dispatch.return_value = ToolResult(id="tc1", content="tool result")
         loop = self._loop(tmp_path, provider)
         loop._tools = registry
@@ -2710,6 +2718,7 @@ class TestEmptyResponseRetry:
             CompletionResponse(text="done", model="llama3"),
         ]
         registry = MagicMock(spec=ToolRegistry)
+        registry.dispatch_timeout.return_value = 120.0
         registry.dispatch.return_value = MagicMock(
             content="ok", is_error=False,
         )
@@ -3105,6 +3114,7 @@ class TestRoundTripCapReply:
     def test_tool_output_is_not_passed_off_as_the_reply(self, tmp_path):
         config = _make_config()
         registry = MagicMock(spec=ToolRegistry)
+        registry.dispatch_timeout.return_value = 120.0
         registry.dispatch.return_value = ToolResult(id="tc", content="SECRET TOOL OUTPUT")
         provider = MagicMock()
         provider.complete.return_value = CompletionResponse(
@@ -3495,6 +3505,7 @@ class TestMediaAttachmentsReachTheChannel:
 
     def test_skill_media_files_are_attached_to_the_reply(self, tmp_path):
         registry = MagicMock(spec=ToolRegistry)
+        registry.dispatch_timeout.return_value = 120.0
         registry.dispatch.return_value = ToolResult(
             id="tc", content="made a picture",
             attachments=[tmp_path / "out.png"],
@@ -3528,6 +3539,7 @@ class TestMediaAttachmentsReachTheChannel:
 
     def test_attachments_do_not_leak_between_turns(self, tmp_path):
         registry = MagicMock(spec=ToolRegistry)
+        registry.dispatch_timeout.return_value = 120.0
         registry.dispatch.return_value = ToolResult(
             id="tc", content="made a picture",
             attachments=[tmp_path / "out.png"],
