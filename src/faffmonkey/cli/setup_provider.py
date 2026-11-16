@@ -435,9 +435,6 @@ def merge_config(
         config[key] = value
     else:
         section = config.setdefault(key, {})
-        if not isinstance(section, dict):
-            print(f"  Invalid config: {key!r} must be a JSON object")
-            raise SystemExit(1)
         section[subkey] = value
 
     write_json_object(config_path, config)
@@ -542,8 +539,7 @@ def _update_config_models(
 ) -> None:
     def entry(name: str) -> dict:
         slot: dict = {"provider": provider_key, "model": name}
-        if base_url:
-            slot["base_url"] = base_url
+        slot["base_url"] = base_url
         if api_key_env:
             slot["api_key_env"] = api_key_env
         if name in context_windows:

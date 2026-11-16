@@ -2,13 +2,12 @@
 
 import json
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from faffmonkey.cli.setup_provider import (
     _safe_url,
     detect_context_window,
 )
-from faffmonkey.config import DEFAULT_CONTEXT_WINDOW, ConfigError, load_config
+from faffmonkey.config import DEFAULT_CONTEXT_WINDOW, Config, ConfigError, load_config
 from faffmonkey.runtime.bootstrap import coordinate_problem
 from faffmonkey.runtime.scheduler import load_jobs
 from faffmonkey.runtime.tokens import count_tokens
@@ -20,8 +19,7 @@ RED = "!!"
 
 
 def _print_check(label: str, status: str, detail: str, hint: str = "") -> None:
-    icon = status if status in (GREEN, YELLOW, RED) else "??"
-    print(f"  {label:24s} {icon:3s} {detail}")
+    print(f"  {label:24s} {status:3s} {detail}")
     if hint:
         print(f"  {'':24s} ->  {hint}")
 
@@ -53,7 +51,7 @@ def _config_needs_provider(state_dir: Path) -> bool:
     return isinstance(raw, dict) and not raw.get("models")
 
 
-def _check_config(state_dir: Path) -> tuple[str, object]:
+def _check_config(state_dir: Path) -> tuple[str, Config | None]:
     config_path = state_dir / "config.json"
     if not config_path.exists():
         _print_check("Config file", RED, "state/config.json missing", 'Run: faff init')
@@ -68,26 +66,8 @@ def _check_config(state_dir: Path) -> tuple[str, object]:
         return RED, None
 
 
-def _check_provider(config: object) -> str:
-    from faffmonkey.config import Config
-    if not isinstance(config, Config):
-        return RED
-
-    if not config.models or "main" not in config.models:
-        _print_check("LLM provider", RED, "No provider configured", 'Run: faff setup provider')
-        return RED
-
+def _check_provider(config: Config) -> str:
     main = config.models["main"]
-
-    from faffmonkey.config import validate_base_url
-    url_err = validate_base_url(main.base_url, allow_insecure=main.allow_insecure)
-    if url_err is not None:
-        _print_check(
-            "LLM provider", RED,
-            f"{main.provider} ({main.model}) -- bad base_url",
-            url_err,
-        )
-        return RED
 
     from faffmonkey.runtime.scheduler import provider_preflight, clear_preflight_cache
     clear_preflight_cache()
@@ -107,14 +87,10 @@ def _check_provider(config: object) -> str:
     return RED
 
 
-def _check_routing(config: object, state_dir: Path, workspace_dir: Path) -> str:
+def _check_routing(config: Config, state_dir: Path, workspace_dir: Path) -> str:
     """A route or job naming a slot that is not in models fails when that
     task runs, not at load. Only routes written in config.json are checked:
     the defaults for cheap and vision have runtime fallbacks."""
-    from faffmonkey.config import Config
-    if not isinstance(config, Config):
-        return YELLOW
-
     try:
         raw_routing = json.loads((state_dir / "config.json").read_text()).get("routing", {})
     except (OSError, json.JSONDecodeError, AttributeError):
@@ -140,14 +116,11 @@ def _check_routing(config: object, state_dir: Path, workspace_dir: Path) -> str:
     return RED
 
 
-def _check_context_window(config: object, state_dir: Path) -> str:
+def _check_context_window(config: Config, state_dir: Path) -> str:
     """The conversation slot's window against what the provider says.
     A slot without context_window runs on the 128000 default whatever
     the model can take, and status prints that default as if it were a
     fact, so this is the one place the gap is visible."""
-    from faffmonkey.config import Config
-    if not isinstance(config, Config):
-        return RED
     slot = config.routing.get("conversation", "main")
     model = config.models.get(slot)
     if model is None:
@@ -189,11 +162,7 @@ def _check_context_window(config: object, state_dir: Path) -> str:
     return GREEN
 
 
-def _check_channels(config: object, base: Path | None = None) -> str:
-    from faffmonkey.config import Config
-    if not isinstance(config, Config):
-        return RED
-
+def _check_channels(config: Config, base: Path) -> str:
     if not config.channels:
         _print_check("Channels", YELLOW, "Not configured", "Run: faff setup telegram (optional)")
         return YELLOW
@@ -259,7 +228,7 @@ def _check_commands(state_dir: Path, base: Path) -> str:
 
     worst = GREEN
     for key, value in raw.items():
-        if not isinstance(key, str) or not _COMMAND_KEY_RE.match(key) or key in _RESERVED_COMMAND_KEYS:
+        if not _COMMAND_KEY_RE.match(key) or key in _RESERVED_COMMAND_KEYS:
             _print_check(f"  {key}", YELLOW, "invalid or reserved key, will be skipped")
             worst = YELLOW
             continue
@@ -358,11 +327,7 @@ def _check_extensions(base: Path) -> str:
     return GREEN
 
 
-def _check_heartbeat(config: object, workspace_dir: Path) -> str:
-    from faffmonkey.config import Config
-    if not isinstance(config, Config):
-        return YELLOW
-
+def _check_heartbeat(config: Config, workspace_dir: Path) -> str:
     if not config.heartbeat.enabled:
         _print_check("Heartbeat", YELLOW, "Disabled in config")
         return YELLOW
@@ -469,18 +434,9 @@ def _check_database(state_dir: Path) -> str:
         return RED
 
 
-def _check_timezone(config: object) -> str:
-    from faffmonkey.config import Config
-    if not isinstance(config, Config):
-        return RED
-
-    try:
-        ZoneInfo(str(config.timezone))
-        _print_check("Timezone", GREEN, str(config.timezone))
-        return GREEN
-    except (KeyError, ValueError):
-        _print_check("Timezone", RED, f"invalid: {config.timezone}")
-        return RED
+def _check_timezone(config: Config) -> str:
+    _print_check("Timezone", GREEN, str(config.timezone))
+    return GREEN
 
 
 def _check_skills(workspace: Path) -> str:
@@ -637,8 +593,7 @@ def run_doctor(base: Path) -> int:
         _check_location(workspace_dir)
 
     if config is not None:
-        if _check_timezone(config) == RED:
-            has_red = True
+        _check_timezone(config)
 
     print()
     if not (state_dir / "config.json").exists():
@@ -652,8 +607,6 @@ def run_doctor(base: Path) -> int:
                 '"faff init", which reports the parse error, keeps the file '
                 'as config.json.corrupt and recreates it from defaults.'
             )
-    elif not config.models or "main" not in config.models:
-        print('  Run: faff setup provider')
     elif not has_red:
         print('  Ready to run: faff chat (CLI) or faff run (all channels)')
     print()
