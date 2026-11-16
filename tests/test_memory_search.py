@@ -341,32 +341,6 @@ class TestRecencyWeighting:
         )
         assert decayed[0]["source_file"] == "memory/2026-08-05.md"
 
-    def test_old_index_without_doc_date_migrates(self, tmp_path):
-        db_path = tmp_path / "old.sqlite"
-        conn = sqlite3.connect(str(db_path))
-        conn.execute(
-            """CREATE TABLE chunks (
-                chunk_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                source_file TEXT NOT NULL,
-                start_line INTEGER NOT NULL,
-                end_line INTEGER NOT NULL,
-                heading TEXT NOT NULL,
-                content TEXT NOT NULL,
-                content_hash TEXT NOT NULL,
-                indexed_at REAL NOT NULL
-            )"""
-        )
-        conn.execute(
-            """INSERT INTO chunks (source_file, start_line, end_line, heading, content, content_hash, indexed_at)
-               VALUES ('memory/old.md', 1, 2, 'h', 'legacy row', 'x', 0)"""
-        )
-        conn.commit()
-        conn.close()
-
-        conn = init_db(db_path)
-        row = conn.execute("SELECT doc_date FROM chunks").fetchone()
-        assert row[0] is None
-
     def test_load_half_life_config(self, tmp_path):
         assert load_half_life(tmp_path) == 30.0
         (tmp_path / "config.json").write_text(json.dumps({"recency_half_life_days": 7}))

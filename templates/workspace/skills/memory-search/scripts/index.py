@@ -45,9 +45,6 @@ def init_db(db_path: Path) -> sqlite3.Connection:
             doc_date TEXT
         )
     """)
-    columns = {row[1] for row in conn.execute("PRAGMA table_info(chunks)").fetchall()}
-    if "doc_date" not in columns:
-        conn.execute("ALTER TABLE chunks ADD COLUMN doc_date TEXT")
     conn.execute("""
         CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
             content, heading, source_file,
