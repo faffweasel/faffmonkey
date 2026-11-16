@@ -65,12 +65,10 @@ def run_cron_list(state_dir: Path, workspace_dir: Path) -> None:
                     next_str = "(invalid schedule)"
             elif job.at:
                 ost = next_one_shot_time(job.at, tz)
-                if ost and ost > now:
+                if ost > now:
                     next_str = ost.strftime("%Y-%m-%d %H:%M %Z")
-                elif ost:
-                    next_str = "(past)"
                 else:
-                    next_str = "(invalid)"
+                    next_str = "(past)"
 
         print(f"  {job.id:20s}  {sched:20s}  [{status}]  session={job.session}")
         if next_str:

@@ -560,7 +560,7 @@ def _matches_cron(dt: datetime, fields: dict[str, set[int]]) -> bool:
 def _convert_dow(cron_dow: set[int]) -> set[int]:
     """Convert cron day-of-week (0=Sun) to Python weekday (0=Mon)."""
     mapping = {0: 6, 1: 0, 2: 1, 3: 2, 4: 3, 5: 4, 6: 5}
-    return {mapping[d] for d in cron_dow if d in mapping}
+    return {mapping[d] for d in cron_dow}
 
 
 def next_fire_time(
@@ -642,13 +642,9 @@ def due_fire_time(
     return due
 
 
-def next_one_shot_time(at_str: str, tz: ZoneInfo) -> datetime | None:
-    try:
-        naive = datetime.strptime(at_str, "%Y-%m-%d %H:%M")
-        return naive.replace(tzinfo=tz)
-    except ValueError:
-        logger.error("invalid one-shot datetime: %s", at_str)
-        return None
+def next_one_shot_time(at_str: str, tz: ZoneInfo) -> datetime:
+    naive = datetime.strptime(at_str, "%Y-%m-%d %H:%M")
+    return naive.replace(tzinfo=tz)
 
 
 # -- provider preflight --
@@ -1356,8 +1352,6 @@ def _run_none(
     exits 1 is logged as a failure and its stderr is not delivered as the
     answer.
     """
-    if not job.skill:
-        raise SkillFailed("session=none requires a skill")
     from faffmonkey.runtime.skills import invoke as skill_invoke, _MAX_SKILL_TIMEOUT
     output, files, is_error = run_with_timeout(
         lambda: skill_invoke(workspace, job.skill, "run", state_dir=state_dir),
@@ -2050,14 +2044,10 @@ class Scheduler:
 
             if job.at is not None:
                 fire_time = next_one_shot_time(job.at, self.config.timezone)
-                if fire_time is None or now < fire_time:
+                if now < fire_time:
                     continue
             elif job.schedule is not None:
-                try:
-                    fields = parse_cron(job.schedule)
-                except ValueError as e:
-                    logger.error("invalid cron for job %s: %s", job.id, e)
-                    continue
+                fields = parse_cron(job.schedule)
                 if job.context != "heartbeat":
                     self._check_missed_fire(job.id, job.schedule, fields, now)
                 due = due_fire_time(

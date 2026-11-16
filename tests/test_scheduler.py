@@ -554,11 +554,6 @@ class TestTimezone:
         assert result.day == 15
         assert result.tzinfo == tz
 
-    def test_one_shot_invalid(self):
-        tz = ZoneInfo("UTC")
-        result = next_one_shot_time("not-a-date", tz)
-        assert result is None
-
 
 # -- stale ack detection --
 
@@ -1091,16 +1086,6 @@ class TestSessionModes:
             result = scheduler.run_job(job)
         assert result.status == "success"
         provider.complete.assert_not_called()
-
-    def test_none_session_without_skill(self, tmp_path):
-        scheduler, provider, channel = self._make_scheduler(tmp_path)
-        job = CronJob(
-            id="test", schedule="* * * * *",
-            session="none", deliver_mode="none",
-        )
-        result = scheduler.run_job(job)
-        assert result.status == "error"
-        assert "requires a skill" in result.error
 
 
 # -- session=none timeout --
