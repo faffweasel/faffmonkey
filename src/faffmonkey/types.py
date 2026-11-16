@@ -210,37 +210,15 @@ def dict_to_message(d: dict) -> Message | None:
         for tc in raw_tc:
             if not isinstance(tc, dict):
                 continue
-            func = tc.get("function")
-            if isinstance(func, dict):
-                args_str = func.get("arguments", "{}")
-                try:
-                    if isinstance(args_str, str) and len(args_str) > 256_000:
-                        logger.warning("tool_call %s: arguments too large (%d bytes), skipping", tc.get("id", "?"), len(args_str))
-                        continue
-                    elif isinstance(args_str, str):
-                        arguments = json.loads(args_str)
-                    else:
-                        arguments = args_str
-                    if not isinstance(arguments, dict):
-                        logger.warning("tool_call %s: arguments is %s, expected dict; coercing to {}", tc.get("id", "?"), type(arguments).__name__)
-                        arguments = {}
-                except (ValueError, TypeError, RecursionError):
-                    arguments = {}
-                tool_calls.append(ToolCall(
-                    id=tc.get("id", ""),
-                    name=func.get("name", ""),
-                    arguments=arguments,
-                ))
-            else:
-                raw_args = tc.get("arguments", {})
-                if not isinstance(raw_args, dict):
-                    logger.warning("tool_call %s: arguments is %s, expected dict; coercing to {}", tc.get("id", "?"), type(raw_args).__name__)
-                    raw_args = {}
-                tool_calls.append(ToolCall(
-                    id=tc.get("id", ""),
-                    name=tc.get("name", ""),
-                    arguments=raw_args,
-                ))
+            raw_args = tc.get("arguments", {})
+            if not isinstance(raw_args, dict):
+                logger.warning("tool_call %s: arguments is %s, expected dict; coercing to {}", tc.get("id", "?"), type(raw_args).__name__)
+                raw_args = {}
+            tool_calls.append(ToolCall(
+                id=tc.get("id", ""),
+                name=tc.get("name", ""),
+                arguments=raw_args,
+            ))
     role = d.get("role", "")
     if not role:
         logger.warning("skipping malformed message dict: missing 'role'")

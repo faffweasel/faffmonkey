@@ -70,23 +70,6 @@ class TestDictToMessage:
     def test_missing_role_returns_none(self):
         assert dict_to_message({"content": "hi"}) is None
 
-    def test_deeply_nested_arguments_no_crash(self):
-        nested = {"a": None}
-        current = nested
-        for _ in range(200):
-            current["a"] = {"a": None}
-            current = current["a"]
-        args_str = json.dumps(nested)
-        d = {
-            "role": "assistant",
-            "tool_calls": [{
-                "id": "1",
-                "function": {"name": "test", "arguments": args_str},
-            }],
-        }
-        msg = dict_to_message(d)
-        assert msg.tool_calls is not None
-
 
 class TestUsageFromDict:
     def test_basic(self):
@@ -123,7 +106,7 @@ class TestDefensiveDictToMessage:
             "tool_calls": [
                 "garbage",
                 42,
-                {"id": "1", "function": {"name": "real", "arguments": "{}"}},
+                {"id": "1", "name": "real", "arguments": {}},
             ],
         }
         msg = dict_to_message(d)
@@ -155,35 +138,6 @@ class TestDefensiveUsageFromDict:
 
     def test_string_input(self):
         assert usage_from_dict("bad") == TokenUsage()
-
-
-class TestOversizedToolCallSkipped:
-    def test_tool_call_over_256kb_skipped(self):
-        big_args = json.dumps({"data": "x" * 300_000})
-        d = {
-            "role": "assistant",
-            "tool_calls": [
-                {"id": "1", "function": {"name": "big_tool", "arguments": big_args}},
-                {"id": "2", "function": {"name": "small_tool", "arguments": "{}"}},
-            ],
-        }
-        msg = dict_to_message(d)
-        assert msg.tool_calls is not None
-        assert len(msg.tool_calls) == 1
-        assert msg.tool_calls[0].name == "small_tool"
-
-    def test_tool_call_under_256kb_kept(self):
-        args = json.dumps({"data": "x" * 100})
-        d = {
-            "role": "assistant",
-            "tool_calls": [
-                {"id": "1", "function": {"name": "ok_tool", "arguments": args}},
-            ],
-        }
-        msg = dict_to_message(d)
-        assert msg.tool_calls is not None
-        assert len(msg.tool_calls) == 1
-        assert msg.tool_calls[0].name == "ok_tool"
 
 
 class TestFallbackBranchArgumentsCoerced:
@@ -270,68 +224,6 @@ class TestUnrecognisedRoleDropped:
         with caplog.at_level(logging.WARNING):
             dict_to_message({"role": "function", "content": "hi"})
         assert any("unrecognised role" in r.message for r in caplog.records)
-
-
-class TestNonDictToolCallArguments:
-    def test_json_array_arguments_coerced(self):
-        d = {
-            "role": "assistant",
-            "tool_calls": [{
-                "id": "1",
-                "function": {"name": "test", "arguments": '[1, 2, 3]'},
-            }],
-        }
-        msg = dict_to_message(d)
-        assert msg.tool_calls is not None
-        assert msg.tool_calls[0].arguments == {}
-
-    def test_json_scalar_string_arguments_coerced(self):
-        d = {
-            "role": "assistant",
-            "tool_calls": [{
-                "id": "1",
-                "function": {"name": "test", "arguments": '"just a string"'},
-            }],
-        }
-        msg = dict_to_message(d)
-        assert msg.tool_calls is not None
-        assert msg.tool_calls[0].arguments == {}
-
-    def test_json_integer_arguments_coerced(self):
-        d = {
-            "role": "assistant",
-            "tool_calls": [{
-                "id": "1",
-                "function": {"name": "test", "arguments": '42'},
-            }],
-        }
-        msg = dict_to_message(d)
-        assert msg.tool_calls is not None
-        assert msg.tool_calls[0].arguments == {}
-
-    def test_pre_parsed_list_arguments_coerced(self):
-        d = {
-            "role": "assistant",
-            "tool_calls": [{
-                "id": "1",
-                "function": {"name": "test", "arguments": [1, 2]},
-            }],
-        }
-        msg = dict_to_message(d)
-        assert msg.tool_calls is not None
-        assert msg.tool_calls[0].arguments == {}
-
-    def test_dict_arguments_preserved(self):
-        d = {
-            "role": "assistant",
-            "tool_calls": [{
-                "id": "1",
-                "function": {"name": "test", "arguments": '{"key": "val"}'},
-            }],
-        }
-        msg = dict_to_message(d)
-        assert msg.tool_calls is not None
-        assert msg.tool_calls[0].arguments == {"key": "val"}
 
 
 class TestMalformedRoleLogsWarning:
