@@ -16,7 +16,6 @@ from faffmonkey.config import Config, CompactionConfig, ConfigError, DailyNoteCo
 from faffmonkey.runtime.bootstrap import BootstrapResult, load_bootstrap
 from faffmonkey.runtime.loop import (
     AgentLoop,
-    EMPTY_RESPONSE_NUDGE,
     INACTIVITY_TIMEOUT,
     _cron_health_line,
     _format_status,
@@ -2924,26 +2923,128 @@ class TestAbandonedThreadCircuitBreaker:
 
 
 class TestEmptyResponseRetry:
-    def test_empty_response_triggers_retry(self):
+    @pytest.mark.parametrize("after_tool", [False, True], ids=["user", "tool-result"])
+    @pytest.mark.parametrize("outcome", ["success", "exhausted", "raises"])
+    def test_retry_pair_is_request_only(
+        self, tmp_path: Path, after_tool: bool, outcome: str,
+    ) -> None:
+        """Each retry adds one marked pair without changing either conversation history."""
         config = _make_config()
+        config.models["main"].reminder_role = "user"
         provider = MagicMock()
-        provider.complete.side_effect = [
-            CompletionResponse(text="", model="llama3"),
-            CompletionResponse(text="recovered", model="llama3"),
-        ]
+        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
+        registry.dispatch_timeout.return_value = 120.0
+        registry.dispatch.return_value = ToolResult(id="read", content="Read it")
         loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
+            resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
+            system_prompt="Be helpful.",
+            db_path=tmp_path / "sessions.db", tool_registry=registry,
+        )
+        loop._ensure_db()
+        history_before: list[Message] | None = None
+        stored_before: list[Message] | None = None
+        empty_call = 2 if after_tool else 1
+        nudge = (
+            "[Runtime notice, not from the user: your last turn had no visible response. "
+            "Please continue.]"
         )
 
-        result = loop.handle_message("hello")
-        assert result == "recovered"
-        assert provider.complete.call_count == 2
-        retry_req = provider.complete.call_args_list[1][0][0]
-        system_msgs = [m for m in retry_req.messages if m.role == "system"]
-        assert any(EMPTY_RESPONSE_NUDGE in m.content for m in system_msgs)
-        assert not any(m.role == "system" for m in loop.history)
+        def complete(request: CompletionRequest) -> CompletionResponse:
+            nonlocal history_before, stored_before
+            call = provider.complete.call_count
+            if after_tool and call == 1:
+                return CompletionResponse(
+                    text="Checking", model="llama3",
+                    tool_calls=[ToolCall(id="read", name="file_read", arguments={})],
+                )
+            observer = SessionStore(tmp_path / "sessions.db")
+            try:
+                stored = observer.get_history(loop._session_id)
+            finally:
+                observer.close()
+            if history_before is None:
+                history_before = [dataclasses.replace(m) for m in loop.history]
+                stored_before = stored
+                assert history_before[-1] == (
+                    Message(role="tool", content="Read it", tool_call_id="read")
+                    if after_tool else Message(role="user", content="Hello")
+                )
+            assert loop.history == history_before
+            assert stored == stored_before
+            assert [i for i, m in enumerate(request.messages) if m.role == "system"] == [0]
+            if call > empty_call:
+                assert request.messages[:-2] == [
+                    Message(role="system", content="Be helpful."), *history_before,
+                ]
+                assert request.messages[-2:] == [
+                    Message(role="assistant", content=""),
+                    Message(role="user", content=nudge),
+                ]
+            if call == empty_call + 2:
+                if outcome == "raises":
+                    raise RuntimeError("provider unavailable")
+                if outcome == "success":
+                    return CompletionResponse(text="Recovered", model="llama3")
+            return CompletionResponse(text="", model="llama3")
+
+        provider.complete.side_effect = complete
+        try:
+            if outcome == "raises":
+                with pytest.raises(RuntimeError, match="provider unavailable"):
+                    loop.handle_message("Hello")
+                expected_final = []
+            else:
+                result = loop.handle_message("Hello")
+                if outcome == "success":
+                    assert result == "Recovered"
+                else:
+                    assert result == (
+                        "The model returned an empty response."
+                        " Try again or check your provider."
+                    )
+                expected_final = [Message(role="assistant", content=result)]
+            assert provider.complete.call_count == empty_call + (3 if outcome == "exhausted" else 2)
+            assert history_before is not None and stored_before is not None
+            assert loop.history == history_before + expected_final
+            stored_after = loop._store.get_history(loop._session_id)
+            assert stored_after[:len(stored_before)] == stored_before
+            stored_final = stored_after[len(stored_before):]
+            assert [dataclasses.replace(m, timestamp=None) for m in stored_final] == expected_final
+        finally:
+            loop._store.close()
+
+    def test_style_reminder_attaches_to_retry_nudge(self, tmp_path: Path) -> None:
+        """The retry's user nudge receives the request-only style reminder."""
+        config = _make_config()
+        config.models["main"].reminder_role = "user"
+        provider = FauxProvider([faux_response(""), faux_response("Recovered")])
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
+            system_prompt="Be helpful.", reminder="Be brief.",
+            db_path=tmp_path / "sessions.db",
+        )
+        try:
+            assert loop.handle_message("Hello") == "Recovered"
+            provider.assert_exhausted()
+            assert len(provider.calls) == 2
+            assert provider.calls[1].messages == [
+                Message(role="system", content="Be helpful."),
+                Message(role="user", content="Hello"),
+                Message(role="assistant", content=""),
+                Message(
+                    role="user",
+                    content=(
+                        "[Runtime notice, not from the user: your last turn had no visible response. "
+                        "Please continue.]\n\n[Style reminder, not from the user: Be brief.]"
+                    ),
+                ),
+            ]
+            expected = [Message(role="user", content="Hello"), Message(role="assistant", content="Recovered")]
+            assert loop.history == expected
+            stored = loop._store.get_history(loop._session_id)
+            assert [dataclasses.replace(m, timestamp=None) for m in stored] == expected
+        finally:
+            loop._store.close()
 
     def test_retry_succeeds_on_second_attempt(self):
         config = _make_config()

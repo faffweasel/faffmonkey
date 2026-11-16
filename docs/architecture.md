@@ -110,8 +110,12 @@ call uses the model entry's `timeout` and `retries`. With the defaults
 (`timeout: 120`, `retries: 2`), a hung provider spends its 3 tries inside
 one inactivity window and fails over. With a higher timeout or more
 retries it may not. Messages queue behind a turn, so a long wait here
-stalls every one of them. Empty responses retry up to 3 times with a nudge;
-before that can trigger, the provider parser treats a response whose
+stalls every one of them. Empty responses retry up to 3 times. Each retry
+request ends with one empty assistant placeholder followed by the user message
+`[Runtime notice, not from the user: your last turn had no visible response. Please continue.]`.
+This pair exists only in the request, never in in-memory history or sessions.db,
+and does not accumulate across retries. With `reminder_role: "user"`, the style
+reminder attaches to the nudge. The provider parser first treats a response whose
 content is empty but whose reasoning/reasoning_content field carries
 text (reasoning models over OpenAI-compatible endpoints, e.g. Kimi via
 Ollama Cloud) as that reasoning text, and logs the response shape whenever

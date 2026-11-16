@@ -70,7 +70,7 @@ EMPTY_RESPONSE_RETRIES = 3
 # /model validates the name: a slot pointing at a model that does not
 # resolve stops every cron job listed after it.
 _MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
-EMPTY_RESPONSE_NUDGE = "(Please continue -- that last turn had no visible response.)"
+EMPTY_RESPONSE_NUDGE = "[Runtime notice, not from the user: your last turn had no visible response. Please continue.]"
 
 SLASH_COMMANDS = {
     "/help": "list available slash commands",
@@ -888,7 +888,7 @@ class AgentLoop:
             return self.config.resolve_model(task, override=self._conversation_slot)
         return self.config.resolve_model(task)
 
-    def _complete_once(self, model_config: ModelConfig) -> CompletionResponse:
+    def _complete_once(self, model_config: ModelConfig, *, retry_empty: bool = False) -> CompletionResponse:
         last_request = None
         if self._store is not None and self._session_id is not None:
             stored = self._store.get_history(self._session_id)
@@ -902,6 +902,11 @@ class AgentLoop:
                 ),
             )
         messages = self._build_messages()
+        if retry_empty:
+            messages.extend([
+                Message(role="assistant", content=""),
+                Message(role="user", content=EMPTY_RESPONSE_NUDGE),
+            ])
         request = CompletionRequest(
             messages=with_style_reminder(messages, self._reminder, model_config.reminder_role),
             model=model_config.model,
@@ -1029,13 +1034,7 @@ class AgentLoop:
                         "empty response, retry %d/%d",
                         attempt + 1, EMPTY_RESPONSE_RETRIES,
                     )
-                    nudge = Message(role="system", content=EMPTY_RESPONSE_NUDGE)
-                    self.history.append(nudge)
-                    try:
-                        response = self._complete_once(model_config)
-                    finally:
-                        if self.history and self.history[-1] is nudge:
-                            self.history.pop()
+                    response = self._complete_once(model_config, retry_empty=True)
                     tool_calls = response.tool_calls or []
                     if response.text.strip() or tool_calls:
                         break
