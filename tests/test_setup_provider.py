@@ -286,7 +286,7 @@ class TestUpdateConfigModels:
     def _run(self, config_path):
         _update_config_models(
             config_path, "ollama-local", "http://localhost:11434/v1",
-            "llama", "llama", "llava", "", {"llama": 32000},
+            "llama", "llama", "llava", "", {"llama": 32000, "llava": 32000},
         )
         return json.loads(config_path.read_text())
 

@@ -542,8 +542,7 @@ def _update_config_models(
         slot["base_url"] = base_url
         if api_key_env:
             slot["api_key_env"] = api_key_env
-        if name in context_windows:
-            slot["context_window"] = context_windows[name]
+        slot["context_window"] = context_windows[name]
         return slot
 
     # Slot by slot: the wizard owns main, cheap and vision. Any other slot
