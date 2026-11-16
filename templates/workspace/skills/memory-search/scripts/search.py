@@ -43,9 +43,9 @@ def load_half_life(skill_data: Path) -> float:
 
 
 def _apply_recency(
-    results: list[dict], today: date | None, half_life_days: float
+    results: list[dict], today: date, half_life_days: float
 ) -> list[dict]:
-    if today is None or half_life_days <= 0:
+    if half_life_days <= 0:
         return results
     for r in results:
         r["score"] *= recency_weight(r.get("doc_date"), today, half_life_days)
@@ -57,13 +57,13 @@ def fts_search(
     conn: sqlite3.Connection,
     query: str,
     top_k: int,
-    today: date | None = None,
-    half_life_days: float = 0.0,
+    today: date,
+    half_life_days: float,
 ) -> list[dict]:
     fts_query = _sanitise_fts_query(query)
     if not fts_query:
         return []
-    fetch = max(50, top_k * 5) if today is not None and half_life_days > 0 else top_k
+    fetch = max(50, top_k * 5) if half_life_days > 0 else top_k
     rows = conn.execute(
         """SELECT c.chunk_id, c.source_file, c.start_line, c.end_line,
                   c.heading, c.content, c.doc_date,
@@ -108,8 +108,8 @@ def vector_search(
     conn: sqlite3.Connection,
     query_vec: list[float],
     top_k: int,
-    today: date | None = None,
-    half_life_days: float = 0.0,
+    today: date,
+    half_life_days: float,
 ) -> list[dict]:
     rows = conn.execute(
         """SELECT e.chunk_id, e.embedding, c.source_file, c.start_line,
@@ -142,19 +142,18 @@ def rrf_merge(
     fts_results: list[dict],
     vec_results: list[dict],
     top_k: int,
-    k: int = 60,
 ) -> list[dict]:
     scores: dict[int, float] = {}
     all_results: dict[int, dict] = {}
 
     for rank, r in enumerate(fts_results, start=1):
         cid = r["chunk_id"]
-        scores[cid] = scores.get(cid, 0.0) + 1.0 / (k + rank)
+        scores[cid] = scores.get(cid, 0.0) + 1.0 / (60 + rank)
         all_results[cid] = r
 
     for rank, r in enumerate(vec_results, start=1):
         cid = r["chunk_id"]
-        scores[cid] = scores.get(cid, 0.0) + 1.0 / (k + rank)
+        scores[cid] = scores.get(cid, 0.0) + 1.0 / (60 + rank)
         if cid not in all_results:
             all_results[cid] = r
 

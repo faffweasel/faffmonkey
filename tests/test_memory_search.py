@@ -199,7 +199,7 @@ class TestFTS5:
 
         index_file(db, workspace, f, 1600, force=False)
 
-        results = fts_search(db, "API design", 10)
+        results = fts_search(db, "API design", 10, today=date(2026, 8, 6), half_life_days=0)
         assert len(results) >= 1
         assert "API design" in results[0]["content"]
 
@@ -212,11 +212,11 @@ class TestFTS5:
         index_file(db, workspace, f1, 1600, force=False)
         index_file(db, workspace, f2, 1600, force=False)
 
-        results = fts_search(db, "authentication", 10)
+        results = fts_search(db, "authentication", 10, today=date(2026, 8, 6), half_life_days=0)
         assert len(results) >= 1
         assert "authentication" in results[0]["content"]
 
-        results = fts_search(db, "migration", 10)
+        results = fts_search(db, "migration", 10, today=date(2026, 8, 6), half_life_days=0)
         assert len(results) >= 1
         assert "migration" in results[0]["content"]
 
@@ -224,7 +224,7 @@ class TestFTS5:
         f = workspace / "memory" / "2024-01-01.md"
         f.write_text("# Test\nNothing relevant here.")
         index_file(db, workspace, f, 1600, force=False)
-        results = fts_search(db, "xyznonexistent", 10)
+        results = fts_search(db, "xyznonexistent", 10, today=date(2026, 8, 6), half_life_days=0)
         assert results == []
 
     def test_hyphenated_compound_matches_adjacent_words(self, db, workspace):
@@ -238,7 +238,7 @@ class TestFTS5:
             path.write_text(content)
             index_file(db, workspace, path, 1600, force=False)
 
-        results = fts_search(db, "alpha-beta", 10)
+        results = fts_search(db, "alpha-beta", 10, today=date(2026, 8, 6), half_life_days=0)
 
         assert {r["content"] for r in results} == {"alpha-beta", "alpha beta"}
 
@@ -273,7 +273,7 @@ class TestFTS5:
             path.write_text(content)
             index_file(db, workspace, path, 1600, force=False)
 
-        results = fts_search(db, query, 20)
+        results = fts_search(db, query, 20, today=date(2026, 8, 6), half_life_days=0)
 
         assert {r["content"] for r in results} == expected
 
@@ -332,7 +332,7 @@ class TestRecencyWeighting:
         index_file(db, workspace, stale, 1600, force=False)
         index_file(db, workspace, fresh, 1600, force=False)
 
-        undecayed = fts_search(db, "deploy pipeline", 10)
+        undecayed = fts_search(db, "deploy pipeline", 10, today=date(2026, 8, 6), half_life_days=0)
         assert undecayed[0]["source_file"] == "memory/2026-02-01.md"
 
         decayed = fts_search(
@@ -439,7 +439,7 @@ class TestRRFMerge:
             {"chunk_id": 3, "content": "c", "score": 0.9},
             {"chunk_id": 4, "content": "d", "score": 0.4},
         ]
-        merged = rrf_merge(fts, vec, top_k=4, k=60)
+        merged = rrf_merge(fts, vec, top_k=4)
         assert len(merged) == 4
         ids = [r["chunk_id"] for r in merged]
         assert 1 in ids
@@ -454,14 +454,14 @@ class TestRRFMerge:
             {"chunk_id": 1, "content": "a", "score": 0.9},
             {"chunk_id": 3, "content": "c", "score": 0.4},
         ]
-        merged = rrf_merge(fts, vec, top_k=3, k=60)
+        merged = rrf_merge(fts, vec, top_k=3)
         # chunk_id=1 appears in both, should have highest RRF score
         assert merged[0]["chunk_id"] == 1
 
     def test_merge_respects_top_k(self):
         fts = [{"chunk_id": i, "content": str(i), "score": 1.0} for i in range(10)]
         vec = [{"chunk_id": i + 10, "content": str(i), "score": 1.0} for i in range(10)]
-        merged = rrf_merge(fts, vec, top_k=5, k=60)
+        merged = rrf_merge(fts, vec, top_k=5)
         assert len(merged) == 5
 
     def test_merge_empty_inputs(self):
@@ -477,7 +477,7 @@ class TestRRFMerge:
             {"chunk_id": 2, "content": "b", "score": 0.5},
             {"chunk_id": 3, "content": "c", "score": 0.3},
         ]
-        merged = rrf_merge(fts, [], top_k=3, k=60)
+        merged = rrf_merge(fts, [], top_k=3)
         for i in range(len(merged) - 1):
             assert merged[i]["score"] >= merged[i + 1]["score"]
 
