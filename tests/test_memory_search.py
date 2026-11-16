@@ -597,6 +597,9 @@ class TestConfigLoading:
         cfg = json.loads(config_path.read_text())
         assert cfg["index_paths"] == ["memory/"]
         assert cfg["max_chunk_chars"] == 1600
+        assert cfg["recency_half_life_days"] == 30
+        assert cfg["top_k"] == 10
+        assert cfg["max_snippet_chars"] == 700
         assert "embedding" not in cfg
 
     def test_ensure_config_does_not_overwrite(self, tmp_path):
@@ -664,7 +667,7 @@ class TestCollectFiles:
 
 class TestSnippet:
     def test_short_content_unchanged(self):
-        assert snippet("hello") == "hello"
+        assert snippet("hello", max_len=700) == "hello"
 
     def test_long_content_truncated(self):
         long = "a" * 800
@@ -732,6 +735,53 @@ class TestDetectMode:
 
     def test_explicit_vector(self, db_no_embeddings):
         assert detect_mode(db_no_embeddings, "vector") == "vector"
+
+
+class TestSearchConfiguration:
+    @pytest.fixture()
+    def search_data(self, install):
+        workspace, skill_data, _ = install
+        for i in range(12):
+            (workspace / "memory" / f"result-{i}.md").write_text("needle " + "x" * 900)
+        return skill_data
+
+    @pytest.mark.parametrize(
+        ("settings", "flags", "count", "max_chars", "as_json"),
+        [
+            pytest.param({"top_k": 3}, [], 3, 700, False, id="configured_top_k-text"),
+            pytest.param({"top_k": 2}, ["--top-k", "4"], 4, 700, False, id="flag_overrides_config-text"),
+            pytest.param({"max_snippet_chars": 80}, [], 10, 80, False, id="configured_snippet_length-text"),
+            pytest.param({"max_snippet_chars": 80}, [], 10, 80, True, id="configured_snippet_length-json"),
+            pytest.param({}, [], 10, 700, False, id="neither_key-text"),
+        ],
+    )
+    def test_search_limits(
+        self, search_data, monkeypatch, capsys, as_json, settings, flags, count, max_chars,
+    ):
+        """Search honours configured limits, flag precedence and absent-key defaults."""
+        config = {"recency_half_life_days": 0} | settings
+        (search_data / "config.json").write_text(json.dumps(config))
+        args = ["search.py", "needle", *flags]
+        if as_json:
+            args.append("--json")
+        monkeypatch.setattr(sys, "argv", args)
+
+        search_main()
+
+        output = capsys.readouterr().out
+        if as_json:
+            results = json.loads(output)
+            result_count = len(results)
+            snippets = [result["snippet"] for result in results]
+        else:
+            result_count = output.count("--- Result ")
+            snippets = [line for line in output.splitlines() if line.startswith("needle ")]
+        assert result_count == count
+        assert len(snippets) == count
+        expected = ("needle " + "x" * 900)[:max_chars - 3] + "..."
+        for text in snippets:
+            assert len(text) == max_chars
+            assert text == expected
 
 
 class TestAutoIndexOnSearch:

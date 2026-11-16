@@ -166,25 +166,25 @@ def rrf_merge(
     return results
 
 
-def snippet(content: str, max_len: int = 700) -> str:
+def snippet(content: str, max_len: int) -> str:
     if len(content) <= max_len:
         return content
     return content[:max_len - 3] + "..."
 
 
-def format_results(results: list[dict], as_json: bool) -> str:
+def format_results(results: list[dict], as_json: bool, max_snippet_chars: int) -> str:
     if not results:
         return "No results found."
     if as_json:
         for r in results:
-            r["snippet"] = snippet(r.pop("content", ""))
+            r["snippet"] = snippet(r.pop("content", ""), max_snippet_chars)
         return json.dumps(results, indent=2)
     lines: list[str] = []
     for i, r in enumerate(results, start=1):
         lines.append(f"--- Result {i} (score: {r['score']:.4f}) ---")
         lines.append(f"File: {r['source_file']} (lines {r['start_line']}-{r['end_line']})")
         lines.append(f"Heading: {r['heading']}")
-        lines.append(snippet(r.get("content", "")))
+        lines.append(snippet(r.get("content", ""), max_snippet_chars))
         lines.append("")
     return "\n".join(lines)
 
@@ -218,7 +218,7 @@ def main() -> None:
 
     args = sys.argv[1:]
 
-    from index import run_index
+    from index import load_skill_config, run_index
 
     if "--check" in args:
         run_index(workspace, skill_data)
@@ -230,7 +230,7 @@ def main() -> None:
         conn.close()
         return
 
-    top_k = 10
+    top_k: int | None = None
     mode = ""
     as_json = "--json" in args
     no_recency = "--no-recency" in args
@@ -258,6 +258,10 @@ def main() -> None:
     # Self-maintaining: build or refresh the index before every query, so
     # no manual or scheduled index step is required.
     refresh = run_index(workspace, skill_data)
+    config = load_skill_config(skill_data)
+    if top_k is None:
+        top_k = config.get("top_k", 10)
+    max_snippet_chars = config.get("max_snippet_chars", 700)
 
     conn = sqlite3.connect(str(db_path))
     effective_mode = detect_mode(conn, mode)
@@ -307,7 +311,7 @@ def main() -> None:
     else:
         results = fts_results
 
-    print(format_results(results[:top_k], as_json))
+    print(format_results(results[:top_k], as_json, max_snippet_chars))
     conn.close()
 
 

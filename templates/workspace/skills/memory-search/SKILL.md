@@ -43,7 +43,7 @@ search "budget decision" --mode fts
 search --check     report index status without searching
 ```
 
-- `--top-k N`: number of results (default 10)
+- `--top-k N`: number of results
 - `--mode hybrid|fts|vector`: hybrid (keyword + semantic) is the default when embeddings exist, fts otherwise
 - `--json`: structured output; semantic search availability messages go to stderr
 - `--no-recency`: disable recency weighting for this search

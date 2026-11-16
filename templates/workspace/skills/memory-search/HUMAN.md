@@ -37,7 +37,9 @@ first search builds it):
 {
   "index_paths": ["memory/"],
   "max_chunk_chars": 1600,
-  "recency_half_life_days": 30
+  "recency_half_life_days": 30,
+  "top_k": 10,
+  "max_snippet_chars": 700
 }
 ```
 
@@ -46,6 +48,10 @@ first search builds it):
   `MEMORY.md` at workspace root is always included.
 - `recency_half_life_days`: age in days at which a result's score is
   halved. 0 disables recency weighting entirely.
+- `top_k`: number of results a search returns. `--top-k` overrides it
+  for one search.
+- `max_snippet_chars`: how many characters of each result are shown.
+  Longer text is cut and ended with "...".
 
 Embeddings are set in the `embedding` block of `state/config.json`,
 outside the agent's file tools, by `faff setup embeddings`. Absent means keyword

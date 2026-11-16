@@ -350,7 +350,12 @@ def ensure_config(skill_data: Path) -> None:
     if template.is_file():
         config_path.write_text(template.read_text(encoding="utf-8"))
         return
-    config_path.write_text(json.dumps(DEFAULT_CONFIG | {"recency_half_life_days": 30}, indent=2) + "\n")
+    config = DEFAULT_CONFIG | {
+        "recency_half_life_days": 30,
+        "top_k": 10,
+        "max_snippet_chars": 700,
+    }
+    config_path.write_text(json.dumps(config, indent=2) + "\n")
 
 
 def run_index(
