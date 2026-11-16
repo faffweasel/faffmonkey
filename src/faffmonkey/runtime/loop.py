@@ -39,6 +39,7 @@ from faffmonkey.runtime.scheduler import CRON_DELIVERY_PREFIX, parse_timestamp, 
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 from faffmonkey.runtime.skills import invoke as skill_invoke, load_full as skill_load_full, scan_skills
 from faffmonkey.runtime.tools import ApprovalRequired, ToolRegistry
+from faffmonkey.runtime.tokens import BudgetResult, check_budget, count_tokens
 from faffmonkey.seams.channel import Channel
 from faffmonkey.seams.provider import Provider
 from faffmonkey.seams.synthesiser import NoopSynthesiser, Synthesiser
@@ -475,6 +476,13 @@ def handle_slash_command(
     return f"Unknown command: {cmd}. Type /help for available commands."
 
 
+@dataclasses.dataclass
+class _FixedContentBudget:
+    result: BudgetResult
+    overhead: list[tuple[str, int]]
+    largest: str
+
+
 class AgentLoop:
     def __init__(
         self,
@@ -512,6 +520,7 @@ class AgentLoop:
         self.system_prompt = system_prompt
         self._reminder = reminder
         self._system_prompt_fn = system_prompt_fn
+        self._bootstrap_file_tokens = dict(bootstrap_file_tokens or {})
         self._workspace = workspace
         self._context_window = context_window
         self.history: list[Message] = []
@@ -539,14 +548,8 @@ class AgentLoop:
         self._synthesiser: Synthesiser = synthesiser or NoopSynthesiser()
         self.usage_total = TokenUsage()
 
-        from faffmonkey.runtime.tokens import check_budget, count_tokens
-
-        schemas = self._tools.schemas() if self._tools is not None else None
-        tool_definitions = json.dumps(schemas) if schemas is not None else ""
-        result = check_budget(
-            system_prompt, context_window, config.compaction,
-            tool_definitions=tool_definitions, reminder=self._reminder,
-        )
+        content = self._fixed_content_budget(context_window)
+        result = content.result
         if not result.ok and not allow_overflow:
             by_size = sorted(
                 (bootstrap_file_tokens or {}).items(),
@@ -555,17 +558,12 @@ class AgentLoop:
             )
             for path, tokens in by_size:
                 logger.warning("bootstrap file: %s = %d tokens", path, tokens)
-            overhead = [
-                ("tool definitions", count_tokens(tool_definitions)),
-                ("reminder", count_tokens(self._reminder)),
-            ]
-            for name, tokens in overhead:
+            for name, tokens in content.overhead:
                 logger.warning("%s: %d tokens", name, tokens)
-            largest = ", ".join(f"{p} ({t})" for p, t in by_size[:3] + overhead)
             raise ConfigError(
                 f"Bootstrap exceeds context budget"
                 f" ({result.total_tokens} / {result.max_tokens} tokens)."
-                f" Largest files: {largest}."
+                f" Largest files: {content.largest}."
                 f" Trim bootstrap files or use a larger model."
                 f" Override with --allow-overflow."
             )
@@ -576,6 +574,23 @@ class AgentLoop:
                 result.total_tokens,
                 result.max_tokens,
             )
+
+    def _fixed_content_budget(self, context_window: int) -> _FixedContentBudget:
+        schemas = self._tools.schemas() if self._tools is not None else None
+        tool_definitions = json.dumps(schemas) if schemas is not None else ""
+        result = check_budget(
+            self.system_prompt or "", context_window, self.config.compaction,
+            tool_definitions=tool_definitions, reminder=self._reminder,
+        )
+        overhead = [
+            ("tool definitions", count_tokens(tool_definitions)),
+            ("reminder", count_tokens(self._reminder)),
+        ]
+        by_size = sorted(
+            self._bootstrap_file_tokens.items(), key=lambda x: x[1], reverse=True,
+        )
+        largest = ", ".join(f"{p} ({t})" for p, t in by_size[:3] + overhead)
+        return _FixedContentBudget(result=result, overhead=overhead, largest=largest)
 
     def _ensure_db(self) -> None:
         if self._store is not None or self._db_path is None:
@@ -728,8 +743,16 @@ class AgentLoop:
         if not (self._store and self._session_id):
             return
         from faffmonkey.runtime.compaction import should_compact
-        from faffmonkey.runtime.tokens import count_tokens
 
+        window = self._turn_window()
+        content = self._fixed_content_budget(window)
+        threshold = int(window * self.config.compaction.threshold)
+        if content.result.total_tokens >= threshold:
+            logger.warning(
+                "Fixed request content reaches compaction threshold (%d / %d tokens)."
+                " Compaction will run every turn until it is trimmed. Largest files: %s.",
+                content.result.total_tokens, threshold, content.largest,
+            )
         try:
             if should_compact(
                 self._store, self._session_id,
@@ -1244,6 +1267,7 @@ class AgentLoop:
             bootstrap = self._system_prompt_fn()
             self.system_prompt = bootstrap.text
             self._reminder = bootstrap.reminder
+            self._bootstrap_file_tokens = dict(bootstrap.file_tokens)
         except Exception:
             # A broken workspace file must not take the turn down; the
             # previous prompt is stale but usable.

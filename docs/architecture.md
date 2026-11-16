@@ -361,6 +361,10 @@ names and arguments, with tool results whole, rather than at the
 summariser's 2,000-character cut. The window is the turn model's: a cron
 job on another slot or a `/model` switch mid-session is sized from its own model.
 
+When the system prompt, tool definitions and style reminder alone reach that
+turn's compaction threshold, a warning lists their token counts and the largest
+bootstrap files, but compaction still runs.
+
 The summary request is chunked to the compaction model's window (half of
 it per request, measured with `count_tokens`), each chunk folded into the
 running summary with the re-summary

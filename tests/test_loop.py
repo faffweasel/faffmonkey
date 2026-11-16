@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from faffmonkey.config import Config, CompactionConfig, ConfigError, DailyNoteConfig, HeartbeatConfig, ModelConfig
-from faffmonkey.runtime.bootstrap import load_bootstrap
+from faffmonkey.runtime.bootstrap import BootstrapResult, load_bootstrap
 from faffmonkey.runtime.loop import (
     AgentLoop,
     EMPTY_RESPONSE_NUDGE,
@@ -1013,6 +1013,162 @@ class TestProviderSizedCompaction:
             channel=NoopChannel(), db_path=tmp_path / "sessions.db",
             session_key=MAIN_SESSION_KEY, **kwargs,
         )
+
+    @pytest.mark.parametrize("total,warns", [(1999, False), (2000, True), (2001, True)])
+    def test_fixed_content_warning_uses_turn_window_and_keeps_compacting(
+        self, tmp_path, caplog, total, warns,
+    ):
+        """Fixed content at the turn's line warns on every check without suppressing compaction."""
+        schemas = [{"type": "function", "function": {
+            "name": "lookup", "description": "Search notes", "parameters": {"type": "object"},
+        }}]
+        tool_tokens = count_tokens(json.dumps(schemas))
+        reminder = "x" * 400
+        system_tokens = total - tool_tokens - 100
+        provider = _make_provider()
+        provider.complete.return_value = CompletionResponse(
+            text="reply", model="main", usage=TokenUsage(prompt_tokens=total + 10),
+        )
+        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": schemas})
+        loop = self._loop(
+            tmp_path, provider, system_prompt="x" * (system_tokens * 4),
+            reminder=reminder, tool_registry=registry,
+            bootstrap_file_tokens={"small.md": 1, "USER.md": 300, "SOUL.md": 900, "AGENTS.md": 500},
+        )
+        caplog.clear()
+        try:
+            with caplog.at_level("WARNING"), patch.object(loop, "_do_compact") as compact:
+                assert loop.handle_message("One") == "reply"
+                assert loop.handle_message("Two") == "reply"
+            assert compact.call_count == 2
+            warnings = [
+                record for record in caplog.records
+                if "Fixed request content reaches compaction threshold" in record.message
+            ]
+            assert len(warnings) == (2 if warns else 0)
+            for record in warnings:
+                assert record.levelname == "WARNING"
+                assert f"({total} / 2000 tokens)" in record.message
+                assert "Compaction will run every turn until it is trimmed." in record.message
+                assert (
+                    "Largest files: SOUL.md (900), AGENTS.md (500), USER.md (300), "
+                    f"tool definitions ({tool_tokens}), reminder (100)."
+                ) in record.message
+                assert "small.md" not in record.message
+        finally:
+            if loop._store is not None:
+                loop._store.close()
+
+    def test_warning_tracks_last_successful_bootstrap(self, tmp_path, caplog):
+        """File counts and reminder match the current prompt, including after a failed refresh."""
+        provider = _make_provider()
+        refresh = MagicMock(side_effect=[
+            BootstrapResult("x" * 8000, {"GROWN.md": 2000}, reminder="x" * 400),
+            OSError("cannot read bootstrap"),
+            BootstrapResult("short", {"TRIMMED.md": 2}),
+        ])
+        loop = self._loop(
+            tmp_path, provider, system_prompt="short", bootstrap_file_tokens={"INITIAL.md": 2},
+            system_prompt_fn=refresh,
+        )
+        try:
+            with caplog.at_level("WARNING"), patch.object(loop, "_do_compact") as compact:
+                loop.handle_message("One")
+                loop.handle_message("Two")
+                loop.handle_message("Three")
+            assert compact.call_count == 2
+            warnings = [
+                record.message for record in caplog.records
+                if "Fixed request content reaches compaction threshold" in record.message
+            ]
+            assert len(warnings) == 2
+            for message in warnings:
+                assert "(2100 / 2000 tokens)" in message
+                assert "Largest files: GROWN.md (2000), tool definitions (0), reminder (100)." in message
+                assert "INITIAL.md" not in message
+                assert "TRIMMED.md" not in message
+        finally:
+            if loop._store is not None:
+                loop._store.close()
+
+    def test_smaller_model_window_triggers_warning(self, tmp_path, caplog):
+        """A model change uses the new window rather than the startup window."""
+        provider = _make_provider()
+        loop = self._loop(tmp_path, provider, system_prompt="x" * 6000)
+        try:
+            with patch.object(loop, "_do_compact"):
+                loop.handle_message("One")
+                assert "Fixed request content reaches compaction threshold" not in caplog.text
+                loop.config.models["main"].context_window = 2000
+                caplog.clear()
+                loop.handle_message("Two")
+            assert "Fixed request content reaches compaction threshold (1500 / 1000 tokens)" in caplog.text
+        finally:
+            if loop._store is not None:
+                loop._store.close()
+
+    @pytest.mark.parametrize("fixed_tokens", [750, 751])
+    def test_no_warning_without_persisted_session(self, caplog, fixed_tokens):
+        """Loops without a session store do not warn about compaction they cannot run."""
+        config = _make_config()
+        config.models["main"].context_window = 1000
+        provider = _make_provider("reply")
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
+            system_prompt="x" * (fixed_tokens * 4), context_window=1000, allow_overflow=True,
+        )
+        caplog.clear()
+        with caplog.at_level("WARNING"), patch.object(loop, "_do_compact") as compact:
+            assert loop.handle_message("Hello") == "reply"
+        compact.assert_not_called()
+        assert not caplog.records
+
+    def test_startup_and_compaction_report_the_same_fixed_content(self, tmp_path, caplog):
+        """A real registry gives identical totals and breakdowns at startup and during compaction."""
+        config = _make_config()
+        config.models["main"].context_window = 1000
+        registry = ToolRegistry(tmp_path, {"file_read": "always"}, [])
+        prompt, reminder = "x" * 3000, "x" * 400
+        tool_tokens = count_tokens(json.dumps(registry.schemas()))
+        total = 750 + tool_tokens + 100
+        files = {"small.md": 1, "USER.md": 100, "SOUL.md": 400, "AGENTS.md": 200}
+        largest = (
+            "SOUL.md (400), AGENTS.md (200), USER.md (100), "
+            f"tool definitions ({tool_tokens}), reminder (100)"
+        )
+        provider = _make_provider("reply")
+        with pytest.raises(ConfigError) as exc:
+            AgentLoop(
+                resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
+                system_prompt=prompt, reminder=reminder, tool_registry=registry,
+                bootstrap_file_tokens=files, context_window=1000,
+            )
+        assert str(exc.value) == (
+            f"Bootstrap exceeds context budget ({total} / 500 tokens)."
+            f" Largest files: {largest}."
+            " Trim bootstrap files or use a larger model. Override with --allow-overflow."
+        )
+        assert "bootstrap file: small.md = 1 tokens" in caplog.text
+        assert f"tool definitions: {tool_tokens} tokens" in caplog.text
+        assert "reminder: 100 tokens" in caplog.text
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
+            system_prompt=prompt, reminder=reminder, tool_registry=registry,
+            bootstrap_file_tokens=files, context_window=1000, allow_overflow=True,
+            db_path=tmp_path / "sessions.db",
+        )
+        caplog.clear()
+        try:
+            with caplog.at_level("WARNING"), patch.object(loop, "_do_compact") as compact:
+                assert loop.handle_message("Hello") == "reply"
+            compact.assert_called_once_with()
+            assert caplog.messages == [
+                f"Fixed request content reaches compaction threshold ({total} / 750 tokens)."
+                f" Compaction will run every turn until it is trimmed. Largest files: {largest}."
+            ]
+        finally:
+            if loop._store is not None:
+                loop._store.close()
 
     @pytest.mark.parametrize(
         ("prompt_tokens", "question", "reply", "expected"),
