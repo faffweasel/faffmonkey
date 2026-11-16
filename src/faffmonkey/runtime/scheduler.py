@@ -1806,7 +1806,7 @@ class Scheduler:
                     attachments=attachments,
                 )
             else:
-                text, usage = f"unknown session mode: {job.session}", TokenUsage()
+                raise ValueError(f"unknown session mode: {job.session}")
         except Exception as e:
             duration = int((time.monotonic() - start) * 1000)
             backoff.record_failure()
