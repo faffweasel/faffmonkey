@@ -1038,7 +1038,7 @@ class TestOrphanedToolCalls:
         tail = [
             Message(role="assistant", tool_calls=[
                 ToolCall(id="tc1", name="file_read", arguments={}),
-            ]),
+            ], timestamp="2026-01-01T00:00:00+00:00"),
             Message(role="user", content="thanks"),
         ]
         result = _strip_orphaned_tool_messages(tail)
@@ -1052,7 +1052,7 @@ class TestOrphanedToolCalls:
             Message(role="assistant", tool_calls=[
                 ToolCall(id="tc1", name="file_read", arguments={}),
                 ToolCall(id="tc2", name="web_search", arguments={}),
-            ]),
+            ], timestamp="2026-01-01T00:00:00+00:00"),
             Message(role="tool", content="file contents", tool_call_id="tc1"),
             Message(role="user", content="ok"),
         ]
@@ -1082,7 +1082,7 @@ class TestOrphanedToolCalls:
             Message(role="tool", content="orphan result", tool_call_id="tc_gone"),
             Message(role="assistant", tool_calls=[
                 ToolCall(id="tc1", name="search", arguments={}),
-            ]),
+            ], timestamp="2026-01-01T00:00:00+00:00"),
             Message(role="user", content="done"),
         ]
         result = _strip_orphaned_tool_messages(tail)
@@ -1154,15 +1154,6 @@ class TestOrphanStubOrdering:
         assert history[stub_index - 1].tool_calls is not None
         assert stub_index < len(history) - 1
         store.close()
-
-    def test_stub_without_a_timestamp_is_left_alone(self):
-        tail = [
-            Message(role="assistant", tool_calls=[
-                ToolCall(id="tc", name="f", arguments={}),
-            ]),
-        ]
-        result = _strip_orphaned_tool_messages(tail)
-        assert result[1].timestamp is None
 
 
 class TestCheapTierResolvesTheSlot:

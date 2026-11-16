@@ -457,7 +457,7 @@ def _determine_protected_tail(
     return list(messages[tail_start:])
 
 
-def _just_after(timestamp: str | None) -> str | None:
+def _just_after(timestamp: str | None) -> str:
     """One microsecond after a stored timestamp.
 
     get_history orders by timestamp, so a stub result with no timestamp
@@ -465,8 +465,6 @@ def _just_after(timestamp: str | None) -> str | None:
     the conversation, detached from the call it answers; strict providers
     reject that sequence on every subsequent turn.
     """
-    if not timestamp:
-        return None
     try:
         dt = datetime.fromisoformat(timestamp)
     except ValueError:
