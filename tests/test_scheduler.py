@@ -1327,6 +1327,65 @@ class TestRetireMainSession:
         store.close()
 
 
+@pytest.mark.parametrize("case", ["with-prompt", "without-prompt", "tool-tail"])
+def test_main_job_compacted_summary_in_first_system_message(tmp_path: Path, case: str) -> None:
+    """Main jobs send the compacted summary and complete tail without rewriting the summary row."""
+    from faffmonkey.runtime.bootstrap import BootstrapResult
+    from faffmonkey.runtime.compaction import compact
+    from faffmonkey.runtime.session import SessionStore
+
+    config = _make_config(
+        compaction=CompactionConfig(protect_last_n=2),
+        routing={"conversation": "main", "compaction": "main", "cron_default": "main"},
+    )
+    prompt = "You are a helpful agent." if case != "without-prompt" else ""
+    summary = "The user is planning a trip."
+    workspace, state_dir = tmp_path / "workspace", tmp_path / "state"
+    workspace.mkdir()
+    state_dir.mkdir()
+    store = SessionStore(state_dir / "sessions.db")
+    session = store.get_or_create_main_session(MAIN_SESSION_KEY)
+    provider = MagicMock()
+    provider.complete.return_value = CompletionResponse(text="The itinerary is ready.", model="test-model")
+    summariser = MagicMock()
+    summariser.complete.return_value = CompletionResponse(text=summary, model="test-model")
+    try:
+        store.append_message(session.id, "user", "Plan a trip.")
+        store.append_message(session.id, "assistant", "Where to?")
+        if case == "tool-tail":
+            store.append_message(session.id, "assistant", tool_calls=[ToolCall("read", "file_read", {})])
+            store.append_message(session.id, "tool", "Travel notes", tool_call_id="read")
+        else:
+            store.append_message(session.id, "user", "Scotland.")
+            store.append_message(session.id, "assistant", "I will check the itinerary.")
+        compact(store, session.id, config, lambda m: summariser, config.models["main"].context_window)
+        stored = store.get_history(session.id)
+        assert [m.role for m in stored] == (
+            ["system", "assistant", "tool"] if case == "tool-tail"
+            else ["system", "user", "assistant"]
+        )
+        assert stored[0].content == summary
+        job = CronJob(id="trip", prompt="Review the itinerary.", session="main", deliver_mode="none")
+        with patch("faffmonkey.runtime.bootstrap.load_bootstrap", return_value=BootstrapResult(prompt)):
+            text, _ = _run_main(job, config, lambda m: provider, workspace, state_dir)
+        assert text == "The itinerary is ready."
+        expected = f"## Earlier in this conversation (summarised)\n\n{summary}"
+        if prompt:
+            expected = f"{prompt}\n\n{expected}"
+        messages = provider.complete.call_args.args[0].messages
+        assert messages[0] == Message(role="system", content=expected)
+        assert sum(m.role == "system" for m in messages) == 1
+        assert messages[1:-1] == stored[1:]
+        assert messages[-1] == Message(role="user", content=job.prompt)
+        after = store.get_history(session.id)
+        assert after[:-2] == stored
+        assert [(m.role, m.content) for m in after[-2:]] == [
+            ("user", job.prompt), ("assistant", text),
+        ]
+    finally:
+        store.close()
+
+
 class TestMainSessionJobs:
     def _make_scheduler(self, tmp_path):
         config = _make_config()

@@ -379,6 +379,13 @@ split).
 Compacted rows stay in sessions.db, out of the prompt; daily capture still
 reads them. An orphaned tool result in the tail is marked compacted.
 
+The summary stays a `system` row in sessions.db. Chat and cron main
+requests include it inside the first system message, after the system prompt
+under `## Earlier in this conversation (summarised)`, separated by blank
+lines. Without a system prompt, that heading and summary form the first
+system message. The remaining history stays in order, including a tail
+with no user message. A system-role style reminder still goes at the end.
+
 Summarisation tries the routed compaction model, then the `cheap` model
 slot if it differs, then deterministic truncation. Model failures
 therefore do not prevent context reduction.

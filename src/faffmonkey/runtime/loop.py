@@ -24,7 +24,7 @@ from faffmonkey.config import (
     read_json_object,
     write_json_object,
 )
-from faffmonkey.runtime.bootstrap import BootstrapResult, with_style_reminder
+from faffmonkey.runtime.bootstrap import BootstrapResult, with_style_reminder, with_system_prompt
 from faffmonkey.runtime.compaction import PromptUsage
 from faffmonkey.runtime.goal import (
     GoalState,
@@ -856,9 +856,7 @@ class AgentLoop:
                         messages[cutoff],
                         content=f"[{amount} {unit}{suffix} later] {messages[cutoff].content}",
                     )
-        if self.system_prompt:
-            messages.insert(0, Message(role="system", content=self.system_prompt))
-        return messages
+        return with_system_prompt(messages, self.system_prompt)
 
     def _turn_task(self) -> str:
         """Which routing task this turn needs.

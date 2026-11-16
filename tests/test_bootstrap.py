@@ -25,9 +25,25 @@ from faffmonkey.runtime.bootstrap import (
     coordinate_problem,
     load_bootstrap,
     strip_html_comments,
+    with_style_reminder,
+    with_system_prompt,
 )
 from faffmonkey.runtime.tokens import count_tokens
 from faffmonkey.runtime.trust import trust_file
+from faffmonkey.types import Message
+
+
+def test_summary_merge_preserves_trailing_system_reminder() -> None:
+    """The summary joins the initial prompt while a system style reminder remains last."""
+    history = [Message(role="system", content="Trip plans."), Message(role="user", content="Hello")]
+    original = list(history)
+    messages = with_style_reminder(with_system_prompt(history, "Be helpful."), "Be brief.", "system")
+    assert messages == [
+        Message(role="system", content="Be helpful.\n\n## Earlier in this conversation (summarised)\n\nTrip plans."),
+        history[1],
+        Message(role="system", content="Style reminder: Be brief."),
+    ]
+    assert history == original
 
 
 def _make_config(**overrides) -> Config:

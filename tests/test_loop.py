@@ -1419,7 +1419,10 @@ class TestCompactionWithoutWorkspace:
 
         assert loop._store.message_count(loop._session_id) == 6
         assert provider.calls[-1].messages[0].role == "system"
-        assert provider.calls[-1].messages[0].content == summary
+        assert provider.calls[-1].messages[0].content == (
+            f"## Earlier in this conversation (summarised)\n\n{summary}"
+        )
+        assert loop.history[0].content == summary
         assert loop.history[-1].content == "recovered reply"
         provider.assert_exhausted()
 
@@ -1746,6 +1749,58 @@ def test_no_reminder_produces_identical_requests(tmp_path: Path, role: str, sect
     assert provider.complete.call_args.args[0].messages == [
         Message(role="system", content=baseline.text), Message(role="user", content="Hello"),
     ]
+
+
+@pytest.mark.parametrize("case", ["with-prompt", "without-prompt", "tool-tail"])
+def test_compacted_summary_in_first_system_message(tmp_path: Path, case: str) -> None:
+    """Compacted requests keep summary authority and every tail message without changing storage."""
+    config = _make_config(
+        compaction=CompactionConfig(protect_last_n=2),
+        routing={"conversation": "main", "compaction": "main"},
+    )
+    prompt = "You are a helpful agent." if case != "without-prompt" else ""
+    summary = "The user is planning a trip."
+    provider = _make_provider()
+    provider.complete.side_effect = [
+        CompletionResponse(text=summary, model="llama3"),
+        CompletionResponse(text="Next answer", model="llama3"),
+        CompletionResponse(text="Another answer", model="llama3"),
+    ]
+    loop = AgentLoop(
+        resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
+        system_prompt=prompt, db_path=tmp_path / "sessions.db",
+    )
+    loop._ensure_db()
+    store, session_id = loop._store, loop._session_id
+    try:
+        store.append_message(session_id, "user", "Plan a trip.")
+        store.append_message(session_id, "assistant", "Where to?")
+        if case == "tool-tail":
+            store.append_message(session_id, "assistant", tool_calls=[ToolCall("read", "file_read", {})])
+            store.append_message(session_id, "tool", "Travel notes", tool_call_id="read")
+        else:
+            store.append_message(session_id, "user", "Scotland.")
+            store.append_message(session_id, "assistant", "I will check the itinerary.")
+        loop._do_compact()
+        stored = store.get_history(session_id)
+        assert [m.role for m in stored] == (
+            ["system", "assistant", "tool"] if case == "tool-tail"
+            else ["system", "user", "assistant"]
+        )
+        assert stored[0].content == summary
+        expected = f"## Earlier in this conversation (summarised)\n\n{summary}"
+        if prompt:
+            expected = f"{prompt}\n\n{expected}"
+        for _ in range(2):
+            loop._complete_once(config.models["main"])
+            messages = provider.complete.call_args.args[0].messages
+            assert messages[0] == Message(role="system", content=expected)
+            assert sum(m.role == "system" for m in messages) == 1
+            assert messages[1:] == stored[1:]
+        assert loop.history == stored
+        assert store.get_history(session_id) == stored
+    finally:
+        store.close()
 
 
 class TestSystemPrompt:

@@ -19,7 +19,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 from faffmonkey.config import Config, ConfigError, ModelConfig, OnFailureConfig, parse_on_failure
-from faffmonkey.runtime.bootstrap import strip_html_comments, with_style_reminder
+from faffmonkey.runtime.bootstrap import strip_html_comments, with_style_reminder, with_system_prompt
 from faffmonkey.runtime.ingest import scan_patterns, strip_invisible
 from faffmonkey.runtime.retry import provider_complete_with_timeout, retry_with_fallback, run_with_timeout
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
@@ -906,10 +906,7 @@ def _run_main(
 
             trust_store = load_trust_store(state_dir)
             bootstrap = load_bootstrap(workspace, config, mode="full", trust_store=trust_store)
-            messages: list[Message] = []
-            if bootstrap.text:
-                messages.append(Message(role="system", content=bootstrap.text))
-            messages.extend(history)
+            messages = with_system_prompt(history, bootstrap.text)
             messages.append(Message(role="user", content=prompt))
 
             response = _complete_cron(

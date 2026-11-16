@@ -103,6 +103,18 @@ def _split_reminder(content: str) -> tuple[str, str]:
     return content, ""
 
 
+def with_system_prompt(history: list[Message], system_prompt: str) -> list[Message]:
+    """Keep a stored summary's system authority in templates with one initial system slot."""
+    messages = list(history)
+    if messages and messages[0].role == "system":
+        summary = messages.pop(0)
+        section = f"## Earlier in this conversation (summarised)\n\n{summary.content or ''}"
+        system_prompt = f"{system_prompt}\n\n{section}" if system_prompt else section
+    if system_prompt:
+        messages.insert(0, Message(role="system", content=system_prompt))
+    return messages
+
+
 def with_style_reminder(messages: list[Message], reminder: str, role: str) -> list[Message]:
     """Add bootstrap guidance to a request copy, keeping conversation history verbatim."""
     if not reminder:
