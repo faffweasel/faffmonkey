@@ -38,10 +38,10 @@ _ENV = {
 class TestContribChannelsSatisfyProtocol:
     """contrib/ is the source an extension install copies into extensions/."""
 
-    def test_instance_passes_the_wiring_gate(self, name, path):
+    def test_instance_passes_the_wiring_gate(self, name, path, tmp_path):
         cls = _import_class(path)
         with patch.dict("os.environ", _ENV):
-            instance = cls(allowed_users=["1"], workspace=None)
+            instance = cls(allowed_users=["1"], workspace=tmp_path / "workspace")
         # The exact call _build_channels makes before starting a channel.
         _validate_protocol(instance, Channel, f"channel({name})")
         assert isinstance(instance, Channel)

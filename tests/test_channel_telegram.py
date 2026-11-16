@@ -2,6 +2,7 @@
 
 import logging
 import sys
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -19,9 +20,17 @@ from contrib.channel_telegram import (
 )
 
 
+_CHANNEL_DEFAULTS: dict[str, object] = {"allowed_users": ["1"]}
+
+
+@pytest.fixture(autouse=True)
+def _channel_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(_CHANNEL_DEFAULTS, "workspace", tmp_path / "workspace")
+
+
 def _make_channel(**kwargs) -> TelegramChannel:
     with patch.dict("os.environ", {"TELEGRAM_BOT_TOKEN": "test-token"}):
-        return TelegramChannel(**kwargs)
+        return TelegramChannel(**(_CHANNEL_DEFAULTS | kwargs))
 
 
 class TestSend:
@@ -264,12 +273,6 @@ class TestChatIdSurvivesRestart:
 
         restarted = _make_channel(allowed_users=["1"], workspace=workspace)
         assert restarted._last_chat_id == 4242
-
-    def test_no_workspace_means_no_persistence(self, tmp_path):
-        ch = _make_channel(allowed_users=["1"])
-        ch._remember_chat_id(7)
-        assert ch._last_chat_id == 7
-        assert ch._state_path is None
 
     def test_a_damaged_state_file_is_not_fatal(self, tmp_path):
         workspace = tmp_path / "workspace"

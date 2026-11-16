@@ -19,9 +19,17 @@ from faffmonkey.types import InboundMessage, OutboundMessage
 from contrib.channel_discord import DiscordChannel, _split_message, DISCORD_MAX_LENGTH
 
 
+_CHANNEL_DEFAULTS: dict[str, object] = {"allowed_users": ["123"]}
+
+
+@pytest.fixture(autouse=True)
+def _channel_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(_CHANNEL_DEFAULTS, "workspace", tmp_path / "workspace")
+
+
 def _make_channel(**kwargs):
     with patch.dict("os.environ", {"DISCORD_BOT_TOKEN": "test-token"}):
-        return DiscordChannel(**kwargs)
+        return DiscordChannel(**(_CHANNEL_DEFAULTS | kwargs))
 
 
 class TestIsAllowed:
@@ -36,10 +44,6 @@ class TestIsAllowed:
 
     def test_empty_list_rejects_all(self):
         ch = _make_channel(allowed_users=[])
-        assert ch.is_allowed("123") is False
-
-    def test_none_list_rejects_all(self):
-        ch = _make_channel()
         assert ch.is_allowed("123") is False
 
 
@@ -147,15 +151,15 @@ class TestSplitMessage:
 
 
 class TestMissingToken:
-    def test_raises_without_token(self):
+    def test_raises_without_token(self, tmp_path):
         with patch.dict("os.environ", {}, clear=True):
             with pytest.raises(RuntimeError, match="DISCORD_BOT_TOKEN not set"):
-                DiscordChannel()
+                DiscordChannel(allowed_users=[], workspace=tmp_path / "workspace")
 
-    def test_raises_with_empty_token(self):
+    def test_raises_with_empty_token(self, tmp_path):
         with patch.dict("os.environ", {"DISCORD_BOT_TOKEN": ""}):
             with pytest.raises(RuntimeError, match="DISCORD_BOT_TOKEN not set"):
-                DiscordChannel()
+                DiscordChannel(allowed_users=[], workspace=tmp_path / "workspace")
 
 
 class TestReceive:
@@ -430,14 +434,6 @@ class TestReplyChannelSurvivesRestart:
         restarted = _make_channel(allowed_users=["1"], workspace=workspace)
         assert restarted._reply_channel_id == 987
         assert restarted._reply_channel is None
-
-    def test_no_workspace_means_no_persistence(self, tmp_path):
-        ch = _make_channel(allowed_users=["1"])
-        target = MagicMock()
-        target.id = 5
-        ch._remember_channel(target)
-        assert ch._reply_channel is target
-        assert ch._state_path is None
 
     def test_a_damaged_state_file_is_not_fatal(self, tmp_path):
         workspace = tmp_path / "workspace"

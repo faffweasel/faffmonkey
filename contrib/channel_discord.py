@@ -50,15 +50,15 @@ class DiscordChannel:
 
     def __init__(
         self,
-        allowed_users: list[str] | None = None,
-        workspace: Path | None = None,
+        allowed_users: list[str],
+        workspace: Path,
         group_policy: str = "mention",
     ) -> None:
         token = os.environ.get("DISCORD_BOT_TOKEN", "")
         if not token:
             raise RuntimeError("DISCORD_BOT_TOKEN not set")
         self._token = token
-        self._allowed_users: set[str] = set(allowed_users or [])
+        self._allowed_users: set[str] = set(allowed_users)
         self._group_policy = group_policy
         self._queue: queue.Queue[InboundMessage] = queue.Queue()
         self._client: discord.Client | None = None
@@ -67,19 +67,17 @@ class DiscordChannel:
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
         self._closed = False
-        self._inbox = Path(workspace / "shared" / "inbox") if workspace else None
+        self._inbox = workspace / "shared" / "inbox"
         # state/ is the workspace's sibling, the same derivation the skill
         # scripts use. The reply channel belongs there and not in workspace/,
         # which is the agent's world.
-        self._state_path = (
-            workspace.parent / "state" / "channel-discord.json" if workspace else None
-        )
+        self._state_path = workspace.parent / "state" / "channel-discord.json"
         self._reply_channel_id: int | None = self._load_channel_id()
 
     def _load_channel_id(self) -> int | None:
         """Load the saved direct-message target so scheduled announcements
         can be delivered after a restart before new input arrives."""
-        if self._state_path is None or not self._state_path.is_file():
+        if not self._state_path.is_file():
             return None
         try:
             data = json.loads(self._state_path.read_text())
@@ -117,8 +115,6 @@ class DiscordChannel:
         if not isinstance(channel_id, int) or channel_id == self._reply_channel_id:
             return
         self._reply_channel_id = channel_id
-        if self._state_path is None:
-            return
         try:
             self._state_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self._state_path.with_suffix(".json.tmp")
@@ -133,8 +129,6 @@ class DiscordChannel:
         The path, not the bytes, is what reaches the session: history stays
         small and the file is still addressable by the agent's file tools.
         """
-        if self._inbox is None:
-            return None
         try:
             self._inbox.mkdir(parents=True, exist_ok=True)
             # Path(...).name strips any directory part. The id prefix alone

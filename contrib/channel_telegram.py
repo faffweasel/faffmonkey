@@ -93,21 +93,19 @@ class TelegramChannel:
 
     def __init__(
         self,
-        allowed_users: list[str] | None = None,
-        workspace: Path | None = None,
+        allowed_users: list[str],
+        workspace: Path,
     ) -> None:
         token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
         if not token:
             raise RuntimeError("TELEGRAM_BOT_TOKEN not set")
         self._token = token
-        self._allowed_users: set[str] = set(allowed_users or [])
-        self._inbox = Path(workspace / "shared" / "inbox") if workspace else None
+        self._allowed_users: set[str] = set(allowed_users)
+        self._inbox = workspace / "shared" / "inbox"
         # state/ is the workspace's sibling, the same derivation the skill
         # scripts use. The chat id belongs there and not in workspace/, which
         # is the agent's world.
-        self._state_path = (
-            workspace.parent / "state" / "channel-telegram.json" if workspace else None
-        )
+        self._state_path = workspace.parent / "state" / "channel-telegram.json"
         self._queue: queue.Queue[InboundMessage] = queue.Queue()
         self._app: Application | None = None
         self._last_chat_id: int | None = self._load_chat_id()
@@ -280,7 +278,7 @@ class TelegramChannel:
         """Restore the owner's private chat so announcements can arrive
         before the operator speaks after a restart.
         """
-        if self._state_path is None or not self._state_path.is_file():
+        if not self._state_path.is_file():
             return None
         try:
             data = json.loads(self._state_path.read_text())
@@ -294,8 +292,6 @@ class TelegramChannel:
         if chat_id == self._last_chat_id:
             return
         self._last_chat_id = chat_id
-        if self._state_path is None:
-            return
         try:
             self._state_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self._state_path.with_suffix(".json.tmp")
@@ -364,12 +360,11 @@ class TelegramChannel:
         photo = update.effective_message.photo[-1]
         file = await photo.get_file()
         images: list[Path] = []
-        if self._inbox is not None:
-            self._inbox.mkdir(parents=True, exist_ok=True)
-            dest = self._inbox / f"photo_{file.file_unique_id}.jpg"
-            await file.download_to_drive(str(dest))
-            logger.info("saved photo to %s", dest)
-            images.append(dest)
+        self._inbox.mkdir(parents=True, exist_ok=True)
+        dest = self._inbox / f"photo_{file.file_unique_id}.jpg"
+        await file.download_to_drive(str(dest))
+        logger.info("saved photo to %s", dest)
+        images.append(dest)
         self._queue.put(InboundMessage(
             sender_id=sender_id,
             # Metadata, not attributed speech: the placeholder is persisted
@@ -391,19 +386,18 @@ class TelegramChannel:
             return
         file = await doc.get_file()
         attachments: list[Path] = []
-        if self._inbox is not None:
-            self._inbox.mkdir(parents=True, exist_ok=True)
-            # Path(...).name strips any directory part: doc.file_name is
-            # remote-controlled.
-            safe_name = Path(doc.file_name).name if doc.file_name else ""
-            # Path("..").name is "..", not "", so it needs its own check or
-            # the destination resolves to the inbox's parent.
-            if safe_name in ("..", "."):
-                safe_name = ""
-            dest = self._inbox / (safe_name or f"doc_{file.file_unique_id}")
-            await file.download_to_drive(str(dest))
-            logger.info("saved document to %s", dest)
-            attachments.append(dest)
+        self._inbox.mkdir(parents=True, exist_ok=True)
+        # Path(...).name strips any directory part: doc.file_name is
+        # remote-controlled.
+        safe_name = Path(doc.file_name).name if doc.file_name else ""
+        # Path("..").name is "..", not "", so it needs its own check or
+        # the destination resolves to the inbox's parent.
+        if safe_name in ("..", "."):
+            safe_name = ""
+        dest = self._inbox / (safe_name or f"doc_{file.file_unique_id}")
+        await file.download_to_drive(str(dest))
+        logger.info("saved document to %s", dest)
+        attachments.append(dest)
         self._queue.put(InboundMessage(
             sender_id=sender_id,
             text=update.effective_message.caption or f"[document: {doc.file_name or 'unknown'}]",
