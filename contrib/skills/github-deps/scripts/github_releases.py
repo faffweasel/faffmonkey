@@ -251,7 +251,7 @@ def format_results(results, quiet=False):
 
     for label, releases in results.items():
         for rel in releases:
-            icon = change_icons.get(rel["change_type"], "⚪")
+            icon = change_icons[rel["change_type"]]
             print(f"{icon} {label}: {rel['title']} ({rel['change_type']}) — {rel['date']}")
             if not quiet:
                 print(f"  {rel['link']}")

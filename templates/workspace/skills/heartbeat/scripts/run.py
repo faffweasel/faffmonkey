@@ -104,7 +104,7 @@ def collect_triggers(skill_data: Path) -> tuple[list[str], list[str]]:
 def _age(at: str, now: datetime) -> str:
     try:
         then = datetime.fromisoformat(at)
-    except (TypeError, ValueError):
+    except ValueError:
         return "unknown age"
     if then.tzinfo is None:
         then = then.replace(tzinfo=now.tzinfo)

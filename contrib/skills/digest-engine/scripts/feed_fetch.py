@@ -465,8 +465,8 @@ if __name__ == "__main__":
             seen = load_seen(d["name"])
             if seen:
                 dates = [v.get("first_seen", "") for v in seen.values()]
-                oldest = min(dates) if dates else "?"
-                newest = max(dates) if dates else "?"
+                oldest = min(dates)
+                newest = max(dates)
                 print(f"{d['name']:20s}  {len(seen):>4} seen items  (oldest: {oldest}, newest: {newest})")
             else:
                 print(f"{d['name']:20s}     0 seen items")

@@ -129,17 +129,13 @@ def upscale_image_from_url(
     replication: float | None = None,
 ) -> bytes:
     """
-    Upscale an image via Venice API using a URL or base64 data URL.
+    Upscale an image via Venice API using a URL.
     HTTP(S) URLs are downloaded and converted to base64 first.
     Returns raw image bytes.
     """
     
     # API requires base64, not HTTP URLs
-    if image_url.startswith(("http://", "https://")):
-        image_url = _fetch_url_as_base64(image_url)
-    elif image_url.startswith("data:"):
-        if ";base64," in image_url:
-            image_url = image_url.split(";base64,", 1)[1]
+    image_url = _fetch_url_as_base64(image_url)
     
     payload: dict = {
         "image": image_url,

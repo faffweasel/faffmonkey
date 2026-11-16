@@ -73,8 +73,8 @@ def main() -> int:
     skill_data = _skill_data()
 
     result = aqi.get_current()
-    if not isinstance(result, dict) or "error" in result:
-        detail = result.get("error") if isinstance(result, dict) else result
+    if "error" in result:
+        detail = result.get("error")
         print(f"error: {detail}", file=sys.stderr)
         return 1
     city = result.get("city", "configured location")
