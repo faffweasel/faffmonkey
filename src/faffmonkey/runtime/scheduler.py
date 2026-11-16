@@ -782,7 +782,6 @@ def _ensure_plain_text(
     text: str,
     usage: TokenUsage,
     job_id: str,
-    allow_no_reply: bool = False,
     reminder: str = "",
 ) -> tuple[str, TokenUsage]:
     """One re-prompt if a no-tools completion emitted tool-call syntax;
@@ -794,8 +793,6 @@ def _ensure_plain_text(
         job_id,
     )
     nudge = "You have no tools in this run. Answer in plain text only."
-    if allow_no_reply:
-        nudge += " If there is nothing to say, respond with exactly NO_REPLY."
     retry_messages = [
         *messages,
         Message(role="assistant", content=text),
