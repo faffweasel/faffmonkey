@@ -35,13 +35,8 @@
 
 ## Location
 
-`config/location.json`: `current` is where the user is now; `home`, if present, is their permanent base. The runtime and skills read `current`. Shape (`lat` and `lng` are optional):
-
-```json
-{"current": {"city": "Hanoi", "country": "Vietnam", "timezone": "Asia/Bangkok", "lat": 21.028, "lng": 105.854}}
-```
-
-- Temporary move ("I'm in Bangkok this week"): update `current` only.
+`config/location.json` holds `current`, where the user is now (`city`, `country`, `timezone`), and `home`, their permanent base. Create it if missing when the user says where they are.
+- Temporary move: update `current` only.
 - Permanent move: update both, and give the user the new `timezone` value for `state/config.json` plus the `docker compose restart` command.
 
 ## Output

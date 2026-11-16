@@ -28,6 +28,8 @@ weather advice [city]      current + next two days together
 
 Without a city, every command reads `current` from `config/location.json`, or `home` when `current` is missing, and queries its `lat` and `lng` directly. It refuses `0, 0` and out-of-range values. Never write placeholders. If you do not know the coordinates, get them (`weather now <city>` geocodes the name and prints the point it used) or ask; leave the two fields out rather than guess.
 
+Obtain real coordinates through geocoding or web search, then read and update `config/location.json`, preserving unrelated fields and entries. Save them as `lat` and `lng` on the entry for that place, then retry the query without a city.
+
 ## Giving advice
 
 `advice` outputs data, not advice; the interpretation is yours. Ground it in:

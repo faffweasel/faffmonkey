@@ -70,8 +70,11 @@ mounts, and each `./bin/faff` writes only to its own data root.
 
 `faff init` asks a short setup: timezone (detected and confirmed),
 the heartbeat's active hours (the window in which it may
-message you), your name, the agent's name, its role, and one thing the
-agent should remember about you. Every question can be skipped with
+message you), your name, the agent's name, its role, one thing the
+agent should remember about you, and your city and country. The city and
+country questions are asked only when `workspace/config/location.json`
+is missing. Enter skips them; skipping the city writes no location file,
+and skipping the country leaves it out. Every question can be skipped with
 Enter except the timezone when detection fails, as in the container:
 you must type a city or zone name. Skipped identity answers leave template placeholders to
 edit later. Re-running init offers the

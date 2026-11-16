@@ -61,7 +61,7 @@ def coordinate_problem(lat: float, lng: float) -> str:
 
 
 def _load_location():
-    """Return (lat, lon, city) from workspace/config/location.json or None."""
+    """Return (lat, lon, city), with None coordinates if a named place lacks them."""
     path = WORKSPACE / "config" / "location.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -70,7 +70,7 @@ def _load_location():
     loc = data.get("current") or data.get("home") or {}
     lat, lng = loc.get("lat"), loc.get("lng")
     if lat is None or lng is None:
-        return None
+        return (None, None, loc["city"]) if loc.get("city") else None
     try:
         return float(lat), float(lng), loc.get("city", "configured location")
     except (TypeError, ValueError):
@@ -126,6 +126,13 @@ def resolve_target(city_arg: str | None):
         )
         sys.exit(1)
     lat, lng, city = loc
+    if lat is None or lng is None:
+        print(
+            f"Error: config/location.json for {city}: coordinates are missing; "
+            "set the real lat and lng (see HUMAN.md)",
+            file=sys.stderr,
+        )
+        sys.exit(1)
     problem = coordinate_problem(lat, lng)
     if problem:
         print(

@@ -396,9 +396,10 @@ def run_init(base_path: Path) -> None:
     identity_path = workspace / "IDENTITY.md"
     user_path = workspace / "USER.md"
     memory_path = workspace / "MEMORY.md"
+    location_path = workspace / "config" / "location.json"
 
-    user_name = agent_name = role = seed = ""
-    if not (identity_path.exists() and user_path.exists() and memory_path.exists()):
+    user_name = agent_name = role = seed = city = country = ""
+    if not all(path.exists() for path in (identity_path, user_path, memory_path, location_path)):
         print("\nAgent setup (press Enter to skip a question):")
     if not user_path.exists():
         user_name = _prompt_line("Your name")
@@ -407,6 +408,10 @@ def run_init(base_path: Path) -> None:
         role = _prompt_line("Agent's role", "personal assistant")
     if not memory_path.exists():
         seed = _prompt_line("One thing the agent should remember about you")
+    if not location_path.exists():
+        city = _prompt_line("Your city")
+        if city:
+            country = _prompt_line("Your country")
 
     print("\nCopying workspace templates:")
     identity_src = template_workspace / "IDENTITY.md"
@@ -433,6 +438,16 @@ def run_init(base_path: Path) -> None:
         print(f"  skipped template sync: {e}")
 
     print("\nGenerating config files:")
+
+    if city:
+        location = {"city": city, "timezone": tz}
+        if country:
+            location["country"] = country
+        _write_if_missing(
+            location_path,
+            json.dumps({"current": location, "home": location}, indent=2) + "\n",
+            root=base_path,
+        )
 
     config_path = base_path / "state" / "config.json"
     existing: dict | None = None

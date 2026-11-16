@@ -72,7 +72,7 @@ def detected_timezone():
 
 
 def _run_init_noninteractive(base_path):
-    # "" accepts the detected timezone and skips every identity question
+    # "" accepts the detected timezone and skips optional setup questions.
     with patch("builtins.input", return_value=""):
         run_init(base_path)
 
@@ -199,7 +199,7 @@ class TestInit:
 
     def test_invalid_timezone_rejected_and_reprompted(self, project_dir):
         project_dir.mkdir()
-        inputs = iter(["n", "Nope/Fake", "Europe/London", "", "", "", "", ""])
+        inputs = iter(["n", "Nope/Fake", "Europe/London", "", "", "", "", "", ""])
         with patch("builtins.input", side_effect=inputs):
             run_init(project_dir)
 
@@ -213,7 +213,7 @@ class TestInit:
         config_path = state_dir / "config.json"
         config_path.write_text(json.dumps({"timezone": "UTC", "custom": 42}))
 
-        inputs = iter(["n", "Asia/Tokyo", "", "", "", "", ""])
+        inputs = iter(["n", "Asia/Tokyo", "", "", "", "", "", ""])
         with patch("builtins.input", side_effect=inputs):
             run_init(project_dir)
 
@@ -247,10 +247,10 @@ class TestInit:
 
     def test_gibberish_confirmation_reprompts(self, project_dir, capsys):
         project_dir.mkdir()
-        inputs = iter(["gfdgd", "y", "", "", "", "", ""])
+        inputs = iter(["gfdgd", "y", "", "", "", "", "", ""])
         with patch("builtins.input", side_effect=inputs) as mock_input:
             run_init(project_dir)
-        assert mock_input.call_count == 7
+        assert mock_input.call_count == 8
         assert mock_input.call_args_list[0] == mock_input.call_args_list[1]
         assert "\n  Please answer y or n.\n" in capsys.readouterr().out
 
@@ -316,7 +316,7 @@ class TestTimezoneSelection:
 
     def test_undetected_timezone_requires_an_answer(self, project_dir, capsys):
         project_dir.mkdir()
-        with patch("builtins.input", side_effect=["", "London", "", *[""] * 5]) as ask:
+        with patch("builtins.input", side_effect=["", "London", "", *[""] * 6]) as ask:
             run_init(project_dir)
 
         config = json.loads((project_dir / "state" / "config.json").read_text())
@@ -342,14 +342,14 @@ class TestTimezoneSelection:
     def test_city_and_zone_names_save_listed_spelling(self, project_dir, answers, expected):
         project_dir.mkdir()
         with (
-            patch("builtins.input", side_effect=[*answers, *[""] * 5]) as ask,
+            patch("builtins.input", side_effect=[*answers, *[""] * 6]) as ask,
             patch("faffmonkey.cli.init.ZoneInfo") as zone_info,
         ):
             run_init(project_dir)
 
         config = json.loads((project_dir / "state" / "config.json").read_text())
         assert config["timezone"] == expected
-        assert ask.call_count == len(answers) + 5
+        assert ask.call_count == len(answers) + 6
         zone_info.assert_not_called()
 
     @pytest.mark.parametrize("number, expected", [
@@ -360,7 +360,7 @@ class TestTimezoneSelection:
     ])
     def test_number_selects_the_displayed_zone(self, project_dir, capsys, number, expected):
         project_dir.mkdir()
-        with patch("builtins.input", side_effect=["san", str(number), *[""] * 5]):
+        with patch("builtins.input", side_effect=["san", str(number), *[""] * 6]):
             run_init(project_dir)
 
         output = capsys.readouterr().out
@@ -371,7 +371,7 @@ class TestTimezoneSelection:
     @pytest.mark.parametrize("choice", ["", "0", "5", "-1", "London", "²"])
     def test_invalid_number_returns_to_city_prompt(self, project_dir, choice):
         project_dir.mkdir()
-        with patch("builtins.input", side_effect=["san", choice, "utc", *[""] * 5]) as ask:
+        with patch("builtins.input", side_effect=["san", choice, "utc", *[""] * 6]) as ask:
             run_init(project_dir)
 
         config = json.loads((project_dir / "state" / "config.json").read_text())
@@ -384,7 +384,7 @@ class TestTimezoneSelection:
     ])
     def test_unresolved_city_asks_again(self, project_dir, capsys, text, message):
         project_dir.mkdir()
-        with patch("builtins.input", side_effect=[text, "utc", *[""] * 5]) as ask:
+        with patch("builtins.input", side_effect=[text, "utc", *[""] * 6]) as ask:
             run_init(project_dir)
 
         output = capsys.readouterr().out
@@ -398,7 +398,7 @@ class TestTimezoneSelection:
 
     def test_configured_utc_is_offered_on_rerun(self, project_dir, capsys):
         project_dir.mkdir()
-        with patch("builtins.input", side_effect=["utc", *[""] * 5]):
+        with patch("builtins.input", side_effect=["utc", *[""] * 6]):
             run_init(project_dir)
         capsys.readouterr()
 
@@ -428,7 +428,7 @@ class TestTimezoneSelection:
     ])
     def test_eof_at_any_timezone_question_saves_utc(self, project_dir, answers):
         project_dir.mkdir()
-        with patch("builtins.input", side_effect=[*answers, *[""] * 5]):
+        with patch("builtins.input", side_effect=[*answers, *[""] * 6]):
             run_init(project_dir)
 
         config = json.loads((project_dir / "state" / "config.json").read_text())
@@ -551,7 +551,10 @@ class TestSymlinkRefusal:
 
 
 class TestInitIdentity:
-    _ANSWERS = ["n", "Pacific/Auckland", "6-21", "Alex", "Scout", "trip planner", "Based in Lisbon"]
+    _ANSWERS = [
+        "n", "Pacific/Auckland", "6-21", "Alex", "Scout", "trip planner",
+        "Based in Lisbon", "Lisbon", "Portugal",
+    ]
 
     @pytest.mark.parametrize("template, placeholder, answer", [
         ("IDENTITY.md", _AGENT_NAME_PLACEHOLDER, "Scout"),
@@ -644,6 +647,47 @@ class TestInitIdentity:
         _run_init_noninteractive(project_dir)
 
         assert skill_md.read_text() == "customised"
+
+
+class TestInitLocation:
+    @pytest.mark.parametrize("country", ["Portugal", ""])
+    def test_saves_current_and_home_with_chosen_timezone(self, project_dir, country):
+        """Init records the user's place without inventing coordinates or a country."""
+        answers = ["n", "Pacific/Auckland", "", "", "", "", "", "Lisbon", country]
+        with patch("builtins.input", side_effect=answers):
+            run_init(project_dir)
+
+        location = json.loads((project_dir / "workspace/config/location.json").read_text())
+        config = json.loads((project_dir / "state/config.json").read_text())
+        expected = {"city": "Lisbon", "timezone": "Pacific/Auckland"}
+        if country:
+            expected["country"] = country
+        assert location == {"current": expected, "home": expected}
+        assert location["current"]["timezone"] == config["timezone"]
+
+    def test_skipped_city_writes_no_location(self, project_dir):
+        """Skipping the city leaves location unset and skips the country question."""
+        with patch("builtins.input", return_value="") as ask:
+            run_init(project_dir)
+
+        prompts = [call.args[0] for call in ask.call_args_list]
+        assert "  Your city: " in prompts
+        assert "  Your country: " not in prompts
+        assert not (project_dir / "workspace/config/location.json").exists()
+
+    def test_existing_location_is_not_asked_or_changed(self, project_dir):
+        """Even a customised location file is preserved without location questions."""
+        _run_init_noninteractive(project_dir)
+        path = project_dir / "workspace/config/location.json"
+        original = b'{"current": {"city": "Hanoi", "lat": 21.028, "lng": 105.854}, "note": "keep"}\n'
+        path.write_bytes(original)
+
+        with patch("builtins.input", side_effect=["n", "Asia/Tokyo", ""]) as ask:
+            run_init(project_dir)
+
+        prompts = [call.args[0] for call in ask.call_args_list]
+        assert all("Your city" not in prompt and "Your country" not in prompt for prompt in prompts)
+        assert path.read_bytes() == original
 
 
 class TestInitCommandsFile:

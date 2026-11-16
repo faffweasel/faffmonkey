@@ -2001,6 +2001,38 @@ class TestWeather:
         assert w.wind_direction(270) == "W"
         assert w.wind_direction(None) == "?"
 
+    @pytest.mark.parametrize("script, args", [("weather.py", ["now"]), ("run.py", [])])
+    def test_named_place_without_coordinates_explains_what_is_missing(
+        self, tmp_path, script, args,
+    ):
+        """Both weather commands and the rain sensor identify an incomplete location."""
+        config = tmp_path / "config"
+        config.mkdir()
+        (config / "location.json").write_text(json.dumps({
+            "current": {"city": "Lisbon", "country": "Portugal"},
+        }))
+
+        result = _run(script=script, skill="weather", args=args, env={"WORKSPACE": str(tmp_path)})
+
+        assert result.returncode == 1
+        assert "Lisbon" in result.stderr
+        assert "coordinates are missing" in result.stderr
+        assert "no config/location.json configured" not in result.stderr
+        assert not (tmp_path / "readings/weather.jsonl").exists()
+
+    @pytest.mark.parametrize("contents", [None, "not json"])
+    def test_missing_or_unreadable_location_keeps_unconfigured_message(self, tmp_path, contents):
+        """An unavailable config file still reports that no location is configured."""
+        if contents is not None:
+            config = tmp_path / "config"
+            config.mkdir()
+            (config / "location.json").write_text(contents)
+
+        result = _run("weather", "weather.py", ["now"], {"WORKSPACE": str(tmp_path)})
+
+        assert result.returncode == 1
+        assert result.stderr.strip() == "Error: no city given and no config/location.json configured"
+
     # Reject placeholder coordinates before querying to avoid labelling
     # readings from another location with the configured city's name.
     def test_placeholder_coordinates_refused(self, tmp_path):
