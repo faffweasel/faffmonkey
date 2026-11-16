@@ -81,13 +81,10 @@ _RUN_LOG_KEEP_DAYS = 14
 _RUN_LOG_KEEP_LINES = 2000
 _MAX_LOG_LINES_READ = 200
 
-# How far back a tick will look for a fire it owes. Wide enough to cover
-# the maximum stagger plus a tick interval, and a DST transition minute,
-# and narrow enough that a restart after a long outage does not replay a
-# morning's worth of jobs at once.
-CATCHUP_MINUTES = 6
-_MAX_STAGGER_SECONDS = 300
-CATCHUP_WINDOW = timedelta(minutes=CATCHUP_MINUTES + (_MAX_STAGGER_SECONDS + 59) // 60)
+# How far back a tick will look for a fire it owes. Covers a tick that runs
+# late and a brief restart without replaying a morning's worth of jobs
+# after a long outage.
+CATCHUP_WINDOW = timedelta(minutes=11)
 
 
 class SkillFailed(RuntimeError):
@@ -167,11 +164,6 @@ class RunLog:
     error: str | None = None
     # The job's text, for a manual run to print. Not written to the log.
     output: str | None = None
-
-
-def _stagger_offset(job_id: str) -> int:
-    h = hashlib.md5(job_id.encode()).hexdigest()
-    return int(h, 16) % _MAX_STAGGER_SECONDS
 
 
 def _cross_field_error(
@@ -582,7 +574,6 @@ def next_fire_time(
     fields: dict[str, set[int]],
     after: datetime,
     tz: ZoneInfo,
-    stagger_seconds: int = 0,
 ) -> datetime:
     """When this expression will next fire, as a real local instant.
 
@@ -600,22 +591,15 @@ def next_fire_time(
         skipped = int((wall - prev_wall).total_seconds() // 60) - 1
         for i in range(1, skipped + 1):
             if _matches_cron(prev_wall + timedelta(minutes=i), fields):
-                return (candidate + timedelta(seconds=stagger_seconds)).astimezone(tz)
+                return candidate.astimezone(tz)
         prev_wall = wall
         if _matches_cron(local, fields):
-            return (candidate + timedelta(seconds=stagger_seconds)).astimezone(tz)
+            return candidate.astimezone(tz)
         candidate += timedelta(minutes=1)
     raise ValueError("no matching fire time found within one year")
 
 
-def _stagger_for(job_id: str, minute: int, fields: dict[str, set[int]]) -> int:
-    if minute == 0 and 0 in fields["minute"]:
-        return _stagger_offset(job_id)
-    return 0
-
-
 def due_fire_time(
-    job_id: str,
     fields: dict[str, set[int]],
     now: datetime,
     tz: ZoneInfo,
@@ -630,15 +614,10 @@ def due_fire_time(
     a gap and matched anyway, so a reminder inside the lost hour still runs
     at the first real instant after it.
 
-    A match is only due once `now` has passed the matched minute plus the
-    job's stagger; requiring `now` to still be inside the matched minute
-    would be outlived by any stagger of 60 seconds or more.
+    A matched minute remains due within the eleven-minute catch-up window
+    so a tick that runs late or a brief restart still runs the owed fire.
     """
     now_minute = now.astimezone(timezone.utc).replace(second=0, microsecond=0)
-    # The window must cover the largest stagger this job could be given,
-    # plus the catch-up allowance, or a job staggered near the end of the
-    # range falls outside it whenever a tick cycle runs long and is never
-    # owed the fire.
     earliest = now_minute - CATCHUP_WINDOW
     if last_fire is not None:
         last_minute = last_fire.astimezone(timezone.utc).replace(second=0, microsecond=0)
@@ -665,9 +644,7 @@ def due_fire_time(
             # occurrence only.
             names_specific_hours = len(fields["hour"]) < 24
             if not (local.fold == 1 and names_specific_hours):
-                stagger = _stagger_for(job_id, local.minute, fields)
-                if now >= candidate + timedelta(seconds=stagger):
-                    due = candidate
+                due = candidate
         candidate += timedelta(minutes=1)
     return due
 
@@ -2094,7 +2071,7 @@ class Scheduler:
                 if job.context != "heartbeat":
                     self._check_missed_fire(job.id, job.schedule, fields, now)
                 due = due_fire_time(
-                    job.id, fields, now, self.config.timezone,
+                    fields, now, self.config.timezone,
                     self._last_fire.get(job.id),
                 )
                 if due is None:
@@ -2113,7 +2090,7 @@ class Scheduler:
             fields = parse_cron(schedule)
             self._check_missed_fire("rollover", schedule, fields, now)
             due = due_fire_time(
-                "rollover", fields, now,
+                fields, now,
                 self.config.timezone, self._last_fire.get("rollover"),
             )
             if due is not None:

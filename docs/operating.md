@@ -193,8 +193,7 @@ Behaviour worth knowing:
 
 - Output that is `NO_REPLY` and nothing else (quotes, backticks and
   trailing punctuation tolerated) is never delivered.
-- Top-of-hour jobs get a 0-5 minute stagger; schedule at minute 1 to
-  avoid it.
+- Jobs run one at a time. Jobs due in the same minute run in `jobs.json` order, each starting when the one before it finishes, so give a long agent job a minute of its own.
 - After a failure a job backs off (30s doubling to 60m) and a one-shot
   stays in the file until it succeeds. If delivery fails, it resends the
   message already written without running the model or skill again.

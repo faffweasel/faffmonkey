@@ -456,8 +456,8 @@ uses the original user message's stored timestamp, not `/retry`'s arrival.
 
 The scheduler runs the built-in `rollover` nightly at
 `memory.rollover_at` in `config.timezone`. It uses the same due-fire
-window and minute-zero stagger as cron jobs. The id is reserved and
-rejected in jobs.json. A missed fire outside the window waits until the
+window as cron jobs. The id is reserved and rejected in jobs.json.
+A missed fire outside the window waits until the
 next night; that run reads everything since the last settled chunk.
 Once a fire is pending, failure leaves it pending in cron-state.json
 and retries on later ticks after exponential backoff, including after
@@ -947,12 +947,9 @@ channel. The wizard-created jobs use it, so nothing is tied to
 whichever wizard ran first.
 
 Behaviour: exponential backoff on failure (30s to 60m, reset on
-success); a deterministic 0-5 minute stagger for top-of-hour jobs
-(schedule at minute 1 to bypass), applied as a deadline the tick fires
-past rather than a window it has to land inside; JSONL run logs per job
-in `state/logs/cron/`, timestamped in UTC and rendered in the config
-timezone at display time, kept for 14 days and at most 2000 lines per
-job; output of a bare `NO_REPLY` (quotes, backticks and trailing
+success); JSONL run logs per job in `state/logs/cron/`, timestamped in
+UTC and rendered in the config timezone at display time, kept for 14
+days and at most 2000 lines per job; output of a bare `NO_REPLY` (quotes, backticks and trailing
 punctuation tolerated) suppresses delivery; a stale-ack guard re-prompts
 once when the response looks like "on it" rather than a result;
 `faff cron list|run|history` for operations. `faff cron run` has no
@@ -961,10 +958,9 @@ scheduler would deliver to, rather than recording a failed delivery.
 Cron OR-semantics gotcha: day-of-month and day-of-week both set matches
 either, not both.
 
-A tick will look back for a fire it owes by a six-minute catch-up plus
-the five-minute stagger allowance, eleven minutes in total. That covers
-the stagger and a brief restart without replaying a morning's worth of
-jobs after a long outage. Last-fire and backoff persist to
+A tick will look back eleven minutes for a fire it owes. That covers
+a tick that runs late and a brief restart without replaying a morning's
+worth of jobs after a long outage. Last-fire and backoff persist to
 `state/cron-state.json`, so a restart neither re-runs a job that has
 already fired nor clears an hour of backoff against a dead provider.
 
@@ -1050,9 +1046,9 @@ streak ends silently. Each job's `failure_streak` in `cron-state.json` stores
 so restarts preserve the streak and reminder interval. Preflight failures
 count; other skipped runs leave the streak untouched.
 
-Scheduled fires missed beyond the eleven-minute catch-up window (six minutes
-plus the largest stagger) and rejected jobs also raise alerts. Missed fires
-alert once per expected time, only with a last fire and no
+Scheduled fires missed beyond the eleven-minute catch-up window and
+rejected jobs also raise alerts. Missed fires alert once per expected
+time, only with a last fire and no
 failures, excluding one-shots and heartbeat jobs (redundant outage
 alerts); rejections alert when the nonempty reason list changes, with
 recovery remembered too. These markers persist across

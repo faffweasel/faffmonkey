@@ -184,9 +184,9 @@ MUTATIONS: list[Mutation] = [
     Mutation(
         name="cron-catchup-window-zero",
         path="src/faffmonkey/runtime/scheduler.py",
-        old="CATCHUP_MINUTES = 6",
-        new="CATCHUP_MINUTES = 0",
-        why="A job owed a fire across the stagger or a restart never runs.",
+        old="CATCHUP_WINDOW = timedelta(minutes=11)",
+        new="CATCHUP_WINDOW = timedelta(minutes=0)",
+        why="A late tick or brief restart drops an owed fire from an earlier minute.",
     ),
     Mutation(
         name="wal-mode-off",

@@ -30,9 +30,6 @@ validates it.
   configured timezone with correct DST handling. A `0 2 * * *` job fires
   at 2am local year-round; if a spring-forward skips the target minute,
   the job fires at the next valid minute after the transition.
-- Jobs scheduled at minute 0 of any hour get a deterministic offset of
-  0–299 seconds, derived from the job ID, to avoid hammering the provider
-  at the top of the hour. Schedule at minute 1 to bypass the stagger.
 - Failed jobs retry with exponential backoff. One-shot (`at`) jobs are
   removed only after a successful run; check `faff cron history` if one
   appears stuck.

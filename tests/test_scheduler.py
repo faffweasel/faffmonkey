@@ -36,7 +36,6 @@ from faffmonkey.runtime.scheduler import (
     _run_isolated,
     _run_main,
     _run_none,
-    _stagger_offset,
     load_jobs,
     main_session_lock,
     next_fire_time,
@@ -559,32 +558,6 @@ class TestTimezone:
         tz = ZoneInfo("UTC")
         result = next_one_shot_time("not-a-date", tz)
         assert result is None
-
-
-# -- stagger --
-
-class TestStagger:
-    def test_deterministic(self):
-        offset1 = _stagger_offset("morning-briefing")
-        offset2 = _stagger_offset("morning-briefing")
-        assert offset1 == offset2
-
-    def test_offsets_are_spread_across_jobs(self):
-        """The whole point of the stagger is that jobs do not all fire at once.
-
-        Types and bounds alone are satisfied by `lambda name: 0`.
-        Distinctness per pair is not the contract and is not even true:
-        "b" and "c" collide. A spread is.
-        """
-        names = ["job-a", "job-b", "morning", "evening", "watchdog"]
-        offsets = [_stagger_offset(n) for n in names]
-        assert all(0 <= o < 300 for o in offsets)
-        assert len(set(offsets)) > 1
-
-    def test_within_bounds(self):
-        for name in ["a", "b", "c", "morning", "evening", "watchdog"]:
-            offset = _stagger_offset(name)
-            assert 0 <= offset < 300
 
 
 # -- stale ack detection --
@@ -3578,8 +3551,8 @@ class TestAgentSession:
 
 # -- the fire decision --
 
-class TestStaggerDeadZone:
-    """A stagger of 60s or more must not outlive the minute it was measured in."""
+class TestFireDecision:
+    """A scheduled fire runs on the first eligible tick, once."""
 
     def _scheduler(self, tmp_path, job_id, schedule):
         config = _make_config()
@@ -3608,42 +3581,36 @@ class TestStaggerDeadZone:
                 fired.extend(scheduler.tick(now))
         return fired
 
-    def test_top_of_hour_job_with_a_dead_zone_stagger_fires_once(self, tmp_path):
-        assert _stagger_offset("morning-briefing") >= 60
-        scheduler = self._scheduler(tmp_path, "morning-briefing", "0 9 * * *")
-        tz = ZoneInfo("Asia/Bangkok")
-        fired = self._drive(scheduler, datetime(2026, 5, 14, 8, 59, tzinfo=tz), 12)
-        assert len(fired) == 1
-        assert fired[0].status == "success"
-
-    def test_stagger_is_still_honoured(self, tmp_path):
-        stagger = _stagger_offset("morning-briefing")
+    @pytest.mark.parametrize("seconds", [0, 30])
+    def test_top_of_hour_job_runs_on_first_tick_at_or_after_its_minute(self, tmp_path, seconds):
         scheduler = self._scheduler(tmp_path, "morning-briefing", "0 9 * * *")
         tz = ZoneInfo("Asia/Bangkok")
         start = datetime(2026, 5, 14, 9, 0, tzinfo=tz)
         with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
-            early = scheduler.tick(start + timedelta(seconds=stagger - 1))
-            late = scheduler.tick(start + timedelta(seconds=stagger))
-        assert early == []
-        assert len(late) == 1
+            assert scheduler.tick(start - timedelta(seconds=1)) == []
+            fired = scheduler.tick(start + timedelta(seconds=seconds))
+        assert [(run.job_id, run.status) for run in fired] == [("morning-briefing", "success")]
+        assert self._drive(scheduler, start + timedelta(seconds=seconds + 30), 12) == []
 
-    def test_a_late_tick_still_owes_a_heavily_staggered_job_its_run(self, tmp_path):
-        """The catch-up window has to be wider than the largest stagger.
-
-        With CATCHUP_MINUTES at 0, a top-of-hour job with a near-maximum
-        stagger never fires once a tick cycle runs long.
-        """
-        stagger = _stagger_offset("job195")
-        assert stagger > 4 * 60, "pick a job id whose stagger is near the maximum"
-
-        scheduler = self._scheduler(tmp_path, "job195", "0 9 * * *")
+    @pytest.mark.parametrize("minutes_late", range(1, 12))
+    def test_a_late_tick_runs_the_owed_fire_once(self, tmp_path, minutes_late):
+        """A tick up to eleven minutes late still runs its owed fire exactly once."""
+        scheduler = self._scheduler(tmp_path, "morning-briefing", "0 9 * * *")
         tz = ZoneInfo("Asia/Bangkok")
-        # The tick after the stagger deadline arrives seven minutes late.
-        late_tick = datetime(2026, 5, 14, 9, 7, tzinfo=tz)
+        start = datetime(2026, 5, 14, 9, 0, tzinfo=tz)
+        late_tick = start + timedelta(minutes=minutes_late)
         with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
+            assert scheduler.tick(start - timedelta(seconds=1)) == []
             fired = scheduler.tick(late_tick)
+            assert [(run.job_id, run.status) for run in fired] == [("morning-briefing", "success")]
+            assert scheduler.tick(late_tick + timedelta(seconds=30)) == []
 
-        assert len(fired) == 1, "the owed run was dropped instead of caught up"
+            restarted = Scheduler(
+                scheduler.config, scheduler.workspace, scheduler.state_dir,
+                scheduler.resolve_provider, {},
+            )
+            restarted.load_state()
+            assert restarted.tick(late_tick + timedelta(minutes=1)) == []
 
     def test_every_minute_job_still_fires_at_the_top_of_the_hour(self, tmp_path):
         scheduler = self._scheduler(tmp_path, "hourly-check", "* * * * *")
@@ -4754,23 +4721,20 @@ class TestNightlyRollover:
             store.close()
 
     @pytest.mark.parametrize("rollover_at", ["04:00", "04:17"])
-    def test_local_schedule_stagger_and_one_run_per_night(self, tmp_path, rollover_at):
-        """Rollover uses local time, honours minute-zero stagger and fires once per night."""
+    def test_local_schedule_and_one_run_per_night(self, tmp_path, rollover_at):
+        """Rollover fires at its local scheduled minute, once per night across restarts."""
         scheduler, provider, store = self._make(tmp_path, rollover_at=rollover_at)
         minute = int(rollover_at[3:])
         try:
-            with patch("faffmonkey.runtime.scheduler._stagger_offset", return_value=240):
-                assert scheduler.tick(self._time(hour=3, minute=59)) == []
-                if minute == 0:
-                    assert scheduler.tick(self._time(minute=3)) == []
-                else:
-                    assert scheduler.tick(self._time(minute=16)) == []
-                fired = scheduler.tick(self._time(minute=minute + 4))
-                assert [(r.job_id, r.status) for r in fired] == [("rollover", "success")]
-                restarted = Scheduler(scheduler.config, scheduler.workspace, scheduler.state_dir, scheduler.resolve_provider, {})
-                restarted.load_state()
-                assert restarted.tick(self._time(minute=minute + 5)) == []
-                assert len(restarted.tick(self._time(day=21, minute=minute + 4))) == 1
+            scheduled = self._time(minute=minute)
+            assert scheduler.tick(scheduled - timedelta(minutes=1)) == []
+            fired = scheduler.tick(scheduled)
+            assert [(r.job_id, r.status) for r in fired] == [("rollover", "success")]
+            assert scheduler.tick(scheduled + timedelta(minutes=1)) == []
+            restarted = Scheduler(scheduler.config, scheduler.workspace, scheduler.state_dir, scheduler.resolve_provider, {})
+            restarted.load_state()
+            assert restarted.tick(scheduled + timedelta(minutes=2)) == []
+            assert len(restarted.tick(scheduled + timedelta(days=1))) == 1
             assert provider.calls == []
             through = self._entry(scheduler)["settled_through"]
             assert datetime.fromisoformat(through).utcoffset() == timedelta()

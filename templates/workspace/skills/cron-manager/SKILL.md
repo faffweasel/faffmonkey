@@ -161,6 +161,6 @@ args: ["add", "{\"id\": \"reminder-check\", \"schedule\": \"*/5 * * * *\", \"ski
 ## Limitations
 
 - **Cron OR-semantics gotcha:** when both day-of-month and day-of-week are non-wildcard, standard cron matches either, not both. `0 9 15 * 1` fires on the 15th AND every Monday. Keep one of the two fields as `*`.
-- **Top-of-hour stagger:** jobs at minute 0 get a deterministic offset of 0–299 seconds, derived from the job ID, to avoid thundering-herd. Schedule at minute 1 (`1 7 * * *`) to bypass the stagger.
+- **Same-minute jobs:** jobs due in the same minute run one after another, so a long agent job starts late behind another. Give it a minute of its own.
 - **One-shot retry:** a failed `at` job stays in the schedule and retries with backoff; it only auto-deletes on success.
 - All times are interpreted in the user's timezone with DST handled correctly.
