@@ -253,7 +253,7 @@ class OpenAICompatProvider:
                 args_str = func.get("arguments", "{}")
                 try:
                     arguments = json.loads(args_str) if isinstance(args_str, str) else args_str
-                except (ValueError, TypeError):
+                except ValueError:
                     arguments = None
                 if not isinstance(arguments, dict):
                     logger.warning(

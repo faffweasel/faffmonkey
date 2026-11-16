@@ -261,8 +261,6 @@ def _promote_simmering(queue: list[dict]) -> bool:
     now = datetime.now(timezone.utc)
     changed = False
     for item in queue:
-        if not isinstance(item, dict):
-            continue
         if item.get("status") != "pending" or item.get("priority") != "simmering":
             continue
         try:

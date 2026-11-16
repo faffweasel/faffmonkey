@@ -43,7 +43,7 @@ def load_commands(state_dir: Path) -> dict[str, str]:
         return {}
     commands: dict[str, str] = {}
     for key, value in raw.items():
-        if not isinstance(key, str) or not _COMMAND_KEY_RE.match(key):
+        if not _COMMAND_KEY_RE.match(key):
             logger.warning("commands.json: invalid key %r, skipping", key)
             continue
         if key in _RESERVED_COMMAND_KEYS:
@@ -99,7 +99,7 @@ def unmet_requirements(
         return []
     try:
         meta = json.loads(raw)
-    except (json.JSONDecodeError, TypeError):
+    except json.JSONDecodeError:
         logger.warning("skill metadata is not valid JSON, ignoring: %r", raw[:80])
         return []
     if not isinstance(meta, dict):

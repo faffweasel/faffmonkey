@@ -20,7 +20,6 @@ from faffmonkey.runtime.bootstrap import (
     _load_carry_over,
     _load_preconscious,
     _locked_queue,
-    _promote_simmering,
     _read_location,
     _write_queue_atomic,
     coordinate_problem,
@@ -1509,25 +1508,6 @@ class TestCarryOverPromotion:
     def test_no_queue_file_is_noop(self, tmp_path):
         _make_workspace(tmp_path, {})
         self._bootstrap(tmp_path)
-
-
-class TestPromoteSimmering:
-    def test_non_dict_item_does_not_crash(self):
-        queue = [
-            "not a dict",
-            42,
-            None,
-            {"status": "pending", "priority": "simmering",
-             "timestamp": "2020-01-01T00:00:00+00:00"},
-        ]
-        result = _promote_simmering(queue)
-        assert result is True
-        assert queue[3]["priority"] == "normal"
-
-    def test_list_item_skipped(self):
-        queue = [["a", "b"]]
-        result = _promote_simmering(queue)
-        assert result is False
 
 
 class TestCarryOverMixedTypes:
