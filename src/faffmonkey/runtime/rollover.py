@@ -182,10 +182,7 @@ def run_rollover(
                         if (not MEMORY_BACKUP_PATTERN.fullmatch(directory.name)
                                 or not directory.is_dir() or directory.resolve() == backup_dir.resolve()):
                             continue
-                        try:
-                            timestamp = datetime.strptime(directory.name, "memory-%Y%m%dT%H%M%SZ")
-                        except ValueError:
-                            continue
+                        timestamp = datetime.strptime(directory.name, "memory-%Y%m%dT%H%M%SZ")
                         if timestamp.replace(tzinfo=timezone.utc).isoformat() < cutoff:
                             shutil.rmtree(directory)
         finally:
