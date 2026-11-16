@@ -235,8 +235,8 @@ MUTATIONS: list[Mutation] = [
     Mutation(
         name="trust-hash-always-matches",
         path="src/faffmonkey/runtime/trust.py",
-        old="    return _sha256(full) == store[filepath].hash",
-        new="    return True",
+        old="    return TrustedRead(content=content, trusted=file_hash == entry.hash)",
+        new="    return TrustedRead(content=content, trusted=True)",
         why="An edited workspace file still loads as trusted.",
     ),
     Mutation(

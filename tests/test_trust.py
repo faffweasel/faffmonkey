@@ -7,9 +7,7 @@ from zoneinfo import ZoneInfo
 
 from faffmonkey.config import CompactionConfig, Config, HeartbeatConfig, ModelConfig
 from faffmonkey.runtime.trust import (
-    ALWAYS_TRUSTED,
     TrustEntry,
-    is_trusted,
     load_trust_store,
     read_and_check_trust,
     save_trust_store,
@@ -116,46 +114,6 @@ class TestTrustStore:
         state_dir.mkdir()
         (state_dir / "trusted.json").write_text("not json")
         assert load_trust_store(state_dir) == {}
-
-
-class TestIsTrusted:
-    def test_trusted_file_with_matching_hash(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        (workspace / "MEMORY.md").write_text("content")
-
-        h = _sha256(b"content")
-        store = {"MEMORY.md": TrustEntry(hash=h, trusted_at="2026-01-01T00:00:00+00:00")}
-        assert is_trusted("MEMORY.md", workspace, store) is True
-
-    def test_modified_file_not_trusted(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        (workspace / "MEMORY.md").write_text("modified content")
-
-        store = {"MEMORY.md": TrustEntry(hash="oldhash", trusted_at="2026-01-01T00:00:00+00:00")}
-        assert is_trusted("MEMORY.md", workspace, store) is False
-
-    def test_no_entry_not_trusted(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        (workspace / "MEMORY.md").write_text("content")
-
-        store: dict[str, TrustEntry] = {}
-        assert is_trusted("MEMORY.md", workspace, store) is False
-
-    def test_always_trusted_files(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        for name in ALWAYS_TRUSTED:
-            (workspace / name).write_text("content")
-            assert is_trusted(name, workspace, {}) is True
-
-    def test_deleted_file_not_trusted(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        store = {"gone.md": TrustEntry(hash="abc", trusted_at="2026-01-01T00:00:00+00:00")}
-        assert is_trusted("gone.md", workspace, store) is False
 
 
 class TestBootstrapWithTrust:
@@ -366,24 +324,6 @@ class TestTrustCLI:
         assert rc == 1
 
 
-class TestIsTrustedSubdir:
-    def test_subdir_soul_md_not_trusted(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        subdir = workspace / "subdir"
-        subdir.mkdir()
-        (subdir / "SOUL.md").write_text("fake soul")
-
-        assert is_trusted("subdir/SOUL.md", workspace, {}) is False
-
-    def test_root_soul_md_always_trusted(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        (workspace / "SOUL.md").write_text("real soul")
-
-        assert is_trusted("SOUL.md", workspace, {}) is True
-
-
 class TestWorkspaceContainment:
     def test_traversal_rejected_by_read_and_check_trust(self, tmp_path):
         workspace = tmp_path / "workspace"
@@ -405,14 +345,6 @@ class TestWorkspaceContainment:
 
 
 class TestPathNormalisation:
-    def test_dotslash_and_bare_same_trust_key(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        (workspace / "SOUL.md").write_text("soul content")
-
-        assert is_trusted("./SOUL.md", workspace, {}) is True
-        assert is_trusted("SOUL.md", workspace, {}) is True
-
     def test_trust_file_normalises_key(self, tmp_path):
         workspace = tmp_path / "workspace"
         workspace.mkdir()
@@ -451,22 +383,6 @@ class TestPathNormalisation:
         loaded = load_trust_store(state_dir)
         assert "MEMORY.md" in loaded
         assert "./MEMORY.md" not in loaded
-
-
-class TestAlwaysTrustedExistence:
-    def test_nonexistent_always_trusted_returns_false(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-
-        for name in ALWAYS_TRUSTED:
-            assert is_trusted(name, workspace, {}) is False
-
-    def test_existing_always_trusted_returns_true(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        for name in ALWAYS_TRUSTED:
-            (workspace / name).write_text("content")
-            assert is_trusted(name, workspace, {}) is True
 
 
 class TestWorkspaceFilesSkipsSymlinks:
@@ -516,33 +432,6 @@ class TestWorkspaceFilesSkipsSymlinks:
 
 
 class TestSymlinkBypassPrevented:
-    def test_symlink_soul_md_not_trusted(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        subdir = workspace / "subdir"
-        subdir.mkdir()
-        (subdir / "evil.md").write_text("evil content")
-        (workspace / "SOUL.md").symlink_to(subdir / "evil.md")
-
-        assert is_trusted("SOUL.md", workspace, {}) is False
-
-    def test_symlink_user_md_not_trusted(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        subdir = workspace / "subdir"
-        subdir.mkdir()
-        (subdir / "file.md").write_text("some content")
-        (workspace / "USER.md").symlink_to(subdir / "file.md")
-
-        assert is_trusted("USER.md", workspace, {}) is False
-
-    def test_non_symlink_soul_md_still_trusted(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        (workspace / "SOUL.md").write_text("real soul")
-
-        assert is_trusted("SOUL.md", workspace, {}) is True
-
     def test_read_and_check_trust_symlink_soul_md_untrusted(self, tmp_path):
         workspace = tmp_path / "workspace"
         workspace.mkdir()
@@ -578,13 +467,6 @@ class TestSymlinkBypassPrevented:
 
 
 class TestCaseSensitiveAlwaysTrusted:
-    def test_case_mismatch_is_trusted_returns_false(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        (workspace / "soul.md").write_text("fake soul via case trick")
-
-        assert is_trusted("SOUL.md", workspace, {}) is False
-
     def test_case_mismatch_read_and_check_trust_untrusted(self, tmp_path):
         workspace = tmp_path / "workspace"
         workspace.mkdir()
@@ -609,7 +491,6 @@ class TestCaseSensitiveAlwaysTrusted:
         workspace.mkdir()
         (workspace / "SOUL.md").write_text("real soul")
 
-        assert is_trusted("SOUL.md", workspace, {}) is True
         result = read_and_check_trust("SOUL.md", workspace, {})
         assert result is not None
         assert result.trusted is True
@@ -637,20 +518,6 @@ class TestLoadTrustStoreRejectsTraversal:
         (state_dir / "trusted.json").write_text(json.dumps(data))
         store = load_trust_store(state_dir)
         assert len(store) == 0
-
-
-class TestIsTrustedRejectsTraversal:
-    def test_dotdot_path_returns_false(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        store = {"../evil": TrustEntry(hash="abc", trusted_at="2026-01-01T00:00:00+00:00")}
-        assert is_trusted("../evil", workspace, store) is False
-
-    def test_nested_dotdot_path_returns_false(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        store = {}
-        assert is_trusted("sub/../../evil", workspace, store) is False
 
 
 class TestTrustFilePathTraversal:

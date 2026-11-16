@@ -4,8 +4,8 @@ from pathlib import Path
 
 from faffmonkey.runtime.trust import (
     ALWAYS_TRUSTED,
-    is_trusted,
     load_trust_store,
+    read_and_check_trust,
     save_trust_store,
     trust_file,
     untrust_file,
@@ -49,7 +49,8 @@ def run_trust_status(state_dir: Path, workspace: Path) -> None:
         if rel in ALWAYS_TRUSTED:
             not_tracked.append(rel)
             continue
-        if is_trusted(rel, workspace, store):
+        result = read_and_check_trust(rel, workspace, store)
+        if result is not None and result.trusted:
             trusted.append(rel)
         else:
             untrusted.append(rel)
@@ -85,8 +86,7 @@ def _validate_under_workspace(workspace: Path, target: str) -> Path | None:
 
 
 def run_trust(state_dir: Path, workspace: Path, target: str) -> int:
-    resolved = _validate_under_workspace(workspace, target.rstrip("/"))
-    if resolved is None:
+    if _validate_under_workspace(workspace, target.rstrip("/")) is None:
         print(f"Path outside workspace: {target}")
         return 1
 
@@ -99,9 +99,8 @@ def run_trust(state_dir: Path, workspace: Path, target: str) -> int:
             return 1
         count = 0
         for full in _walk_files(target_dir):
-            file_resolved = full.resolve()
             rel = full.relative_to(workspace).as_posix()
-            trust_file(rel, workspace, store, resolved=file_resolved)
+            trust_file(rel, workspace, store)
             count += 1
         save_trust_store(state_dir, store)
         print(f"Trusted {count} file(s) in {target}")
@@ -112,7 +111,7 @@ def run_trust(state_dir: Path, workspace: Path, target: str) -> int:
         print(f"File not found: {target}")
         return 1
     rel = target
-    trust_file(rel, workspace, store, resolved=resolved)
+    trust_file(rel, workspace, store)
     save_trust_store(state_dir, store)
     print(f"Trusted: {rel}")
     return 0

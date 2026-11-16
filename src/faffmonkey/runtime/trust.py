@@ -92,27 +92,6 @@ def save_trust_store(state_dir: Path, store: dict[str, TrustEntry]) -> None:
     path.write_text(json.dumps(data, indent=2) + "\n")
 
 
-def is_trusted(filepath: str, workspace: Path, store: dict[str, TrustEntry]) -> bool:
-    """Advisory only. Use read_and_check_trust if you need the content."""
-    filepath = _norm(filepath)
-    if ".." in filepath.split("/"):
-        logger.warning("rejecting path with traversal in is_trusted: %s", filepath)
-        return False
-    if filepath in ALWAYS_TRUSTED:
-        p = workspace / filepath
-        if not p.is_file() or p.is_symlink():
-            return False
-        if not _exact_name_exists(workspace, filepath):
-            return False
-        return True
-    if filepath not in store:
-        return False
-    full = workspace / filepath
-    if not full.exists():
-        return False
-    return _sha256(full) == store[filepath].hash
-
-
 @dataclass
 class TrustedRead:
     content: str
@@ -154,13 +133,12 @@ def trust_file(
     rel_path: str,
     workspace: Path,
     store: dict[str, TrustEntry],
-    resolved: Path | None = None,
 ) -> bool:
     rel_path = _norm(rel_path)
     if rel_path.startswith("..") or "/../" in rel_path:
         logger.warning("path traversal rejected in trust_file: %s", rel_path)
         return False
-    full = resolved if resolved is not None else (workspace / rel_path).resolve()
+    full = (workspace / rel_path).resolve()
     resolved_workspace = workspace.resolve()
     if not str(full).startswith(str(resolved_workspace) + "/") and full != resolved_workspace:
         logger.warning("path escapes workspace in trust_file: %s", rel_path)
