@@ -342,23 +342,24 @@ def test_custom_heartbeat(tmp_path):
     assert config.heartbeat.enabled is False
 
 
-@pytest.mark.parametrize("settings", [{}, {"compaction": {}}, {"compaction": {"threshold": 0.5}}])
+@pytest.mark.parametrize("settings", [{}, {"compaction": {}}, {"compaction": {"threshold": 0.75}}])
 def test_default_compaction(tmp_path: Path, settings: dict) -> None:
     """Omitted compaction keys retain the documented defaults."""
     config = load_config(_write_config(tmp_path, **settings))
-    assert config.compaction.threshold == 0.5
+    assert config.compaction.threshold == 0.75
     assert config.compaction.protect_last_n == 20
     assert config.compaction.hard_message_limit == 400
     assert config.compaction == CompactionConfig()
 
 
 @pytest.mark.parametrize("key,value", [
-    ("threshold", 0.7), ("protect_last_n", 5), ("hard_message_limit", 100),
+    ("threshold", 0.5), ("threshold", 0.7), ("threshold", 0.01),
+    ("protect_last_n", 5), ("hard_message_limit", 100),
 ])
 def test_partial_compaction(tmp_path: Path, key: str, value: object) -> None:
     """Each compaction override leaves the other keys at their defaults."""
     config = load_config(_write_config(tmp_path, compaction={key: value}))
-    expected = {"threshold": 0.5, "protect_last_n": 20, "hard_message_limit": 400}
+    expected = {"threshold": 0.75, "protect_last_n": 20, "hard_message_limit": 400}
     expected[key] = value
     assert config.compaction == CompactionConfig(**expected)
 
@@ -371,7 +372,7 @@ def test_target_ratio_is_ignored(tmp_path: Path, value: object) -> None:
         "protect_last_n": 20, "hard_message_limit": 400,
     })
     config = load_config(path)
-    assert config.compaction == CompactionConfig()
+    assert config.compaction == CompactionConfig(threshold=0.5)
     assert not hasattr(config.compaction, "target_ratio")
 
 

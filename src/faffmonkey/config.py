@@ -174,7 +174,7 @@ class HeartbeatConfig:
 
 @dataclass
 class CompactionConfig:
-    threshold: float = 0.5
+    threshold: float = 0.75
     protect_last_n: int = 20
     hard_message_limit: int = 400
 

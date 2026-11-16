@@ -160,7 +160,7 @@ class TestShouldCompact:
             if prompt_tokens is not None else None
         )
         assert should_compact(
-            store, session.id, CompactionConfig(), 4000,
+            store, session.id, CompactionConfig(threshold=0.5), 4000,
             system_tokens=0, last_request=usage,
         )
 

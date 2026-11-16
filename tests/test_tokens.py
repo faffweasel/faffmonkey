@@ -2,6 +2,7 @@ import re
 
 import pytest
 
+from faffmonkey.config import CompactionConfig
 from faffmonkey.runtime.tokens import BudgetResult, check_budget, count_tokens, cut_to_budget
 
 
@@ -76,32 +77,42 @@ def test_cut_text_within_budget_is_unchanged(text):
 class TestCheckBudget:
     def test_within_budget(self):
         text = "a" * 350  # 88 tokens
-        result = check_budget(text, model_context_window=1000, max_fraction=0.6)
+        result = check_budget(text, model_context_window=1000, config=CompactionConfig())
         assert result.ok is True
         assert result.total_tokens == 88
-        assert result.max_tokens == 600
+        assert result.max_tokens == 500
 
     def test_over_budget(self):
         text = "a" * 3500  # 875 tokens
-        result = check_budget(text, model_context_window=1000, max_fraction=0.6)
+        result = check_budget(text, model_context_window=1000, config=CompactionConfig())
         assert result.ok is False
         assert result.total_tokens == 875
-        assert result.max_tokens == 600
+        assert result.max_tokens == 500
 
     def test_exactly_at_budget(self):
-        text = "a" * 2400  # 600 tokens
-        result = check_budget(text, model_context_window=1000, max_fraction=0.6)
+        text = "a" * 2000  # 500 tokens
+        result = check_budget(text, model_context_window=1000, config=CompactionConfig())
         assert result.ok is True
-        assert result.total_tokens == 600
-        assert result.max_tokens == 600
+        assert result.total_tokens == 500
+        assert result.max_tokens == 500
 
-    def test_custom_fraction(self):
+    @pytest.mark.parametrize("threshold,limit", [(0.15, 100), (0.03, 20), (0.9, 600)])
+    def test_limit_tracks_compaction_threshold(self, threshold, limit):
+        """The startup allowance is two thirds of the configured compaction threshold."""
         text = "a" * 700
-        result = check_budget(text, model_context_window=1000, max_fraction=0.1)
-        assert result.ok is False
+        result = check_budget(text, 1000, CompactionConfig(threshold=threshold))
+        assert result.ok is (175 <= limit)
         assert result.total_tokens == 175
-        assert result.max_tokens == 100
+        assert result.max_tokens == limit
+
+    def test_tool_definitions_and_reminder_count_towards_the_budget(self):
+        """All fixed request content consumes the startup allowance."""
+        result = check_budget(
+            "x" * 1600, 1000, CompactionConfig(),
+            tool_definitions="x" * 320, reminder="x" * 84,
+        )
+        assert result == BudgetResult(ok=False, total_tokens=501, max_tokens=500)
 
     def test_returns_budget_result(self):
-        result = check_budget("x", model_context_window=10000)
+        result = check_budget("x", model_context_window=10000, config=CompactionConfig())
         assert isinstance(result, BudgetResult)

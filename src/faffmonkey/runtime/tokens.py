@@ -1,6 +1,8 @@
 import re
 from dataclasses import dataclass
 
+from faffmonkey.config import CompactionConfig
+
 
 _CJK = re.compile(
     "["
@@ -50,10 +52,13 @@ def cut_to_budget(text: str, max_tokens: int) -> str:
 def check_budget(
     bootstrap: str,
     model_context_window: int,
-    max_fraction: float = 0.6,
+    config: CompactionConfig,
+    *,
+    tool_definitions: str = "",
+    reminder: str = "",
 ) -> BudgetResult:
-    total = count_tokens(bootstrap)
-    max_tokens = int(model_context_window * max_fraction)
+    total = count_tokens(bootstrap) + count_tokens(tool_definitions) + count_tokens(reminder)
+    max_tokens = int(model_context_window * config.threshold * 2 / 3)
     return BudgetResult(
         ok=total <= max_tokens,
         total_tokens=total,

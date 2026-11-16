@@ -317,9 +317,13 @@ Per-turn guidance does not restate size limits. The agent's `file_write`
 and `file_edit` refuse changes that worsen excess over `memory.limits`;
 rollover's writes are exempt. See [Tools](#tools) for the counting and refusal rules.
 
-Bootstrap tokens are counted (estimated: 1 token per CJK character, 1 per 4 bytes of other UTF-8 text) against a hard 60%
-cap of the model's context window; overflow refuses to start with a
-per-file breakdown (`--allow-overflow` overrides). Per-file counts exclude
+The system prompt, tool definitions as sent and style reminder are counted
+(estimated: 1 token per CJK character, 1 per 4 bytes of other UTF-8 text)
+against a cap of two thirds of `compaction.threshold` times the model's
+context window (50% of the window at the default). Overflow refuses to
+start with a breakdown of bootstrap files, tool definitions and reminder
+(`--allow-overflow` overrides with a warning, as cron loops always do).
+Per-file counts exclude
 removed comments. Trust verification checks the original bytes, comments
 included, before filtering; untrusted text is filtered before injection
 scanning and wrapping, so a comment cannot split a pattern past the scanner.
@@ -342,7 +346,7 @@ own reads; bootstrap does not depend on the agent invoking it.
 
 When the last provider-reported prompt token count plus an estimate of
 messages stored since that request was built reaches the threshold
-(default 0.5 of the context window), the uncompacted message count reaches the
+(default 0.75 of the context window), the uncompacted message count reaches the
 hard limit (400), the user runs `/compact`, or the provider returns a
 context-length error. The provider's count includes tool definitions,
 images and the style reminder that a text estimate misses. Additions
@@ -351,7 +355,8 @@ replies count from their stored text, since completion tokens can include
 reasoning that is never sent back. A missing or zero count, a session
 change, or any compaction since the request falls back to estimating the
 system prompt plus history. The system prompt counts in the estimate
-because it can be 60% of the window on its own. Both estimates count content and tool-call
+because startup allows fixed request content up to two thirds of the
+compaction threshold. Both estimates count content and tool-call
 names and arguments, with tool results whole, rather than at the
 summariser's 2,000-character cut. The window is the turn model's: a cron
 job on another slot or a `/model` switch mid-session is sized from its own model.

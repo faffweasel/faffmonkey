@@ -412,7 +412,8 @@ def should_compact(
     reminder that a text estimate misses.
 
     The fallback estimate includes the system prompt because it can take
-    60% of the window on its own; history measured alone can pass the
+    two thirds of the compaction threshold on its own (more with
+    --allow-overflow); history measured alone can pass the
     window without ever reaching the threshold.
     """
     count = session_store.message_count(session_id)

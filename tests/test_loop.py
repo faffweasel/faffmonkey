@@ -27,6 +27,7 @@ from faffmonkey.runtime.retry import provider_complete_with_timeout
 from faffmonkey.runtime.scheduler import _cron_origin_marker
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 from faffmonkey.runtime.tools import ToolRegistry
+from faffmonkey.runtime.tokens import count_tokens
 from faffmonkey.seams.channel_noop import NoopChannel
 from faffmonkey.types import (
     AuthError,
@@ -442,7 +443,7 @@ class TestGapMarkers:
         """Every completion in a turn uses arrival time rather than the current clock."""
         arrived = datetime(2026, 11, 4, 12, tzinfo=timezone.utc)
         provider = _make_provider()
-        registry = MagicMock(spec=ToolRegistry)
+        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
         registry.dispatch_timeout.return_value = 120.0
         registry.dispatch.return_value = ToolResult(id="tc1", content="Read it")
         loop = AgentLoop(
@@ -1007,7 +1008,7 @@ class TestProviderSizedCompaction:
                     context_window=4000,
                 )},
                 routing={"conversation": "main", "compaction": "main"},
-                compaction=CompactionConfig(protect_last_n=1),
+                compaction=CompactionConfig(threshold=0.5, protect_last_n=1),
             ),
             channel=NoopChannel(), db_path=tmp_path / "sessions.db",
             session_key=MAIN_SESSION_KEY, **kwargs,
@@ -1469,7 +1470,7 @@ def test_style_reminder_is_request_only_across_tool_rounds(tmp_path: Path, role:
         faux_response("Checking", [{"id": "read", "name": "file_read", "arguments": {}}]),
         faux_response("Done"),
     ])
-    registry = MagicMock(spec=ToolRegistry)
+    registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
     registry.dispatch_timeout.return_value = 120.0
     registry.dispatch.return_value = ToolResult(id="read", content="Read it")
     loop = AgentLoop(
@@ -1647,17 +1648,71 @@ class TestSystemPrompt:
                 context_window=100,
             )
 
-    def test_budget_overflow_includes_file_breakdown(self):
+    def test_budget_overflow_includes_file_breakdown(self, caplog):
         config = _make_config()
         provider = _make_provider("response")
-        with pytest.raises(ConfigError, match="Largest files:"):
+        with pytest.raises(ConfigError, match="Largest files:") as exc:
             AgentLoop(
                 resolve_provider=lambda m: provider,
                 config=config,
                 channel=NoopChannel(),
                 system_prompt="x" * 3500,
                 context_window=100,
-                bootstrap_file_tokens={"SOUL.md": 500, "AGENTS.md": 300},
+                bootstrap_file_tokens={
+                    "SOUL.md": 500, "AGENTS.md": 300, "USER.md": 50, "IDENTITY.md": 25,
+                },
+                reminder="Be concise.",
+            )
+        assert "SOUL.md (500)" in str(exc.value)
+        assert "tool definitions (0)" in str(exc.value)
+        assert f"reminder ({count_tokens('Be concise.')})" in str(exc.value)
+        assert "bootstrap file: IDENTITY.md = 25 tokens" in caplog.text
+        assert "tool definitions: 0 tokens" in caplog.text
+        assert f"reminder: {count_tokens('Be concise.')} tokens" in caplog.text
+
+    @pytest.mark.parametrize("part", ["tool definitions", "reminder"])
+    @pytest.mark.parametrize("system_tokens", [0, 400])
+    def test_fixed_request_content_overflow_refuses_startup(self, part, system_tokens):
+        """Tools and the reminder consume budget even when the system prompt fits or is empty."""
+        config = _make_config()
+        provider = _make_provider()
+        prompt = "x" * (system_tokens * 4)
+        AgentLoop(
+            resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
+            system_prompt=prompt, context_window=1000,
+        )
+        extra = "x" * ((501 - system_tokens) * 4)
+        registry = None
+        reminder = ""
+        if part == "tool definitions":
+            schemas = [{"type": "function", "function": {"name": "test", "description": extra}}]
+            registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": schemas})
+            extra_tokens = count_tokens(json.dumps(schemas))
+        else:
+            reminder = extra
+            extra_tokens = 501 - system_tokens
+        with pytest.raises(ConfigError) as exc:
+            AgentLoop(
+                resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
+                system_prompt=prompt, context_window=1000,
+                tool_registry=registry, reminder=reminder,
+            )
+        assert f"({system_tokens + extra_tokens} / 500 tokens)" in str(exc.value)
+        assert f"{part} ({extra_tokens})" in str(exc.value)
+
+    @pytest.mark.parametrize("threshold,limit", [(0.75, 500), (0.3, 200), (0.03, 20), (0.9, 600)])
+    def test_startup_limit_tracks_configured_threshold(self, threshold, limit):
+        """An exact fit starts, and one token over the proportional limit is refused."""
+        config = _make_config(compaction=CompactionConfig(threshold=threshold))
+        provider = _make_provider()
+        AgentLoop(
+            resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
+            system_prompt="x" * (limit * 4), context_window=1000,
+        )
+        with pytest.raises(ConfigError, match=rf"{limit + 1} / {limit} tokens"):
+            AgentLoop(
+                resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
+                system_prompt="x" * (limit * 4 + 1), context_window=1000,
             )
 
     def test_budget_overflow_mentions_allow_overflow(self):
@@ -1672,19 +1727,31 @@ class TestSystemPrompt:
                 context_window=100,
             )
 
-    def test_budget_overflow_allowed_with_flag(self, caplog):
+    @pytest.mark.parametrize("part", ["system prompt", "tool definitions", "reminder"])
+    def test_budget_overflow_allowed_with_flag(self, caplog, part):
+        """The override permits a usable loop and warns for every source of excess."""
         config = _make_config()
         provider = _make_provider("response")
+        registry = None
+        if part == "tool definitions":
+            registry = MagicMock(spec=ToolRegistry, **{
+                "schemas.return_value": [{"type": "function", "function": {
+                    "name": "test", "description": "x" * 3500,
+                }}],
+            })
         with caplog.at_level("WARNING"):
-            AgentLoop(
+            loop = AgentLoop(
                 resolve_provider=lambda m: provider,
                 config=config,
                 channel=NoopChannel(),
-                system_prompt="x" * 3500,
+                system_prompt="x" * 3500 if part == "system prompt" else "short prompt",
+                tool_registry=registry,
+                reminder="x" * 3500 if part == "reminder" else "",
                 context_window=100,
                 allow_overflow=True,
             )
         assert any("--allow-overflow active" in r.message for r in caplog.records)
+        assert loop.handle_message("hello") == "response"
 
     def test_no_budget_warning_when_within_budget(self, caplog):
         config = _make_config()
@@ -1744,7 +1811,7 @@ class TestDebugFlag:
             CompletionResponse(text="done", model="llama3"),
         ]
         from faffmonkey.runtime.tools import ToolRegistry
-        registry = MagicMock(spec=ToolRegistry)
+        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
         registry.dispatch_timeout.return_value = 120.0
         registry.dispatch.return_value = MagicMock(content="ok", is_error=False)
 
@@ -1907,7 +1974,7 @@ class TestToolCallInjectionScanning:
             ),
             CompletionResponse(text="done", model="llama3"),
         ]
-        registry = MagicMock(spec=ToolRegistry)
+        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
         registry.dispatch.return_value = MagicMock(content="ok", is_error=False)
 
         loop = AgentLoop(
@@ -1940,7 +2007,7 @@ class TestToolCallInjectionScanning:
             ),
             CompletionResponse(text="done", model="llama3"),
         ]
-        registry = MagicMock(spec=ToolRegistry)
+        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
         registry.dispatch.return_value = MagicMock(content="ok", is_error=False)
 
         loop = AgentLoop(
@@ -1966,7 +2033,7 @@ class TestToolCallInjectionScanning:
             ),
             CompletionResponse(text="done", model="llama3"),
         ]
-        registry = MagicMock(spec=ToolRegistry)
+        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
         registry.dispatch_timeout.return_value = 120.0
         registry.dispatch.return_value = MagicMock(content="ok", is_error=False)
 
@@ -2017,7 +2084,7 @@ class TestToolOutputRedaction:
             ),
             CompletionResponse(text="done", model="llama3"),
         ]
-        registry = MagicMock(spec=ToolRegistry)
+        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
         registry.dispatch_timeout.return_value = 120.0
         registry.dispatch.return_value = MagicMock(
             content="key is sk-proj-abc123xyzABCDEFGHIJK",
@@ -2200,7 +2267,7 @@ class TestDispatchTimeout:
             ),
             CompletionResponse(text="done", model="llama3"),
         ]
-        registry = MagicMock(spec=ToolRegistry)
+        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
 
         def slow_dispatch(tc):
             time.sleep(5)
@@ -2226,7 +2293,7 @@ class TestDispatchTimeout:
     def test_dispatch_within_timeout_returns_result(self):
         config = _make_config()
         provider = _make_provider()
-        registry = MagicMock(spec=ToolRegistry)
+        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
         registry.dispatch.return_value = ToolResult(id="tc1", content="file contents")
 
         loop = AgentLoop(
@@ -2246,7 +2313,7 @@ class TestDispatchTimeout:
     def test_dispatch_exception_propagates(self):
         config = _make_config()
         provider = _make_provider()
-        registry = MagicMock(spec=ToolRegistry)
+        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
         registry.dispatch.side_effect = ValueError("bad arguments")
 
         loop = AgentLoop(
@@ -2290,7 +2357,7 @@ class TestLockNotHeldDuringDispatch:
                 lock_was_free_during_dispatch.append(False)
             return ToolResult(id=tc.id, content="ok")
 
-        registry = MagicMock(spec=ToolRegistry)
+        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
         registry.dispatch_timeout.return_value = 120.0
         registry.dispatch.side_effect = checking_dispatch
 
@@ -2322,7 +2389,7 @@ class TestInactivityTimeout:
             ),
             CompletionResponse(text="done", model="llama3"),
         ]
-        registry = MagicMock(spec=ToolRegistry)
+        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
         registry.dispatch.return_value = MagicMock(content="ok", is_error=False)
 
         loop = AgentLoop(
@@ -2361,7 +2428,7 @@ class TestInactivityTimeout:
             ),
             CompletionResponse(text="done", model="llama3"),
         ]
-        registry = MagicMock(spec=ToolRegistry)
+        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
         registry.dispatch_timeout.return_value = 120.0
         registry.dispatch.return_value = MagicMock(content="ok", is_error=False)
 
@@ -2512,7 +2579,7 @@ class TestTurnBoundaryHistory:
         from faffmonkey.runtime.session import SessionStore
 
         provider = MagicMock()
-        registry = MagicMock(spec=ToolRegistry)
+        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
         registry.dispatch_timeout.return_value = 120.0
         registry.dispatch.return_value = ToolResult(id="tc1", content="tool result")
         loop = self._loop(tmp_path, provider)
@@ -2552,7 +2619,7 @@ class TestTurnBoundaryHistory:
 class TestAbandonedThreadCircuitBreaker:
     def test_turn_aborted_after_max_abandoned_threads(self):
         config = _make_config()
-        registry = MagicMock(spec=ToolRegistry)
+        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
 
         def slow_dispatch(tc):
             time.sleep(5)
@@ -2587,7 +2654,7 @@ class TestAbandonedThreadCircuitBreaker:
 
     def test_counter_resets_between_turns(self):
         config = _make_config()
-        registry = MagicMock(spec=ToolRegistry)
+        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
 
         def slow_dispatch(tc):
             time.sleep(5)
@@ -2615,7 +2682,7 @@ class TestAbandonedThreadCircuitBreaker:
 
     def test_abandoned_threads_accumulate_within_turn(self):
         config = _make_config()
-        registry = MagicMock(spec=ToolRegistry)
+        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
 
         def slow_dispatch(tc):
             time.sleep(5)
@@ -2717,7 +2784,7 @@ class TestEmptyResponseRetry:
             ),
             CompletionResponse(text="done", model="llama3"),
         ]
-        registry = MagicMock(spec=ToolRegistry)
+        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
         registry.dispatch_timeout.return_value = 120.0
         registry.dispatch.return_value = MagicMock(
             content="ok", is_error=False,
@@ -3072,7 +3139,7 @@ class TestTimeoutAnswersTheWholeBatch:
 
     def test_every_tool_call_gets_a_result(self, tmp_path):
         config = _make_config()
-        registry = MagicMock(spec=ToolRegistry)
+        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
         registry.dispatch.return_value = ToolResult(id="tc0", content="data")
 
         provider = MagicMock()
@@ -3113,7 +3180,7 @@ class TestRoundTripCapReply:
 
     def test_tool_output_is_not_passed_off_as_the_reply(self, tmp_path):
         config = _make_config()
-        registry = MagicMock(spec=ToolRegistry)
+        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
         registry.dispatch_timeout.return_value = 120.0
         registry.dispatch.return_value = ToolResult(id="tc", content="SECRET TOOL OUTPUT")
         provider = MagicMock()
@@ -3504,7 +3571,7 @@ class TestMediaAttachmentsReachTheChannel:
         provider.assert_exhausted()
 
     def test_skill_media_files_are_attached_to_the_reply(self, tmp_path):
-        registry = MagicMock(spec=ToolRegistry)
+        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
         registry.dispatch_timeout.return_value = 120.0
         registry.dispatch.return_value = ToolResult(
             id="tc", content="made a picture",
@@ -3538,7 +3605,7 @@ class TestMediaAttachmentsReachTheChannel:
         assert sent.attachments == [tmp_path / "out.png"]
 
     def test_attachments_do_not_leak_between_turns(self, tmp_path):
-        registry = MagicMock(spec=ToolRegistry)
+        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
         registry.dispatch_timeout.return_value = 120.0
         registry.dispatch.return_value = ToolResult(
             id="tc", content="made a picture",

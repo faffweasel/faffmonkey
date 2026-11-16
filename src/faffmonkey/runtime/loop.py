@@ -539,33 +539,43 @@ class AgentLoop:
         self._synthesiser: Synthesiser = synthesiser or NoopSynthesiser()
         self.usage_total = TokenUsage()
 
-        if system_prompt:
-            from faffmonkey.runtime.tokens import check_budget
+        from faffmonkey.runtime.tokens import check_budget, count_tokens
 
-            result = check_budget(system_prompt, context_window)
-            if not result.ok and not allow_overflow:
-                by_size = sorted(
-                    (bootstrap_file_tokens or {}).items(),
-                    key=lambda x: x[1],
-                    reverse=True,
-                )
-                for path, tokens in by_size:
-                    logger.warning("bootstrap file: %s = %d tokens", path, tokens)
-                largest = ", ".join(f"{p} ({t})" for p, t in by_size[:3])
-                raise ConfigError(
-                    f"Bootstrap exceeds context budget"
-                    f" ({result.total_tokens} / {result.max_tokens} tokens)."
-                    f" Largest files: {largest}."
-                    f" Trim bootstrap files or use a larger model."
-                    f" Override with --allow-overflow."
-                )
-            elif not result.ok:
-                logger.warning(
-                    "bootstrap exceeds context budget: %d/%d tokens"
-                    " (--allow-overflow active)",
-                    result.total_tokens,
-                    result.max_tokens,
-                )
+        schemas = self._tools.schemas() if self._tools is not None else None
+        tool_definitions = json.dumps(schemas) if schemas is not None else ""
+        result = check_budget(
+            system_prompt, context_window, config.compaction,
+            tool_definitions=tool_definitions, reminder=self._reminder,
+        )
+        if not result.ok and not allow_overflow:
+            by_size = sorted(
+                (bootstrap_file_tokens or {}).items(),
+                key=lambda x: x[1],
+                reverse=True,
+            )
+            for path, tokens in by_size:
+                logger.warning("bootstrap file: %s = %d tokens", path, tokens)
+            overhead = [
+                ("tool definitions", count_tokens(tool_definitions)),
+                ("reminder", count_tokens(self._reminder)),
+            ]
+            for name, tokens in overhead:
+                logger.warning("%s: %d tokens", name, tokens)
+            largest = ", ".join(f"{p} ({t})" for p, t in by_size[:3] + overhead)
+            raise ConfigError(
+                f"Bootstrap exceeds context budget"
+                f" ({result.total_tokens} / {result.max_tokens} tokens)."
+                f" Largest files: {largest}."
+                f" Trim bootstrap files or use a larger model."
+                f" Override with --allow-overflow."
+            )
+        elif not result.ok:
+            logger.warning(
+                "bootstrap exceeds context budget: %d/%d tokens"
+                " (--allow-overflow active)",
+                result.total_tokens,
+                result.max_tokens,
+            )
 
     def _ensure_db(self) -> None:
         if self._store is not None or self._db_path is None:

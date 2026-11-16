@@ -21,7 +21,7 @@ traceback. `faff doctor` validates the whole file.
                "cron_default": "main", "image_understanding": "vision", "memory": "main" },
   "fallback_models": [],
   "heartbeat": { "enabled": true, "active_hours": [9, 22], "ack_max_chars": 300 },
-  "compaction": { "threshold": 0.5, "protect_last_n": 20, "hard_message_limit": 400 },
+  "compaction": { "threshold": 0.75, "protect_last_n": 20, "hard_message_limit": 400 },
   "daily_note": { "every_turns": 10, "every_minutes": 60 },
   "memory": {
     "rollover_at": "04:00",
@@ -123,7 +123,7 @@ that names a slot not in this map.
 | `retries` | `2` | Retries after the first try; non-negative integer, booleans refused. `0` tries once before moving to the next model |
 | `max_retry_wait` | `120` | Maximum requested wait in seconds; positive integer, booleans refused. A wait at or below this cap is waited in full before each retry; a longer wait moves to the next model immediately. Each fallback entry has its own cap |
 | `allow_insecure` | `false` | Permit `http://` to a non-local host |
-| `context_window` | `128000` | Tokens. Sets the bootstrap budget (60% of it) and the compaction threshold. `faff setup provider` reads it from the provider where it can and asks otherwise; `faff doctor` warns when the conversation slot is running on the default or disagrees with what the provider reports |
+| `context_window` | `128000` | Tokens. The startup budget for the system prompt, tool definitions and style reminder is two thirds of `compaction.threshold` times this window (50% of the window at the default). Overflow refuses to start with a breakdown; `--allow-overflow` overrides with a warning. `faff setup provider` reads the window from the provider where it can and asks otherwise; `faff doctor` warns when the conversation slot is running on the default or disagrees with what the provider reports |
 | `reminder_role` | `"user"` | Where SOUL.md's `## Reminder` goes. `user` works on every model, but the model reads the line as part of the user's message, before tool calls and results in a tool round. `system` marks it as an instruction and always puts it last, but a provider or chat template that rejects a system message after the first fails the whole request. Only `user` and `system` are valid; fallback entries have their own setting |
 
 ### routing
@@ -183,7 +183,7 @@ an agent turn and calls a model.
 
 | Field | Default | Description |
 |---|---|---|
-| `threshold` | `0.5` | Fraction of `context_window` the whole request (system prompt plus history) may reach before compaction |
+| `threshold` | `0.75` | Fraction of `context_window` the whole request may reach before compaction. The provider's count includes the system prompt, history, tool definitions, images and style reminder; without it, the estimate counts the system prompt plus history |
 | `protect_last_n` | `20` | Most recent messages kept verbatim (minimum 1) |
 | `hard_message_limit` | `400` | Uncompacted message count that triggers compaction regardless of tokens |
 
