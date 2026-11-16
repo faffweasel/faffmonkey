@@ -20,28 +20,28 @@ logger = logging.getLogger(__name__)
 DISCORD_MAX_LENGTH = 2000
 
 
-def _split_message(text: str, limit: int = DISCORD_MAX_LENGTH) -> list[str]:
+def _split_message(text: str) -> list[str]:
     if not text:
         return []
-    if len(text) <= limit:
+    if len(text) <= DISCORD_MAX_LENGTH:
         return [text]
     chunks: list[str] = []
     while text:
-        if len(text) <= limit:
+        if len(text) <= DISCORD_MAX_LENGTH:
             chunks.append(text)
             break
-        cut = text.rfind("\n", 0, limit)
+        cut = text.rfind("\n", 0, DISCORD_MAX_LENGTH)
         if cut > 0:
             chunks.append(text[:cut])
             text = text[cut + 1:]
             continue
-        cut = text.rfind(" ", 0, limit)
+        cut = text.rfind(" ", 0, DISCORD_MAX_LENGTH)
         if cut > 0:
             chunks.append(text[:cut])
             text = text[cut + 1:]
             continue
-        chunks.append(text[:limit])
-        text = text[limit:]
+        chunks.append(text[:DISCORD_MAX_LENGTH])
+        text = text[DISCORD_MAX_LENGTH:]
     return chunks
 
 

@@ -34,31 +34,31 @@ SEND_BACKOFF_BASE = 0.5
 SEND_RESULT_TIMEOUT = 15.0
 
 
-def _split_message(text: str, limit: int = TELEGRAM_MAX_LENGTH) -> list[str]:
+def _split_message(text: str) -> list[str]:
     """Split at the API's 4096-character limit, preferring line then word
     breaks.
     """
     if not text:
         return []
-    if len(text) <= limit:
+    if len(text) <= TELEGRAM_MAX_LENGTH:
         return [text]
     chunks: list[str] = []
     while text:
-        if len(text) <= limit:
+        if len(text) <= TELEGRAM_MAX_LENGTH:
             chunks.append(text)
             break
-        cut = text.rfind("\n", 0, limit)
+        cut = text.rfind("\n", 0, TELEGRAM_MAX_LENGTH)
         if cut > 0:
             chunks.append(text[:cut])
             text = text[cut + 1:]
             continue
-        cut = text.rfind(" ", 0, limit)
+        cut = text.rfind(" ", 0, TELEGRAM_MAX_LENGTH)
         if cut > 0:
             chunks.append(text[:cut])
             text = text[cut + 1:]
             continue
-        chunks.append(text[:limit])
-        text = text[limit:]
+        chunks.append(text[:TELEGRAM_MAX_LENGTH])
+        text = text[TELEGRAM_MAX_LENGTH:]
     return chunks
 
 
