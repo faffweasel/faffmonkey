@@ -328,11 +328,8 @@ def utc_now_iso() -> str:
 
 
 def render_timestamp(raw: str, tz: ZoneInfo, fmt: str = "%Y-%m-%d %H:%M:%S") -> str:
-    """Render a stored run-log timestamp in the display timezone.
-
-    Stored timestamps may carry a local offset or none at all; both
-    render.
-    """
+    """Render a stored run-log timestamp in the display timezone. A value
+    with no timezone is read as local time."""
     dt = parse_timestamp(raw, tz)
     if dt is None:
         return raw
@@ -350,13 +347,9 @@ def parse_timestamp(raw: str, tz: tzinfo) -> datetime | None:
 
 
 def _run_sort_key(raw: str) -> datetime:
-    """Order run logs by instant, not by the text of the timestamp.
-
-    Sorting the strings is only correct while every entry carries the same
-    suffix; entries can carry different offsets, and "+07:00" sorts before
-    "Z" in ASCII whatever instant it names. An unparseable timestamp sorts
-    oldest rather than landing somewhere arbitrary.
-    """
+    """Order run logs by instant, not by the text of the timestamp. An
+    unparseable timestamp sorts oldest rather than landing somewhere
+    arbitrary."""
     return parse_timestamp(raw, timezone.utc) or datetime.min.replace(tzinfo=timezone.utc)
 
 
