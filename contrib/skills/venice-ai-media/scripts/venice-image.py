@@ -25,13 +25,13 @@ from venice_common import (
 DEFAULT_MODEL = load_config().get("image", {}).get("model", "")
 
 
-def slugify(text: str, max_len: int = 40) -> str:
+def slugify(text: str) -> str:
     """Create a lowercase ASCII filename slug, falling back to 'image'
-    before truncating to max_len."""
+    before truncating to 40 characters."""
     text = text.lower().strip()
     text = re.sub(r"[^a-z0-9]+", "-", text)
     text = re.sub(r"-{2,}", "-", text).strip("-")
-    return (text or "image")[:max_len]
+    return (text or "image")[:40]
 
 
 def pick_prompts(count: int) -> list[str]:
@@ -144,7 +144,7 @@ def generate_image(
     if steps is not None:
         payload["steps"] = steps
 
-    return api_json("/image/generate", "POST", payload, api_key, timeout=120)
+    return api_json("/image/generate", api_key, "POST", payload, timeout=120)
 
 
 def main() -> int:

@@ -1656,7 +1656,7 @@ class TestVeniceMedia:
         captured = {}
         monkeypatch.setattr(
             mod, "api_json",
-            lambda endpoint, method, payload, api_key, timeout=120: captured.update(payload) or {},
+            lambda endpoint, api_key, method, payload, timeout=120: captured.update(payload) or {},
         )
         mod.generate_image(
             api_key="k", prompt="p", model="qwen-image-3",

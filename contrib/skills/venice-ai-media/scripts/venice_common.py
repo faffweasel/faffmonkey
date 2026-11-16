@@ -62,9 +62,9 @@ def make_request(
 
 def api_json(
     endpoint: str,
+    api_key: str,
     method: str = "GET",
     payload: dict | None = None,
-    api_key: str | None = None,
     timeout: int = 120,
 ) -> dict:
     """Encode nonempty payloads as UTF-8 JSON and decode the response.
@@ -72,7 +72,7 @@ def api_json(
     HTTP and transport failures raise RuntimeError; malformed response JSON
     raises json.JSONDecodeError.
     """
-    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    headers = {"Authorization": f"Bearer {api_key}"}
 
     if payload:
         headers["Content-Type"] = "application/json"
@@ -193,7 +193,7 @@ def detect_image_ext(data: bytes) -> str:
     return ".png"
 
 
-def default_out_dir(prefix: str = "venice") -> Path:
+def default_out_dir(prefix: str) -> Path:
     """Stable per-command folder under workspace/shared/media/.
 
     A flat folder with timestamped filenames matches openrouter-image-simple

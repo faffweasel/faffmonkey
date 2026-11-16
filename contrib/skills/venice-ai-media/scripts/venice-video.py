@@ -58,7 +58,7 @@ def get_video_quote(
     if audio is not None:
         payload["audio"] = audio
 
-    return api_json("/video/quote", "POST", payload, api_key, timeout=30)
+    return api_json("/video/quote", api_key, "POST", payload, timeout=30)
 
 
 def queue_video(
@@ -94,7 +94,7 @@ def queue_video(
     if audio_url:
         payload["audio_url"] = audio_url
 
-    return api_json("/video/queue", "POST", payload, api_key, timeout=60)
+    return api_json("/video/queue", api_key, "POST", payload, timeout=60)
 
 
 def retrieve_video(
@@ -166,7 +166,7 @@ def complete_video(api_key: str, model: str, queue_id: str) -> bool:
         "queue_id": queue_id,
     }
 
-    data = api_json("/video/complete", "POST", payload, api_key, timeout=30)
+    data = api_json("/video/complete", api_key, "POST", payload, timeout=30)
     return data.get("success", False)
 
 
