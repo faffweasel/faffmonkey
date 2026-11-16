@@ -84,7 +84,6 @@ def post_chat(
     api_key: str,
     model: str,
     check_hint: str,
-    timeout: int = 180,
 ) -> dict:
     """POST to the OpenRouter chat endpoint, exiting with guidance on error.
 
@@ -99,7 +98,7 @@ def post_chat(
     req = urllib.request.Request(api_url, data=data, headers=headers)
 
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=180) as resp:
             return json.loads(resp.read().decode())
     except urllib.error.HTTPError as e:
         error_body = e.read().decode()

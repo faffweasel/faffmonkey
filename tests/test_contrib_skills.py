@@ -1073,7 +1073,7 @@ class TestDigestEngine:
 
     def test_digest_days_bounds_the_fetch(self, monkeypatch, tmp_path):
         ff = self._import(monkeypatch, tmp_path)
-        monkeypatch.setattr(ff, "fetch_feed", lambda url, timeout=20: _RSS_SAMPLE)
+        monkeypatch.setattr(ff, "fetch_feed", lambda url: _RSS_SAMPLE)
         digest = {"name": "d", "sources": {"rss": ["https://ex.com/feed"]}}
         # First post is dated 2026-08-03; the undated second post always passes.
         titles = lambda items: [i["title"] for i in items]

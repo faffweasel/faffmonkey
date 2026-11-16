@@ -198,7 +198,7 @@ def load_digests():
     return digests if isinstance(digests, list) else []
 
 
-def fetch_feed(url, timeout=20):
+def fetch_feed(url):
     """Fetch feed XML from URL. Returns bytes or None."""
     headers = {
         "User-Agent": USER_AGENT,
@@ -206,7 +206,7 @@ def fetch_feed(url, timeout=20):
     }
     try:
         req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=20) as resp:
             return resp.read()
     except urllib.error.HTTPError as e:
         print(f"  HTTP {e.code} fetching {url}", file=sys.stderr)

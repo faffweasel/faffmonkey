@@ -61,7 +61,7 @@ def load_repos():
     return repos if isinstance(repos, list) else []
 
 
-def fetch_atom(url, timeout=20):
+def fetch_atom(url):
     """Fetch Atom XML from URL. Returns bytes or None."""
     headers = {
         "User-Agent": USER_AGENT,
@@ -69,7 +69,7 @@ def fetch_atom(url, timeout=20):
     }
     try:
         req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=20) as resp:
             return resp.read()
     except urllib.error.HTTPError as e:
         print(f"  HTTP {e.code} fetching {url}", file=sys.stderr)
