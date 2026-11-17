@@ -39,4 +39,5 @@ Terms are matched as keywords (implicit AND), not as a natural-language question
 
 - Quote and cite the source file when answering from a result.
 - If a snippet is cut off, read the file at the path shown for full context before answering in detail.
+- When `search` prints `N file(s) could not be read in full; run index to list them.`, run `index` and tell the user which files and why.
 - No matches: say so, and suggest the user check the document is in `documents/` or `shared/` and in a supported format. PDFs with scanned images or unusual encodings may index poorly; if a PDF returns nothing, say that its text could not be extracted.

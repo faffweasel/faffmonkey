@@ -14,8 +14,6 @@ import zlib
 from pathlib import Path
 from xml.etree import ElementTree
 
-MAX_FILE_BYTES = 20 * 1024 * 1024
-MAX_TEXT_BYTES = 2 * 1024 * 1024
 _CSV_BATCH_ROWS = 50
 
 SUPPORTED_EXTENSIONS = {".md", ".txt", ".csv", ".xlsx", ".pdf"}
@@ -24,12 +22,9 @@ SUPPORTED_EXTENSIONS = {".md", ".txt", ".csv", ".xlsx", ".pdf"}
 def extract_text(path: Path) -> list[tuple[str, str]]:
     """Extract text segments from a supported document. Raises ValueError on
     unsupported or unreadable files."""
-    if path.stat().st_size > MAX_FILE_BYTES:
-        raise ValueError(f"file exceeds {MAX_FILE_BYTES} bytes")
-
     ext = path.suffix.lower()
     if ext in (".md", ".txt"):
-        return [("", _cap(path.read_text(encoding="utf-8", errors="replace")))]
+        return [("", path.read_text(encoding="utf-8", errors="replace"))]
     if ext == ".csv":
         return _extract_csv(path)
     if ext == ".xlsx":
@@ -37,13 +32,6 @@ def extract_text(path: Path) -> list[tuple[str, str]]:
     if ext == ".pdf":
         return _extract_pdf(path)
     raise ValueError(f"unsupported extension: {ext}")
-
-
-def _cap(text: str) -> str:
-    encoded = text.encode("utf-8")
-    if len(encoded) <= MAX_TEXT_BYTES:
-        return text
-    return encoded[:MAX_TEXT_BYTES].decode("utf-8", errors="ignore")
 
 
 def _extract_csv(path: Path) -> list[tuple[str, str]]:
@@ -57,7 +45,7 @@ def _extract_csv(path: Path) -> list[tuple[str, str]]:
         batch = rows[start:start + _CSV_BATCH_ROWS]
         lines = [header] + [", ".join(r) for r in batch]
         locator = f"rows {start + 1}-{start + len(batch)}"
-        segments.append((locator, _cap("\n".join(lines))))
+        segments.append((locator, "\n".join(lines)))
     return segments or [("", header)]
 
 
@@ -131,7 +119,7 @@ def _extract_xlsx(path: Path) -> list[tuple[str, str]]:
             for start in range(0, len(rows), _CSV_BATCH_ROWS):
                 batch = rows[start:start + _CSV_BATCH_ROWS]
                 locator = f"{sheet_name} rows {start + 1}-{start + len(batch)}"
-                segments.append((locator, _cap("\n".join(batch))))
+                segments.append((locator, "\n".join(batch)))
     return segments
 
 
@@ -201,4 +189,4 @@ def _extract_pdf(path: Path) -> list[tuple[str, str]]:
     text = re.sub(r"[ \t]+", " ", text).strip()
     if not text:
         return []
-    return [("", _cap(text))]
+    return [("", text)]

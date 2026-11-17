@@ -37,7 +37,7 @@ def main() -> int:
         print("Empty query.", file=sys.stderr)
         return 1
 
-    index_documents(quiet=True)
+    unread_count = index_documents(quiet=True)
     limit = max(1, min(args.limit, 25))
     conn = sqlite3.connect(str(DB_PATH))
     try:
@@ -59,12 +59,12 @@ def main() -> int:
 
     if not rows:
         print("No matches.")
-        return 0
-
     for source_file, locator, content in rows:
         where = f"{source_file} ({locator})" if locator else source_file
         print(f"[{where}]")
         print(f"  {_snippet(content)}")
+    if unread_count:
+        print(f"{unread_count} file(s) could not be read in full; run index to list them.")
     return 0
 
 

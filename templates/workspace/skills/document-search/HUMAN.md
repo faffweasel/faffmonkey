@@ -23,7 +23,12 @@ Supported formats: `.md`, `.txt`, `.csv`, `.xlsx`, `.pdf`.
 
 ## Limits
 
-- Files over 20MB are skipped; extracted text is capped at 2MB per file.
+- `max_file_mb` (default 20) and `max_text_mb` (default 2) in
+  `workspace/skills-data/document-search/config.json` set the largest file read
+  and the most text kept from one file. A raised text limit applies to a file
+  once it changes or the index is deleted.
+- A file that cannot be read is not tried again until it changes. `index` lists
+  every file not read in full, with the reason.
 - PDF extraction is best-effort stdlib parsing: plain and FlateDecode text
   streams work; scanned images, encrypted PDFs, and CID-encoded fonts yield
   little or nothing. If a PDF matters and doesn't index, convert it to text

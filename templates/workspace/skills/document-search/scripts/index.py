@@ -9,6 +9,8 @@ Usage: index.py
 from __future__ import annotations
 
 import hashlib
+import json
+import math
 import os
 import sqlite3
 import sys
@@ -31,15 +33,41 @@ DB_PATH = SKILL_DATA / "index.sqlite"
 _CHUNK_MAX_CHARS = 1500
 
 
+def _load_limits() -> tuple[float, float]:
+    try:
+        settings = json.loads((SKILL_DATA / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        settings = {}
+    if not isinstance(settings, dict):
+        settings = {}
+    limits = []
+    for key, default in (("max_file_mb", 20), ("max_text_mb", 2)):
+        value = settings.get(key)
+        if (
+            type(value) not in (int, float) or value <= 0
+            or (isinstance(value, float) and not math.isfinite(value))
+        ):
+            value = default
+        limits.append(value)
+    return limits[0], limits[1]
+
+
 def init_db(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path))
     conn.execute("PRAGMA journal_mode=WAL")
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 2:
+        # Read failures and workspace-relative paths require a fresh index.
+        conn.execute("DROP TABLE IF EXISTS chunks_fts")
+        conn.execute("DROP TABLE IF EXISTS chunks")
+        conn.execute("DROP TABLE IF EXISTS files")
+        conn.execute("PRAGMA user_version=2")
     conn.execute("""
         CREATE TABLE IF NOT EXISTS files (
             source_file TEXT PRIMARY KEY,
             content_hash TEXT NOT NULL,
-            indexed_at REAL NOT NULL
+            indexed_at REAL NOT NULL,
+            reason TEXT NOT NULL
         )
     """)
     conn.execute("""
@@ -69,12 +97,7 @@ def init_db(db_path: Path) -> sqlite3.Connection:
             VALUES ('delete', old.chunk_id, old.content, old.locator, old.source_file);
         END
     """)
-    if conn.execute("PRAGMA user_version").fetchone()[0] < 1:
-        # Workspace-relative names require rebuilding the cached document paths.
-        conn.execute("DELETE FROM chunks")
-        conn.execute("DELETE FROM files")
-        conn.execute("PRAGMA user_version=1")
-        conn.commit()
+    conn.commit()
     return conn
 
 
@@ -119,33 +142,57 @@ def _file_hash(path: Path) -> str:
         return hashlib.file_digest(f, "sha256").hexdigest()[:16]
 
 
-def _reindex_file(conn: sqlite3.Connection, rel: str, path: Path, content_hash: str) -> int:
+def _reindex_file(
+    conn: sqlite3.Connection, rel: str, path: Path, content_hash: str,
+    max_text_mb: float,
+) -> int:
     conn.execute("DELETE FROM chunks WHERE source_file = ?", (rel,))
+    conn.execute(
+        "INSERT OR REPLACE INTO files"
+        " (source_file, content_hash, indexed_at, reason)"
+        " VALUES (?, ?, ?, 'reading did not finish')",
+        (rel, content_hash, time.time()),
+    )
+    conn.commit()
     try:
         segments = extract_text(path)
     except Exception as e:
         # Catch format-specific parser errors broadly so one corrupt or
         # misnamed file cannot abort indexing.
-        print(f"  skipped {rel}: {type(e).__name__}: {e}", file=sys.stderr)
-        conn.execute("DELETE FROM files WHERE source_file = ?", (rel,))
+        reason = " ".join(f"{type(e).__name__}: {e}".splitlines())
+        conn.execute(
+            "UPDATE files SET reason = ? WHERE source_file = ?",
+            (reason, rel),
+        )
         return 0
-    chunks = chunk_segments(segments)
+    kept: list[tuple[str, str]] = []
+    remaining = max_text_mb * 1024 * 1024
+    reason = ""
+    for locator, text in segments:
+        encoded = text.encode("utf-8")
+        if len(encoded) > remaining:
+            kept.append((locator, encoded[:int(remaining)].decode("utf-8", errors="ignore")))
+            reason = f"only the first {max_text_mb} MB of text is indexed"
+            break
+        kept.append((locator, text))
+        remaining -= len(encoded)
+    chunks = chunk_segments(kept)
     for locator, content in chunks:
         conn.execute(
             "INSERT INTO chunks (source_file, locator, content) VALUES (?, ?, ?)",
             (rel, locator, content),
         )
     conn.execute(
-        "INSERT OR REPLACE INTO files (source_file, content_hash, indexed_at)"
-        " VALUES (?, ?, ?)",
-        (rel, content_hash, time.time()),
+        "UPDATE files SET reason = ? WHERE source_file = ?",
+        (reason, rel),
     )
     return len(chunks)
 
 
-def index_documents(*, quiet: bool = False) -> None:
+def index_documents(*, quiet: bool = False) -> int:
     DOCS_DIR.mkdir(parents=True, exist_ok=True)
     conn = init_db(DB_PATH)
+    max_file_mb, max_text_mb = _load_limits()
 
     known = {
         row[0]: row[1]
@@ -163,11 +210,25 @@ def index_documents(*, quiet: bool = False) -> None:
                 continue
             rel = path.relative_to(WORKSPACE).as_posix()
             seen.add(rel)
+            size = path.stat().st_size
+            if size > max_file_mb * 1024 * 1024:
+                conn.execute("DELETE FROM chunks WHERE source_file = ?", (rel,))
+                conn.execute(
+                    "INSERT OR REPLACE INTO files"
+                    " (source_file, content_hash, indexed_at, reason)"
+                    " VALUES (?, '', ?, ?)",
+                    (
+                        rel, time.time(),
+                        f"file is {size / (1024 * 1024):.1f} MB, over the {max_file_mb} MB limit",
+                    ),
+                )
+                conn.commit()
+                continue
             content_hash = _file_hash(path)
             if known.get(rel) == content_hash:
                 unchanged += 1
                 continue
-            n = _reindex_file(conn, rel, path, content_hash)
+            n = _reindex_file(conn, rel, path, content_hash, max_text_mb)
             if n:
                 indexed += 1
                 chunk_count += n
@@ -182,12 +243,23 @@ def index_documents(*, quiet: bool = False) -> None:
         removed += 1
 
     conn.commit()
+    unread_count = conn.execute("SELECT count(*) FROM files WHERE reason != ''").fetchone()[0]
+    if not quiet:
+        unread = conn.execute(
+            "SELECT source_file, reason FROM files WHERE reason != ''"
+            " ORDER BY source_file LIMIT 50",
+        ).fetchall()
     conn.close()
     if not quiet:
         print(
             f"indexed {indexed} file(s) ({chunk_count} chunks), "
             f"{unchanged} unchanged, {removed} removed"
         )
+        for rel, reason in unread:
+            print(f"{rel}: {reason}")
+        if unread_count > len(unread):
+            print(f"and {unread_count - len(unread)} more")
+    return unread_count
 
 
 if __name__ == "__main__":

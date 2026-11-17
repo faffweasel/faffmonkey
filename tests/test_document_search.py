@@ -1,12 +1,17 @@
 """Tests for the document-search built-in skill scripts."""
 
 import hashlib
+import importlib.util
+import json
+import os
 import sqlite3
 import subprocess
 import sys
 import zipfile
 import zlib
 from pathlib import Path
+from types import ModuleType
+from unittest.mock import patch
 
 import pytest
 
@@ -22,6 +27,7 @@ def _run_script(workspace: Path, action: str, args: list[str] | None = None):
         "SKILL_DATA": str(workspace / "skills-data" / "document-search"),
         "TZ": "UTC",
         "PATH": "/usr/bin:/bin",
+        "PYTHONDONTWRITEBYTECODE": "1",
     }
     cmd = [sys.executable, str(_SCRIPTS / f"{action}.py")]
     if args:
@@ -36,6 +42,28 @@ def workspace(tmp_path: Path) -> Path:
     ws = tmp_path / "workspace"
     (ws / "documents").mkdir(parents=True)
     return ws
+
+
+@pytest.fixture
+def document_index(workspace: Path) -> ModuleType:
+    with patch.dict(os.environ, {
+        "WORKSPACE": str(workspace),
+        "SKILL_DATA": str(workspace / "skills-data/document-search"),
+    }):
+        spec = importlib.util.spec_from_file_location("extract", _SCRIPTS / "extract.py")
+        extract = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(extract)
+        with patch.dict(sys.modules, {"extract": extract}):
+            spec = importlib.util.spec_from_file_location("document_index", _SCRIPTS / "index.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+    return module
+
+
+def _write_settings(workspace: Path, **settings: object) -> None:
+    path = workspace / "skills-data/document-search/config.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(settings))
 
 
 def _write_xlsx(path: Path) -> None:
@@ -242,6 +270,7 @@ class TestSearchRefresh:
         db_path.parent.mkdir(parents=True)
         with sqlite3.connect(db_path) as conn:
             conn.executescript("""
+                PRAGMA user_version=1;
                 CREATE TABLE files (
                     source_file TEXT PRIMARY KEY,
                     content_hash TEXT NOT NULL,
@@ -302,3 +331,169 @@ class TestChunking:
         match = re.search(r"\((\d+) chunks\)", result.stdout)
         assert match is not None, result.stdout
         assert int(match.group(1)) > 1
+
+
+class TestIncompleteReads:
+    def test_unchanged_failure_is_not_extracted_again(self, workspace, document_index, capsys):
+        """An extraction failure and its hash survive the next indexing run."""
+        doc = workspace / "documents/unreadable.txt"
+        doc.write_text("unreadable content")
+        with patch.object(document_index, "extract_text", side_effect=ValueError("cannot read")) as extract:
+            document_index.index_documents()
+            document_index.index_documents()
+        extract.assert_called_once_with(doc)
+        with sqlite3.connect(document_index.DB_PATH) as conn:
+            assert conn.execute(
+                "SELECT content_hash, reason FROM files",
+            ).fetchone() == (
+                hashlib.sha256(doc.read_bytes()).hexdigest()[:16], "ValueError: cannot read",
+            )
+        output = capsys.readouterr()
+        assert output.out.count("documents/unreadable.txt: ValueError: cannot read\n") == 2
+        assert output.err == ""
+
+    def test_replaced_failure_is_found_by_search(self, workspace):
+        """Readable replacement content is found at a previously failed path."""
+        doc = workspace / "documents/budget.xlsx"
+        doc.write_bytes(b"not a zip archive")
+        result = _run_script(workspace, "index")
+        assert result.returncode == 0, result.stderr
+        assert "documents/budget.xlsx: BadZipFile: File is not a zip file\n" in result.stdout
+
+        _write_xlsx(doc)
+        result = _run_script(workspace, "search", ["projector"])
+        assert result.returncode == 0, result.stderr
+        assert "[documents/budget.xlsx (Budget rows" in result.stdout
+        assert "could not be read" not in result.stdout
+        assert result.stderr == ""
+
+    def test_size_refusal_recovers_after_replacement_or_limit_increase(
+        self, workspace, document_index, capsys,
+    ):
+        """Oversized files are never read and become searchable once they fit."""
+        replaced = workspace / "documents/replaced.txt"
+        raised = workspace / "documents/raised.txt"
+        replaced.write_text("oversized".ljust(24 * 1024 * 1024))
+        raised.write_text("recoverable".ljust(24 * 1024 * 1024))
+        _write_settings(workspace, max_file_mb=20, max_text_mb=25)
+        with (
+            patch.object(document_index, "_file_hash") as hash_file,
+            patch.object(document_index, "extract_text") as extract,
+        ):
+            document_index.index_documents()
+            document_index.index_documents()
+        hash_file.assert_not_called()
+        extract.assert_not_called()
+        output = capsys.readouterr()
+        for name in ("raised", "replaced"):
+            assert output.out.count(
+                f"documents/{name}.txt: file is 24.0 MB, over the 20 MB limit\n",
+            ) == 2
+        assert output.err == ""
+
+        replaced.write_text("smaller replacement")
+        result = _run_script(workspace, "search", ["smaller"])
+        assert result.returncode == 0, result.stderr
+        assert "[documents/replaced.txt]" in result.stdout
+        assert result.stderr == ""
+
+        _write_settings(workspace, max_file_mb=25, max_text_mb=25)
+        result = _run_script(workspace, "search", ["recoverable"])
+        assert result.returncode == 0, result.stderr
+        assert "[documents/raised.txt]" in result.stdout
+        assert "could not be read" not in result.stdout
+        assert result.stderr == ""
+
+    def test_interrupted_read_waits_for_content_change(self, workspace, document_index, capsys):
+        """An interrupted extraction is committed and not retried until its hash changes."""
+        doc = workspace / "documents/interrupted.txt"
+        doc.write_text("first content")
+
+        def interrupt(path: Path) -> list[tuple[str, str]]:
+            with sqlite3.connect(document_index.DB_PATH) as conn:
+                assert "status" not in {
+                    row[1] for row in conn.execute("PRAGMA table_info(files)")
+                }
+                assert conn.execute("SELECT content_hash, reason FROM files").fetchone() == (
+                    hashlib.sha256(path.read_bytes()).hexdigest()[:16], "reading did not finish",
+                )
+            raise SystemExit("interrupted")
+
+        with patch.object(document_index, "extract_text", side_effect=interrupt):
+            with pytest.raises(SystemExit, match="interrupted"):
+                document_index.index_documents()
+
+        with patch.object(document_index, "extract_text", wraps=document_index.extract_text) as extract:
+            document_index.index_documents()
+            output = capsys.readouterr()
+            assert "documents/interrupted.txt: reading did not finish\n" in output.out
+            assert output.err == ""
+            document_index.index_documents()
+            extract.assert_not_called()
+
+            doc.write_text("fresh content")
+            document_index.index_documents()
+            extract.assert_called_once_with(doc)
+        result = _run_script(workspace, "search", ["fresh"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "[documents/interrupted.txt]\n  fresh content\n"
+        assert result.stderr == ""
+
+    def test_text_budget_applies_across_segments(self, workspace):
+        """Only the file's first budget of UTF-8 text is searchable across all segments."""
+        first_segment = "word\nbeforelimit\n" + "\n".join(["é" * 22_000] * 49)
+        doc = workspace / "documents/long.csv"
+        doc.write_text(first_segment + "\n" + "afterlimit\n" * 50, encoding="utf-8")
+        budget = 2 * 1024 * 1024
+        _write_settings(workspace, max_text_mb=2)
+        result = _run_script(workspace, "search", ["beforelimit"])
+        assert result.returncode == 0, result.stderr
+        assert "[documents/long.csv (rows 2-51 part 1)]" in result.stdout
+        assert result.stderr == ""
+        result = _run_script(workspace, "search", ["afterlimit"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == (
+            "No matches.\n1 file(s) could not be read in full; run index to list them.\n"
+        )
+        assert result.stderr == ""
+        with sqlite3.connect(workspace / "skills-data/document-search/index.sqlite") as conn:
+            contents = conn.execute("SELECT content FROM chunks").fetchall()
+        assert sum(len(text.encode("utf-8")) for (text,) in contents) <= budget
+        result = _run_script(workspace, "index")
+        assert result.returncode == 0, result.stderr
+        reason = "documents/long.csv: only the first 2 MB of text is indexed\n"
+        assert reason in result.stdout
+        assert result.stderr == ""
+
+        _write_settings(workspace, max_text_mb=4)
+        result = _run_script(workspace, "index")
+        assert reason in result.stdout
+        doc.write_text(doc.read_text(encoding="utf-8") + "changed\n", encoding="utf-8")
+        result = _run_script(workspace, "search", ["afterlimit"])
+        assert result.returncode == 0, result.stderr
+        assert "[documents/long.csv (rows 52-101)]" in result.stdout
+        assert "could not be read" not in result.stdout
+        assert result.stderr == ""
+
+    def test_search_counts_incomplete_files_and_index_lists_reasons(self, workspace):
+        """Search reports one count after its answer; index lists at most 50 reasons."""
+        (workspace / "documents/good.txt").write_text("searchable content")
+        for i in range(52):
+            (workspace / f"documents/bad{i:02}.xlsx").write_bytes(b"not a zip archive")
+
+        result = _run_script(workspace, "search", ["searchable"])
+        assert result.returncode == 0, result.stderr
+        count_line = "52 file(s) could not be read in full; run index to list them.\n"
+        assert result.stdout == "[documents/good.txt]\n  searchable content\n" + count_line
+        assert result.stderr == ""
+        result = _run_script(workspace, "search", ["missing"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "No matches.\n" + count_line
+        assert result.stderr == ""
+
+        result = _run_script(workspace, "index")
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines()[1:] == [
+            f"documents/bad{i:02}.xlsx: BadZipFile: File is not a zip file" for i in range(50)
+        ] + ["and 2 more"]
+        assert result.stderr == ""
