@@ -154,6 +154,20 @@ def _write_form_pdf(path: Path, depth: int, *, repeats: int = 1) -> None:
     _write_pdf_objects(path, objects)
 
 
+def _write_pdf_pages(path: Path, contents: list[bytes]) -> None:
+    kids = b" ".join(f"{3 + 2 * i} 0 R".encode() for i in range(len(contents)))
+    objects = [
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, b"<< /Type /Pages /Kids [" + kids + b"] /Count "
+            + str(len(contents)).encode() + b" /Resources << " + _PDF_FONT + b" >> >>"),
+    ]
+    for i, content in enumerate(contents):
+        number = 3 + 2 * i
+        objects.append((number, f"<< /Type /Page /Parent 2 0 R /Contents {number + 1} 0 R >>".encode()))
+        objects.append((number + 1, _pdf_stream(content)))
+    _write_pdf_objects(path, objects)
+
+
 def _pdf_string(raw: bytes, literal: bool) -> bytes:
     if literal:
         return b"(" + b"".join(f"\\{code:03o}".encode() for code in raw) + b")"
@@ -299,6 +313,85 @@ class TestIndexAndSearch:
         result = _run_script(ws, "index")
         assert result.returncode == 0
         assert (ws / "documents").is_dir()
+
+
+class TestPdfPageCounts:
+    def test_blank_page_is_reported_without_changing_search_locations(self, workspace):
+        """A page without text is counted while other pages keep their PDF numbers."""
+        _write_pdf_pages(workspace / "documents/x.pdf", [
+            b"BT /F1 12 Tf (firstpage) Tj ET", b"BT (   ) Tj ET",
+            b"BT /F1 12 Tf (thirdpage) Tj ET",
+        ])
+        result = _run_script(workspace, "index")
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines()[1:] == ["documents/x.pdf: 1 of 3 pages gave no text"]
+        assert result.stderr == ""
+        for term, number in (("firstpage", 1), ("thirdpage", 3)):
+            result = _run_script(workspace, "search", [term])
+            assert result.returncode == 0, result.stderr
+            assert result.stdout == f"[documents/x.pdf (page {number})]\n  {term}\n"
+            assert result.stderr == ""
+
+    def test_all_pages_without_text_are_reported_with_a_separate_cap(self, workspace):
+        """Textless PDFs follow read failures in path order, with their own 50-file cap."""
+        for i in reversed(range(52)):
+            _write_pdf_pages(workspace / f"documents/scan{i:02}.pdf", [b"", b"", b""])
+            _write_pdf_objects(workspace / f"documents/zbad{i:02}.pdf", [
+                (1, _pdf_stream(b"BT (unattached) Tj ET")),
+            ])
+        result = _run_script(workspace, "index")
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines()[1:] == [
+            f"documents/zbad{i:02}.pdf: ValueError: no pages found" for i in range(50)
+        ] + ["and 2 more"] + [
+            f"documents/scan{i:02}.pdf: 3 of 3 pages gave no text" for i in range(50)
+        ] + ["and 2 more"]
+        assert result.stderr == ""
+
+    def test_pdf_with_text_on_every_page_has_no_textless_page_report(self, workspace):
+        """A PDF with text on every page produces no 'gave no text' line."""
+        _write_pdf_pages(workspace / "documents/x.pdf", [b"BT (text) Tj ET"] * 3)
+        result = _run_script(workspace, "index")
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "indexed 1 file(s) (3 chunks), 0 unchanged, 0 removed\n"
+        assert result.stderr == ""
+
+    def test_unchanged_pdf_reports_stored_counts_without_extraction(
+        self, workspace, document_index, capsys,
+    ):
+        """Persisted page counts are reported again without extracting unchanged PDFs."""
+        _write_pdf_pages(workspace / "documents/x.pdf", [b"BT (text) Tj ET", b"", b""])
+        assert document_index.index_documents() == 0
+        first = capsys.readouterr()
+        assert first.out.splitlines()[1:] == ["documents/x.pdf: 2 of 3 pages gave no text"]
+        assert first.err == ""
+        with patch.object(document_index, "extract_text") as extract:
+            assert document_index.index_documents() == 0
+        extract.assert_not_called()
+        second = capsys.readouterr()
+        assert "1 unchanged" in second.out
+        assert second.out.splitlines()[1:] == first.out.splitlines()[1:]
+        assert second.err == ""
+
+    def test_pages_without_text_do_not_count_as_incomplete_reads(self, workspace):
+        """Search counts actual read failures independently of PDFs with textless pages."""
+        _write_pdf_pages(workspace / "documents/x.pdf", [b"BT (searchable) Tj ET", b"", b""])
+        _write_pdf_pages(workspace / "documents/scan.pdf", [b"", b"", b""])
+        for term, answer in (
+            ("searchable", "[documents/x.pdf (page 1)]\n  searchable\n"),
+            ("missing", "No matches.\n"),
+        ):
+            result = _run_script(workspace, "search", [term])
+            assert result.returncode == 0, result.stderr
+            assert result.stdout == answer
+            assert result.stderr == ""
+        _write_pdf_objects(workspace / "documents/bad.pdf", [(1, b"null")])
+        result = _run_script(workspace, "search", ["missing"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == (
+            "No matches.\n1 file(s) could not be read in full; run index to list them.\n"
+        )
+        assert result.stderr == ""
 
 
 class TestPdfUnicode:
@@ -1181,7 +1274,7 @@ class TestIncompleteReads:
         with patch.object(document_index, "extract_text", side_effect=ValueError("cannot read")) as extract:
             document_index.index_documents()
             document_index.index_documents()
-        extract.assert_called_once_with(doc, max_file_mb=20)
+        extract.assert_called_once_with(doc, max_file_mb=20, page_counts=None)
         with sqlite3.connect(document_index.DB_PATH) as conn:
             assert conn.execute(
                 "SELECT content_hash, reason FROM files",
@@ -1249,7 +1342,7 @@ class TestIncompleteReads:
         doc = workspace / "documents/interrupted.txt"
         doc.write_text("first content")
 
-        def interrupt(path: Path, *, max_file_mb: float) -> list[tuple[str, str]]:
+        def interrupt(path: Path, *, max_file_mb: float, page_counts: None) -> list[tuple[str, str]]:
             with sqlite3.connect(document_index.DB_PATH) as conn:
                 assert "status" not in {
                     row[1] for row in conn.execute("PRAGMA table_info(files)")
@@ -1273,7 +1366,7 @@ class TestIncompleteReads:
 
             doc.write_text("fresh content")
             document_index.index_documents()
-            extract.assert_called_once_with(doc, max_file_mb=20)
+            extract.assert_called_once_with(doc, max_file_mb=20, page_counts=None)
         result = _run_script(workspace, "search", ["fresh"])
         assert result.returncode == 0, result.stderr
         assert result.stdout == "[documents/interrupted.txt]\n  fresh content\n"

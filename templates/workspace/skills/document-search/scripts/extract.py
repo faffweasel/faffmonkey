@@ -12,14 +12,16 @@ import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
 
-from pdf_reader import read_pdf
+from pdf_reader import PdfPageCounts, read_pdf
 
 _CSV_BATCH_ROWS = 50
 
 SUPPORTED_EXTENSIONS = {".md", ".txt", ".csv", ".xlsx", ".pdf"}
 
 
-def extract_text(path: Path, *, max_file_mb: float) -> list[tuple[str, str]]:
+def extract_text(
+    path: Path, *, max_file_mb: float, page_counts: PdfPageCounts | None = None,
+) -> list[tuple[str, str]]:
     """Extract text segments from a supported document. Raises ValueError on
     unsupported or unreadable files."""
     ext = path.suffix.lower()
@@ -30,7 +32,10 @@ def extract_text(path: Path, *, max_file_mb: float) -> list[tuple[str, str]]:
     if ext == ".xlsx":
         return _extract_xlsx(path)
     if ext == ".pdf":
-        return read_pdf(path, max_unpacked_bytes=int(max_file_mb * 3.2 * 1024 * 1024))
+        return read_pdf(
+            path, max_unpacked_bytes=int(max_file_mb * 3.2 * 1024 * 1024),
+            page_counts=page_counts,
+        )
     raise ValueError(f"unsupported extension: {ext}")
 
 

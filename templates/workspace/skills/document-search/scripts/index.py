@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 from extract import SUPPORTED_EXTENSIONS, extract_text
+from pdf_reader import PdfPageCounts
 
 _workspace_env = os.environ.get("WORKSPACE", "")
 if not _workspace_env:
@@ -67,7 +68,9 @@ def init_db(db_path: Path) -> sqlite3.Connection:
             source_file TEXT PRIMARY KEY,
             content_hash TEXT NOT NULL,
             indexed_at REAL NOT NULL,
-            reason TEXT NOT NULL
+            reason TEXT NOT NULL,
+            page_count INTEGER,
+            pages_without_text INTEGER
         )
     """)
     conn.execute("""
@@ -154,8 +157,9 @@ def _reindex_file(
         (rel, content_hash, time.time()),
     )
     conn.commit()
+    page_counts = PdfPageCounts() if path.suffix.lower() == ".pdf" else None
     try:
-        segments = extract_text(path, max_file_mb=max_file_mb)
+        segments = extract_text(path, max_file_mb=max_file_mb, page_counts=page_counts)
     except Exception as e:
         # Catch format-specific parser errors broadly so one corrupt or
         # misnamed file cannot abort indexing.
@@ -183,8 +187,12 @@ def _reindex_file(
             (rel, locator, content),
         )
     conn.execute(
-        "UPDATE files SET reason = ? WHERE source_file = ?",
-        (reason, rel),
+        "UPDATE files SET reason = ?, page_count = ?, pages_without_text = ?"
+        " WHERE source_file = ?",
+        (
+            reason, page_counts.total if page_counts is not None else None,
+            page_counts.without_text if page_counts is not None else None, rel,
+        ),
     )
     return len(chunks)
 
@@ -249,6 +257,13 @@ def index_documents(*, quiet: bool = False) -> int:
             "SELECT source_file, reason FROM files WHERE reason != ''"
             " ORDER BY source_file LIMIT 50",
         ).fetchall()
+        no_text_count = conn.execute(
+            "SELECT count(*) FROM files WHERE pages_without_text > 0",
+        ).fetchone()[0]
+        no_text = conn.execute(
+            "SELECT source_file, pages_without_text, page_count FROM files"
+            " WHERE pages_without_text > 0 ORDER BY source_file LIMIT 50",
+        ).fetchall()
     conn.close()
     if not quiet:
         print(
@@ -259,6 +274,10 @@ def index_documents(*, quiet: bool = False) -> int:
             print(f"{rel}: {reason}")
         if unread_count > len(unread):
             print(f"and {unread_count - len(unread)} more")
+        for rel, without_text, total in no_text:
+            print(f"{rel}: {without_text} of {total} pages gave no text")
+        if no_text_count > len(no_text):
+            print(f"and {no_text_count - len(no_text)} more")
     return unread_count
 
 

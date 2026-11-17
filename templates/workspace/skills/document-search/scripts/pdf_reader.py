@@ -848,12 +848,21 @@ class _Reader:
             operands.clear()
 
 
-def read_pdf(path: Path, *, max_unpacked_bytes: int) -> list[tuple[str, str]]:
-    """Return nonempty page segments, numbered across every page in the tree."""
+@dataclass
+class PdfPageCounts:
+    total: int = 0
+    without_text: int = 0
+
+
+def read_pdf(
+    path: Path, *, max_unpacked_bytes: int, page_counts: PdfPageCounts | None = None,
+) -> list[tuple[str, str]]:
+    """Return nonempty page segments and optionally record counts after a full read."""
     budget = _Budget(max_unpacked_bytes)
     reader = _Reader(path.read_bytes(), budget)
     segments: list[tuple[str, str]] = []
-    for number, page in enumerate(reader.pages(), 1):
+    pages = reader.pages()
+    for number, page in enumerate(pages, 1):
         text = _Text(tagged=reader.tagged, budget=budget)
         reader.text(
             reader.content(page.attributes.get("Contents")),
@@ -863,4 +872,7 @@ def read_pdf(path: Path, *, max_unpacked_bytes: int) -> list[tuple[str, str]]:
         if tidied:
             segments.append((f"page {number}", tidied))
     budget.check()
+    if page_counts is not None:
+        page_counts.total = len(pages)
+        page_counts.without_text = len(pages) - len(segments)
     return segments

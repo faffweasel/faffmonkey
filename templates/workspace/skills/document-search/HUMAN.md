@@ -33,9 +33,10 @@ Supported formats: `.md`, `.txt`, `.csv`, `.xlsx`, `.pdf`.
 - PDFs are read page by page with a standard-library reader, and results name
   the page. An encrypted PDF, one whose page list cannot be found, and one
   over a reading limit (more than 100,000 objects, forms nested more than 16
-  deep, more than 60 seconds) are listed by `index` as not read. Scanned pages
-  yield nothing, and text in a font that carries no character map may come out
-  garbled. If a PDF matters and doesn't index, convert it to text or markdown.
+  deep, more than 60 seconds) are listed by `index` as not read. `index` lists
+  how many of a PDF's pages gave no text. Text in a font that carries no character
+  map may come out garbled. If a PDF matters and doesn't index, convert it to text
+  or markdown.
 - XLSX cell values come from the shared-strings table and inline strings;
   formulas index as their last computed value.
 
