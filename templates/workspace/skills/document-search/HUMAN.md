@@ -20,6 +20,11 @@ Supported formats: `.md`, `.txt`, `.csv`, `.xlsx`, `.pdf`.
   no `index` run is needed first. Results name files by their path from the
   workspace root, such as `documents/report.pdf` or `shared/inbox/report.pdf`.
   Query terms are quoted, so FTS5 syntax in queries has no effect.
+- `read <path> [--from "<place>"]` updates the index, then reads stored text in
+  document order for every supported format, including PDFs and spreadsheets.
+  It prints whole passages, any notices for the file, and a `Next: read ...`
+  command or `End of <path>.`. Use a search result's location with `--from`,
+  such as `page 4` or `Budget rows 1-50`.
 
 ## Limits
 
@@ -28,6 +33,10 @@ Supported formats: `.md`, `.txt`, `.csv`, `.xlsx`, `.pdf`.
   and the most text kept from one file. A PDF may unpack to at most 3.2 times
   `max_file_mb` (64 MB at the default). A raised text or unpacked limit applies
   to a file once it changes or the index is deleted.
+- `read_chars` (default 20000) in the same config limits passage text per `read`
+  call. At least one whole passage is returned, even when it exceeds that
+  setting. Parts stop earlier to keep the complete output below 2,000 lines
+  and 50 KB in UTF-8. Invalid limits fall back to their defaults.
 - A file that cannot be read is not tried again until it changes. `index` lists
   every file not read in full, with the reason.
 - PDFs are read page by page with a standard-library reader, and results name

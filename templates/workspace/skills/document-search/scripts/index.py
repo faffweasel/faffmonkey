@@ -34,7 +34,7 @@ DB_PATH = SKILL_DATA / "index.sqlite"
 _CHUNK_MAX_CHARS = 1500
 
 
-def _load_limits() -> tuple[float, float]:
+def _load_limits() -> tuple[float, float, float]:
     try:
         settings = json.loads((SKILL_DATA / "config.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -42,7 +42,7 @@ def _load_limits() -> tuple[float, float]:
     if not isinstance(settings, dict):
         settings = {}
     limits = []
-    for key, default in (("max_file_mb", 20), ("max_text_mb", 2)):
+    for key, default in (("max_file_mb", 20), ("max_text_mb", 2), ("read_chars", 20000)):
         value = settings.get(key)
         if (
             type(value) not in (int, float) or value <= 0
@@ -50,7 +50,7 @@ def _load_limits() -> tuple[float, float]:
         ):
             value = default
         limits.append(value)
-    return limits[0], limits[1]
+    return limits[0], limits[1], limits[2]
 
 
 def init_db(db_path: Path) -> sqlite3.Connection:
@@ -200,7 +200,7 @@ def _reindex_file(
 def index_documents(*, quiet: bool = False) -> int:
     DOCS_DIR.mkdir(parents=True, exist_ok=True)
     conn = init_db(DB_PATH)
-    max_file_mb, max_text_mb = _load_limits()
+    max_file_mb, max_text_mb, _ = _load_limits()
 
     known = {
         row[0]: row[1]

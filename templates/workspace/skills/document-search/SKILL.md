@@ -1,13 +1,14 @@
 ---
 name: document-search
-description: Keyword search across the user's documents in documents/ and shared/, uploads in shared/inbox/ included (md, txt, csv, xlsx, pdf). Use when the user asks about the content of their documents, reports, spreadsheets, or notes.
+description: Keyword search and reading whole documents from documents/ or shared/, uploads in shared/inbox/ included (md, txt, csv, xlsx, pdf). Reads PDFs and spreadsheets a part at a time. Use when the user asks to find, read, summarise or go through a document or part of one.
 metadata: '{"faffmonkey":{"requires":{"bins":["python3"]}}}'
-actions: index, search
+actions: index, search, read
 ---
 
 ## When to use
 
 - The user asks a question their documents might answer ("what did the Q3 report say about churn", "find the invoice amount in that spreadsheet")
+- The user asks to read, summarise or go through a whole document, or part of one. Use `read` with the document's workspace path; do not use `file_read` for a PDF or xlsx.
 - The user tells you they added or updated files in `documents/` or `shared/`, including uploads in `shared/inbox/`
 - You need a source passage before summarising or quoting a document
 
@@ -35,9 +36,20 @@ Terms are matched as keywords (implicit AND), not as a natural-language question
   Churn rate fell to 2.1% after the pricing change ...
 ```
 
+**read**, updates the index, then prints whole passages from a document in order,
+for every supported format. Start at the beginning or at a result's location:
+
+```
+read documents/report.pdf
+read documents/report.pdf --from "page 4"
+```
+
+Follow the printed `Next: read ...` command to continue until `End of <path>.`.
+Read also prints that file's incomplete-read and pages-with-no-text notices.
+
 ## Interpreting results
 
 - Quote and cite the source file when answering from a result.
-- If a snippet is cut off, read the file at the path shown for full context before answering in detail.
+- If a snippet is cut off, use `read` with the result's path and `--from` its location for full context before answering in detail. Omit `--from` when no location is shown, and follow `Next:` commands as needed.
 - When `search` prints `N file(s) could not be read in full; run index to list them.`, run `index` and tell the user which files and why.
 - No matches: say so, and suggest the user check the document is in `documents/` or `shared/` and in a supported format. If a PDF returns nothing, run `index`; if it lists that PDF with pages that gave no text, tell the user those pages are likely scanned images whose text cannot be searched.

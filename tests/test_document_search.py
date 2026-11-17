@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -391,6 +392,117 @@ class TestPdfPageCounts:
         assert result.stdout == (
             "No matches.\n1 file(s) could not be read in full; run index to list them.\n"
         )
+        assert result.stderr == ""
+
+
+class TestRead:
+    def test_pdf_parts_return_each_whole_passage_once_in_order(self, workspace):
+        """Following quoted continuations reads every PDF passage once in document order."""
+        path = "documents/a 'report'.pdf"
+        texts = ["a" * 1800, "secondpage", "c" * 900, "lastpage"]
+        _write_pdf_pages(workspace / path, [
+            f"BT /F1 12 Tf ({text}) Tj ET".encode() for text in texts
+        ])
+        _write_settings(workspace, read_chars=1000)
+        expected = [
+            ("[page 1 part 1]", "a" * 1500), ("[page 1 part 2]", "a" * 300),
+            ("[page 2]", "secondpage"), ("[page 3]", "c" * 900), ("[page 4]", "lastpage"),
+        ]
+        command = ["read", path]
+        observed = []
+        for part in range(len(expected)):
+            result = _run_script(workspace, command[0], command[1:])
+            assert result.returncode == 0, result.stderr
+            assert result.stderr == ""
+            lines = result.stdout.splitlines()
+            assert len(lines[:-1]) % 2 == 0
+            observed.extend(zip(lines[:-1:2], lines[1:-1:2]))
+            if part == 0:
+                first = result.stdout
+                assert lines[:2] == ["[page 1 part 1]", "a" * 1500]
+            if lines[-1] == f"End of {path}.":
+                break
+            assert lines[-1].startswith("Next: read ")
+            command = shlex.split(lines[-1].removeprefix("Next: "))
+            assert command[:3] == ["read", path, "--from"]
+            assert len(command) == 4
+        else:
+            pytest.fail("Reading did not reach the end of the document")
+        assert observed == expected
+        result = _run_script(workspace, "read", [path, "--from", "page 1"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == first
+
+    def test_from_page_one_does_not_match_page_ten(self, workspace):
+        """An exact page location starts at that page, without matching a numeric prefix."""
+        _write_pdf_pages(workspace / "documents/eleven.pdf", [
+            f"BT (page{number}) Tj ET".encode() for number in range(1, 12)
+        ])
+        _write_settings(workspace, read_chars=1)
+        result = _run_script(workspace, "read", ["documents/eleven.pdf", "--from", "page 1"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == (
+            "[page 1]\npage1\nNext: read documents/eleven.pdf --from 'page 2'\n"
+        )
+        assert result.stderr == ""
+
+    def test_place_without_text_prints_message_and_pdf_notice(self, workspace):
+        """A textless page gives an explicit no-text answer and its file's index notice."""
+        _write_pdf_pages(workspace / "documents/x.pdf", [b"BT (text) Tj ET", b"", b"BT (last) Tj ET"])
+        result = _run_script(workspace, "read", ["documents/x.pdf", "--from", "page 2"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == (
+            "documents/x.pdf has no text at page 2.\n"
+            "documents/x.pdf: 1 of 3 pages gave no text\n"
+        )
+        assert result.stderr == ""
+        result = _run_script(workspace, "read", ["documents/x.pdf", "--from", "page 3"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == (
+            "[page 3]\nlast\ndocuments/x.pdf: 1 of 3 pages gave no text\nEnd of documents/x.pdf.\n"
+        )
+
+    def test_path_outside_index_is_an_error(self, workspace):
+        """An unindexed path produces only an error message and a failing exit status."""
+        result = _run_script(workspace, "read", ["documents/missing.pdf"])
+        assert result.returncode == 1
+        assert result.stdout == ""
+        assert result.stderr == "documents/missing.pdf is not in the index.\n"
+
+    def test_new_documents_can_be_read_without_searching(self, workspace):
+        """Read updates the index before reading a new document that has never been searched."""
+        (workspace / "documents/new.txt").write_text("a new document\n")
+        result = _run_script(workspace, "read", ["documents/new.txt"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "a new document\nEnd of documents/new.txt.\n"
+        assert result.stderr == ""
+
+    def test_part_stops_before_runtime_line_cap(self, workspace):
+        """Whole passages and the continuation fit below 2,000 lines despite a large text budget."""
+        paragraphs = [(f"{i}\n" * 600).strip() for i in range(5)]
+        (workspace / "documents/lines.txt").write_text("\n\n".join(paragraphs))
+        _write_settings(workspace, read_chars=100000)
+        result = _run_script(workspace, "read", ["documents/lines.txt"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == (
+            paragraphs[0] + "\n[part 2]\n" + paragraphs[1] + "\n[part 3]\n" + paragraphs[2]
+            + "\nNext: read documents/lines.txt --from 'part 4'\n"
+        )
+        assert len(result.stdout.splitlines()) < 2000
+        assert result.stderr == ""
+
+    def test_part_stops_before_runtime_utf8_byte_cap(self, workspace):
+        """Three-byte text, passage headings and continuation fit below the 50 KB runtime cap."""
+        paragraphs = [chr(0x4E00 + i) * 1400 for i in range(20)]
+        (workspace / "documents/unicode.txt").write_text("\n\n".join(paragraphs), encoding="utf-8")
+        _write_settings(workspace, read_chars=100000)
+        result = _run_script(workspace, "read", ["documents/unicode.txt"])
+        assert result.returncode == 0, result.stderr
+        expected = paragraphs[0] + "\n" + "".join(
+            f"[part {i + 1}]\n{text}\n" for i, text in enumerate(paragraphs[1:12], 1)
+        )
+        assert result.stdout == expected + "Next: read documents/unicode.txt --from 'part 13'\n"
+        assert len(result.stdout.encode("utf-8")) < 50 * 1024
         assert result.stderr == ""
 
 
