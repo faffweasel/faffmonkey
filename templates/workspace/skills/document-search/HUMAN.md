@@ -31,8 +31,9 @@ Supported formats: `.md`, `.txt`, `.csv`, `.xlsx`, `.pdf`.
   every file not read in full, with the reason.
 - PDFs are read page by page with a standard-library reader, and results name
   the page. An encrypted PDF, or one whose page list cannot be found, is listed
-  by `index` as not read. Scanned pages and CID-encoded fonts yield little or
-  nothing. If a PDF matters and doesn't index, convert it to text or markdown.
+  by `index` as not read. Scanned pages yield nothing, and text in a font that
+  carries no character map may come out garbled. If a PDF matters and doesn't
+  index, convert it to text or markdown.
 - XLSX cell values come from the shared-strings table and inline strings;
   formulas index as their last computed value.
 

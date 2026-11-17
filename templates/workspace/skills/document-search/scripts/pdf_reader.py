@@ -2,8 +2,10 @@
 
 Scans objects without using cross-reference tables, expands object streams
 and form XObjects, and decodes Flate (including PNG predictors), ASCII85 and
-ASCIIHex streams. String bytes use Latin-1; character maps and OCR are not
-read. Glyphs start a line when their vertical positions differ by more than half
+ASCIIHex streams. Character codes use ToUnicode maps, then simple-font named
+encodings and Differences with Annex D glyph names, then Latin-1. Ligatures
+U+FB00 through U+FB06 expand to letters. Font programs and OCR are not read.
+Glyphs start a line when their vertical positions differ by more than half
 the larger font height. Untagged PDFs gain spaces for rightward gaps over
 0.15 of the scaled font size, using known advances or explicit TJ gaps;
 Tagged PDFs keep only their space characters.
@@ -19,6 +21,8 @@ from dataclasses import dataclass, field, replace
 from math import hypot, isfinite
 from pathlib import Path
 
+from pdf_glyphs import ENCODINGS, GLYPHS
+
 _SPACE = b"\x00\t\n\f\r "
 _SKIP = re.compile(rb"(?:[\x00\t\n\f\r ]|%[^\r\n]*)*")
 _WORD = re.compile(rb"[^\x00\t\n\f\r ()<>\[\]{}/%]+")
@@ -27,6 +31,10 @@ _REFERENCE = re.compile(rb"(\d+)[\x00\t\n\f\r ]+R\b")
 _OBJECT = re.compile(rb"\b(?:(\d+)\s+(\d+)\s+obj\b|trailer\b)")
 _STREAM_END = re.compile(rb"\r?\nendstream\b|\rendstream\b")
 _ESCAPES = {ord(k): ord(v) for k, v in zip("nrtbf", "\n\r\t\b\f")}
+_LIGATURES = str.maketrans({
+    0xFB00: "ff", 0xFB01: "fi", 0xFB02: "fl", 0xFB03: "ffi",
+    0xFB04: "ffl", 0xFB05: "st", 0xFB06: "st",
+})
 
 
 @dataclass(frozen=True)
@@ -223,11 +231,91 @@ class _Page:
 
 
 @dataclass
+class _UnicodeRange:
+    first: bytes
+    last: int
+    destination: bytes | list[str]
+
+
+@dataclass
+class _CMap:
+    chars: dict[bytes, str] = field(default_factory=dict)
+    ranges: list[_UnicodeRange] = field(default_factory=list)
+
+    def decode(self, raw: bytes) -> str | None:
+        if raw in self.chars:
+            return self.chars[raw]
+        code = int.from_bytes(raw, "big")
+        for entry in self.ranges:
+            first = int.from_bytes(entry.first, "big")
+            if len(raw) != len(entry.first) or not first <= code <= entry.last:
+                continue
+            offset = code - first
+            if isinstance(entry.destination, list):
+                return entry.destination[offset]
+            # ISO 32000-1 9.10.3 defines no carry beyond the final byte.
+            last_byte = entry.destination[-1] + offset
+            if last_byte <= 255:
+                return (entry.destination[:-1] + bytes([last_byte])).decode("utf-16-be")
+        return None
+
+
+def _read_cmap(data: bytes) -> _CMap:
+    parser = _Parser(data)
+    cmap = _CMap()
+    previous: _Value = None
+    while True:
+        parser.skip()
+        if parser.position == len(data):
+            return cmap
+        token = parser.read()
+        if token in ("beginbfchar", "beginbfrange"):
+            if type(previous) is not int or previous < 0:
+                raise ValueError("invalid PDF CMap count")
+            for _ in range(previous):
+                first = parser.read()
+                last = parser.read() if token == "beginbfrange" else first
+                destination = parser.read()
+                if (not isinstance(first, bytes) or not first or not isinstance(last, bytes)
+                        or len(first) != len(last) or last < first):
+                    raise ValueError("invalid PDF CMap source")
+                if token == "beginbfchar":
+                    if not isinstance(destination, bytes):
+                        raise ValueError("invalid PDF CMap destination")
+                    cmap.chars[first] = destination.decode("utf-16-be")
+                    continue
+                end = int.from_bytes(last, "big")
+                if isinstance(destination, list):
+                    if (len(destination) != end - int.from_bytes(first, "big") + 1
+                            or not all(isinstance(item, bytes) for item in destination)):
+                        raise ValueError("invalid PDF CMap destination array")
+                    destination = [item.decode("utf-16-be") for item in destination]
+                elif not isinstance(destination, bytes) or not destination or len(destination) % 2:
+                    raise ValueError("invalid PDF CMap destination")
+                else:
+                    destination.decode("utf-16-be")
+                cmap.ranges.append(_UnicodeRange(first, end, destination))
+            if parser.read() != token.replace("begin", "end", 1):
+                raise ValueError("invalid PDF CMap end")
+        previous = token
+
+
+@dataclass
 class _Font:
     code_bytes: int = 1
     widths: dict[int, float] = field(default_factory=dict)
     ranges: list[tuple[int, int, float]] = field(default_factory=list)
     default: float | None = None
+    unicode: _CMap = field(default_factory=_CMap)
+    encoding: dict[int, str] = field(default_factory=dict)
+
+    def decode(self, raw: bytes) -> str:
+        value = self.unicode.decode(raw)
+        if value is None:
+            value = GLYPHS.get(self.encoding.get(int.from_bytes(raw, "big"), ""))
+        if value is None:
+            value = raw.decode("latin-1")
+        return value.translate(_LIGATURES)
 
     def width(self, code: int) -> float | None:
         if code in self.widths:
@@ -314,14 +402,14 @@ class _Text:
             x, y = page.e + state.rise * page.c, page.f + state.rise * page.d
             height = abs(state.size) * hypot(page.c, page.d)
             font_size = abs(state.size * state.scale) * hypot(page.a, page.b)
-            value = raw.decode("latin-1")
+            value = state.font.decode(raw)
             previous = self.previous
             if previous is not None:
                 gap = x - previous.end_x if previous.end_x is not None else self.gap
                 if abs(y - previous.y) > 0.5 * max(height, previous.height):
                     self.pieces.append("\n")
                 elif (not self.tagged and gap > 0.15 * font_size
-                      and not self.pieces[-1].endswith(" ") and code != 32):
+                      and not self.pieces[-1].endswith(" ") and not value.startswith(" ")):
                     self.pieces.append(" ")
             self.pieces.append(value)
             self.previous = _Glyph(y, height, x + advance * page.a if width is not None else None)
@@ -392,6 +480,29 @@ class _Reader:
                             font.ranges.append((first, entry, width))
                             index += 3
         elif subtype in (_Name("Type1"), _Name("MMType1"), _Name("TrueType"), _Name("Type3")):
+            encoding = self.resolve(attributes.get("Encoding"))
+            entries = self.dictionary(encoding)
+            base = self.resolve(entries.get("BaseEncoding")) if entries else encoding
+            if isinstance(base, _Name):
+                font.encoding = dict(ENCODINGS.get(base.value, {}))
+            overrides: dict[int, str] = {}
+            try:
+                differences = self.resolve(entries.get("Differences"))
+                if isinstance(differences, list):
+                    code = -1
+                    for item in differences:
+                        item = self.resolve(item)
+                        if type(item) is int and 0 <= item <= 255:
+                            code = item
+                        elif isinstance(item, _Name) and 0 <= code <= 255:
+                            overrides[code] = item.value
+                            code += 1
+                        else:
+                            raise ValueError("invalid PDF encoding Differences")
+            except ValueError:
+                pass
+            else:
+                font.encoding.update(overrides)
             first = self.resolve(attributes.get("FirstChar"))
             widths = self.resolve(attributes.get("Widths"))
             factor = 0.001
@@ -401,6 +512,12 @@ class _Reader:
             if type(first) is int and isinstance(widths, list) and factor is not None:
                 for offset, width in enumerate(widths):
                     font.widths[first + offset] = _numbers([self.resolve(width)], 1)[0] * factor
+        try:
+            unicode = self.resolve(attributes.get("ToUnicode"))
+            if isinstance(unicode, _Stream):
+                font.unicode = _read_cmap(self.decode(unicode))
+        except ValueError:
+            pass
         self.fonts[id(attributes)] = font
         return font
 

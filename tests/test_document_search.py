@@ -10,6 +10,7 @@ import subprocess
 import sys
 import zipfile
 import zlib
+from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 from unittest.mock import patch
@@ -51,17 +52,27 @@ def workspace(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def document_index(workspace: Path) -> ModuleType:
+def pdf_reader() -> Iterator[ModuleType]:
+    with patch.dict(sys.modules):
+        for name in ("pdf_glyphs", "pdf_reader"):
+            spec = importlib.util.spec_from_file_location(name, _SCRIPTS / f"{name}.py")
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[name] = module
+            spec.loader.exec_module(module)
+        yield module
+
+
+@pytest.fixture
+def document_index(workspace: Path, pdf_reader: ModuleType) -> ModuleType:
     with patch.dict(os.environ, {
         "WORKSPACE": str(workspace),
         "SKILL_DATA": str(workspace / "skills-data/document-search"),
     }):
         with patch.dict(sys.modules):
-            for name in ("pdf_reader", "extract"):
-                spec = importlib.util.spec_from_file_location(name, _SCRIPTS / f"{name}.py")
-                module = importlib.util.module_from_spec(spec)
-                sys.modules[name] = module
-                spec.loader.exec_module(module)
+            spec = importlib.util.spec_from_file_location("extract", _SCRIPTS / "extract.py")
+            module = importlib.util.module_from_spec(spec)
+            sys.modules["extract"] = module
+            spec.loader.exec_module(module)
             spec = importlib.util.spec_from_file_location("document_index", _SCRIPTS / "index.py")
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
@@ -111,16 +122,26 @@ def _write_xlsx(path: Path) -> None:
 def _write_pdf(
     path: Path, text: str = "the kraken awakens in the harbour", *,
     content: bytes | None = None, font: bytes = _PDF_FONT, tagged: bool = False,
+    cmap: bytes | None = None,
 ) -> None:
     stream = content if content is not None else f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode()
-    _write_pdf_objects(path, [
+    objects = [
         (1, b"<< /Type /Catalog /Pages 2 0 R "
             + (b"/MarkInfo << /Marked true >> " if tagged else b"") + b">>"),
         (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] "
             b"/Resources << " + font + b" >> >>"),
         (3, b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"),
         (4, _pdf_stream(zlib.compress(stream), b"/Filter /FlateDecode")),
-    ])
+    ]
+    if cmap is not None:
+        objects.append((5, _pdf_stream(zlib.compress(cmap), b"/Filter /FlateDecode")))
+    _write_pdf_objects(path, objects)
+
+
+def _pdf_string(raw: bytes, literal: bool) -> bytes:
+    if literal:
+        return b"(" + b"".join(f"\\{code:03o}".encode() for code in raw) + b")"
+    return b"<" + raw.hex().encode() + b">"
 
 
 def _pdf_stream(data: bytes, entries: bytes = b"") -> bytes:
@@ -262,6 +283,228 @@ class TestIndexAndSearch:
         result = _run_script(ws, "index")
         assert result.returncode == 0
         assert (ws / "documents").is_dir()
+
+
+class TestPdfUnicode:
+    @pytest.mark.parametrize("literal", [False, True], ids=["hex", "literal"])
+    def test_two_byte_to_unicode(self, workspace, document_index, literal):
+        """ToUnicode strings map codes to UTF-16BE sequences in either PDF string syntax."""
+        path = workspace / "documents/unicode.pdf"
+        cmap = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        cmap += b"1 begincodespacerange <0000> <ffff> endcodespacerange\n"
+        cmap += b"2 beginbfchar\n"
+        for source, destination in [(b"\x3a\x51", b"\xd8\x40\xdc\x3e"),
+                                    (b"\x01\x00", "xy".encode("utf-16-be"))]:
+            cmap += _pdf_string(source, literal) + b" " + _pdf_string(destination, literal) + b"\n"
+        cmap += b"endbfchar\n2 beginbfrange\n"
+        cmap += b" ".join(_pdf_string(raw, literal) for raw in [b"\0\0", b"\0\x5e", b"\0 "])
+        cmap += b"\n" + _pdf_string(b"\0\x5f", literal) + b" " + _pdf_string(b"\0\x61", literal)
+        cmap += b" [" + b" ".join(_pdf_string(word.encode("utf-16-be"), literal)
+                                  for word in ("ff", "fi", "ffl")) + b"]\nendbfrange\nendcmap end end"
+        font = (b"/Font << /F1 << /Type /Font /Subtype /Type0 /Encoding /Identity-H "
+                b"/ToUnicode 5 0 R >> >>")
+        codes = b"\0\x21\0\x22\0\x5e\0\x5f\0\x60\0\x61\x01\0\x3a\x51\x7f\x7f"
+        _write_pdf(path, font=font, cmap=cmap,
+                   content=b"BT /F1 12 Tf " + _pdf_string(codes, literal) + b" Tj ET")
+
+        assert document_index.extract_text(path) == [("page 1", "AB~fffifflxy\U0002003e\x7f\x7f")]
+
+    @pytest.mark.parametrize("subtype", [b"Type1", b"MMType1", b"TrueType", b"Type3"])
+    def test_simple_to_unicode_precedes_encoding_per_code(self, workspace, document_index, subtype):
+        """An uncovered ToUnicode code uses Differences or the named base encoding."""
+        path = workspace / "documents/priority.pdf"
+        font = (b"/Font << /F1 << /Type /Font /Subtype /" + subtype + b" /ToUnicode 5 0 R "
+                b"/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [129 /Omega] >> >> >>")
+        _write_pdf(path, font=font, cmap=b"1 beginbfchar <80> <005a> endbfchar",
+                   content=b"BT /F1 12 Tf <80818283> Tj ET")
+
+        assert document_index.extract_text(path) == [("page 1", "Z\u2126‚ƒ")]
+
+    def test_malformed_to_unicode_preserves_font_fallback_and_other_fonts(
+        self, workspace, document_index,
+    ):
+        """A broken map is discarded completely while fallback text and other fonts remain searchable."""
+        path = workspace / "documents/broken-map.pdf"
+        prefix = "€"
+        fonts = (b"/Font << /F1 << /Subtype /Type1 /ToUnicode 5 0 R /Encoding /WinAnsiEncoding"
+                 b" >> /F2 << /Subtype /Type1 /ToUnicode 6 0 R >> >>")
+        _write_pdf_objects(path, [
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << " + fonts + b" >> >>"),
+            (3, b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"),
+            (4, _pdf_stream(b"BT /F1 12 Tf <80> Tj (fallback) Tj "
+                            b"0 -14 Td /F2 12 Tf <01> Tj ET")),
+            (5, _pdf_stream(b"2 beginbfchar <80> <0058> <81> <d800> endbfchar")),
+            (6, _pdf_stream(b"1 beginbfchar <01> <006d00610070007000650064> endbfchar")),
+        ])
+
+        assert document_index.extract_text(path) == [("page 1", prefix + "fallback\nmapped")]
+        result = _run_script(workspace, "index")
+        assert result.returncode == 0, result.stderr
+        assert "indexed 1 file(s)" in result.stdout
+        assert "could not be read" not in result.stdout
+        result = _run_script(workspace, "search", [prefix + "fallback", "mapped"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.startswith("[documents/broken-map.pdf (page 1)]\n")
+
+    def test_malformed_differences_discards_every_override(
+        self, workspace, document_index,
+    ):
+        """A broken Differences array keeps no overrides and preserves its base encoding or Latin-1."""
+        path = workspace / "documents/broken-differences.pdf"
+        fonts = (b"/Font << /F1 << /Subtype /Type1 /Encoding << /BaseEncoding /WinAnsiEncoding"
+                 b" /Differences [128 /A /B null] >> >> >>")
+        _write_pdf_objects(path, [
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << " + fonts + b" >> >>"),
+            (3, b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"),
+            (4, _pdf_stream(b"BT /F1 12 Tf <80818d> Tj ET")),
+        ])
+
+        assert document_index.extract_text(path) == [("page 1", "€••")]
+
+    def test_win_ansi_annex_d(self, workspace, document_index):
+        """WinAnsi includes the Annex D bullets, punctuation and duplicate space and hyphen."""
+        path = workspace / "documents/winansi.pdf"
+        font = b"/Font << /F1 << /Subtype /Type1 /Encoding /WinAnsiEncoding >> >>"
+        _write_pdf(path, font=font, content=b"BT /F1 12 Tf <"
+                   + (bytes(range(0x80, 0xA0)) + b"\xa0\xad\x7f").hex().encode() + b"> Tj ET")
+
+        assert document_index.extract_text(path) == [
+            ("page 1", "€•‚ƒ„…†‡ˆ‰Š‹Œ•Ž••‘’“”•–—˜™š›œ•žŸ -•"),
+        ]
+
+    def test_mac_roman_annex_d(self, workspace, document_index):
+        """PDF MacRoman omits the Mac OS additions and retains currency rather than Euro."""
+        path = workspace / "documents/macroman.pdf"
+        omitted = bytes([173, 176, 178, 179, 182, 183, 184, 185, 186, 189, 195, 197, 198, 215, 240])
+        font = b"/Font << /F1 << /Subtype /TrueType /Encoding /MacRomanEncoding >> >>"
+        _write_pdf(path, font=font, content=b"BT /F1 12 Tf <"
+                   + (omitted + b"\xdb\xca\xde\xdf").hex().encode() + b"> Tj ET")
+
+        assert document_index.extract_text(path) == [("page 1", omitted.decode("latin-1") + "¤ fifl")]
+
+    def test_mac_expert_annex_d(self, workspace, document_index):
+        """MacExpert maps expert glyphs to their AGL values, including private-use small capitals."""
+        path = workspace / "documents/macexpert.pdf"
+        font = b"/Font << /F1 << /Subtype /Type1 /Encoding /MacExpertEncoding >> >>"
+        _write_pdf(path, font=font, content=b"BT /F1 12 Tf <565758595a616b> Tj ET")
+
+        assert document_index.extract_text(path) == [("page 1", "fffiflffiffl\uf761\uf76b")]
+
+    @pytest.mark.parametrize("base, expected", [
+        (b"/BaseEncoding /WinAnsiEncoding ", "Á\x81\x82\x83∆‡"),
+        (b"", "Á\x81\x82\x83∆\x87"),
+    ], ids=["named-base", "no-base"])
+    def test_differences_and_unknown_names(self, workspace, document_index, base, expected):
+        """Differences override the base; names outside D.2, D.4, D.5 fall back to raw bytes."""
+        path = workspace / "documents/differences.pdf"
+        font = (b"/Font << /F1 << /Subtype /Type1 /Encoding << " + base
+                + b"/Differences [128 /Aacute /notInAGL /Abrevehookabove /uni0041 132 /Delta] >> >> >>")
+        _write_pdf(path, font=font, content=b"BT /F1 12 Tf <808182838487> Tj ET")
+
+        assert document_index.extract_text(path) == [("page 1", expected)]
+
+    @pytest.mark.parametrize("encoding", [b"", b"/Encoding /UnknownEncoding"])
+    def test_missing_or_unknown_encoding_keeps_latin_1(self, workspace, document_index, encoding):
+        """A font without a usable named encoding keeps every byte, including controls."""
+        path = workspace / "documents/latin1.pdf"
+        font = b"/Font << /F1 << /Subtype /Type1 " + encoding + b" >> >>"
+        _write_pdf(path, font=font, content=b"BT /F1 12 Tf <80819397e9> Tj ET")
+
+        assert document_index.extract_text(path) == [("page 1", "\x80\x81\x93\x97é")]
+
+    @pytest.mark.parametrize("mapped", [False, True], ids=["glyph-list", "to-unicode"])
+    def test_ligature_word_is_searchable(self, workspace, document_index, mapped):
+        """A ligature from either mapping route is indexed as the letters in the word."""
+        path = workspace / "documents/ligature.pdf"
+        font = (b"/Font << /F1 << /Subtype /Type1 /Encoding "
+                b"<< /BaseEncoding /WinAnsiEncoding /Differences [128 /fi] >> "
+                + (b"/ToUnicode 5 0 R " if mapped else b"") + b">> >>")
+        cmap = b"1 beginbfchar <80> <fb01> endbfchar" if mapped else None
+        _write_pdf(path, font=font, cmap=cmap, content=b"BT /F1 12 Tf <806c6c6564> Tj ET")
+
+        assert document_index.extract_text(path) == [("page 1", "filled")]
+        result = _run_script(workspace, "search", ["filled"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "[documents/ligature.pdf (page 1)]\n  filled\n"
+
+    def test_all_ligature_presentations_expand(self, workspace, document_index):
+        """The seven Latin ligature presentation forms expand without normalising other characters."""
+        path = workspace / "documents/ligatures.pdf"
+        cmap = b"1 beginbfrange <00> <06> <fb00> endbfrange"
+        font = b"/Font << /F1 << /Subtype /Type1 /ToUnicode 5 0 R >> >>"
+        _write_pdf(path, font=font, cmap=cmap, content=b"BT /F1 12 Tf <00010203040506> Tj ET")
+
+        assert document_index.extract_text(path) == [("page 1", "fffiflffifflstst")]
+
+    def test_range_increments_only_last_destination_byte(self, pdf_reader):
+        """Sequential range destinations retain every UTF-16BE prefix code unit."""
+        cmap = pdf_reader._read_cmap(
+            b"2 beginbfrange <10> <12> <00660066> <20> <21> <d840dc3e> endbfrange"
+        )
+
+        assert [cmap.decode(bytes([code])) for code in (0x10, 0x11, 0x12)] == ["ff", "fg", "fh"]
+        assert [cmap.decode(bytes([code])) for code in (0x20, 0x21)] == ["\U0002003e", "\U0002003f"]
+
+    @pytest.mark.parametrize("mapped", [False, True], ids=["encoding", "to-unicode"])
+    def test_mapped_spaces_do_not_double_gap_spaces(self, pdf_reader, mapped):
+        """A decoded leading space consumes a gap even when its code is not 32."""
+        font = pdf_reader._Font()
+        if mapped:
+            font.unicode = pdf_reader._read_cmap(b"1 beginbfchar <80> <00200078> endbfchar")
+            expected = "a x"
+        else:
+            font.encoding = {128: "space"}
+            expected = "a "
+        text = pdf_reader._Text()
+        state = pdf_reader._Graphics(font=font, size=12)
+        text.show(b"a", state)
+        text.gap = 3
+        text.show(b"\x80", state)
+
+        assert "".join(text.pieces) == expected
+
+    def test_raw_space_mapped_to_a_letter_keeps_gap(self, pdf_reader):
+        """Code 32 does not suppress a gap when its decoded text starts with a letter."""
+        font = pdf_reader._Font()
+        font.unicode.chars[b" "] = "x"
+        text = pdf_reader._Text()
+        state = pdf_reader._Graphics(font=font, size=12)
+        text.show(b"a", state)
+        text.gap = 3
+        text.show(b" ", state)
+
+        assert "".join(text.pieces) == "a x"
+
+    @pytest.mark.parametrize("code_bytes, raw, advance", [
+        (1, b" ", 8), (1, b"\x80", 6), (2, b"\x00 ", 6),
+    ], ids=["single-byte-32", "mapped-space", "two-byte-32"])
+    def test_word_spacing_uses_single_byte_32(self, pdf_reader, code_bytes, raw, advance):
+        """Tw applies to single-byte code 32 regardless of the code's Unicode destination."""
+        font = pdf_reader._Font(code_bytes=code_bytes, default=0.5)
+        font.unicode.chars = {b" ": "x", b"\x80": " ", b"\x00 ": " "}
+        text = pdf_reader._Text()
+        text.show(raw, pdf_reader._Graphics(font=font, size=12, word_space=2))
+
+        assert text.matrix.e == advance
+
+    def test_large_cmap_range_stays_compact(self, pdf_reader):
+        """A hostile range cannot allocate storage for all its covered codes or carry a byte."""
+        import tracemalloc
+
+        tracemalloc.start()
+        try:
+            cmap = pdf_reader._read_cmap(b"1 beginbfrange <00000000> <ffffffff> <0041> endbfrange")
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        assert peak < 100_000
+        assert cmap.decode(b"\0\0\0\0") == "A"
+        assert cmap.decode(b"\0\0\0\xbe") == "ÿ"
+        assert cmap.decode(b"\0\0\0\xbf") is None
+        assert cmap.decode(b"\0\0") is None
 
 
 class TestPdfPages:
