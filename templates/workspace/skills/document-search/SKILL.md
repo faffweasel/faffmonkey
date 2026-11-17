@@ -28,7 +28,7 @@ search churn rate Q3
 search invoice --limit 5
 ```
 
-Terms are matched as keywords (implicit AND), not as a natural-language question: search for "churn rate", not "what was our churn rate". Results show the source file's path from the workspace root, a location hint (sheet and rows, or part), and a snippet:
+Terms are matched as keywords (implicit AND), not as a natural-language question: search for "churn rate", not "what was our churn rate". Results show the source file's path from the workspace root, a location hint (page, sheet and rows, or part), and a snippet:
 
 ```
 [documents/reports/q3-review.md (part 2)]

@@ -7,12 +7,12 @@ describes where in the document the text came from ("page 2", "Sheet1 rows
 from __future__ import annotations
 
 import csv
-import io
 import re
 import zipfile
-import zlib
 from pathlib import Path
 from xml.etree import ElementTree
+
+from pdf_reader import read_pdf
 
 _CSV_BATCH_ROWS = 50
 
@@ -30,7 +30,7 @@ def extract_text(path: Path) -> list[tuple[str, str]]:
     if ext == ".xlsx":
         return _extract_xlsx(path)
     if ext == ".pdf":
-        return _extract_pdf(path)
+        return read_pdf(path)
     raise ValueError(f"unsupported extension: {ext}")
 
 
@@ -121,72 +121,3 @@ def _extract_xlsx(path: Path) -> list[tuple[str, str]]:
                 locator = f"{sheet_name} rows {start + 1}-{start + len(batch)}"
                 segments.append((locator, "\n".join(batch)))
     return segments
-
-
-_PDF_STREAM_RE = re.compile(rb"stream\r?\n(.*?)endstream", re.DOTALL)
-_PDF_TEXT_OP_RE = re.compile(
-    rb"\((?P<lit>(?:[^()\\]|\\.)*)\)\s*Tj"
-    rb"|\[(?P<arr>(?:[^\[\]\\]|\\.)*)\]\s*TJ",
-    re.DOTALL,
-)
-_PDF_ARRAY_STRING_RE = re.compile(rb"\((?:[^()\\]|\\.)*\)", re.DOTALL)
-_PDF_ESCAPES = {
-    b"n": b"\n", b"r": b"\r", b"t": b"\t", b"b": b"\b", b"f": b"\f",
-    b"(": b"(", b")": b")", b"\\": b"\\",
-}
-
-
-def _decode_pdf_string(raw: bytes) -> str:
-    out = bytearray()
-    i = 0
-    while i < len(raw):
-        ch = raw[i:i + 1]
-        if ch == b"\\" and i + 1 < len(raw):
-            nxt = raw[i + 1:i + 2]
-            if nxt in _PDF_ESCAPES:
-                out += _PDF_ESCAPES[nxt]
-                i += 2
-                continue
-            if nxt.isdigit():
-                octal = raw[i + 1:i + 4]
-                digits = bytes(c for c in octal if chr(c).isdigit())
-                if digits:
-                    try:
-                        out.append(int(digits, 8) % 256)
-                    except ValueError:
-                        pass
-                    i += 1 + len(digits)
-                    continue
-            i += 2
-            continue
-        out += ch
-        i += 1
-    return out.decode("latin-1", errors="replace")
-
-
-def _extract_pdf(path: Path) -> list[tuple[str, str]]:
-    """Best-effort text extraction: decompress streams, pull Tj/TJ operator
-    strings. Handles plain and FlateDecode content streams; CID-encoded fonts
-    and encrypted PDFs produce little or nothing."""
-    data = path.read_bytes()
-    pieces: list[str] = []
-    for match in _PDF_STREAM_RE.finditer(data):
-        stream = match.group(1)
-        try:
-            stream = zlib.decompress(stream)
-        except zlib.error:
-            pass
-        for op in _PDF_TEXT_OP_RE.finditer(stream):
-            lit = op.group("lit")
-            if lit is not None:
-                pieces.append(_decode_pdf_string(lit))
-                continue
-            arr = op.group("arr")
-            if arr is not None:
-                for s in _PDF_ARRAY_STRING_RE.finditer(arr):
-                    pieces.append(_decode_pdf_string(s.group(0)[1:-1]))
-    text = "".join(pieces)
-    text = re.sub(r"[ \t]+", " ", text).strip()
-    if not text:
-        return []
-    return [("", text)]

@@ -1,5 +1,6 @@
 """Tests for the document-search built-in skill scripts."""
 
+import base64
 import hashlib
 import importlib.util
 import json
@@ -18,6 +19,11 @@ import pytest
 _SCRIPTS = (
     Path(__file__).resolve().parent.parent
     / "templates" / "workspace" / "skills" / "document-search" / "scripts"
+)
+_PDF_FONT = b"/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>"
+_PDF_WIDTH_FONT = (
+    b"/Font << /F1 << /Type /Font /Subtype /Type1 /FirstChar 32 /Widths ["
+    + b"500 " * 95 + b"] >> >>"
 )
 
 
@@ -50,10 +56,12 @@ def document_index(workspace: Path) -> ModuleType:
         "WORKSPACE": str(workspace),
         "SKILL_DATA": str(workspace / "skills-data/document-search"),
     }):
-        spec = importlib.util.spec_from_file_location("extract", _SCRIPTS / "extract.py")
-        extract = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(extract)
-        with patch.dict(sys.modules, {"extract": extract}):
+        with patch.dict(sys.modules):
+            for name in ("pdf_reader", "extract"):
+                spec = importlib.util.spec_from_file_location(name, _SCRIPTS / f"{name}.py")
+                module = importlib.util.module_from_spec(spec)
+                sys.modules[name] = module
+                spec.loader.exec_module(module)
             spec = importlib.util.spec_from_file_location("document_index", _SCRIPTS / "index.py")
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
@@ -100,16 +108,67 @@ def _write_xlsx(path: Path) -> None:
         zf.writestr("xl/worksheets/sheet1.xml", sheet)
 
 
-def _write_pdf(path: Path, text: str = "the kraken awakens in the harbour") -> None:
-    stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode()
-    compressed = zlib.compress(stream)
-    body = (
-        b"%PDF-1.4\n"
-        b"1 0 obj << /Length " + str(len(compressed)).encode()
-        + b" /Filter /FlateDecode >>\nstream\n"
-        + compressed
-        + b"\nendstream\nendobj\n"
-        b"%%EOF\n"
+def _write_pdf(
+    path: Path, text: str = "the kraken awakens in the harbour", *,
+    content: bytes | None = None, font: bytes = _PDF_FONT, tagged: bool = False,
+) -> None:
+    stream = content if content is not None else f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode()
+    _write_pdf_objects(path, [
+        (1, b"<< /Type /Catalog /Pages 2 0 R "
+            + (b"/MarkInfo << /Marked true >> " if tagged else b"") + b">>"),
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] "
+            b"/Resources << " + font + b" >> >>"),
+        (3, b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"),
+        (4, _pdf_stream(zlib.compress(stream), b"/Filter /FlateDecode")),
+    ])
+
+
+def _pdf_stream(data: bytes, entries: bytes = b"") -> bytes:
+    return (
+        b"<< /Length " + str(len(data)).encode() + b" " + entries + b" >>\nstream\n"
+        + data + b"\nendstream"
+    )
+
+
+def _write_pdf_objects(
+    path: Path, objects: list[tuple[int, bytes]], trailer: bytes = b"",
+    compressed: dict[int, tuple[int, int]] | None = None,
+) -> None:
+    """Write PDF objects with classic or compressed-object cross-references."""
+    body = bytearray(b"%PDF-1.7\n")
+    offsets = {}
+    for number, value in objects:
+        offsets[number] = len(body)
+        body.extend(f"{number} 0 obj\n".encode() + value + b"\nendobj\n")
+    startxref = len(body)
+    size = max(offsets) + 1
+    if compressed:
+        xref_number = max(size, max(compressed) + 1)
+        size = xref_number + 1
+        offsets[xref_number] = startxref
+        entries = bytearray()
+        for number in range(size):
+            if number in compressed:
+                kind, (first, second) = 2, compressed[number]
+            elif number in offsets:
+                kind, first, second = 1, offsets[number], 0
+            else:
+                kind, first, second = 0, 0, 65535
+            entries.extend(bytes([kind]) + first.to_bytes(4, "big") + second.to_bytes(2, "big"))
+        attributes = f"/Type /XRef /Size {size} /Root 1 0 R /W [1 4 2] ".encode() + trailer
+        body.extend(f"{xref_number} 0 obj\n".encode() + _pdf_stream(bytes(entries), attributes))
+        body.extend(f"\nendobj\nstartxref\n{startxref}\n%%EOF\n".encode())
+        path.write_bytes(body)
+        return
+    body.extend(f"xref\n0 {size}\n0000000000 65535 f \n".encode())
+    for number in range(1, size):
+        if number in offsets:
+            body.extend(f"{offsets[number]:010} 00000 n \n".encode())
+        else:
+            body.extend(b"0000000000 65535 f \n")
+    body.extend(
+        f"trailer\n<< /Size {size} /Root 1 0 R ".encode() + trailer
+        + f">>\nstartxref\n{startxref}\n%%EOF\n".encode()
     )
     path.write_bytes(body)
 
@@ -152,7 +211,7 @@ class TestIndexAndSearch:
         assert result.returncode == 0, result.stderr
 
         result = _run_script(workspace, "search", ["kraken", "harbour"])
-        assert "[documents/story.pdf]" in result.stdout
+        assert "[documents/story.pdf (page 1)]" in result.stdout
 
     def test_unchanged_files_not_reindexed(self, workspace):
         (workspace / "documents" / "a.txt").write_text("alpha beta gamma")
@@ -203,6 +262,334 @@ class TestIndexAndSearch:
         result = _run_script(ws, "index")
         assert result.returncode == 0
         assert (ws / "documents").is_dir()
+
+
+class TestPdfPages:
+    @pytest.mark.parametrize("content", [
+        b"BT /F1 12 Tf (one) Tj 1 0 Tm 0 -14 Td (two) Tj ET",
+        b"BT /F1 12 Tf (one) Tj ET Q BT /F1 12 Tf 0 -14 Td (two) Tj ET",
+    ], ids=["malformed-operator", "unmatched-restore"])
+    def test_invalid_content_operators_are_skipped(self, workspace, document_index, content):
+        """An invalid operator leaves state intact and preserves subsequent text."""
+        path = workspace / "documents/invalid-operators.pdf"
+        _write_pdf(path, content=content)
+
+        assert document_index.extract_text(path) == [("page 1", "one\ntwo")]
+
+    @pytest.mark.parametrize("tagged, expected", [
+        (False, "one twothreefour"), (True, "onetwothreefour"),
+    ], ids=["untagged", "tagged"])
+    def test_tj_word_gaps(self, workspace, document_index, tagged, expected):
+        """TJ displacements supply word gaps only in untagged documents."""
+        path = workspace / "documents/gaps.pdf"
+        _write_pdf(path, tagged=tagged, content=(
+            b"BT /F1 12 Tf [(one) -200 (two) -100 (three) 50 (four)] TJ ET"
+        ))
+
+        assert document_index.extract_text(path) == [("page 1", expected)]
+
+    @pytest.mark.parametrize("font, offset, expected", [
+        (_PDF_WIDTH_FONT, b"21.6", "one two"),
+        (_PDF_WIDTH_FONT, b"19.2", "onetwo"),
+        (_PDF_FONT, b"21.6", "onetwo"),
+    ], ids=["word-gap", "kerning-gap", "unknown-width"])
+    def test_moves_between_shows(self, workspace, document_index, font, offset, expected):
+        """Only known advances allow word spaces to be inferred from positioning."""
+        path = workspace / "documents/moves.pdf"
+        _write_pdf(path, font=font, content=(
+            b"BT /F1 12 Tf (one) Tj 1 0 0 1 " + offset + b" 0 Tm (two) Tj ET"
+        ))
+
+        assert document_index.extract_text(path) == [("page 1", expected)]
+
+    @pytest.mark.parametrize("content, expected", [
+        (b"(one) Tj 4.8 Ts (two) Tj", "onetwo"),
+        (b"(one) Tj 0 4.8 Td (two) Tj", "onetwo"),
+        (b"(one) Tj 0 6.1 Td (two) Tj", "one\ntwo"),
+        (b"(one) Tj 4.8 Ts /F1 6 Tf (two) Tj", "onetwo"),
+        (b"/F1 6 Tf (one) Tj 4.8 Ts /F1 12 Tf (two) Tj", "onetwo"),
+        (b"(o) Tj 1 0 0 1 6 0 Tm (n) Tj 6 0 Td (e) Tj", "one"),
+        (b"(one) Tj ET BT /F1 12 Tf 1 0 0 1 18 0 Tm (two) Tj", "onetwo"),
+        (b"[(one ) -200 (two)] TJ", "one two"),
+        (b"[(one) -200 ( two)] TJ", "one two"),
+        (b"2 Tc (one) Tj 1 0 0 1 24 0 Tm (two) Tj", "onetwo"),
+        (b"3 Tw (one ) Tj 1 0 0 1 27 0 Tm (two) Tj", "one two"),
+        (b"50 Tz (one) Tj 1 0 0 1 10.8 0 Tm (two) Tj", "one two"),
+        (b"2 0 0 2 0 0 Tm (one) Tj 1 0 0 1 0 10 Tm (two) Tj", "onetwo"),
+    ], ids=[
+        "text-rise", "raised-show", "new-line", "smaller-superscript", "larger-font",
+        "individual-glyph-moves", "same-height-text-objects",
+        "trailing-space", "leading-space", "character-spacing", "word-spacing",
+        "horizontal-scale", "scaled-font-height",
+    ])
+    def test_glyph_positions(self, workspace, document_index, content, expected):
+        """Glyph origins, heights and advances determine text boundaries."""
+        path = workspace / "documents/positions.pdf"
+        _write_pdf(path, font=_PDF_WIDTH_FONT, content=b"BT /F1 12 Tf " + content + b" ET")
+
+        assert document_index.extract_text(path) == [("page 1", expected)]
+
+    @pytest.mark.parametrize("operator", [b"T* (two) Tj", b"(two) '", b'0 0 (two) "'])
+    def test_leading_moves_to_next_line(self, workspace, document_index, operator):
+        """All next-line operators use the leading in text state."""
+        path = workspace / "documents/leading.pdf"
+        _write_pdf(path, content=b"BT /F1 12 Tf 14 TL (one) Tj " + operator + b" ET")
+
+        assert document_index.extract_text(path) == [("page 1", "one\ntwo")]
+
+    def test_ctm_places_text_objects(self, workspace, document_index):
+        """CTM translations separate otherwise identical text objects vertically."""
+        path = workspace / "documents/ctm.pdf"
+        _write_pdf(path, content=(
+            b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (one) Tj ET "
+            b"1 0 0 1 0 20 cm BT /F1 12 Tf 1 0 0 1 0 0 Tm (two) Tj ET"
+        ))
+
+        assert document_index.extract_text(path) == [("page 1", "one\ntwo")]
+
+    @pytest.mark.parametrize("change", [
+        b"1 0 0 1 0 20 cm", b"/F1 48 Tf",
+    ], ids=["ctm", "font-size"])
+    def test_graphics_restore(self, workspace, document_index, change):
+        """Q restores the CTM and text state saved by q."""
+        path = workspace / "documents/restore.pdf"
+        _write_pdf(path, font=_PDF_WIDTH_FONT, content=(
+            b"/F1 12 Tf 12 TL BT (anchor ) Tj ET q " + change + b" Q BT (a b) Tj "
+            b"1 0 0 1 21.6 0 Tm (c) Tj T* (d) Tj ET"
+        ))
+
+        assert document_index.extract_text(path) == [("page 1", "anchor a b c\nd")]
+
+    @pytest.mark.parametrize("matrix, content", [
+        (b"1 0 0 1 0 20", b""),
+        (b"1 0 0 1 0 10", b"2 0 0 2 0 0 cm"),
+    ], ids=["translation", "concatenated-scale"])
+    def test_form_matrix_and_restore(self, workspace, document_index, matrix, content):
+        """Forms concatenate their matrix and restore caller graphics state afterward."""
+        path = workspace / "documents/form-matrix.pdf"
+        _write_pdf_objects(path, [
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            (3, b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << "
+                + _PDF_FONT + b" /XObject << /Form 5 0 R >> >> >>"),
+            (4, _pdf_stream(content + b" BT /F1 12 Tf 1 0 0 1 0 0 Tm (one) Tj ET "
+                            b"/Form Do BT 1 0 0 1 0 0 Tm (three) Tj ET")),
+            (5, _pdf_stream(b"BT 1 0 0 1 0 0 Tm (two) Tj ET 48 Ts", b"/Type /XObject "
+                            b"/Subtype /Form /BBox [0 0 100 100] /Matrix [" + matrix + b"]")),
+        ])
+
+        assert document_index.extract_text(path) == [("page 1", "one\ntwo\nthree")]
+
+    @pytest.mark.parametrize("font, content, expected", [
+        (b"/Font << /F1 << /Type /Font /Subtype /Type3 /FirstChar 97 /Widths [250 250] "
+         b"/FontMatrix [.002 0 0 .002 0 0] >> >>",
+         b"(a) Tj 1 0 0 1 7.2 0 Tm (b) Tj", "ab"),
+        (b"/Font << /F1 << /Type /Font /Subtype /Type0 /Encoding /Identity-H "
+         b"/DescendantFonts [<< /W [97 [500] 98 99 500] >>] >> >>",
+         b"<00610062> Tj 1 0 0 1 15.6 0 Tm <0063> Tj", "\x00a\x00b \x00c"),
+        (b"/Font << /F1 << /Type /Font /Subtype /Type0 /Encoding /Identity-H "
+         b"/DescendantFonts [<< /DW 500 >>] >> >>",
+         b"<0061> Tj 1 0 0 1 9.6 0 Tm <0062> Tj", "\x00a \x00b"),
+        (b"/Font << /F1 << /Type /Font /Subtype /Type0 /Encoding /Identity-V "
+         b"/DescendantFonts [<< >>] >> >>",
+         b"<0061> Tj 1 0 0 1 15.6 0 Tm <0062> Tj", "\x00a \x00b"),
+        (_PDF_WIDTH_FONT,
+         b"<01> Tj 1 0 0 1 20 0 Tm (b) Tj", "\x01b"),
+    ], ids=["type3-matrix", "cid-widths", "cid-default", "cid-implicit-default",
+            "missing-character-width"])
+    def test_font_advances(self, workspace, document_index, font, content, expected):
+        """Font dictionaries provide advances in their specified units and code widths."""
+        path = workspace / "documents/widths.pdf"
+        _write_pdf(path, font=font, content=b"BT /F1 12 Tf " + content + b" ET")
+
+        assert document_index.extract_text(path) == [("page 1", expected)]
+
+    def test_page_tree_order_and_search_locator(self, workspace, document_index):
+        """Kids order determines locators, including pages that contain no text."""
+        path = workspace / "documents/ordered.pdf"
+        _write_pdf_objects(path, [
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, b"<< /Type /Pages /Kids [6 0 R 5 0 R] /Count 3 /MediaBox [0 0 612 792] "
+                b"/Resources << " + _PDF_FONT + b" >> >>"),
+            (3, b"<< /Type /Page /Parent 6 0 R /Contents [8 0 R 9 0 R] >>"),
+            (4, b"<< /Type /Page /Parent 6 0 R >>"),
+            (5, b"<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>"),
+            (6, b"<< /Type /Pages /Parent 2 0 R /Kids [4 0 R 3 0 R] /Count 2 >>"),
+            (7, _pdf_stream(b"BT /F1 12 Tf (last page) Tj ET")),
+            (8, _pdf_stream(b"BT /F1 12 Tf (obsolete) Tj ET")),
+            (9, _pdf_stream(b"(in order) Tj ET")),
+            (8, _pdf_stream(b"BT /F1 12 Tf (narwhal ) Tj")),
+            (10, _pdf_stream(b"BT /F1 12 Tf (unreferenced text) Tj ET")),
+        ])
+
+        assert document_index.extract_text(path) == [
+            ("page 2", "narwhal in order"), ("page 3", "last page"),
+        ]
+        result = _run_script(workspace, "search", ["narwhal"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "[documents/ordered.pdf (page 2)]\n  narwhal in order\n"
+
+    def test_nested_forms_use_page_and_form_resources(self, workspace, document_index):
+        """Forms expand at Do using their own resources or the page's resources."""
+        path = workspace / "documents/forms.pdf"
+        form = b"/Type /XObject /Subtype /Form /BBox [0 0 100 100] "
+        _write_pdf_objects(path, [
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] "
+                b"/Resources << " + _PDF_FONT + b" /XObject << /Outer 6 0 R /Leaf 9 0 R >> >> >>"),
+            (3, b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>"),
+            (4, b"<< /Type /Page /Parent 2 0 R /Contents 10 0 R "
+                b"/Resources << " + _PDF_FONT + b" /XObject << /Outer 11 0 R >> >> >>"),
+            (5, _pdf_stream(b"BT /F1 12 Tf (before) Tj ET /Outer Do /Outer Do BT /F1 12 Tf (after) Tj ET")),
+            (6, _pdf_stream(b"BT /F1 12 Tf 0 -12 Td (outer) Tj ET /Inner Do", form
+                            + b"/Resources << " + _PDF_FONT
+                            + b" /XObject << /Inner 7 0 R /Leaf 8 0 R >> >>")),
+            (7, _pdf_stream(b"BT /F1 12 Tf 0 -24 Td (inner) Tj ET /Leaf Do", form + b"/Resources null")),
+            (8, _pdf_stream(b"BT /F1 12 Tf (wrong scope) Tj ET", form)),
+            (9, _pdf_stream(b"BT /F1 12 Tf 0 -36 Td (leaf) Tj ET", form)),
+            (10, _pdf_stream(b"/Outer Do")),
+            (11, _pdf_stream(b"BT /F1 12 Tf (local) Tj ET", form + b"/Resources << " + _PDF_FONT + b" >>")),
+        ])
+
+        assert document_index.extract_text(path) == [
+            ("page 1", "before\nouter\ninner\nleaf\nouter\ninner\nleaf\nafter"),
+            ("page 2", "local"),
+        ]
+
+    def test_page_structure_in_object_stream(self, workspace, document_index):
+        """Compressed objects supply the catalog, page tree and page dictionaries."""
+        path = workspace / "documents/compressed.pdf"
+        members = [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] "
+            b"/Resources << " + _PDF_FONT + b" >> >>",
+            b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
+            b"<< /Type /Page /Parent 2 0 R >>",
+        ]
+        header = bytearray()
+        contents = bytearray()
+        for number, member in enumerate(members, 1):
+            header.extend(f"{number} {len(contents)} ".encode())
+            contents.extend(member + b"\n")
+        payload = bytes(header + contents)
+        # PNG Up rows, one byte per row; each byte is relative to the prior row.
+        predicted = bytes(v for i, ch in enumerate(payload)
+                          for v in (2, (ch - (payload[i - 1] if i else 0)) % 256))
+        packed = base64.a85encode(zlib.compress(predicted).hex().encode() + b">") + b"~>"
+        entries = (
+            f"/Type /ObjStm /N 4 /First {len(header)} ".encode()
+            + b"/Filter [/ASCII85Decode /ASCIIHexDecode /FlateDecode] "
+            b"/DecodeParms [null null << /Predictor 12 /Columns 1 >>]"
+        )
+        _write_pdf_objects(path, [
+            (3, b"<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>"),
+            (5, _pdf_stream(b"BT /F1 12 Tf (compressed structure) Tj ET")),
+            (6, _pdf_stream(b"BT /F1 12 Tf (obsolete page) Tj ET")),
+            (10, _pdf_stream(packed, entries)),
+        ], compressed={number: (10, number - 1) for number in range(1, 5)})
+
+        assert document_index.extract_text(path) == [("page 1", "compressed structure")]
+
+    def test_literal_and_hex_strings(self, workspace, document_index):
+        """Text-showing operators decode PDF string syntax and join TJ strings exactly."""
+        path = workspace / "documents/strings.pdf"
+        stream = (
+            b"BT /F1 12 Tf 12 TL (a\\t(b (c) \\(d\\)) \\101\\040caf\\351 con\\\r\ntinued \\\\) Tj "
+            b"[<20> (he) -20 <78> <2>] TJ (single) ' 0 0 <646f75626c65> \" "
+            b"<205c6e> Tj ( endstream) Tj ET"
+        )
+        _write_pdf_objects(path, [
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] "
+                b"/Resources << " + _PDF_FONT + b" >> >>"),
+            (3, b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"),
+            (4, b"<< /Length 5 0 R >>\nstream\n" + stream + b"\nendstream"),
+            (5, str(len(stream)).encode()),
+        ])
+
+        assert document_index.extract_text(path) == [
+            ("page 1", "a (b (c) (d)) A café continued \\ hex \nsingle\ndouble \\n endstream"),
+        ]
+
+    def test_text_positioning_keeps_lines_separate(self, workspace, document_index):
+        """Positioning and text-object boundaries prevent adjacent words from merging."""
+        path = workspace / "documents/lines.pdf"
+        _write_pdf_objects(path, [
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] "
+                b"/Resources << " + _PDF_FONT + b" >> >>"),
+            (3, b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"),
+            (4, _pdf_stream(
+                b"BT /F1 12 Tf (first) Tj 0 -12 Td (second) Tj 0 -12 TD (third) Tj "
+                b"1 0 0 1 0 0 Tm (fourth) Tj T* (fifth) Tj ET BT /F1 12 Tf (sixth) Tj ET",
+            )),
+        ])
+
+        assert document_index.extract_text(path) == [
+            ("page 1", "first\nsecond\nthird\nfourth\nfifth\nsixth"),
+        ]
+
+    def test_wrong_cross_reference_table_is_ignored(self, workspace, document_index):
+        """Object scanning recovers pages despite incorrect cross-reference offsets."""
+        path = workspace / "documents/wrong-xref.pdf"
+        _write_pdf(path)
+        body = path.read_bytes()
+        prefix, table = body.split(b"xref\n", 1)
+        lines = table.splitlines(keepends=True)
+        for i in range(2, 6):
+            lines[i] = b"0000000001 00000 n \n"
+        path.write_bytes(prefix + b"xref\n" + b"".join(lines))
+
+        assert document_index.extract_text(path) == [
+            ("page 1", "the kraken awakens in the harbour"),
+        ]
+
+    def test_no_page_list_is_reported_and_never_searched(self, workspace, document_index):
+        """Unattached text streams cannot become searchable document text."""
+        path = workspace / "documents/no-pages.pdf"
+        _write_pdf_objects(path, [(1, _pdf_stream(b"BT (unattached) Tj ET"))])
+
+        with pytest.raises(ValueError, match="^no pages found$"):
+            document_index.extract_text(path)
+        result = _run_script(workspace, "index")
+        assert result.returncode == 0, result.stderr
+        assert "documents/no-pages.pdf: ValueError: no pages found\n" in result.stdout
+        result = _run_script(workspace, "search", ["unattached"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.startswith("No matches.\n")
+
+    def test_encrypted_pdf_is_reported(self, workspace, document_index):
+        """An encryption dictionary is an explicit unreadable-file reason."""
+        path = workspace / "documents/encrypted.pdf"
+        _write_pdf_objects(path, [
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>"),
+            (3, b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"),
+            (4, _pdf_stream(b"BT (ciphertext) Tj ET")),
+            (5, b"<< /Filter /Standard /V 1 /R 2 /O <00> /U <00> /P -4 >>"),
+        ], trailer=b"/Encrypt 5 0 R ")
+
+        with pytest.raises(ValueError, match="^encrypted PDF$"):
+            document_index.extract_text(path)
+        result = _run_script(workspace, "index")
+        assert result.returncode == 0, result.stderr
+        assert "documents/encrypted.pdf: ValueError: encrypted PDF\n" in result.stdout
+
+    def test_unsupported_content_filter_is_reported(self, workspace, document_index):
+        """Unreadable content names the unsupported filter instead of indexing raw bytes."""
+        path = workspace / "documents/unsupported.pdf"
+        _write_pdf_objects(path, [
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>"),
+            (3, b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"),
+            (4, _pdf_stream(b"\x80", b"/Filter /RunLengthDecode")),
+        ])
+
+        with pytest.raises(ValueError, match="RunLengthDecode"):
+            document_index.extract_text(path)
+        result = _run_script(workspace, "index")
+        assert result.returncode == 0, result.stderr
+        assert "documents/unsupported.pdf: ValueError: unsupported PDF filter: RunLengthDecode\n" in result.stdout
 
 
 class TestSearchRefresh:

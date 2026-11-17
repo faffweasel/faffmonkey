@@ -29,10 +29,10 @@ Supported formats: `.md`, `.txt`, `.csv`, `.xlsx`, `.pdf`.
   once it changes or the index is deleted.
 - A file that cannot be read is not tried again until it changes. `index` lists
   every file not read in full, with the reason.
-- PDF extraction is best-effort stdlib parsing: plain and FlateDecode text
-  streams work; scanned images, encrypted PDFs, and CID-encoded fonts yield
-  little or nothing. If a PDF matters and doesn't index, convert it to text
-  or markdown.
+- PDFs are read page by page with a standard-library reader, and results name
+  the page. An encrypted PDF, or one whose page list cannot be found, is listed
+  by `index` as not read. Scanned pages and CID-encoded fonts yield little or
+  nothing. If a PDF matters and doesn't index, convert it to text or markdown.
 - XLSX cell values come from the shared-strings table and inline strings;
   formulas index as their last computed value.
 
