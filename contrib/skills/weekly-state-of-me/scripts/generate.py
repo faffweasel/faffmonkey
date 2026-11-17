@@ -121,7 +121,7 @@ changed, write "No proposal this week."]
 [Invoke the image action with an abstract prompt per SKILL.md. A skip line
 means write "Visual journal skipped." A failure means write
 "Visual journal failed." and the reason.]
-{core_section}{world_section}
+{core_section}{world_section}{now_section}
 ---
 
 Generated: {generated}
@@ -147,6 +147,20 @@ phrases between the user and me that have stuck. Look too for lines the
 week contradicts. WORLD.md changes only when my life does. Make each
 change in WORLD.md with file_edit, then list it here: the old line,
 then the new one. If nothing changed, write "No changes this week."]
+"""
+
+NOW_SECTION = """
+## Part 9: Now
+
+[To be written: read NOW.md against this week's daily logs and this
+reflection's Part 3, Relationship. Look for lines the week contradicts
+or no longer supports, and what started to matter this week and is
+missing. Keep each label as written, brackets included. A line about
+how things stand between the user and me changes only when Part 3
+found that something changed between us, not with a passing mood.
+Change, add or remove individual lines in NOW.md with file_edit, never
+by rewriting the whole file. List each change here: the old line, then
+the new one. If nothing changed, write "No changes this week."]
 """
 
 
@@ -176,6 +190,7 @@ def main() -> int:
     )
     has_world = (WORKSPACE / "WORLD.md").is_file()
     has_core = (WORKSPACE / "CORE.md").is_file()
+    has_now = (WORKSPACE / "NOW.md").is_file()
 
     output.write_text(SCAFFOLD.format(
         today=today,
@@ -187,6 +202,7 @@ def main() -> int:
         issues_section=issues_section,
         core_section=CORE_SECTION if has_core else "",
         world_section=WORLD_SECTION if has_world else "",
+        now_section=NOW_SECTION if has_now else "",
         generated=now.isoformat(timespec="seconds"),
     ), encoding="utf-8")
     print(str(output))

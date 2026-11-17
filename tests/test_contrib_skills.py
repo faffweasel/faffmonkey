@@ -3805,6 +3805,27 @@ then the new one. If nothing changed, write "No changes this week."]""" in conte
         assert ("## Part 7:" in content) == core_exists
         assert content.index("## Part 8:") < content.index("Generated:")
 
+    def test_now_section(self, tmp_path: Path) -> None:
+        """Part 9 requires NOW.md and follows Part 8 before the closing separator and Generated."""
+        without = tmp_path / "without"
+        without.mkdir()
+        (without / "WORLD.md").touch()
+        result = self._run_generate(without)
+        assert result.returncode == 0, result.stderr
+        content = Path(result.stdout.strip()).read_text()
+        assert "## Part 9:" not in content
+
+        workspace = tmp_path / "with"
+        workspace.mkdir()
+        (workspace / "WORLD.md").touch()
+        (workspace / "NOW.md").touch()
+        result = self._run_generate(workspace)
+        assert result.returncode == 0, result.stderr
+        content = Path(result.stdout.strip()).read_text()
+        assert content.index("## Part 8:") < content.index("## Part 9: Now")
+        assert content.index("## Part 9: Now") < content.rindex("\n---\n")
+        assert content.rindex("\n---\n") < content.index("Generated:")
+
     def test_scaffold_has_no_relationship_file(self, tmp_path: Path) -> None:
         """Relationship reflection stays prose without a separate memory file."""
         result = self._run_generate(tmp_path)

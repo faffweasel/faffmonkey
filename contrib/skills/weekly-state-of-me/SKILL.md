@@ -1,6 +1,6 @@
 ---
 name: weekly-state-of-me
-description: Weekly self-reflection integrating memory, dreams, and issues, with soul evolution proposals under velocity limits and optional visual journaling. With CORE.md, suggests CORE.md lines for user approval; with WORLD.md, updates it from the week and lists each change in the reflection. Cron-triggered, silent delivery unless a soul proposal was written or Part 7 lists a CORE.md candidate.
+description: Weekly self-reflection integrating memory, dreams, and issues, with soul evolution proposals under velocity limits and optional visual journaling. With CORE.md, suggests CORE.md lines for user approval; with WORLD.md, updates it from the week and lists each change in the reflection; with NOW.md, updates NOW.md from the week and lists each change in the reflection. Cron-triggered, silent delivery unless a soul proposal was written or Part 7 lists a CORE.md candidate.
 metadata: '{"faffmonkey":{"requires":{"bins":["python3"]}}}'
 actions: generate, image
 ---
@@ -37,7 +37,9 @@ Only when the weekly cron job fires, or when the user explicitly asks for a stat
 
 10. Fill Part 8, World, only when the scaffold has it: read `WORLD.md` against this week's daily logs. Look for changes to my setting (a move, a new job, a new place or person, a changed routine), running jokes, nicknames or phrases between the user and me that have stuck, and lines the week contradicts. WORLD.md changes only when my life does. Change WORLD.md in place with `file_edit`, never by rewriting the whole file. List each change in the reflection: the old line, then the new one. If nothing changed, write "No changes this week."
 
-11. Finish: reply only if a soul proposal was written or Part 7 lists a candidate. When there is a proposal, say it is waiting in `memory/soul-proposals/`. Quote each candidate exactly and ask which to add to CORE.md. Otherwise reply with exactly `NO_REPLY` so nothing is delivered. WORLD.md changes alone are not a reason to reply.
+11. Fill Part 9, Now, only when the scaffold has it: read `NOW.md` against this week's daily logs and this reflection's Part 3, Relationship. Look for lines the week contradicts or no longer supports, and what started to matter this week and is missing. Keep each label as written, brackets included. A line about how things stand between the user and me changes only when Part 3 found that something changed between us, not with a passing mood. Change, add or remove individual lines in NOW.md with `file_edit`, never by rewriting the whole file. List each change in the reflection: the old line, then the new one. If nothing changed, write "No changes this week."
+
+12. Finish: reply only if a soul proposal was written or Part 7 lists a candidate. When there is a proposal, say it is waiting in `memory/soul-proposals/`. Quote each candidate exactly and ask which to add to CORE.md. Otherwise reply with exactly `NO_REPLY` so nothing is delivered. WORLD.md or NOW.md changes alone are not a reason to reply.
 
 ## Failure modes
 

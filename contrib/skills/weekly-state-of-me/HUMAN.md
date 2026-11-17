@@ -6,6 +6,8 @@ happens only through proposals you review; never by direct edits.
 When CORE.md exists at the workspace root, the reflection also
 suggests CORE.md lines for you to approve. With WORLD.md, it updates the
 file from the week's daily logs and lists each change in the reflection.
+With NOW.md, Part 9 reviews it against the week and Part 3, Relationship,
+updates individual lines and lists each change in the reflection.
 
 ## After installation
 
@@ -37,7 +39,8 @@ Add the cron job to `workspace/config/jobs.json`:
 `session: "agent"` is required (the reflection reads and writes workspace
 files). Delivery is effectively silent: the agent replies `NO_REPLY` unless
 a soul proposal was written or the reflection lists a CORE.md candidate,
-and cron suppresses `NO_REPLY` messages. WORLD.md changes alone stay silent.
+and cron suppresses `NO_REPLY` messages. WORLD.md or NOW.md changes alone
+stay silent.
 
 Use a capable model slot; this needs reasoning, not just coherence. Add
 `"model": "<slot>"` to route it.
@@ -62,7 +65,7 @@ including accepted or rejected proposals. Acceptance is not tracked
 automatically and does not reset the count. Editing a proposal file refreshes
 its age in the count.
 
-## Core candidates and world updates
+## Core candidates, world and now updates
 
 With CORE.md at the workspace root, Part 7 suggests at most two
 shared moments as `YYYY-MM-DD: what happened`, excluding moments already in
@@ -75,6 +78,17 @@ including lasting shared jokes, nicknames and phrases, and contradictions.
 It changes individual lines in place with `file_edit`, never rewrites the
 whole file, and records each old line followed by its new line in the
 reflection. If nothing changed, it writes
+"No changes this week."
+
+With NOW.md at the workspace root, Part 9 checks it against the week's
+daily logs and the reflection's Part 3, Relationship. It looks for lines
+the week contradicts or no longer supports, and what started to matter
+this week and is missing. Each label stays as written, brackets included.
+A line about how things stand between you and the agent changes only
+when Part 3 found that something changed between you, not with a passing
+mood. The agent changes, adds or removes individual lines with `file_edit`,
+never rewrites the whole file, and records each old line followed by its
+new line in the reflection. If nothing changed, it writes
 "No changes this week."
 
 ## Optional integrations
