@@ -379,11 +379,7 @@ def _handle_skill(
     output, attachments, _ = skill_invoke(
         workspace, name, action, action_args, tz=tz, state_dir=state_dir,
     )
-    text = "".join(
-        line for line in output.splitlines(keepends=True)
-        if not line.lstrip().startswith("MEDIA:")
-    )
-    return OutboundMessage(text=text, attachments=attachments)
+    return OutboundMessage(text=output, attachments=attachments)
 
 
 def _handle_cron(args: str, workspace: Path | None = None, state_dir: Path | None = None) -> str:

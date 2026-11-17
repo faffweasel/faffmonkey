@@ -2,7 +2,7 @@
 
 Uses a reference image and a natural-language edit prompt built from mood,
 shot, setting, and clothing, with current state from NOW.md unless disabled.
-Prints a MEDIA: line on success.
+Prints the run's attachment prefix and output path on success.
 
 Usage:
     selfie.py --prompt "at a night market, neon lights" --shot full-body
@@ -262,12 +262,16 @@ def generate_selfie(
         return None
 
     # The edit command may correct the extension; trust its MEDIA line if present
+    media_prefix = os.environ.get("MEDIA_PREFIX", "MEDIA:")
     actual_path = str(out_path)
     for line in result.stdout.splitlines():
-        if line.strip().startswith("MEDIA:"):
-            actual_path = line.split("MEDIA:", 1)[1].strip()
+        stripped = line.strip()
+        for prefix in (media_prefix, "MEDIA:"):
+            if stripped.startswith(prefix):
+                actual_path = stripped[len(prefix):].strip()
+                break
 
-    print(f"MEDIA: {actual_path}")
+    print(f"{media_prefix} {actual_path}")
     return actual_path
 
 

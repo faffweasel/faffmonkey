@@ -73,6 +73,6 @@ post-dream --dream-file memory/dreams/YYYY-MM-DD.md --dream-index N
 
 An image also needs `dreamImages` enabled and intensity at or above `dreamImageThreshold`. A missing or unknown medium skips the image and prints the valid names on stderr. No image prompt means no image, regardless of score.
 
-The script writes the intensity/mood header into the file, adding the medium only when an image command is attempted, counts the dream against tonight's limit, and forwards high-intensity summaries (5+) to the preconscious buffer if that skill is installed. Images use dated paths in `memory/dreams/images/`; a successful command prints a `MEDIA:` line. A dream that never reaches post-dream is not counted, so the nightly limit is a count of dreams written, not of attempts.
+The script writes the intensity/mood header into the file, adding the medium only when an image command is attempted, counts the dream against tonight's limit, and forwards high-intensity summaries (5+) to the preconscious buffer if that skill is installed. Images use dated paths in `memory/dreams/images/`; a successful image is attached by the runtime. A dream that never reaches post-dream is not counted, so the nightly limit is a count of dreams written, not of attempts.
 
 7. Reply with one line, `dreamed: <topic prompt>`, and stop. The job's deliver mode is `none`, so nothing reaches the user; the line is only what a manual `faff cron run` prints.

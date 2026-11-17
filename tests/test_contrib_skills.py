@@ -66,6 +66,30 @@ class TestSelfie:
             "IMAGE_EDIT_CMD": shlex.join([sys.executable, str(fake)]),
         }
 
+    @pytest.mark.parametrize(("media_prefix", "command_uses_prefix"), [
+        (None, False),
+        ("MEDIA-" + "b" * 32 + ":", False),
+        ("MEDIA-" + "b" * 32 + ":", True),
+    ])
+    def test_command_path_is_reemitted_with_run_prefix(
+        self, tmp_path, selfie_env, media_prefix, command_uses_prefix,
+    ):
+        """Command paths survive either wire format and acquire the caller's prefix."""
+        if media_prefix is not None:
+            selfie_env["MEDIA_PREFIX"] = media_prefix
+        prefix = media_prefix or "MEDIA:"
+        command_prefix = prefix if command_uses_prefix else "MEDIA:"
+        fake = tmp_path / "fake edit.py"
+        fake.write_text(fake.read_text().replace(
+            "print(f'MEDIA: {args.output}')",
+            f"print({command_prefix!r} + ' corrected.webp')",
+        ))
+
+        result = _run("selfie", "selfie.py", ["--prompt", "at a desk"], selfie_env)
+
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == f"{prefix} corrected.webp"
+
     @pytest.mark.parametrize("absolute", [False, True])
     def test_output_inside_workspace(self, tmp_path, selfie_env, absolute):
         """The edit command receives the reference and an output inside the workspace."""
@@ -1296,14 +1320,19 @@ class TestOpenRouterImage:
         assert result.returncode == 1
         assert "OPENROUTER_API_KEY" in result.stderr
 
+    @pytest.mark.parametrize("media_prefix", [None, "MEDIA-" + "b" * 32 + ":"])
     def test_generate_writes_image_and_media_line(
-        self, monkeypatch, tmp_path, capsys,
+        self, monkeypatch, tmp_path, capsys, media_prefix,
     ):
         import base64
         from unittest.mock import MagicMock, patch as mock_patch
 
         gen = self._import_generate(monkeypatch, tmp_path)
         monkeypatch.setenv("OPENROUTER_API_KEY", "key")
+        if media_prefix is None:
+            monkeypatch.delenv("MEDIA_PREFIX", raising=False)
+        else:
+            monkeypatch.setenv("MEDIA_PREFIX", media_prefix)
 
         payload = {
             "choices": [{"message": {"images": [{
@@ -1323,7 +1352,7 @@ class TestOpenRouterImage:
             gen.generate_image("a cat", str(out_path))
 
         assert out_path.read_bytes() == b"PNGDATA"
-        assert f"MEDIA: {out_path}" in capsys.readouterr().out
+        assert f"{media_prefix or 'MEDIA:'} {out_path}" in capsys.readouterr().out
 
     def test_seed_supplies_generation_default(self, monkeypatch, tmp_path):
         gen = self._import_generate(monkeypatch, tmp_path)
@@ -1352,6 +1381,20 @@ class TestOpenRouterImage:
 
 
 class TestVeniceMedia:
+    @pytest.mark.parametrize("media_prefix", [None, "MEDIA-" + "b" * 32 + ":"])
+    def test_media_line_uses_run_prefix(self, monkeypatch, tmp_path, capsys, media_prefix):
+        """Saved media uses the runtime's prefix, with a standalone command fallback."""
+        mod = self._load_venice_script(monkeypatch, tmp_path)
+        if media_prefix is None:
+            monkeypatch.delenv("MEDIA_PREFIX", raising=False)
+        else:
+            monkeypatch.setenv("MEDIA_PREFIX", media_prefix)
+        capsys.readouterr()
+
+        mod.print_media_line(tmp_path / "image.png")
+
+        assert capsys.readouterr().out == f"\n{media_prefix or 'MEDIA:'} {tmp_path / 'image.png'}\n"
+
     def test_all_scripts_have_help(self):
         for script in ("venice-image", "venice-edit", "venice-upscale", "venice-video"):
             result = _run("venice-ai-media", f"{script}.py", ["--help"], {})
@@ -3111,6 +3154,30 @@ class TestWordDaily:
 
 
 class TestDreaming:
+    @pytest.mark.parametrize(("media_prefix", "command_uses_prefix"), [
+        (None, False),
+        ("MEDIA-" + "b" * 32 + ":", False),
+        ("MEDIA-" + "b" * 32 + ":", True),
+    ])
+    def test_command_path_is_reemitted_with_run_prefix(
+        self, tmp_path, dream_image_env, dream_file, media_prefix, command_uses_prefix,
+    ):
+        """Dream images preserve a command's actual path and authenticate the final line."""
+        if media_prefix is not None:
+            dream_image_env["MEDIA_PREFIX"] = media_prefix
+        prefix = media_prefix or "MEDIA:"
+        command_prefix = prefix if command_uses_prefix else "MEDIA:"
+        fake = tmp_path / "fake image.py"
+        with fake.open("a") as stream:
+            stream.write(f"print({command_prefix!r} + ' corrected.webp')\n")
+
+        result = self._post(
+            dream_image_env, dream_file, image_prompt="Blue rain.", medium="oil",
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert f"{prefix} corrected.webp" in result.stdout.splitlines()
+
     @pytest.fixture
     def dream_env(self, tmp_path):
         data = tmp_path / "skills-data" / "dreaming"
@@ -3576,14 +3643,27 @@ class TestWeeklyStateOfMe:
         assert f"Visual journal skipped: journalImages is off in {config}" in result.stdout
         assert not (tmp_path / "image-args.json").exists()
 
-    @pytest.mark.parametrize("media_line", ["", "MEDIA: provider-image.png"])
+    @pytest.mark.parametrize(("media_prefix", "command_marker"), [
+        (None, "none"),
+        (None, "plain"),
+        ("MEDIA-" + "b" * 32 + ":", "none"),
+        ("MEDIA-" + "b" * 32 + ":", "plain"),
+        ("MEDIA-" + "b" * 32 + ":", "current"),
+    ])
     def test_image_passes_prompt_and_dated_output(
-        self, tmp_path: Path, image_env: dict[str, str], media_line: str,
+        self, tmp_path: Path, image_env: dict[str, str], media_prefix, command_marker,
     ) -> None:
         """Opted-in images receive the prompt and the reflection's local date."""
         config = Path(image_env["SKILL_DATA"]) / "state-of-me-config.json"
         config.parent.mkdir(parents=True)
         config.write_text('{"journalImages": true}\n')
+        if media_prefix is not None:
+            image_env["MEDIA_PREFIX"] = media_prefix
+        prefix = media_prefix or "MEDIA:"
+        media_line = ""
+        if command_marker != "none":
+            marker = prefix if command_marker == "current" else "MEDIA:"
+            media_line = f"{marker} provider-image.png"
         if media_line:
             fake = tmp_path / "fake image.py"
             with fake.open("a") as stream:
@@ -3599,7 +3679,8 @@ class TestWeeklyStateOfMe:
             "--prompt", prompt, "--output", str(output),
         ]
         assert output.read_bytes() == b"fake png"
-        assert result.stdout.strip() == (media_line or f"MEDIA: {output}")
+        expected_path = "provider-image.png" if media_line else str(output)
+        assert result.stdout.strip() == f"{prefix} {expected_path}"
 
     @pytest.mark.parametrize("command", [None, "", " \t "])
     def test_image_without_command_skips(

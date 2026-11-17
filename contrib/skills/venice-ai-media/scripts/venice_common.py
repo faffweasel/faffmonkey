@@ -159,8 +159,8 @@ def validate_model(api_key: str, model: str, model_type: str = "image") -> tuple
 
 
 def print_media_line(filepath: Path) -> None:
-    """Print MEDIA: line for agent auto-attach."""
-    print(f"\nMEDIA: {filepath.as_posix()}")
+    """Print the run's attachment directive, or a plain path marker outside a run."""
+    print(f"\n{os.environ.get('MEDIA_PREFIX', 'MEDIA:')} {filepath.as_posix()}")
 
 
 def get_mime_type(filename: str) -> str:

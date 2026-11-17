@@ -542,9 +542,10 @@ class TestHeartbeatTick:
         (skill / "scripts").mkdir(parents=True)
         (skill / "SKILL.md").write_text("---\nname: picture\ndescription: Make an image\n---\n")
         (skill / "scripts" / "run.py").write_text(
+            "import os\n"
             "from pathlib import Path\n"
             "Path('heartbeat.png').write_bytes(b'heartbeat')\n"
-            "print('MEDIA: heartbeat.png')\n"
+            "print(os.environ['MEDIA_PREFIX'], 'heartbeat.png')\n"
         )
         from faffmonkey.runtime.skills import invoke
 

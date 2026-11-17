@@ -852,9 +852,11 @@ read on demand; never loaded implicitly.
 **Invocation.** Actions map to script filenames (`index` runs
 `scripts/index.py`; no name translation, so action names must match
 files exactly). Scripts run via `python3` subprocess with the parent
-environment plus `WORKSPACE`, `SKILL_DATA`, `TZ`, and any command-seam
-entries. stdout is the tool result; `MEDIA: <path>` lines become
-outbound attachments. Frontmatter can gate a skill on required env vars
+environment plus `WORKSPACE`, `SKILL_DATA`, `TZ`, a `MEDIA_PREFIX` made
+fresh for each run, and any command-seam entries. stdout is the tool result.
+A stdout line starting with that run's `MEDIA_PREFIX` names a file to attach
+and is left out of the text; any other line, a plain `MEDIA:` one included,
+is text. Frontmatter can gate a skill on required env vars
 or binaries; unmet requirements exclude it from the catalog. Skills are
 live on creation: no enable/disable, delete the directory to remove.
 
@@ -879,13 +881,15 @@ Installing a skill does not create cron jobs. See
 (image generation, image editing) are wired through named commands in
 `state/commands.json`, injected into skill subprocess environments on
 every invocation. Keys are env-var style; runtime-owned names
-(WORKSPACE, PATH, LD_*, ...) are reserved. Consumers treat an unset
+(WORKSPACE, MEDIA_PREFIX, PATH, LD_*, ...) are reserved. Consumers treat an unset
 command as capability-not-available and skip gracefully. Media
-commands take `--prompt`/`--output` (edit adds `--input`) and print
-`MEDIA: <path>`. Those paths ride the `ToolResult` out to the reply as
+commands take `--prompt`/`--output` (edit adds `--input`) and print the output
+path after `MEDIA:` or after the run's prefix, for the skill that called
+them, which prints its own line with the run's prefix. Those paths ride the
+`ToolResult` out to the reply as
 channel attachments, so a generated image is sent rather than merely
 named. A direct `/skill <name> <action>` run sends the same files with
-its reply, even when the script exits non-zero, and leaves the `MEDIA:`
+its reply, even when the script exits non-zero, and leaves those
 lines out of the reply text. Cron announcements, including the heartbeat's
 agent turn, send the skill's files with the delivered message too. Files
 share the text's delivery conditions: `announce` and an answer other than
@@ -924,8 +928,9 @@ conversation, completion-only), `none` (no LLM; runs the skill's `run`
 script directly, zero tokens). A skill's `run` script is its unattended entry
 point: it takes no arguments, keeps its settings and state in
 `SKILL_DATA`, and prints either `NO_REPLY` or a message. With `announce`
-the message is delivered with its `MEDIA:` lines removed and their files
-attached; the recorded conversation also leaves those lines out.
+the message is delivered with the lines carrying the run's `MEDIA_PREFIX`
+removed and their files attached; the recorded conversation also leaves
+those lines out.
 `NO_REPLY` sends neither text nor files, which
 makes a `none` job a zero-token watch; empty output is recorded as a
 failed run.
@@ -1314,7 +1319,7 @@ Defence in depth, from the outside in:
    redacted before it is stored or sent to the model, and every
    message before it reaches a channel (replies, goal updates, cron
    deliveries). Redaction covers text; a file a skill attaches to a
-   reply (a MEDIA line) is sent as it is. Everything capture and
+   reply is sent as it is. Everything capture and
    rollover send to the memory model, including the conversation and
    the logs and files they read,
    is redacted, so a key pasted into chat does not reach memory files.

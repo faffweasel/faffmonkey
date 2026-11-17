@@ -107,11 +107,14 @@ def _run_image_cmd(cmd: list[str], out_path: Path, timeout: int = 180) -> None:
         print(f"dream image failed: {result.stderr}", file=sys.stderr)
         return
 
+    media_prefix = os.environ.get("MEDIA_PREFIX", "MEDIA:")
     for line in result.stdout.splitlines():
-        if line.strip().startswith("MEDIA:"):
-            print(line.strip())
-            return
-    print(f"MEDIA: {out_path}")
+        stripped = line.strip()
+        for prefix in (media_prefix, "MEDIA:"):
+            if stripped.startswith(prefix):
+                print(f"{media_prefix} {stripped[len(prefix):].strip()}")
+                return
+    print(f"{media_prefix} {out_path}")
 
 
 def generate_image(

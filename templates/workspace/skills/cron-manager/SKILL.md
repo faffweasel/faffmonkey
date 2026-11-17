@@ -88,7 +88,7 @@ args: ["status"]
 | `isolated` | Fresh context, cron bootstrap, single completion. No tools. | Independent runs: summaries, checks, reminders. |
 | `main` | Runs in the active main session with full conversation context. No tools. Output appears in the conversation. | Jobs that must reference the ongoing conversation. |
 | `agent` | Ephemeral tool-capable session: can invoke skills, read and write files, run shell. Fresh context, nothing persisted, permission prompts auto-denied, standard loop budgets apply. `model` routes the whole turn. | Default. Any job that needs tools or skill invocation: composing from skill output, writing files, multi-step work. |
-| `none` | No agent, no LLM call. Runs the skill's `run` script directly via subprocess. Zero tokens. Fails if the skill has no `run` script. With `announce`, the script's output is the message, with `MEDIA:` lines removed and their files attached; `NO_REPLY` sends neither text nor files. | Sensors, reminders, decay and indexing scripts. |
+| `none` | No agent, no LLM call. Runs the skill's `run` script directly via subprocess. Zero tokens. Fails if the skill has no `run` script. With `announce`, the script's output is the message, with its attachment lines removed and their files attached; `NO_REPLY` sends neither text nor files. | Sensors, reminders, decay and indexing scripts. |
 
 Only `agent` can use tools. If the prompt asks the agent to invoke a skill or touch files, the session must be `agent`; in `isolated` or `main` it will have no tools and can only answer from context.
 

@@ -1359,11 +1359,7 @@ def _run_none(
         raise SkillFailed(f"skill {job.skill!r} failed: {output.strip()[:500]}")
     if attachments is not None:
         attachments.extend(files)
-    text = "".join(
-        line for line in output.splitlines(keepends=True)
-        if not line.lstrip().startswith("MEDIA:")
-    )
-    return text, TokenUsage()
+    return output, TokenUsage()
 
 
 # -- main scheduler --

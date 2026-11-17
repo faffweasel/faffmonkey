@@ -24,7 +24,7 @@ generate --check                                        account and model diagno
 analyze image.png "Describe what you see"               vision analysis
 ```
 
-Leave `--output` off unless the user named a file: the skill dates the file and keeps it with the other generated media. The `MEDIA:` line attaches the file to your reply automatically. Describe the image in a sentence when sending; do not narrate the generation process.
+Leave `--output` off unless the user named a file: the skill dates the file and keeps it with the other generated media. The file is attached to your reply automatically. Describe the image in a sentence when sending; do not narrate the generation process.
 
 ## Failure handling
 

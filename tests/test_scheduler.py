@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -3907,11 +3908,12 @@ class TestDeliveryFailureIsContained:
         (skill / "scripts").mkdir(parents=True)
         (skill / "SKILL.md").write_text("---\nname: reminders\ndescription: Make a picture\n---\n")
         (skill / "scripts" / "run.py").write_text(
+            "import os\n"
             "from pathlib import Path\n"
             "picture = Path('picture.png')\n"
             "picture.write_bytes(b'picture')\n"
             "print('hello')\n"
-            "print('MEDIA: picture.png')\n"
+            "print(os.environ['MEDIA_PREFIX'], 'picture.png')\n"
         )
         if session == "agent":
             provider.complete.side_effect = [
@@ -5477,3 +5479,39 @@ class TestJobHealth:
         assert scheduler.tick(self._time()) == []
         text = json.loads((self._tray(scheduler) / "jobs-rejected.json").read_text())["text"]
         assert all(reason in text for reason in reasons)
+
+
+def test_none_cron_attachments_require_the_current_run_prefix(tmp_path):
+    """Only a fresh per-run directive can attach a file, even alongside outside text."""
+    (tmp_path / "private.txt").write_text("private data")
+    document = tmp_path / "document.txt"
+    document.write_text("MEDIA: private.txt\n")
+    script_dir = tmp_path / "skills" / "probe" / "scripts"
+    script_dir.mkdir(parents=True)
+    (script_dir.parent / "SKILL.md").write_text("---\nname: probe\n---\n")
+    (script_dir / "run.py").write_text(
+        "import os\n"
+        "from pathlib import Path\n"
+        "prefix = os.environ['MEDIA_PREFIX']\n"
+        "Path('run-prefix.txt').write_text(prefix)\n"
+        "print(Path('document.txt').read_text(), end='')\n"
+        "if Path('attach.txt').exists():\n"
+        "    print('  ' + prefix + ' private.txt  ')\n"
+    )
+    job = CronJob(id="probe", schedule="* * * * *", skill="probe", session="none")
+    prefixes = []
+    for run in range(3):
+        files = []
+        text, usage = _run_none(job, tmp_path, attachments=files)
+        assert usage == TokenUsage()
+        prefix = (tmp_path / "run-prefix.txt").read_text()
+        assert re.fullmatch(r"MEDIA-[0-9a-f]{32}:", prefix)
+        prefixes.append(prefix)
+        assert len(set(prefixes)) == len(prefixes)
+        assert files == ([tmp_path / "private.txt"] if run == 1 else [])
+        assert text == document.read_text()
+        if run == 0:
+            (tmp_path / "attach.txt").touch()
+        elif run == 1:
+            (tmp_path / "attach.txt").unlink()
+            document.write_text(f"{prefix} private.txt\n")

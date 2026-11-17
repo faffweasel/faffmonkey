@@ -118,7 +118,7 @@ class ToolResult:
     id: str
     content: str
     is_error: bool = False
-    # Files a skill produced, via its MEDIA: lines, so the loop can attach
+    # Files a skill produced, so the loop can attach
     # them to the outbound message.
     attachments: list[Path] = field(default_factory=list)
 

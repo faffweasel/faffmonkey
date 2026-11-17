@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -21,7 +22,7 @@ _BANNED_CHARS = frozenset({"/", "\\", os.sep})
 
 _COMMAND_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _RESERVED_COMMAND_KEYS = frozenset({
-    "WORKSPACE", "SKILL_DATA", "TZ", "PATH", "HOME",
+    "WORKSPACE", "SKILL_DATA", "MEDIA_PREFIX", "TZ", "PATH", "HOME",
     "PYTHONPATH", "PYTHONHOME", "LD_PRELOAD", "LD_LIBRARY_PATH",
     "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
 })
@@ -164,13 +165,13 @@ def load_full(workspace: Path, skill_name: str) -> str | None:
     return skill_md.read_text()
 
 
-def parse_media_lines(output: str, workspace: Path) -> list[Path]:
+def parse_media_lines(output: str, workspace: Path, media_prefix: str) -> list[Path]:
     attachments: list[Path] = []
     workspace_resolved = workspace.resolve()
     for line in output.splitlines():
         stripped = line.strip()
-        if stripped.startswith("MEDIA:"):
-            path_str = stripped[len("MEDIA:"):].strip()
+        if stripped.startswith(media_prefix):
+            path_str = stripped[len(media_prefix):].strip()
             if path_str:
                 path = Path(path_str)
                 if not path.is_absolute():
@@ -249,11 +250,13 @@ def invoke(
 
     # commands.json entries override inherited env for non-reserved keys;
     # runtime-owned vars always win
+    media_prefix = f"MEDIA-{secrets.token_hex(16)}:"
     env = {
         **os.environ,
         **load_commands(state_dir),
         "WORKSPACE": str(workspace),
         "SKILL_DATA": str(skill_data),
+        "MEDIA_PREFIX": media_prefix,
         "TZ": tz,
     }
 
@@ -283,7 +286,13 @@ def invoke(
     except OSError as e:
         return f"skill {skill_name}/{action} error: {e}", [], True
 
-    output = stdout
+    attachments = parse_media_lines(stdout, workspace, media_prefix)
+    # Consume the run's attachment directives before returning text to any
+    # caller. Other prefixes can come from documents and remain plain text.
+    output = "".join(
+        line for line in stdout.splitlines(keepends=True)
+        if not line.strip().startswith(media_prefix)
+    )
     if stderr:
         output += ("\n" if output else "") + stderr
 
@@ -291,6 +300,6 @@ def invoke(
     if is_error:
         output += f"\n[exit code: {proc.returncode}]"
 
-    attachments = parse_media_lines(stdout, workspace)
-
-    return output or "(no output)", attachments, is_error
+    if not stdout and not output:
+        output = "(no output)"
+    return output, attachments, is_error

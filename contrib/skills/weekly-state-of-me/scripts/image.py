@@ -63,11 +63,14 @@ def main() -> int:
             print(reason, file=sys.stderr)
         return 1
 
+    media_prefix = os.environ.get("MEDIA_PREFIX", "MEDIA:")
     for line in result.stdout.splitlines():
-        if line.strip().startswith("MEDIA:"):
-            print(line.strip())
-            return 0
-    print(f"MEDIA: {output}")
+        stripped = line.strip()
+        for prefix in (media_prefix, "MEDIA:"):
+            if stripped.startswith(prefix):
+                print(f"{media_prefix} {stripped[len(prefix):].strip()}")
+                return 0
+    print(f"{media_prefix} {output}")
     return 0
 
 

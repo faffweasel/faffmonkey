@@ -30,7 +30,7 @@ Arguments:
 - `--no-now`: ignores NOW.md for both clothing and mood. Dreaming passes this automatically so dream images use the dream's clothing and mood.
 - `--output`: output path inside the workspace; relative paths start at the workspace root. Paths resolving outside it, including symlinks, are refused. Otherwise files land in `shared/selfies/`.
 
-The script prints a `MEDIA:` line on success; the image is attached to your reply automatically. Describe the moment in a sentence when you send it, do not narrate the generation process.
+On success the image is attached to your reply automatically. Describe the moment in a sentence when you send it, do not narrate the generation process.
 
 NOW.md is read once from the workspace root. Labels `Wearing` and `Mood` can include a bracketed note before the colon, such as `Mood (how you feel right now): content (since 14:00)`. A different label beginning with the same word is ignored. Values have any trailing `(since ...)` removed before use.
 

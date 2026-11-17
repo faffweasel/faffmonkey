@@ -163,7 +163,7 @@ def generate_image(prompt: str, output_path: str, input_image_path: str | None =
 
         print(f"Saved: {output_path}")
         append_prompt_log(output_path, prompt, model)
-        print(f"\nMEDIA: {output_path}")
+        print(f"\n{os.environ.get('MEDIA_PREFIX', 'MEDIA:')} {output_path}")
         return output_path
 
     except (KeyError, IndexError) as e:

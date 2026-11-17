@@ -26,7 +26,7 @@ venice-upscale img.png [--scale 1-4] [--enhance --enhance-prompt "..."]
 venice-video --image img.png --prompt "motion" [--duration 5s] [--resolution 720p] [--audio]
 ```
 
-All commands print a `MEDIA:` line so the file attaches to your reply. Without `--output`, files land under `shared/media/`. `--list-models` on image/edit/video shows what the account can use.
+Every command attaches its file to your reply. Without `--output`, files land under `shared/media/`. `--list-models` on image/edit/video shows what the account can use.
 
 ## Behaviour
 

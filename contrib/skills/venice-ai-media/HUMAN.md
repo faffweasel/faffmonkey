@@ -38,7 +38,7 @@ weekly-state-of-me, add to `state/commands.json`:
 ```
 
 Both accept the seam contract (`--prompt/--output`, edit adds `--input`) and
-print `MEDIA:` lines.
+print the output path for the skill that called them.
 
 ## Configuration (optional)
 
