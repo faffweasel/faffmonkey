@@ -1,4 +1,4 @@
-"""Index workspace/documents/ into SQLite FTS5 for document-search.
+"""Index workspace documents/ and shared/ into SQLite FTS5 for document-search.
 
 Crawls supported files (md, txt, csv, xlsx, pdf), extracts text, chunks it,
 and stores chunks in FTS5 at SKILL_DATA/index.sqlite. Files are re-indexed
@@ -69,6 +69,12 @@ def init_db(db_path: Path) -> sqlite3.Connection:
             VALUES ('delete', old.chunk_id, old.content, old.locator, old.source_file);
         END
     """)
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 1:
+        # Workspace-relative names require rebuilding the cached document paths.
+        conn.execute("DELETE FROM chunks")
+        conn.execute("DELETE FROM files")
+        conn.execute("PRAGMA user_version=1")
+        conn.commit()
     return conn
 
 
@@ -137,7 +143,7 @@ def _reindex_file(conn: sqlite3.Connection, rel: str, path: Path, content_hash: 
     return len(chunks)
 
 
-def main() -> int:
+def index_documents(*, quiet: bool = False) -> None:
     DOCS_DIR.mkdir(parents=True, exist_ok=True)
     conn = init_db(DB_PATH)
 
@@ -149,24 +155,25 @@ def main() -> int:
     seen: set[str] = set()
     indexed = unchanged = 0
     chunk_count = 0
-    for path in sorted(DOCS_DIR.rglob("*")):
-        if not path.is_file() or path.is_symlink():
-            continue
-        if path.suffix.lower() not in SUPPORTED_EXTENSIONS:
-            continue
-        rel = path.relative_to(DOCS_DIR).as_posix()
-        seen.add(rel)
-        content_hash = _file_hash(path)
-        if known.get(rel) == content_hash:
-            unchanged += 1
-            continue
-        n = _reindex_file(conn, rel, path, content_hash)
-        if n:
-            indexed += 1
-            chunk_count += n
-        # Commit per file so an unexpected failure later in the crawl keeps
-        # everything indexed so far instead of throwing the run away.
-        conn.commit()
+    for directory in (DOCS_DIR, WORKSPACE / "shared"):
+        for path in sorted(directory.rglob("*")):
+            if not path.is_file() or path.is_symlink():
+                continue
+            if path.suffix.lower() not in SUPPORTED_EXTENSIONS:
+                continue
+            rel = path.relative_to(WORKSPACE).as_posix()
+            seen.add(rel)
+            content_hash = _file_hash(path)
+            if known.get(rel) == content_hash:
+                unchanged += 1
+                continue
+            n = _reindex_file(conn, rel, path, content_hash)
+            if n:
+                indexed += 1
+                chunk_count += n
+            # Commit per file so an unexpected failure later in the crawl keeps
+            # everything indexed so far instead of throwing the run away.
+            conn.commit()
 
     removed = 0
     for rel in set(known) - seen:
@@ -176,12 +183,12 @@ def main() -> int:
 
     conn.commit()
     conn.close()
-    print(
-        f"indexed {indexed} file(s) ({chunk_count} chunks), "
-        f"{unchanged} unchanged, {removed} removed"
-    )
-    return 0
+    if not quiet:
+        print(
+            f"indexed {indexed} file(s) ({chunk_count} chunks), "
+            f"{unchanged} unchanged, {removed} removed"
+        )
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    index_documents()

@@ -148,7 +148,7 @@ request stays until they ask the agent to forget it.
 `workspace/documents/` is the exchange directory: the agent puts
 anything it writes for you there (AGENTS.md tells it to), anything you
 drop there is readable by its file tools, and the document-search
-skill indexes it. Channel uploads land in `workspace/shared/inbox/`.
+skill indexes it. Channel uploads land in `workspace/shared/inbox/`, which document-search covers too.
 
 ## Cron
 

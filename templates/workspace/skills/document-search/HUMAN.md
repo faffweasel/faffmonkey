@@ -1,22 +1,25 @@
 # document-search: setup and notes
 
-Keyword search over documents you drop into `workspace/documents/`. FTS5 only,
+Keyword search over documents in `workspace/documents/` and `workspace/shared/`,
+including uploads in `workspace/shared/inbox/`. FTS5 only,
 no embeddings, no network, no dependencies.
 
 ## Use
 
-1. Put files in `workspace/documents/` (subdirectories are fine).
+1. Put files in `workspace/documents/` or `workspace/shared/` (subdirectories are fine).
 2. Ask the agent about them, or tell it "index my documents".
 
 Supported formats: `.md`, `.txt`, `.csv`, `.xlsx`, `.pdf`.
 
 ## How it works
 
-- `index` walks `documents/`, extracts text, chunks it (~1500 chars), and
+- `index` walks `documents/` and `shared/`, extracts text, chunks it (~1500 chars), and
   stores it in SQLite FTS5 at `skills-data/document-search/index.sqlite`.
   Files are only re-read when their content changes; deleted files are pruned.
-- `search` runs a keyword query (BM25 ranked). Query terms are quoted, so
-  FTS5 syntax in queries has no effect.
+- `search` updates the index before running a keyword query (BM25 ranked);
+  no `index` run is needed first. Results name files by their path from the
+  workspace root, such as `documents/report.pdf` or `shared/inbox/report.pdf`.
+  Query terms are quoted, so FTS5 syntax in queries has no effect.
 
 ## Limits
 

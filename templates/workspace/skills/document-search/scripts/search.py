@@ -1,24 +1,14 @@
-"""Search the document index built by index.py.
+"""Refresh and search the document index built by index.py.
 
 Usage: search.py <query terms...> [--limit N]
 """
 from __future__ import annotations
 
 import argparse
-import os
 import sqlite3
 import sys
-from pathlib import Path
 
-_workspace_env = os.environ.get("WORKSPACE", "")
-if not _workspace_env:
-    print("error: WORKSPACE not set", file=sys.stderr)
-    sys.exit(1)
-WORKSPACE = Path(_workspace_env).resolve()
-SKILL_DATA = Path(
-    os.environ.get("SKILL_DATA", "") or WORKSPACE / "skills-data" / "document-search",
-)
-DB_PATH = SKILL_DATA / "index.sqlite"
+from index import DB_PATH, index_documents
 
 _SNIPPET_WORDS = 60
 
@@ -42,15 +32,12 @@ def main() -> int:
     ap.add_argument("--limit", type=int, default=8)
     args = ap.parse_args()
 
-    if not DB_PATH.is_file():
-        print("No index yet. Run the index action first.", file=sys.stderr)
-        return 1
-
     query = _fts_query(args.terms)
     if not query:
         print("Empty query.", file=sys.stderr)
         return 1
 
+    index_documents(quiet=True)
     limit = max(1, min(args.limit, 25))
     conn = sqlite3.connect(str(DB_PATH))
     try:
