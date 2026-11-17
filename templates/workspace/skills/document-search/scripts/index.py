@@ -144,7 +144,7 @@ def _file_hash(path: Path) -> str:
 
 def _reindex_file(
     conn: sqlite3.Connection, rel: str, path: Path, content_hash: str,
-    max_text_mb: float,
+    max_file_mb: float, max_text_mb: float,
 ) -> int:
     conn.execute("DELETE FROM chunks WHERE source_file = ?", (rel,))
     conn.execute(
@@ -155,7 +155,7 @@ def _reindex_file(
     )
     conn.commit()
     try:
-        segments = extract_text(path)
+        segments = extract_text(path, max_file_mb=max_file_mb)
     except Exception as e:
         # Catch format-specific parser errors broadly so one corrupt or
         # misnamed file cannot abort indexing.
@@ -228,7 +228,7 @@ def index_documents(*, quiet: bool = False) -> int:
             if known.get(rel) == content_hash:
                 unchanged += 1
                 continue
-            n = _reindex_file(conn, rel, path, content_hash, max_text_mb)
+            n = _reindex_file(conn, rel, path, content_hash, max_file_mb, max_text_mb)
             if n:
                 indexed += 1
                 chunk_count += n

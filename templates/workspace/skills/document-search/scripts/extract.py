@@ -1,6 +1,6 @@
 """Text extraction for document-search. Stdlib only.
 
-extract_text(path) returns a list of (locator, text) segments, where locator
+extract_text(path, *, max_file_mb) returns (locator, text) segments, where locator
 describes where in the document the text came from ("page 2", "Sheet1 rows
 2-51", "" for whole-file formats).
 """
@@ -19,7 +19,7 @@ _CSV_BATCH_ROWS = 50
 SUPPORTED_EXTENSIONS = {".md", ".txt", ".csv", ".xlsx", ".pdf"}
 
 
-def extract_text(path: Path) -> list[tuple[str, str]]:
+def extract_text(path: Path, *, max_file_mb: float) -> list[tuple[str, str]]:
     """Extract text segments from a supported document. Raises ValueError on
     unsupported or unreadable files."""
     ext = path.suffix.lower()
@@ -30,7 +30,7 @@ def extract_text(path: Path) -> list[tuple[str, str]]:
     if ext == ".xlsx":
         return _extract_xlsx(path)
     if ext == ".pdf":
-        return read_pdf(path)
+        return read_pdf(path, max_unpacked_bytes=int(max_file_mb * 3.2 * 1024 * 1024))
     raise ValueError(f"unsupported extension: {ext}")
 
 

@@ -25,15 +25,17 @@ Supported formats: `.md`, `.txt`, `.csv`, `.xlsx`, `.pdf`.
 
 - `max_file_mb` (default 20) and `max_text_mb` (default 2) in
   `workspace/skills-data/document-search/config.json` set the largest file read
-  and the most text kept from one file. A raised text limit applies to a file
-  once it changes or the index is deleted.
+  and the most text kept from one file. A PDF may unpack to at most 3.2 times
+  `max_file_mb` (64 MB at the default). A raised text or unpacked limit applies
+  to a file once it changes or the index is deleted.
 - A file that cannot be read is not tried again until it changes. `index` lists
   every file not read in full, with the reason.
 - PDFs are read page by page with a standard-library reader, and results name
-  the page. An encrypted PDF, or one whose page list cannot be found, is listed
-  by `index` as not read. Scanned pages yield nothing, and text in a font that
-  carries no character map may come out garbled. If a PDF matters and doesn't
-  index, convert it to text or markdown.
+  the page. An encrypted PDF, one whose page list cannot be found, and one
+  over a reading limit (more than 100,000 objects, forms nested more than 16
+  deep, more than 60 seconds) are listed by `index` as not read. Scanned pages
+  yield nothing, and text in a font that carries no character map may come out
+  garbled. If a PDF matters and doesn't index, convert it to text or markdown.
 - XLSX cell values come from the shared-strings table and inline strings;
   formulas index as their last computed value.
 

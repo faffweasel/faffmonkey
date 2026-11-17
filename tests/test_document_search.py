@@ -8,6 +8,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import tracemalloc
 import zipfile
 import zlib
 from collections.abc import Iterator
@@ -135,6 +136,21 @@ def _write_pdf(
     ]
     if cmap is not None:
         objects.append((5, _pdf_stream(zlib.compress(cmap), b"/Filter /FlateDecode")))
+    _write_pdf_objects(path, objects)
+
+
+def _write_form_pdf(path: Path, depth: int, *, repeats: int = 1) -> None:
+    xobjects = b" ".join(f"/Form{i} {i + 5} 0 R".encode() for i in range(depth))
+    objects = [
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << " + _PDF_FONT
+            + b" /XObject << " + xobjects + b" >> >> >>"),
+        (3, b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"),
+        (4, _pdf_stream(b"/Form0 Do")),
+    ]
+    for i in range(depth):
+        data = f"/Form{i + 1} Do ".encode() * repeats if i + 1 < depth else b"BT /F1 12 Tf (leaf) Tj ET"
+        objects.append((i + 5, _pdf_stream(data, b"/Type /XObject /Subtype /Form /BBox [0 0 100 100]")))
     _write_pdf_objects(path, objects)
 
 
@@ -307,7 +323,7 @@ class TestPdfUnicode:
         _write_pdf(path, font=font, cmap=cmap,
                    content=b"BT /F1 12 Tf " + _pdf_string(codes, literal) + b" Tj ET")
 
-        assert document_index.extract_text(path) == [("page 1", "AB~fffifflxy\U0002003e\x7f\x7f")]
+        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "AB~fffifflxy\U0002003e\x7f\x7f")]
 
     @pytest.mark.parametrize("subtype", [b"Type1", b"MMType1", b"TrueType", b"Type3"])
     def test_simple_to_unicode_precedes_encoding_per_code(self, workspace, document_index, subtype):
@@ -318,7 +334,7 @@ class TestPdfUnicode:
         _write_pdf(path, font=font, cmap=b"1 beginbfchar <80> <005a> endbfchar",
                    content=b"BT /F1 12 Tf <80818283> Tj ET")
 
-        assert document_index.extract_text(path) == [("page 1", "Z\u2126‚ƒ")]
+        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "Z\u2126‚ƒ")]
 
     def test_malformed_to_unicode_preserves_font_fallback_and_other_fonts(
         self, workspace, document_index,
@@ -338,7 +354,7 @@ class TestPdfUnicode:
             (6, _pdf_stream(b"1 beginbfchar <01> <006d00610070007000650064> endbfchar")),
         ])
 
-        assert document_index.extract_text(path) == [("page 1", prefix + "fallback\nmapped")]
+        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", prefix + "fallback\nmapped")]
         result = _run_script(workspace, "index")
         assert result.returncode == 0, result.stderr
         assert "indexed 1 file(s)" in result.stdout
@@ -361,7 +377,7 @@ class TestPdfUnicode:
             (4, _pdf_stream(b"BT /F1 12 Tf <80818d> Tj ET")),
         ])
 
-        assert document_index.extract_text(path) == [("page 1", "€••")]
+        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "€••")]
 
     def test_win_ansi_annex_d(self, workspace, document_index):
         """WinAnsi includes the Annex D bullets, punctuation and duplicate space and hyphen."""
@@ -370,7 +386,7 @@ class TestPdfUnicode:
         _write_pdf(path, font=font, content=b"BT /F1 12 Tf <"
                    + (bytes(range(0x80, 0xA0)) + b"\xa0\xad\x7f").hex().encode() + b"> Tj ET")
 
-        assert document_index.extract_text(path) == [
+        assert document_index.extract_text(path, max_file_mb=20) == [
             ("page 1", "€•‚ƒ„…†‡ˆ‰Š‹Œ•Ž••‘’“”•–—˜™š›œ•žŸ -•"),
         ]
 
@@ -382,7 +398,7 @@ class TestPdfUnicode:
         _write_pdf(path, font=font, content=b"BT /F1 12 Tf <"
                    + (omitted + b"\xdb\xca\xde\xdf").hex().encode() + b"> Tj ET")
 
-        assert document_index.extract_text(path) == [("page 1", omitted.decode("latin-1") + "¤ fifl")]
+        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", omitted.decode("latin-1") + "¤ fifl")]
 
     def test_mac_expert_annex_d(self, workspace, document_index):
         """MacExpert maps expert glyphs to their AGL values, including private-use small capitals."""
@@ -390,7 +406,7 @@ class TestPdfUnicode:
         font = b"/Font << /F1 << /Subtype /Type1 /Encoding /MacExpertEncoding >> >>"
         _write_pdf(path, font=font, content=b"BT /F1 12 Tf <565758595a616b> Tj ET")
 
-        assert document_index.extract_text(path) == [("page 1", "fffiflffiffl\uf761\uf76b")]
+        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "fffiflffiffl\uf761\uf76b")]
 
     @pytest.mark.parametrize("base, expected", [
         (b"/BaseEncoding /WinAnsiEncoding ", "Á\x81\x82\x83∆‡"),
@@ -403,7 +419,7 @@ class TestPdfUnicode:
                 + b"/Differences [128 /Aacute /notInAGL /Abrevehookabove /uni0041 132 /Delta] >> >> >>")
         _write_pdf(path, font=font, content=b"BT /F1 12 Tf <808182838487> Tj ET")
 
-        assert document_index.extract_text(path) == [("page 1", expected)]
+        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", expected)]
 
     @pytest.mark.parametrize("encoding", [b"", b"/Encoding /UnknownEncoding"])
     def test_missing_or_unknown_encoding_keeps_latin_1(self, workspace, document_index, encoding):
@@ -412,7 +428,7 @@ class TestPdfUnicode:
         font = b"/Font << /F1 << /Subtype /Type1 " + encoding + b" >> >>"
         _write_pdf(path, font=font, content=b"BT /F1 12 Tf <80819397e9> Tj ET")
 
-        assert document_index.extract_text(path) == [("page 1", "\x80\x81\x93\x97é")]
+        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "\x80\x81\x93\x97é")]
 
     @pytest.mark.parametrize("mapped", [False, True], ids=["glyph-list", "to-unicode"])
     def test_ligature_word_is_searchable(self, workspace, document_index, mapped):
@@ -424,7 +440,7 @@ class TestPdfUnicode:
         cmap = b"1 beginbfchar <80> <fb01> endbfchar" if mapped else None
         _write_pdf(path, font=font, cmap=cmap, content=b"BT /F1 12 Tf <806c6c6564> Tj ET")
 
-        assert document_index.extract_text(path) == [("page 1", "filled")]
+        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "filled")]
         result = _run_script(workspace, "search", ["filled"])
         assert result.returncode == 0, result.stderr
         assert result.stdout == "[documents/ligature.pdf (page 1)]\n  filled\n"
@@ -436,7 +452,7 @@ class TestPdfUnicode:
         font = b"/Font << /F1 << /Subtype /Type1 /ToUnicode 5 0 R >> >>"
         _write_pdf(path, font=font, cmap=cmap, content=b"BT /F1 12 Tf <00010203040506> Tj ET")
 
-        assert document_index.extract_text(path) == [("page 1", "fffiflffifflstst")]
+        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "fffiflffifflstst")]
 
     def test_range_increments_only_last_destination_byte(self, pdf_reader):
         """Sequential range destinations retain every UTF-16BE prefix code unit."""
@@ -507,7 +523,201 @@ class TestPdfUnicode:
         assert cmap.decode(b"\0\0") is None
 
 
+class TestPdfLimits:
+    @pytest.mark.parametrize("limit_mb", [64, 1.5])
+    def test_unpacked_reason_names_the_original_limit(self, pdf_reader, limit_mb):
+        """The unpacked-size reason names the full allowance in MB after partial use."""
+        limit = int(limit_mb * 1024 * 1024)
+        budget = pdf_reader._Budget(limit)
+        budget.consume(limit // 2)
+
+        with pytest.raises(pdf_reader.PdfLimitError) as error:
+            budget.consume(limit)
+        assert str(error.value) == f"PDF unpacks to more than {limit_mb} MB"
+
+    def test_flate_bomb_stops_before_allocating_its_output(self, workspace, document_index, pdf_reader):
+        """A compressed PDF cannot allocate its full output before the size limit fires."""
+        path = workspace / "documents/bomb.pdf"
+        _write_pdf(path, content=b"%" + b"x" * (8 * 1024 * 1024))
+        _write_settings(workspace, max_file_mb=0.02)
+        assert path.stat().st_size < 0.02 * 1024 * 1024
+
+        tracemalloc.start()
+        try:
+            with pytest.raises(pdf_reader.PdfLimitError, match="PDF unpacks to more than"):
+                document_index.extract_text(path, max_file_mb=0.02)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert peak < 1024 * 1024
+
+        (workspace / "documents/healthy.txt").write_text("searchable narwhal")
+        result = _run_script(workspace, "search", ["narwhal"])
+        assert result.returncode == 0, result.stderr
+        assert "[documents/healthy.txt]" in result.stdout
+        assert "1 file(s) could not be read in full" in result.stdout
+        result = _run_script(workspace, "index")
+        assert result.returncode == 0, result.stderr
+        assert "2 unchanged" in result.stdout
+        assert "documents/bomb.pdf: PdfLimitError: PDF unpacks to more than" in result.stdout
+
+    @pytest.mark.parametrize("filter_name", ["ASCII85Decode", "ASCIIHexDecode"])
+    def test_other_filters_obey_the_same_output_budget(self, pdf_reader, filter_name):
+        """ASCII filter output, including ASCII85 zero groups, consumes the PDF budget."""
+        raw = b"\0" * 100 + b"bounded"
+        packed = base64.a85encode(raw) if filter_name == "ASCII85Decode" else raw.hex().encode()
+        stream = pdf_reader._Stream({"Filter": pdf_reader._Name(filter_name)}, packed)
+        reader = pdf_reader._Reader(b"", pdf_reader._Budget(len(raw)))
+        assert reader.decode(stream) == raw
+
+        with pytest.raises(pdf_reader.PdfLimitError, match="PDF unpacks to more than"):
+            reader.decode(stream)
+
+    def test_filter_chain_charges_intermediate_output(self, workspace, pdf_reader):
+        """Each stage of a filter chain draws from the same per-PDF allowance."""
+        path = workspace / "documents/filters.pdf"
+        raw = b"BT /F1 12 Tf (bounded) Tj ET"
+        inner = zlib.compress(raw)
+        _write_pdf_objects(path, [
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << " + _PDF_FONT + b" >> >>"),
+            (3, b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"),
+            (4, _pdf_stream(zlib.compress(inner), b"/Filter [/FlateDecode /FlateDecode]")),
+        ])
+        total = len(inner) + len(raw)
+        assert pdf_reader.read_pdf(path, max_unpacked_bytes=total) == [("page 1", "bounded")]
+        with pytest.raises(pdf_reader.PdfLimitError, match="PDF unpacks to more than"):
+            pdf_reader.read_pdf(path, max_unpacked_bytes=total - 1)
+
+    def test_stream_budget_is_shared_across_pages(self, workspace, pdf_reader):
+        """Pages share one allowance, and an over-limit PDF returns no partial text."""
+        path = workspace / "documents/pages.pdf"
+        raw = b"BT /F1 12 Tf (bounded) Tj ET"
+        _write_pdf_objects(path, [
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 /Resources << " + _PDF_FONT + b" >> >>"),
+            (3, b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"),
+            (4, _pdf_stream(raw)),
+            (5, b"<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>"),
+            (6, _pdf_stream(raw)),
+        ])
+        assert pdf_reader.read_pdf(path, max_unpacked_bytes=2 * len(raw)) == [
+            ("page 1", "bounded"), ("page 2", "bounded"),
+        ]
+        with pytest.raises(pdf_reader.PdfLimitError, match="PDF unpacks to more than"):
+            pdf_reader.read_pdf(path, max_unpacked_bytes=2 * len(raw) - 1)
+
+    def test_to_unicode_cannot_hide_a_resource_limit(self, workspace, pdf_reader):
+        """A character-map limit aborts the PDF instead of preserving fallback text."""
+        path = workspace / "documents/map-limit.pdf"
+        raw = b"BT /F1 12 Tf <80> Tj ET"
+        cmap = b"1 beginbfchar <80> <0058> endbfchar"
+        font = b"/Font << /F1 << /Subtype /Type1 /Encoding /WinAnsiEncoding /ToUnicode 5 0 R >> >>"
+        _write_pdf(path, font=font, cmap=cmap, content=raw)
+
+        with pytest.raises(pdf_reader.PdfLimitError, match="PDF unpacks to more than"):
+            pdf_reader.read_pdf(path, max_unpacked_bytes=len(raw) + len(cmap) - 1)
+
+    @pytest.mark.parametrize("compressed", [False, True], ids=["file", "object-stream"])
+    def test_object_limit_counts_entries_including_duplicates(
+        self, workspace, document_index, pdf_reader, compressed, capsys,
+    ):
+        """Every encountered object counts, even when it replaces an existing object number."""
+        path = workspace / "documents/objects.pdf"
+        if compressed:
+            header = b"2 0 " * 99_999
+            entries = f"/Type /ObjStm /N 99999 /First {len(header)} /Filter /FlateDecode".encode()
+            _write_pdf_objects(path, [(1, _pdf_stream(zlib.compress(header + b"null"), entries))])
+        else:
+            path.write_bytes(b"%PDF-1.7\n" + b"1 0 obj\nnull\nendobj\n" * 100_000)
+
+        with pytest.raises(ValueError, match="^no pages found$"):
+            pdf_reader.read_pdf(path, max_unpacked_bytes=64 * 1024 * 1024)
+        with path.open("ab") as file:
+            file.write(b"\n3 0 obj\nnull\nendobj\n")
+
+        assert document_index.index_documents() == 1
+        assert "objects.pdf: PdfLimitError: PDF contains more than 100,000 objects" in capsys.readouterr().out
+
+    def test_form_depth_allows_sixteen_and_rejects_seventeen(self, workspace, pdf_reader):
+        """Sixteen nested forms are readable; entering a seventeenth aborts the PDF."""
+        path = workspace / "documents/deep.pdf"
+        _write_form_pdf(path, 16)
+        assert pdf_reader.read_pdf(path, max_unpacked_bytes=64 * 1024 * 1024) == [("page 1", "leaf")]
+
+        _write_form_pdf(path, 17)
+        with pytest.raises(pdf_reader.PdfLimitError, match="nested more than 16"):
+            pdf_reader.read_pdf(path, max_unpacked_bytes=64 * 1024 * 1024)
+
+    def test_repeated_forms_do_not_multiply_work(self, workspace, document_index):
+        """Repeated draws at every form depth preserve text within one unpacked allowance."""
+        path = workspace / "shared/inbox/forms.pdf"
+        path.parent.mkdir(parents=True)
+        _write_form_pdf(path, 16, repeats=4)
+        _write_settings(workspace, max_file_mb=0.02)
+        assert path.stat().st_size < 0.02 * 1024 * 1024
+
+        assert document_index.extract_text(path, max_file_mb=0.02) == [("page 1", "leaf")]
+        assert document_index.index_documents() == 0
+
+    def test_deadline_interrupts_a_single_text_operator(self, workspace, document_index, pdf_reader, capsys):
+        """Time spent decoding one long text operand still counts toward the PDF deadline."""
+        path = workspace / "documents/slow.pdf"
+        _write_pdf(path, content=b"BT /F1 12 Tf (" + b"x" * 4096 + b") Tj ET")
+        decode = pdf_reader._Font.decode
+        with patch.object(pdf_reader, "monotonic", return_value=0) as clock:
+            def expire(font: object, raw: bytes) -> str:
+                clock.return_value = 61
+                return decode(font, raw)
+
+            with patch.object(pdf_reader._Font, "decode", autospec=True, side_effect=expire):
+                assert document_index.index_documents() == 1
+        assert "slow.pdf: PdfLimitError: PDF read exceeded 60 seconds" in capsys.readouterr().out
+
+
 class TestPdfPages:
+    @pytest.mark.parametrize("page_count", [1, 2])
+    def test_form_text_and_unpacked_cost_are_once_per_page(self, workspace, pdf_reader, page_count):
+        """Repeated draws across content streams and aliases keep a form once on each page."""
+        path = workspace / "documents/repeated-form.pdf"
+        first, second = b"/Form Do", b"/Alias Do"
+        raw = b"BT /F1 12 Tf (shared text) Tj ET"
+        kids = b"3 0 R" if page_count == 1 else b"3 0 R 6 0 R"
+        _write_pdf_objects(path, [
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, b"<< /Type /Pages /Kids [" + kids + b"] /Count " + str(page_count).encode()
+                + b" /Resources << " + _PDF_FONT + b" /XObject << /Form 5 0 R /Alias 5 0 R >> >> >>"),
+            (3, b"<< /Type /Page /Parent 2 0 R /Contents [4 0 R 7 0 R] >>"),
+            (4, _pdf_stream(first)),
+            (5, _pdf_stream(zlib.compress(raw), b"/Type /XObject /Subtype /Form "
+                b"/BBox [0 0 100 100] /Filter /FlateDecode")),
+            (6, b"<< /Type /Page /Parent 2 0 R /Contents [4 0 R 7 0 R] >>"),
+            (7, _pdf_stream(second)),
+        ])
+
+        allowance = page_count * (len(first) + len(second) + len(raw))
+        assert pdf_reader.read_pdf(path, max_unpacked_bytes=allowance) == [
+            (f"page {number}", "shared text") for number in range(1, page_count + 1)
+        ]
+
+    @pytest.mark.parametrize("indirect", [False, True], ids=["direct", "indirect"])
+    def test_cyclic_forms_fail_before_repeat_skipping(self, workspace, pdf_reader, indirect):
+        """A form drawing itself directly or through another form always fails the file."""
+        path = workspace / "documents/cyclic-form.pdf"
+        form = b"/Type /XObject /Subtype /Form /BBox [0 0 100 100]"
+        _write_pdf_objects(path, [
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << " + _PDF_FONT
+                + b" /XObject << /First 5 0 R /Second 6 0 R >> >> >>"),
+            (3, b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"),
+            (4, _pdf_stream(b"BT /F1 12 Tf (partial text) Tj ET /First Do")),
+            (5, _pdf_stream(b"/Second Do" if indirect else b"/First Do", form)),
+            (6, _pdf_stream(b"/First Do", form)),
+        ])
+
+        with pytest.raises(ValueError, match="^cyclic PDF form XObject$"):
+            pdf_reader.read_pdf(path, max_unpacked_bytes=64 * 1024 * 1024)
+
     @pytest.mark.parametrize("content", [
         b"BT /F1 12 Tf (one) Tj 1 0 Tm 0 -14 Td (two) Tj ET",
         b"BT /F1 12 Tf (one) Tj ET Q BT /F1 12 Tf 0 -14 Td (two) Tj ET",
@@ -517,7 +727,7 @@ class TestPdfPages:
         path = workspace / "documents/invalid-operators.pdf"
         _write_pdf(path, content=content)
 
-        assert document_index.extract_text(path) == [("page 1", "one\ntwo")]
+        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "one\ntwo")]
 
     @pytest.mark.parametrize("tagged, expected", [
         (False, "one twothreefour"), (True, "onetwothreefour"),
@@ -529,7 +739,7 @@ class TestPdfPages:
             b"BT /F1 12 Tf [(one) -200 (two) -100 (three) 50 (four)] TJ ET"
         ))
 
-        assert document_index.extract_text(path) == [("page 1", expected)]
+        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", expected)]
 
     @pytest.mark.parametrize("font, offset, expected", [
         (_PDF_WIDTH_FONT, b"21.6", "one two"),
@@ -543,7 +753,7 @@ class TestPdfPages:
             b"BT /F1 12 Tf (one) Tj 1 0 0 1 " + offset + b" 0 Tm (two) Tj ET"
         ))
 
-        assert document_index.extract_text(path) == [("page 1", expected)]
+        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", expected)]
 
     @pytest.mark.parametrize("content, expected", [
         (b"(one) Tj 4.8 Ts (two) Tj", "onetwo"),
@@ -570,7 +780,7 @@ class TestPdfPages:
         path = workspace / "documents/positions.pdf"
         _write_pdf(path, font=_PDF_WIDTH_FONT, content=b"BT /F1 12 Tf " + content + b" ET")
 
-        assert document_index.extract_text(path) == [("page 1", expected)]
+        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", expected)]
 
     @pytest.mark.parametrize("operator", [b"T* (two) Tj", b"(two) '", b'0 0 (two) "'])
     def test_leading_moves_to_next_line(self, workspace, document_index, operator):
@@ -578,7 +788,7 @@ class TestPdfPages:
         path = workspace / "documents/leading.pdf"
         _write_pdf(path, content=b"BT /F1 12 Tf 14 TL (one) Tj " + operator + b" ET")
 
-        assert document_index.extract_text(path) == [("page 1", "one\ntwo")]
+        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "one\ntwo")]
 
     def test_ctm_places_text_objects(self, workspace, document_index):
         """CTM translations separate otherwise identical text objects vertically."""
@@ -588,7 +798,7 @@ class TestPdfPages:
             b"1 0 0 1 0 20 cm BT /F1 12 Tf 1 0 0 1 0 0 Tm (two) Tj ET"
         ))
 
-        assert document_index.extract_text(path) == [("page 1", "one\ntwo")]
+        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "one\ntwo")]
 
     @pytest.mark.parametrize("change", [
         b"1 0 0 1 0 20 cm", b"/F1 48 Tf",
@@ -601,7 +811,7 @@ class TestPdfPages:
             b"1 0 0 1 21.6 0 Tm (c) Tj T* (d) Tj ET"
         ))
 
-        assert document_index.extract_text(path) == [("page 1", "anchor a b c\nd")]
+        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "anchor a b c\nd")]
 
     @pytest.mark.parametrize("matrix, content", [
         (b"1 0 0 1 0 20", b""),
@@ -621,7 +831,7 @@ class TestPdfPages:
                             b"/Subtype /Form /BBox [0 0 100 100] /Matrix [" + matrix + b"]")),
         ])
 
-        assert document_index.extract_text(path) == [("page 1", "one\ntwo\nthree")]
+        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "one\ntwo\nthree")]
 
     @pytest.mark.parametrize("font, content, expected", [
         (b"/Font << /F1 << /Type /Font /Subtype /Type3 /FirstChar 97 /Widths [250 250] "
@@ -645,7 +855,7 @@ class TestPdfPages:
         path = workspace / "documents/widths.pdf"
         _write_pdf(path, font=font, content=b"BT /F1 12 Tf " + content + b" ET")
 
-        assert document_index.extract_text(path) == [("page 1", expected)]
+        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", expected)]
 
     def test_page_tree_order_and_search_locator(self, workspace, document_index):
         """Kids order determines locators, including pages that contain no text."""
@@ -665,7 +875,7 @@ class TestPdfPages:
             (10, _pdf_stream(b"BT /F1 12 Tf (unreferenced text) Tj ET")),
         ])
 
-        assert document_index.extract_text(path) == [
+        assert document_index.extract_text(path, max_file_mb=20) == [
             ("page 2", "narwhal in order"), ("page 3", "last page"),
         ]
         result = _run_script(workspace, "search", ["narwhal"])
@@ -694,8 +904,8 @@ class TestPdfPages:
             (11, _pdf_stream(b"BT /F1 12 Tf (local) Tj ET", form + b"/Resources << " + _PDF_FONT + b" >>")),
         ])
 
-        assert document_index.extract_text(path) == [
-            ("page 1", "before\nouter\ninner\nleaf\nouter\ninner\nleaf\nafter"),
+        assert document_index.extract_text(path, max_file_mb=20) == [
+            ("page 1", "before\nouter\ninner\nleaf\nafter"),
             ("page 2", "local"),
         ]
 
@@ -731,7 +941,7 @@ class TestPdfPages:
             (10, _pdf_stream(packed, entries)),
         ], compressed={number: (10, number - 1) for number in range(1, 5)})
 
-        assert document_index.extract_text(path) == [("page 1", "compressed structure")]
+        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "compressed structure")]
 
     def test_literal_and_hex_strings(self, workspace, document_index):
         """Text-showing operators decode PDF string syntax and join TJ strings exactly."""
@@ -750,7 +960,7 @@ class TestPdfPages:
             (5, str(len(stream)).encode()),
         ])
 
-        assert document_index.extract_text(path) == [
+        assert document_index.extract_text(path, max_file_mb=20) == [
             ("page 1", "a (b (c) (d)) A café continued \\ hex \nsingle\ndouble \\n endstream"),
         ]
 
@@ -768,7 +978,7 @@ class TestPdfPages:
             )),
         ])
 
-        assert document_index.extract_text(path) == [
+        assert document_index.extract_text(path, max_file_mb=20) == [
             ("page 1", "first\nsecond\nthird\nfourth\nfifth\nsixth"),
         ]
 
@@ -783,7 +993,7 @@ class TestPdfPages:
             lines[i] = b"0000000001 00000 n \n"
         path.write_bytes(prefix + b"xref\n" + b"".join(lines))
 
-        assert document_index.extract_text(path) == [
+        assert document_index.extract_text(path, max_file_mb=20) == [
             ("page 1", "the kraken awakens in the harbour"),
         ]
 
@@ -793,7 +1003,7 @@ class TestPdfPages:
         _write_pdf_objects(path, [(1, _pdf_stream(b"BT (unattached) Tj ET"))])
 
         with pytest.raises(ValueError, match="^no pages found$"):
-            document_index.extract_text(path)
+            document_index.extract_text(path, max_file_mb=20)
         result = _run_script(workspace, "index")
         assert result.returncode == 0, result.stderr
         assert "documents/no-pages.pdf: ValueError: no pages found\n" in result.stdout
@@ -813,7 +1023,7 @@ class TestPdfPages:
         ], trailer=b"/Encrypt 5 0 R ")
 
         with pytest.raises(ValueError, match="^encrypted PDF$"):
-            document_index.extract_text(path)
+            document_index.extract_text(path, max_file_mb=20)
         result = _run_script(workspace, "index")
         assert result.returncode == 0, result.stderr
         assert "documents/encrypted.pdf: ValueError: encrypted PDF\n" in result.stdout
@@ -829,7 +1039,7 @@ class TestPdfPages:
         ])
 
         with pytest.raises(ValueError, match="RunLengthDecode"):
-            document_index.extract_text(path)
+            document_index.extract_text(path, max_file_mb=20)
         result = _run_script(workspace, "index")
         assert result.returncode == 0, result.stderr
         assert "documents/unsupported.pdf: ValueError: unsupported PDF filter: RunLengthDecode\n" in result.stdout
@@ -971,7 +1181,7 @@ class TestIncompleteReads:
         with patch.object(document_index, "extract_text", side_effect=ValueError("cannot read")) as extract:
             document_index.index_documents()
             document_index.index_documents()
-        extract.assert_called_once_with(doc)
+        extract.assert_called_once_with(doc, max_file_mb=20)
         with sqlite3.connect(document_index.DB_PATH) as conn:
             assert conn.execute(
                 "SELECT content_hash, reason FROM files",
@@ -1039,7 +1249,7 @@ class TestIncompleteReads:
         doc = workspace / "documents/interrupted.txt"
         doc.write_text("first content")
 
-        def interrupt(path: Path) -> list[tuple[str, str]]:
+        def interrupt(path: Path, *, max_file_mb: float) -> list[tuple[str, str]]:
             with sqlite3.connect(document_index.DB_PATH) as conn:
                 assert "status" not in {
                     row[1] for row in conn.execute("PRAGMA table_info(files)")
@@ -1063,7 +1273,7 @@ class TestIncompleteReads:
 
             doc.write_text("fresh content")
             document_index.index_documents()
-            extract.assert_called_once_with(doc)
+            extract.assert_called_once_with(doc, max_file_mb=20)
         result = _run_script(workspace, "search", ["fresh"])
         assert result.returncode == 0, result.stderr
         assert result.stdout == "[documents/interrupted.txt]\n  fresh content\n"

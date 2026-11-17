@@ -20,6 +20,7 @@ import zlib
 from dataclasses import dataclass, field, replace
 from math import hypot, isfinite
 from pathlib import Path
+from time import monotonic
 
 from pdf_glyphs import ENCODINGS, GLYPHS
 
@@ -35,6 +36,37 @@ _LIGATURES = str.maketrans({
     0xFB00: "ff", 0xFB01: "fi", 0xFB02: "fl", 0xFB03: "ffi",
     0xFB04: "ffl", 0xFB05: "st", 0xFB06: "st",
 })
+
+
+class PdfLimitError(ValueError):
+    """The PDF exceeded a per-file resource limit."""
+
+
+@dataclass
+class _Budget:
+    limit: int
+    remaining: int = field(init=False)
+    deadline: float = field(default_factory=lambda: monotonic() + 60)
+    objects: int = 0
+
+    def __post_init__(self) -> None:
+        self.remaining = self.limit
+
+    def check(self) -> None:
+        if monotonic() > self.deadline:
+            raise PdfLimitError("PDF read exceeded 60 seconds")
+
+    def consume(self, size: int) -> None:
+        self.check()
+        if size > self.remaining:
+            raise PdfLimitError(f"PDF unpacks to more than {self.limit / (1024 * 1024):g} MB")
+        self.remaining -= size
+
+    def add_object(self) -> None:
+        self.check()
+        self.objects += 1
+        if self.objects > 100_000:
+            raise PdfLimitError("PDF contains more than 100,000 objects")
 
 
 @dataclass(frozen=True)
@@ -67,14 +99,17 @@ def _hex_bytes(data: bytes) -> bytes:
 
 
 class _Parser:
-    def __init__(self, data: bytes, position: int = 0) -> None:
+    def __init__(self, data: bytes, position: int = 0, budget: _Budget | None = None) -> None:
         self.data = data
         self.position = position
+        self.budget = budget
 
     def skip(self) -> None:
         self.position = _SKIP.match(self.data, self.position).end()
 
     def read(self) -> _Value:
+        if self.budget is not None:
+            self.budget.check()
         self.skip()
         start = self.position
         if start >= len(self.data):
@@ -137,7 +172,11 @@ class _Parser:
     def _literal(self) -> bytes:
         out = bytearray()
         depth = 1
+        checkpoint = self.position + 4096
         while self.position < len(self.data):
+            if self.budget is not None and self.position >= checkpoint:
+                self.budget.check()
+                checkpoint = self.position + 4096
             ch = self.data[self.position]
             self.position += 1
             if ch == 92:
@@ -174,7 +213,7 @@ class _Parser:
         raise ValueError("unterminated PDF literal string")
 
 
-def _unpredict(data: bytes, params: dict[str, _Value]) -> bytes:
+def _unpredict(data: bytes, params: dict[str, _Value], budget: _Budget) -> bytes:
     predictor = params.get("Predictor", 1)
     if predictor == 1:
         return data
@@ -195,11 +234,14 @@ def _unpredict(data: bytes, params: dict[str, _Value]) -> bytes:
     stride = (colors * bits + 7) // 8
     previous = bytearray(row_bytes)
     for start in range(0, len(data), row_bytes + 1):
+        budget.check()
         mode = data[start]
         if mode > 4:
             raise ValueError(f"invalid PNG predictor: {mode}")
         row = bytearray(data[start + 1:start + 1 + row_bytes])
         for i in range(row_bytes):
+            if i % 4096 == 0:
+                budget.check()
             left = row[i - stride] if i >= stride else 0
             up = previous[i]
             corner = previous[i - stride] if i >= stride else 0
@@ -260,8 +302,8 @@ class _CMap:
         return None
 
 
-def _read_cmap(data: bytes) -> _CMap:
-    parser = _Parser(data)
+def _read_cmap(data: bytes, budget: _Budget | None = None) -> _CMap:
+    parser = _Parser(data, budget=budget)
     cmap = _CMap()
     previous: _Value = None
     while True:
@@ -380,6 +422,7 @@ class _Glyph:
 @dataclass
 class _Text:
     tagged: bool = False
+    budget: _Budget | None = None
     pieces: list[str] = field(default_factory=list)
     matrix: _Matrix = field(default_factory=_Matrix)
     line_matrix: _Matrix = field(default_factory=_Matrix)
@@ -393,6 +436,8 @@ class _Text:
 
     def show(self, data: bytes, state: _Graphics) -> None:
         for start in range(0, len(data), state.font.code_bytes):
+            if self.budget is not None and start % 1024 == 0:
+                self.budget.check()
             raw = data[start:start + state.font.code_bytes]
             code = int.from_bytes(raw, "big")
             width = state.font.width(code)
@@ -418,7 +463,8 @@ class _Text:
 
 
 class _Reader:
-    def __init__(self, data: bytes) -> None:
+    def __init__(self, data: bytes, budget: _Budget) -> None:
+        self.budget = budget
         self.objects: dict[int, _Indirect] = {}
         self.trailers: list[dict[str, _Value]] = []
         self.fonts: dict[int, _Font] = {}
@@ -432,8 +478,10 @@ class _Reader:
                 self._expand_objects(stream, obj.offset)
 
     def resolve(self, value: _Value) -> _Value:
+        self.budget.check()
         seen: set[int] = set()
         while isinstance(value, _Reference):
+            self.budget.check()
             if value.number in seen:
                 raise ValueError("cyclic PDF reference")
             seen.add(value.number)
@@ -499,6 +547,8 @@ class _Reader:
                             code += 1
                         else:
                             raise ValueError("invalid PDF encoding Differences")
+            except PdfLimitError:
+                raise
             except ValueError:
                 pass
             else:
@@ -515,7 +565,9 @@ class _Reader:
         try:
             unicode = self.resolve(attributes.get("ToUnicode"))
             if isinstance(unicode, _Stream):
-                font.unicode = _read_cmap(self.decode(unicode))
+                font.unicode = _read_cmap(self.decode(unicode), self.budget)
+        except PdfLimitError:
+            raise
         except ValueError:
             pass
         self.fonts[id(attributes)] = font
@@ -524,7 +576,10 @@ class _Reader:
     def _scan(self, data: bytes) -> None:
         position = 0
         while match := _OBJECT.search(data, position):
-            parser = _Parser(data, match.end())
+            self.budget.check()
+            if match[1] is not None:
+                self.budget.add_object()
+            parser = _Parser(data, match.end(), self.budget)
             value = parser.read()
             if match[1] is None:
                 if isinstance(value, dict):
@@ -555,7 +610,8 @@ class _Reader:
 
     def decode(self, stream: _Stream) -> bytes:
         filters = self.resolve(stream.attributes.get("Filter"))
-        if filters is None:
+        if filters is None or filters == []:
+            self.budget.consume(len(stream.data))
             return stream.data
         filters = filters if isinstance(filters, list) else [filters]
         params = self.resolve(stream.attributes.get("DecodeParms"))
@@ -567,20 +623,41 @@ class _Reader:
                 raise ValueError("invalid PDF stream filter")
             if name.value == "FlateDecode":
                 try:
-                    data = zlib.decompress(data)
+                    data = self._inflate(data)
                 except zlib.error as exc:
                     raise ValueError("invalid FlateDecode stream") from exc
-                data = _unpredict(data, self.dictionary(params[i] if i < len(params) else None))
+                data = _unpredict(data, self.dictionary(params[i] if i < len(params) else None), self.budget)
             elif name.value == "ASCII85Decode":
                 packed = data.translate(None, _SPACE)
                 if packed.startswith(b"<~"):
                     packed = packed[2:]
-                data = base64.a85decode(packed.split(b"~>", 1)[0])
+                packed = packed.split(b"~>", 1)[0]
+                zeros = packed.count(b"z")
+                groups, tail = divmod(len(packed) - zeros, 5)
+                self.budget.consume(4 * (zeros + groups) + max(0, tail - 1))
+                data = base64.a85decode(packed)
             elif name.value == "ASCIIHexDecode":
-                data = _hex_bytes(data.split(b">", 1)[0])
+                packed = data.split(b">", 1)[0].translate(None, _SPACE)
+                self.budget.consume((len(packed) + 1) // 2)
+                data = _hex_bytes(packed)
             else:
                 raise ValueError(f"unsupported PDF filter: {name.value}")
         return data
+
+    def _inflate(self, data: bytes) -> bytes:
+        decoder = zlib.decompressobj()
+        out = bytearray()
+        for start in range(0, len(data), 65_536):
+            packed = data[start:start + 65_536]
+            while packed:
+                self.budget.check()
+                chunk = decoder.decompress(packed, min(65_536, self.budget.remaining + 1))
+                self.budget.consume(len(chunk))
+                out.extend(chunk)
+                packed = decoder.unconsumed_tail
+            if decoder.eof:
+                return bytes(out)
+        raise ValueError("invalid FlateDecode stream")
 
     def _expand_objects(self, stream: _Stream, offset: int) -> None:
         data = self.decode(stream)
@@ -588,12 +665,13 @@ class _Reader:
         first = stream.attributes.get("First")
         if not isinstance(count, int) or not isinstance(first, int) or count < 0 or not 0 <= first <= len(data):
             raise ValueError("invalid PDF object stream header")
-        parser = _Parser(data[:first])
+        parser = _Parser(data[:first], budget=self.budget)
         for _ in range(count):
             number, relative = parser.read(), parser.read()
             if not isinstance(number, int) or not isinstance(relative, int) or relative < 0:
                 raise ValueError("invalid PDF object stream entry")
-            value = _Parser(data, first + relative).read()
+            self.budget.add_object()
+            value = _Parser(data, first + relative, self.budget).read()
             existing = self.objects.get(number)
             if existing is None or existing.offset <= offset:
                 self.objects[number] = _Indirect(value, offset)
@@ -647,9 +725,9 @@ class _Reader:
 
     def text(
         self, data: bytes, resources: dict[str, _Value], page_resources: dict[str, _Value],
-        text: _Text, active: set[int], state: _Graphics,
+        text: _Text, active: set[int], seen_forms: set[int], state: _Graphics,
     ) -> None:
-        parser = _Parser(data)
+        parser = _Parser(data, budget=self.budget)
         operands: list[_Value] = []
         stack: list[_Graphics] = []
         counts = {
@@ -744,6 +822,12 @@ class _Reader:
                 if isinstance(form, _Stream) and form.attributes.get("Subtype") == _Name("Form"):
                     if id(form) in active:
                         raise ValueError("cyclic PDF form XObject")
+                    if id(form) in seen_forms:
+                        operands.clear()
+                        continue
+                    if len(active) >= 16:
+                        raise PdfLimitError("PDF forms nested more than 16 deep")
+                    seen_forms.add(id(form))
                     # A form without Resources uses the page's dictionary (ISO 32000-1, 7.8.3).
                     own = self.resolve(form.attributes.get("Resources"))
                     form_resources = self.dictionary(own) if own is not None else page_resources
@@ -751,7 +835,7 @@ class _Reader:
                     transform = _Matrix(*_numbers(matrix, 6)) if isinstance(matrix, list) else _Matrix()
                     self.text(
                         self.decode(form), form_resources, page_resources, text, active | {id(form)},
-                        replace(state, ctm=transform.concat(state.ctm)),
+                        seen_forms, replace(state, ctm=transform.concat(state.ctm)),
                     )
             elif token == "BI":
                 # Inline image bytes are not content operators.
@@ -764,17 +848,19 @@ class _Reader:
             operands.clear()
 
 
-def read_pdf(path: Path) -> list[tuple[str, str]]:
+def read_pdf(path: Path, *, max_unpacked_bytes: int) -> list[tuple[str, str]]:
     """Return nonempty page segments, numbered across every page in the tree."""
-    reader = _Reader(path.read_bytes())
+    budget = _Budget(max_unpacked_bytes)
+    reader = _Reader(path.read_bytes(), budget)
     segments: list[tuple[str, str]] = []
     for number, page in enumerate(reader.pages(), 1):
-        text = _Text(tagged=reader.tagged)
+        text = _Text(tagged=reader.tagged, budget=budget)
         reader.text(
             reader.content(page.attributes.get("Contents")),
-            page.resources, page.resources, text, set(), _Graphics(),
+            page.resources, page.resources, text, set(), set(), _Graphics(),
         )
         tidied = re.sub(r"[ \t]+", " ", "".join(text.pieces)).strip()
         if tidied:
             segments.append((f"page {number}", tidied))
+    budget.check()
     return segments
