@@ -1052,13 +1052,42 @@ class TestPdfPages:
 
         assert document_index.extract_text(path, max_file_mb=20) == [("page 1", expected)]
 
+    def test_unknown_width_td_separates_words(self, workspace: Path, document_index: ModuleType) -> None:
+        """A same-line Td separates words when the previous character has no known width."""
+        path = workspace / "documents/unknown-width-move.pdf"
+        _write_pdf(path, content=b"BT /F1 12 Tf (one) Tj 72 0 Td (two) Tj ET")
+
+        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "one two")]
+
+    def test_unknown_width_text_objects_separate_words(
+        self, workspace: Path, document_index: ModuleType,
+    ) -> None:
+        """A new text object separates same-line words when the previous width is unknown."""
+        path = workspace / "documents/unknown-width-objects.pdf"
+        _write_pdf(path, content=(
+            b"BT /F1 12 Tf (one) Tj ET 1 0 0 1 72 0 cm BT /F1 12 Tf (two) Tj ET"
+        ))
+
+        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "one two")]
+
+    def test_tagged_unknown_width_move_keeps_only_explicit_spaces(
+        self, workspace: Path, document_index: ModuleType,
+    ) -> None:
+        """A tagged PDF keeps only its own spaces across moves with unknown character widths."""
+        path = workspace / "documents/tagged-unknown-width.pdf"
+        _write_pdf(path, tagged=True, content=(
+            b"BT /F1 12 Tf (one) Tj 1 0 0 1 72 0 Tm (two) Tj ET"
+        ))
+
+        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "onetwo")]
+
     @pytest.mark.parametrize("font, offset, expected", [
         (_PDF_WIDTH_FONT, b"21.6", "one two"),
         (_PDF_WIDTH_FONT, b"19.2", "onetwo"),
-        (_PDF_FONT, b"21.6", "onetwo"),
+        (_PDF_FONT, b"21.6", "one two"),
     ], ids=["word-gap", "kerning-gap", "unknown-width"])
     def test_moves_between_shows(self, workspace, document_index, font, offset, expected):
-        """Only known advances allow word spaces to be inferred from positioning."""
+        """Moves separate unknown-width text; known widths use the measured gap."""
         path = workspace / "documents/moves.pdf"
         _write_pdf(path, font=font, content=(
             b"BT /F1 12 Tf (one) Tj 1 0 0 1 " + offset + b" 0 Tm (two) Tj ET"
@@ -1158,7 +1187,7 @@ class TestPdfPages:
          b"/DescendantFonts [<< >>] >> >>",
          b"<0061> Tj 1 0 0 1 15.6 0 Tm <0062> Tj", "\x00a \x00b"),
         (_PDF_WIDTH_FONT,
-         b"<01> Tj 1 0 0 1 20 0 Tm (b) Tj", "\x01b"),
+         b"<01> Tj 1 0 0 1 20 0 Tm (b) Tj", "\x01 b"),
     ], ids=["type3-matrix", "cid-widths", "cid-default", "cid-implicit-default",
             "missing-character-width"])
     def test_font_advances(self, workspace, document_index, font, content, expected):

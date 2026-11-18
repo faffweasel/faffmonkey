@@ -7,8 +7,10 @@ encodings and Differences with Annex D glyph names, then Latin-1. Ligatures
 U+FB00 through U+FB06 expand to letters. Font programs and OCR are not read.
 Glyphs start a line when their vertical positions differ by more than half
 the larger font height. Untagged PDFs gain spaces for rightward gaps over
-0.15 of the scaled font size, using known advances or explicit TJ gaps;
-Tagged PDFs keep only their space characters.
+0.15 of the scaled font size, using known advances or explicit TJ gaps.
+On the same line, Td, TD, Tm or a new text object (BT) also adds a space
+when the previous character has no known width. Existing spaces are kept
+without doubling. Tagged PDFs keep only their own space characters.
 Raises ValueError("encrypted PDF") or ValueError("no pages found"), and
 ValueError for unsupported filters (naming the filter) or malformed data.
 """
@@ -429,6 +431,7 @@ class _Text:
     line_matrix: _Matrix = field(default_factory=_Matrix)
     previous: _Glyph | None = None
     gap: float = 0
+    moved: bool = False
 
     def move_line(self, x: float, y: float) -> None:
         self.line_matrix = self.line_matrix.translate(x, y)
@@ -454,13 +457,15 @@ class _Text:
                 gap = x - previous.end_x if previous.end_x is not None else self.gap
                 if abs(y - previous.y) > 0.5 * max(height, previous.height):
                     self.pieces.append("\n")
-                elif (not self.tagged and gap > 0.15 * font_size
+                elif (not self.tagged
+                      and (gap > 0.15 * font_size or (previous.end_x is None and self.moved))
                       and not self.pieces[-1].endswith(" ") and not value.startswith(" ")):
                     self.pieces.append(" ")
             self.pieces.append(value)
             self.previous = _Glyph(y, height, x + advance * page.a if width is not None else None)
             self.matrix = self.matrix.translate(advance, 0)
             self.gap = 0
+            self.moved = False
 
 
 class _Reader:
@@ -780,14 +785,17 @@ class _Reader:
             elif token == "BT":
                 text.matrix = text.line_matrix = _Matrix()
                 text.gap = 0
+                text.moved = True
             elif token == "Tm":
                 text.matrix = text.line_matrix = _Matrix(*numbers)
                 text.gap = 0
+                text.moved = True
             elif token in ("Td", "TD"):
                 x, y = numbers
                 if token == "TD":
                     state.leading = -y
                 text.move_line(x, y)
+                text.moved = True
             elif token == "Tf":
                 if not isinstance(operands[0], _Name):
                     operands.clear()
