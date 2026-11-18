@@ -2755,11 +2755,12 @@ class TestSearchResultsWrappedIndependently:
     def test_each_result_wrapped_separately(self, ws):
         from faffmonkey.types import SearchResult
 
-        mock_provider = MagicMock()
-        mock_provider.search.return_value = [
-            SearchResult(title="Good", url="https://good.com", snippet="safe"),
-            SearchResult(title="Also Good", url="https://also.com", snippet="fine"),
+        search_results = [
+            SearchResult(title="Cedar", url="https://cedar.example", snippet="Forest guide"),
+            SearchResult(title="Maple", url="https://maple.example", snippet="Garden notes"),
         ]
+        mock_provider = MagicMock()
+        mock_provider.search.return_value = search_results
 
         registry = _registry(
             ws, {"web_search": "always"},
@@ -2772,8 +2773,19 @@ class TestSearchResultsWrappedIndependently:
             arguments={"query": "test"},
         ))
         assert not result.is_error
-        assert "Good" in result.content
-        assert "Also Good" in result.content
+        blocks = re.findall(
+            r'<untrusted nonce="([^"]+)">\n(.*?)\n</untrusted-\1>', result.content, re.S,
+        )
+        assert len(blocks) == 2
+        for index, (_, content) in enumerate(blocks):
+            own = search_results[index]
+            other = search_results[1 - index]
+            assert own.title in content
+            assert own.url in content
+            assert own.snippet in content
+            assert other.title not in content
+            assert other.url not in content
+            assert other.snippet not in content
 
 
 class TestShellApprovalWhitespace:
@@ -3766,8 +3778,8 @@ class TestFileEditErrorsWrapOutput:
         assert '<untrusted nonce="' in result.content
 
 
-class TestWrapDefaultTrue:
-    def test_wrap_defaults_to_true(self, ws):
+class TestFileReadUntrustedFence:
+    def test_successful_file_read_is_fenced_as_untrusted(self, ws):
         (ws / "test.txt").write_text("hello")
         registry = _registry(ws, {"file_read": "always"})
         call = ToolCall(id="tc1", name="file_read", arguments={"path": "test.txt"})
