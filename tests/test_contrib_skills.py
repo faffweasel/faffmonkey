@@ -3681,12 +3681,23 @@ then the new one. If nothing changed, write "No changes this week."]""" in conte
         else:
             assert part_5 == "No issues recorded."
 
-    def test_idempotent(self, tmp_path):
+    def test_idempotent(self, tmp_path: Path) -> None:
+        """Existing reflections are preserved without a generated footer."""
         (tmp_path / "memory").mkdir()
         first = self._run_generate(tmp_path)
+        assert first.returncode == 0, first.stderr
         assert "ALREADY_EXISTS" not in first.stdout
+        output = Path(first.stdout.strip())
+        reflection = b"".join(
+            line for line in output.read_bytes().splitlines(keepends=True)
+            if not line.startswith(b"Generated:")
+        )
+        output.write_bytes(reflection)
+
         second = self._run_generate(tmp_path)
-        assert "ALREADY_EXISTS" in second.stdout
+        assert second.returncode == 0, second.stderr
+        assert second.stdout.strip() == f"ALREADY_EXISTS: {output}"
+        assert output.read_bytes() == reflection
 
     def test_proposal_velocity_counted(self, tmp_path):
         from datetime import datetime, timedelta, timezone as dt_tz

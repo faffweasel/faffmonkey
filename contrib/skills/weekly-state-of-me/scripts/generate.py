@@ -11,7 +11,6 @@ Idempotent: prints ALREADY_EXISTS and exits 0 if today's scaffold is present.
 from __future__ import annotations
 
 import os
-import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -171,7 +170,7 @@ def main() -> int:
     (STATE_DIR / "images").mkdir(exist_ok=True)
     output = STATE_DIR / f"state-of-me-{today}.md"
 
-    if output.is_file() and "Generated:" in output.read_text(encoding="utf-8"):
+    if output.exists():
         print(f"ALREADY_EXISTS: {output}")
         return 0
 
