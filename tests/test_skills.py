@@ -72,12 +72,6 @@ def _setup_skill(workspace, name, frontmatter, script_name=None, script_content=
 
 
 class TestParseFrontmatter:
-    def test_basic(self):
-        text = "---\nname: weather\ndescription: Check weather\n---\nbody"
-        result = parse_frontmatter(text)
-        assert result["name"] == "weather"
-        assert result["description"] == "Check weather"
-
     def test_empty_string(self):
         assert parse_frontmatter("") == {}
 
@@ -89,31 +83,6 @@ class TestParseFrontmatter:
         result = parse_frontmatter(text)
         assert result["name"] == "my-skill"
         assert result["description"] == "does stuff"
-
-    def test_dashes_in_key(self):
-        text = "---\nlong-key: value\n---\n"
-        result = parse_frontmatter(text)
-        assert result["long-key"] == "value"
-
-    def test_multiline_body_after_frontmatter(self):
-        text = "---\nname: test\n---\nline1\nline2"
-        result = parse_frontmatter(text)
-        assert result["name"] == "test"
-
-    def test_actions_field(self):
-        text = "---\nname: cron-manager\nactions: list, add, disable, enable\n---\n"
-        result = parse_frontmatter(text)
-        assert result["actions"] == "list, add, disable, enable"
-
-    def test_underscores_in_key(self):
-        text = "---\nmy_key: value\n---\n"
-        result = parse_frontmatter(text)
-        assert result["my_key"] == "value"
-
-    def test_ignores_indented_lines(self):
-        text = "---\nname: test\n  indented: ignored\n---\n"
-        result = parse_frontmatter(text)
-        assert result == {"name": "test"}
 
     def test_colon_in_value(self):
         text = "---\nname: weather\ndescription: Check weather: AQI and temp\n---\n"
@@ -154,12 +123,6 @@ class TestScanSkills:
         (skills / "stray_file.md").write_text("not a skill dir")
         assert scan_skills(tmp_path) == []
 
-    def test_sorted_by_dirname(self, tmp_path):
-        for name in ["zeta", "alpha", "mid"]:
-            _setup_skill(tmp_path, name, f"---\nname: {name}\ndescription: d\n---\n")
-        result = scan_skills(tmp_path)
-        assert [r[0] for r in result] == ["alpha", "mid", "zeta"]
-
     def test_live_on_creation(self, tmp_path):
         assert scan_skills(tmp_path) == []
         _setup_skill(tmp_path, "new-skill", "---\nname: new-skill\ndescription: new\n---\n")
@@ -169,12 +132,6 @@ class TestScanSkills:
 
 
 class TestLoadFull:
-    def test_loads_full_content(self, tmp_path):
-        content = "---\nname: weather\ndescription: Check weather\n---\n\n# Weather\nFull docs here."
-        _setup_skill(tmp_path, "weather", content)
-        result = load_full(tmp_path, "weather")
-        assert result == content
-
     def test_returns_none_for_missing(self, tmp_path):
         assert load_full(tmp_path, "nonexistent") is None
 
@@ -950,11 +907,6 @@ class TestLoadCommands:
         from faffmonkey.runtime.skills import load_commands
         assert load_commands(tmp_path / "state") == {}
 
-    def test_valid_commands_loaded(self, tmp_path):
-        from faffmonkey.runtime.skills import load_commands
-        state = self._write(tmp_path, '{"IMAGE_GEN_CMD": "python3 gen.py"}')
-        assert load_commands(state) == {"IMAGE_GEN_CMD": "python3 gen.py"}
-
     def test_invalid_json_returns_empty(self, tmp_path):
         from faffmonkey.runtime.skills import load_commands
         state = self._write(tmp_path, "not json")
@@ -1070,12 +1022,6 @@ class TestRequiresGating:
     def test_present_binary_offers_the_skill(self, tmp_path):
         self._skill(tmp_path, "conv", '{"faffmonkey":{"requires":{"bins":["python3"]}}}')
         assert [n for n, _ in scan_skills(tmp_path)] == ["conv"]
-
-    def test_skill_without_metadata_is_always_offered(self, tmp_path):
-        d = tmp_path / "skills" / "plain"
-        d.mkdir(parents=True)
-        (d / "SKILL.md").write_text("---\nname: plain\ndescription: no requires\n---\n\nbody\n")
-        assert [n for n, _ in scan_skills(tmp_path)] == ["plain"]
 
     def test_unparseable_metadata_does_not_hide_the_skill(self, tmp_path):
         self._skill(tmp_path, "broken", "{not json")

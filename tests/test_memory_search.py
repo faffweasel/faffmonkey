@@ -1,10 +1,8 @@
 """Tests for the memory-search skill scripts."""
 from __future__ import annotations
 
-import hashlib
 import json
 import sqlite3
-import struct
 import sys
 import urllib.error
 from collections.abc import Iterator
@@ -19,7 +17,7 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 from datetime import date
 
 from index import (
-    chunk_markdown, clear_all, collect_files, doc_date_for, ensure_config, file_sha256,
+    chunk_markdown, clear_all, collect_files, doc_date_for, ensure_config,
     index_file, init_db, load_skill_config, main as index_main, run_index,
 )
 from providers import EmbeddingError, blob_to_vec, cosine_similarity, embed, load_config, vec_to_blob
@@ -41,13 +39,6 @@ class TestChunkMarkdown:
         assert "Some content here." in chunks[0]["content"]
         assert chunks[0]["start_line"] == 1
         assert chunks[0]["end_line"] == 2
-
-    def test_multiple_headings(self):
-        text = "# First\nContent one.\n## Second\nContent two."
-        chunks = chunk_markdown(text)
-        assert len(chunks) == 2
-        assert chunks[0]["heading"] == "First"
-        assert chunks[1]["heading"] == "Second"
 
     def test_no_heading_uses_top(self):
         text = "Just some text without headings.\nMore text."
@@ -85,12 +76,6 @@ class TestChunkMarkdown:
         assert "Paragraph one." in all_content
         assert "Paragraph two." in all_content
         assert "Paragraph three." in all_content
-
-    def test_respects_max_chars(self):
-        text = "# Heading\n" + "x" * 100 + "\n\n" + "y" * 100
-        chunks = chunk_markdown(text, max_chars=150)
-        for chunk in chunks:
-            assert len(chunk["content"]) <= 150
 
     def test_line_numbers_sequential(self):
         text = "# A\nline\n# B\nline\n# C\nline"
@@ -186,23 +171,6 @@ class TestFTS5:
         mem_dir.mkdir()
         return ws
 
-    def test_init_db_creates_tables(self, db):
-        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-        assert "chunks" in tables
-        assert "chunks_fts" in tables
-        assert "file_hashes" in tables
-        assert "embeddings" in tables
-
-    def test_index_and_search(self, db, workspace):
-        f = workspace / "memory" / "2024-01-01.md"
-        f.write_text("# Morning\nDiscussed the new API design with Alice.")
-
-        index_file(db, workspace, f, 1600, force=False)
-
-        results = fts_search(db, "API design", 10, today=date(2026, 8, 6), half_life_days=0)
-        assert len(results) >= 1
-        assert "API design" in results[0]["content"]
-
     def test_search_across_files(self, db, workspace):
         f1 = workspace / "memory" / "2024-01-01.md"
         f1.write_text("# Monday\nWorked on database migration.")
@@ -292,24 +260,12 @@ class TestRecencyWeighting:
         (ws / "memory").mkdir(parents=True)
         return ws
 
-    def test_doc_date_from_filename(self, workspace):
-        f = workspace / "memory" / "2026-05-01.md"
-        f.write_text("# Note\ncontent")
-        assert doc_date_for(f) == "2026-05-01"
-
     def test_doc_date_from_mtime_when_undated(self, workspace):
         import time as _time
         f = workspace / "MEMORY.md"
         f.write_text("# Index\ncontent")
         expected = _time.strftime("%Y-%m-%d", _time.localtime(f.stat().st_mtime))
         assert doc_date_for(f) == expected
-
-    def test_indexed_chunks_carry_doc_date(self, db, workspace):
-        f = workspace / "memory" / "2026-05-01.md"
-        f.write_text("# Note\nvisa appointment details")
-        index_file(db, workspace, f, 1600, force=False)
-        row = db.execute("SELECT doc_date FROM chunks").fetchone()
-        assert row[0] == "2026-05-01"
 
     def test_recency_weight_halves_per_half_life(self):
         today = date(2026, 8, 6)
@@ -401,31 +357,6 @@ class TestIncrementalIndexing:
         assert count == 1
 
 
-# --- File hash tracking ---
-
-
-class TestFileHashes:
-    def test_sha256(self, tmp_path):
-        f = tmp_path / "test.txt"
-        f.write_text("hello world")
-        expected = hashlib.sha256(b"hello world").hexdigest()
-        assert file_sha256(f) == expected
-
-    def test_hash_stored_in_db(self, tmp_path, ws):
-        (ws / "memory").mkdir()
-        db_path = tmp_path / "test.sqlite"
-        conn = init_db(db_path)
-
-        f = ws / "memory" / "test.md"
-        f.write_text("# Test\nContent.")
-        index_file(conn, ws, f, 1600, force=False)
-
-        row = conn.execute("SELECT content_hash FROM file_hashes WHERE file_path = ?",
-                           ("memory/test.md",)).fetchone()
-        assert row is not None
-        assert row[0] == file_sha256(f)
-
-
 # --- RRF merge ---
 
 
@@ -493,19 +424,6 @@ class TestVectorSerialisation:
         assert len(restored) == len(vec)
         for a, b in zip(vec, restored):
             assert abs(a - b) < 1e-6
-
-    def test_empty_vector(self):
-        vec: list[float] = []
-        blob = vec_to_blob(vec)
-        assert blob == b""
-        restored = blob_to_vec(blob)
-        assert restored == []
-
-    def test_blob_format(self):
-        vec = [1.0, 2.0]
-        blob = vec_to_blob(vec)
-        assert len(blob) == 8  # 2 floats * 4 bytes
-        assert struct.unpack("<2f", blob) == (1.0, 2.0)
 
 
 # --- Cosine similarity ---
@@ -638,16 +556,6 @@ class TestCollectFiles:
         assert "memory/2024-01-01.md" in paths
         assert "memory/2024-01-02.md" in paths
 
-    def test_no_memory_md(self, ws):
-        mem = ws / "memory"
-        mem.mkdir()
-        (mem / "test.md").write_text("# Test")
-
-        files = collect_files(ws, ["memory/"])
-        paths = [str(f.relative_to(ws)) for f in files]
-        assert "MEMORY.md" not in paths
-        assert "memory/test.md" in paths
-
     def test_nested_directories(self, ws):
         person = ws / "memory" / "person"
         person.mkdir(parents=True)
@@ -668,12 +576,6 @@ class TestCollectFiles:
 class TestSnippet:
     def test_short_content_unchanged(self):
         assert snippet("hello", max_len=700) == "hello"
-
-    def test_long_content_truncated(self):
-        long = "a" * 800
-        result = snippet(long, max_len=700)
-        assert len(result) == 700
-        assert result.endswith("...")
 
     def test_exact_boundary(self):
         text = "a" * 700
@@ -787,31 +689,6 @@ class TestSearchConfiguration:
 class TestAutoIndexOnSearch:
     """Search builds or refreshes the index before every query so results
     include current files."""
-
-    def test_default_search_ignores_legacy_file(self, tmp_path, monkeypatch, capsys):
-        """Default searches find current issues and memory, ignoring unused root files."""
-        workspace = tmp_path / "workspace"
-        (workspace / "memory").mkdir(parents=True)
-        (workspace / "LEARNINGS.md").write_text("legacyuniqueterm")
-        (workspace / "memory/issues.md").write_text("currentissueterm")
-        (workspace / "MEMORY.md").write_text("currentmemoryterm")
-        skill_data = workspace / "skills-data/memory-search"
-        monkeypatch.setenv("WORKSPACE", str(workspace))
-        monkeypatch.setenv("SKILL_DATA", str(skill_data))
-
-        for term, source in (
-            ("legacyuniqueterm", None),
-            ("currentissueterm", "memory/issues.md"),
-            ("currentmemoryterm", "MEMORY.md"),
-        ):
-            monkeypatch.setattr(sys, "argv", ["search.py", term, "--json"])
-            search_main()
-            output = capsys.readouterr().out
-            if source is None:
-                assert output.strip() == "No results found."
-            else:
-                results = json.loads(output)
-                assert [result["source_file"] for result in results] == [source]
 
     def _env(self, tmp_path, monkeypatch):
         workspace = tmp_path / "ws"

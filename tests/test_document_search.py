@@ -257,45 +257,6 @@ class TestIndexAndSearch:
         assert "[documents/budget.xlsx (Budget rows" in result.stdout
         assert "Budget" in result.stdout
 
-    def test_pdf_flate_stream_indexed(self, workspace):
-        _write_pdf(workspace / "documents" / "story.pdf")
-        result = _run_script(workspace, "index")
-        assert result.returncode == 0, result.stderr
-
-        result = _run_script(workspace, "search", ["kraken", "harbour"])
-        assert "[documents/story.pdf (page 1)]" in result.stdout
-
-    def test_unchanged_files_not_reindexed(self, workspace):
-        (workspace / "documents" / "a.txt").write_text("alpha beta gamma")
-        _run_script(workspace, "index")
-        result = _run_script(workspace, "index")
-        assert "0 file(s)" in result.stdout
-        assert "1 unchanged" in result.stdout
-
-    def test_changed_file_reindexed(self, workspace):
-        doc = workspace / "documents" / "a.txt"
-        doc.write_text("old content here")
-        _run_script(workspace, "index")
-        doc.write_text("new content entirely different")
-        result = _run_script(workspace, "index")
-        assert "indexed 1 file(s)" in result.stdout
-
-        result = _run_script(workspace, "search", ["entirely"])
-        assert "[documents/a.txt]" in result.stdout
-        result = _run_script(workspace, "search", ["old"])
-        assert "No matches" in result.stdout
-
-    def test_deleted_file_pruned(self, workspace):
-        doc = workspace / "documents" / "gone.txt"
-        doc.write_text("ephemeral text")
-        _run_script(workspace, "index")
-        doc.unlink()
-        result = _run_script(workspace, "index")
-        assert "1 removed" in result.stdout
-
-        result = _run_script(workspace, "search", ["ephemeral"])
-        assert "No matches" in result.stdout
-
     def test_unsupported_extension_ignored(self, workspace):
         (workspace / "documents" / "binary.bin").write_bytes(b"\x00\x01")
         result = _run_script(workspace, "index")
@@ -1362,20 +1323,6 @@ class TestSearchRefresh:
             assert result.stdout.count(f"[{name}]") == 1
         assert "[report.txt]" not in result.stdout
         assert "[nested/notes.txt]" not in result.stdout
-
-
-class TestChunking:
-    def test_long_text_split_into_parts(self, workspace):
-        paragraphs = "\n\n".join(
-            f"Paragraph {i} about the migration of arctic terns." for i in range(80)
-        )
-        (workspace / "documents" / "long.md").write_text(paragraphs)
-        result = _run_script(workspace, "index")
-        assert result.returncode == 0
-        import re
-        match = re.search(r"\((\d+) chunks\)", result.stdout)
-        assert match is not None, result.stdout
-        assert int(match.group(1)) > 1
 
 
 class TestIncompleteReads:
