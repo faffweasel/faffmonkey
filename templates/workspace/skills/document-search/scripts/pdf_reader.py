@@ -468,6 +468,7 @@ class _Reader:
         self.objects: dict[int, _Indirect] = {}
         self.trailers: list[dict[str, _Value]] = []
         self.fonts: dict[int, _Font] = {}
+        self.reasons: list[str] = []
         self.tagged = False
         self._scan(data)
         if any("Encrypt" in trailer for trailer in self.trailers):
@@ -527,6 +528,11 @@ class _Reader:
                             width = _numbers([self.resolve(widths[index + 2])], 1)[0] / 1000
                             font.ranges.append((first, entry, width))
                             index += 3
+            else:
+                name = encoding.value if isinstance(encoding, _Name) else (
+                    "embedded CMap" if isinstance(encoding, _Stream) else "unknown"
+                )
+                self.reasons.append(f"unsupported Type0 font encoding: {name}")
         elif subtype in (_Name("Type1"), _Name("MMType1"), _Name("TrueType"), _Name("Type3")):
             encoding = self.resolve(attributes.get("Encoding"))
             entries = self.dictionary(encoding)
@@ -568,8 +574,9 @@ class _Reader:
                 font.unicode = _read_cmap(self.decode(unicode), self.budget)
         except PdfLimitError:
             raise
-        except ValueError:
-            pass
+        except ValueError as exc:
+            if str(exc).startswith("unsupported PDF filter:"):
+                self.reasons.append(f"ToUnicode: {exc}")
         self.fonts[id(attributes)] = font
         return font
 
@@ -856,8 +863,9 @@ class PdfPageCounts:
 
 def read_pdf(
     path: Path, *, max_unpacked_bytes: int, page_counts: PdfPageCounts | None = None,
+    reasons: list[str] | None = None,
 ) -> list[tuple[str, str]]:
-    """Return nonempty page segments and optionally record counts after a full read."""
+    """Return nonempty page segments and optionally record counts and decoding limitations."""
     budget = _Budget(max_unpacked_bytes)
     reader = _Reader(path.read_bytes(), budget)
     segments: list[tuple[str, str]] = []
@@ -875,4 +883,6 @@ def read_pdf(
     if page_counts is not None:
         page_counts.total = len(pages)
         page_counts.without_text = len(pages) - len(segments)
+    if reasons is not None:
+        reasons.extend(dict.fromkeys(reader.reasons))
     return segments

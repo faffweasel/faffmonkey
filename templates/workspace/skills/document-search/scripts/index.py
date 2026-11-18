@@ -164,8 +164,11 @@ def _reindex_file(
     )
     conn.commit()
     page_counts = PdfPageCounts() if path.suffix.lower() == ".pdf" else None
+    reasons: list[str] = []
     try:
-        segments = extract_text(path, max_file_mb=max_file_mb, page_counts=page_counts)
+        segments = extract_text(
+            path, max_file_mb=max_file_mb, page_counts=page_counts, reasons=reasons,
+        )
     except Exception as e:
         # Catch format-specific parser errors broadly so one corrupt or
         # misnamed file cannot abort indexing.
@@ -177,12 +180,11 @@ def _reindex_file(
         return 0
     kept: list[tuple[str, str]] = []
     remaining = max_text_mb * 1024 * 1024
-    reason = ""
     for locator, text in segments:
         encoded = text.encode("utf-8")
         if len(encoded) > remaining:
             kept.append((locator, encoded[:int(remaining)].decode("utf-8", errors="ignore")))
-            reason = f"only the first {max_text_mb} MB of text is indexed"
+            reasons.append(f"only the first {max_text_mb} MB of text is indexed")
             break
         kept.append((locator, text))
         remaining -= len(encoded)
@@ -196,7 +198,8 @@ def _reindex_file(
         "UPDATE files SET reason = ?, page_count = ?, pages_without_text = ?"
         " WHERE source_file = ?",
         (
-            reason, page_counts.total if page_counts is not None else None,
+            "; ".join(" ".join(reason.splitlines()) for reason in reasons),
+            page_counts.total if page_counts is not None else None,
             page_counts.without_text if page_counts is not None else None, rel,
         ),
     )

@@ -530,6 +530,67 @@ class TestRead:
 
 
 class TestPdfUnicode:
+    def test_embedded_type0_encoding_keeps_text_and_reports_partial_read(self, workspace: Path) -> None:
+        """An unsupported embedded encoding preserves fallback and simple-font text with a notice."""
+        path = workspace / "documents/embedded-encoding.pdf"
+        fonts = (b"/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> "
+                 b"/F0 << /Type /Font /Subtype /Type0 /Encoding 6 0 R "
+                 b"/DescendantFonts [7 0 R] /ToUnicode 5 0 R >> >>")
+        _write_pdf_objects(path, [
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << " + fonts + b" >> >>"),
+            (3, b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"),
+            (4, _pdf_stream(b"BT /F0 12 Tf <4142> Tj 0 -14 Td "
+                            b"/F1 12 Tf (searchable narwhal) Tj ET")),
+            (5, _pdf_stream(b"1 beginbfchar <4142> <4e2d> endbfchar")),
+            (6, _pdf_stream(b"begincmap /CMapType 1 def "
+                            b"1 begincodespacerange <0000> <ffff> endcodespacerange "
+                            b"1 begincidchar <4142> 1 endcidchar endcmap",
+                            b"/Type /CMap /CMapName /TestEncoding")),
+            (7, b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /TestFont "
+                b"/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>"),
+        ])
+
+        result = _run_script(workspace, "index")
+        assert result.returncode == 0, result.stderr
+        assert ("documents/embedded-encoding.pdf: unsupported Type0 font encoding: embedded CMap\n"
+                in result.stdout)
+        result = _run_script(workspace, "search", ["narwhal"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == (
+            "[documents/embedded-encoding.pdf (page 1)]\n  AB searchable narwhal\n"
+            "1 file(s) could not be read in full; run index to list them.\n"
+        )
+
+    def test_unsupported_to_unicode_filter_keeps_text_and_both_reasons(self, workspace: Path) -> None:
+        """An unsupported map filter preserves fallback text and survives a text-limit notice."""
+        path = workspace / "documents/filtered-map.pdf"
+        cmap = b"1 beginbfchar <80> <0058> endbfchar"
+        fonts = (b"/Font << /F1 << /Type /Font /Subtype /Type1 "
+                 b"/Encoding /WinAnsiEncoding /ToUnicode 5 0 R >> >>")
+        _write_pdf_objects(path, [
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << " + fonts + b" >> >>"),
+            (3, b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"),
+            (4, _pdf_stream(b"BT /F1 12 Tf <80> Tj ( fallback narwhal " + b"x" * 80 + b") Tj ET")),
+            (5, _pdf_stream(bytes([len(cmap) - 1]) + cmap + b"\x80", b"/Filter /RunLengthDecode")),
+        ])
+        max_text_mb = 32 / (1024 * 1024)
+        _write_settings(workspace, max_text_mb=max_text_mb)
+
+        result = _run_script(workspace, "index")
+        assert result.returncode == 0, result.stderr
+        assert (
+            "documents/filtered-map.pdf: ToUnicode: unsupported PDF filter: RunLengthDecode; "
+            f"only the first {max_text_mb} MB of text is indexed\n"
+        ) in result.stdout
+        result = _run_script(workspace, "search", ["narwhal"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == (
+            "[documents/filtered-map.pdf (page 1)]\n  € fallback narwhal " + "x" * 11 + "\n"
+            "1 file(s) could not be read in full; run index to list them.\n"
+        )
+
     @pytest.mark.parametrize("literal", [False, True], ids=["hex", "literal"])
     def test_two_byte_to_unicode(self, workspace, document_index, literal):
         """ToUnicode strings map codes to UTF-16BE sequences in either PDF string syntax."""
@@ -1450,7 +1511,7 @@ class TestIncompleteReads:
         with patch.object(document_index, "extract_text", side_effect=ValueError("cannot read")) as extract:
             document_index.index_documents()
             document_index.index_documents()
-        extract.assert_called_once_with(doc, max_file_mb=20, page_counts=None)
+        extract.assert_called_once_with(doc, max_file_mb=20, page_counts=None, reasons=[])
         with sqlite3.connect(document_index.DB_PATH) as conn:
             assert conn.execute(
                 "SELECT content_hash, reason FROM files",
@@ -1518,7 +1579,9 @@ class TestIncompleteReads:
         doc = workspace / "documents/interrupted.txt"
         doc.write_text("first content")
 
-        def interrupt(path: Path, *, max_file_mb: float, page_counts: None) -> list[tuple[str, str]]:
+        def interrupt(
+            path: Path, *, max_file_mb: float, page_counts: None, reasons: list[str],
+        ) -> list[tuple[str, str]]:
             with sqlite3.connect(document_index.DB_PATH) as conn:
                 assert "status" not in {
                     row[1] for row in conn.execute("PRAGMA table_info(files)")
@@ -1542,7 +1605,7 @@ class TestIncompleteReads:
 
             doc.write_text("fresh content")
             document_index.index_documents()
-            extract.assert_called_once_with(doc, max_file_mb=20, page_counts=None)
+            extract.assert_called_once_with(doc, max_file_mb=20, page_counts=None, reasons=[])
         result = _run_script(workspace, "search", ["fresh"])
         assert result.returncode == 0, result.stderr
         assert result.stdout == "[documents/interrupted.txt]\n  fresh content\n"

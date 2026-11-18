@@ -22,6 +22,7 @@ SUPPORTED_EXTENSIONS = {".md", ".txt", ".csv", ".xlsx", ".pdf"}
 
 def extract_text(
     path: Path, *, max_file_mb: float, page_counts: PdfPageCounts | None = None,
+    reasons: list[str] | None = None,
 ) -> list[tuple[str, str]]:
     """Extract text segments from a supported document. Raises ValueError on
     unsupported or unreadable files."""
@@ -35,7 +36,7 @@ def extract_text(
     if ext == ".pdf":
         return read_pdf(
             path, max_unpacked_bytes=int(max_file_mb * 3.2 * 1024 * 1024),
-            page_counts=page_counts,
+            page_counts=page_counts, reasons=reasons,
         )
     raise ValueError(f"unsupported extension: {ext}")
 
