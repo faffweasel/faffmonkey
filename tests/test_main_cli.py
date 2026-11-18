@@ -222,6 +222,59 @@ def conversation_runtime(tmp_path: Path) -> Runtime:
     )
 
 
+def test_run_reports_when_every_enabled_channel_fails_to_build(
+    tmp_path: Path, conversation_runtime: Runtime, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An enabled channel's build failure points to its warning and exits 1."""
+    state = tmp_path / "state"
+    config_path = state / "config.json"
+    raw = json.loads(config_path.read_text())
+    raw["channels"] = {"telegram": {"enabled": True}}
+    config_path.write_text(json.dumps(raw))
+    args = argparse.Namespace(
+        state_dir=str(state), workspace_dir=str(tmp_path / "workspace"),
+        allow_overflow=False,
+    )
+    logging.getLogger().handlers.clear()
+
+    with (
+        patch("faffmonkey.wiring._import_class", side_effect=ImportError("missing telegram package")),
+        pytest.raises(SystemExit) as exc,
+    ):
+        cmd_run(args)
+
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.out == "No channel started. The warnings above say why.\n"
+    assert "No channels configured" not in captured.out
+    assert "channel 'telegram' failed to start: missing telegram package" in captured.err
+
+
+def test_run_reports_no_channels_configured_when_none_enabled(
+    tmp_path: Path, conversation_runtime: Runtime, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Disabled channels retain the setup guidance and exit 1."""
+    state = tmp_path / "state"
+    config_path = state / "config.json"
+    raw = json.loads(config_path.read_text())
+    raw["channels"] = {
+        "telegram": {"enabled": False}, "discord": {"enabled": False},
+    }
+    config_path.write_text(json.dumps(raw))
+    args = argparse.Namespace(
+        state_dir=str(state), workspace_dir=str(tmp_path / "workspace"),
+        allow_overflow=False,
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        cmd_run(args)
+
+    assert exc.value.code == 1
+    assert capsys.readouterr().out == (
+        "No channels configured. Run faff chat for CLI, or faff setup telegram.\n"
+    )
+
+
 @pytest.mark.parametrize("level", [None, "INFO", "DEBUG", "WARNING"])
 def test_run_logs_startup_and_channel_warnings_to_stderr(
     tmp_path: Path, conversation_runtime: Runtime, capsys, level: str | None,

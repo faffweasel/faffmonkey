@@ -181,7 +181,7 @@ It also repairs a `schema_version` table left without a row by an
 interrupted first run.
 
 If the container keeps restarting, `faff run` is exiting because no
-channel is configured or a channel failed to start; `docker compose
+channel is configured or every channel failed to start; `docker compose
 logs --tail=30 faffmonkey` shows the reason. For more, run
 `docker compose stop faffmonkey`, then
 `docker compose run --rm faffmonkey faff doctor`, fix the problem,

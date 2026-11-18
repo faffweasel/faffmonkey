@@ -229,7 +229,10 @@ def cmd_run(args: argparse.Namespace) -> None:
 
     channels = _build_channels(runtime.config, workspace_dir, base_dir)
     if not channels:
-        print("No channels configured. Run faff chat for CLI, or faff setup telegram.")
+        if any(channel.enabled for channel in runtime.config.channels.values()):
+            print("No channel started. The warnings above say why.")
+        else:
+            print("No channels configured. Run faff chat for CLI, or faff setup telegram.")
         sys.exit(1)
 
     import threading
