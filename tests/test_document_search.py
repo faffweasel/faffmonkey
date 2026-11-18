@@ -357,6 +357,32 @@ class TestPdfPageCounts:
 
 
 class TestRead:
+    def test_long_paragraph_after_short_text_keeps_document_order(self, workspace: Path) -> None:
+        """Read output retains document order and stored chunks stay within the limit."""
+        paragraph = "word " * 349 + "final"
+        text = f"FIRST\n\n{paragraph}"
+        (workspace / "documents/order.txt").write_text(text, encoding="utf-8")
+
+        result = _run_script(workspace, "read", ["documents/order.txt"])
+        assert result.returncode == 0, result.stderr
+        lines = result.stdout.splitlines()
+        assert lines[-1] == "End of documents/order.txt."
+        body = "\n".join(line for line in lines[:-1] if not line.startswith("["))
+        assert body.split() == text.split()
+
+        with sqlite3.connect(workspace / "skills-data/document-search/index.sqlite") as conn:
+            chunks = conn.execute("SELECT content FROM chunks ORDER BY chunk_id").fetchall()
+        assert all(len(chunk) <= 1500 for (chunk,) in chunks)
+
+    def test_word_across_chunk_boundary_remains_searchable(self, workspace: Path) -> None:
+        """A keyword crossing the chunk limit remains searchable."""
+        text = "a " * 748 + "narwhal end"
+        (workspace / "documents/words.txt").write_text(text, encoding="utf-8")
+
+        result = _run_script(workspace, "search", ["narwhal"])
+        assert result.returncode == 0, result.stderr
+        assert "[documents/words.txt (" in result.stdout
+
     def test_pdf_parts_return_each_whole_passage_once_in_order(self, workspace):
         """Following quoted continuations reads every PDF passage once in document order."""
         path = "documents/a 'report'.pdf"

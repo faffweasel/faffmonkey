@@ -105,8 +105,10 @@ def init_db(db_path: Path) -> sqlite3.Connection:
 
 
 def chunk_segments(segments: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    """Split extracted segments into chunks of at most _CHUNK_MAX_CHARS,
-    breaking on blank lines where possible."""
+    """Split segments in order into chunks of at most _CHUNK_MAX_CHARS.
+
+    Prefer blank lines and whitespace; hard-cut runs without whitespace.
+    """
     chunks: list[tuple[str, str]] = []
     for locator, text in segments:
         text = text.strip()
@@ -119,16 +121,20 @@ def chunk_segments(segments: list[tuple[str, str]]) -> list[tuple[str, str]]:
         current = ""
         part = 1
         for block in blocks:
-            while len(block) > _CHUNK_MAX_CHARS:
-                chunks.append((_part_locator(locator, part), block[:_CHUNK_MAX_CHARS]))
-                part += 1
-                block = block[_CHUNK_MAX_CHARS:]
             if current and len(current) + len(block) + 2 > _CHUNK_MAX_CHARS:
                 chunks.append((_part_locator(locator, part), current))
                 part += 1
-                current = block
-            else:
-                current = f"{current}\n\n{block}" if current else block
+                current = ""
+            while len(block) > _CHUNK_MAX_CHARS:
+                cut = _CHUNK_MAX_CHARS
+                while cut > 0 and not block[cut].isspace():
+                    cut -= 1
+                if cut == 0:
+                    cut = _CHUNK_MAX_CHARS
+                chunks.append((_part_locator(locator, part), block[:cut].rstrip()))
+                part += 1
+                block = block[cut:].lstrip()
+            current = f"{current}\n\n{block}" if current else block
         if current:
             chunks.append((_part_locator(locator, part), current))
     return chunks
