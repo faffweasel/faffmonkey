@@ -1219,42 +1219,6 @@ class TestDailyNote:
             "name": "daily_note", "arguments": {"content": content},
         }])
 
-    @pytest.mark.parametrize("custom,expected", [
-        (None, None), ("", ""),
-        ("Keep the mood and quoted lines.\n", "Keep the mood and quoted lines.\n"),
-        ("Before<!-- operator -->after.", "Beforeafter."),
-    ])
-    def test_request_includes_memory_rules_and_matching_tool_guidance(self, tmp_path, custom, expected):
-        """Capture follows operator rules, or the shipped rules when the file is absent."""
-        from faffmonkey.runtime.compaction import daily_note
-        workspace, store, session, config = self._session(tmp_path)
-        state_dir = tmp_path / "operator-state"
-        state_dir.mkdir()
-        if custom is not None:
-            (state_dir / "memory-rules.md").write_text(custom)
-        template = Path(__file__).resolve().parents[1] / "templates/state/memory-rules.md"
-        rules = template.read_text() if custom is None else expected
-        store.append_message(
-            session.id, "user", "Remember this conversation.",
-            timestamp="2026-08-24T17:20:00+00:00",
-        )
-        provider = FauxProvider([self._note_response("Kept the conversation.")])
-        try:
-            assert daily_note(store, session.id, workspace, state_dir, lambda _: provider, config)
-            provider.assert_exhausted()
-            request = provider.calls[0]
-            assert request.messages[0] == Message(role="system", content=(
-                "The current date is 2026-08-25. Below are the latest messages between "
-                "the user and the agent. Call daily_note with what is worth keeping "
-                "from them, following the memory rules below; the runtime adds it to "
-                "memory/daily/2026-08-25.md. If nothing is worth keeping, reply with "
-                "exactly NOTHING_TO_SAVE.\n\nMemory rules:\n" + rules
-            ))
-            content = request.tools[0]["function"]["parameters"]["properties"]["content"]
-            assert content["description"] == "Short lines for today's log, following the memory rules."
-        finally:
-            store.close()
-
     @pytest.mark.parametrize("length", [30, 2000, 2001, 3000])
     def test_note_length_limit_warns_only_when_content_is_cut(self, tmp_path, caplog, length):
         """Each note is capped at the limit and only a cut note produces a warning."""

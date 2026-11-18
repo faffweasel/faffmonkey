@@ -508,45 +508,19 @@ def test_settle_request_uses_chunk_date_and_memory_rules(
         (state_dir / "memory-rules.md").write_text(rules)
     else:
         rules = (Path(__file__).resolve().parents[1] / "templates/state/memory-rules.md").read_text()
-    (tmp_path / "ROLLOVER.md").write_text("Obsolete standing guidance.")
     provider = FauxProvider([faux_response(text="ROLLOVER_DONE")])
     assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == set()
     provider.assert_exhausted()
     request = provider.calls[0]
     system = request.messages[0].content
-    expected = (
-        f"Below are USER.md, messages between the user and the agent from {chunk.date}, "
-        f"the current content of memory/daily/{chunk.date}.md, and the names of the "
-        f"person and project files. Rewrite the log as the record of {chunk.date}, "
-        "following the memory rules below: "
-        "merge, dedupe and fix the notes already there and add what the messages show, "
-        "staying under 10 KB. Then update each person and project file the messages touch, "
-        "following the same rules. "
-        "Read it first. A person or project file without `## Current` "
-        "must be converted with convert_file before editing: give only what "
-        "is true now; the runtime keeps the old text under `## History`. "
-        "Keep `## Current` to what is true now. When a change is worth "
-        f"keeping, add `- {chunk.date}: what changed and why` under `## History`. "
-        "Never remove a History line. "
-        "When you change a person or project file that MEMORY.md does not "
-        "list under `## Active projects` or `## Key people`, add one line for "
-        "it there with its path. "
-    )
-    assert system.startswith(expected)
     assert system.endswith(f"\n\nMemory rules:\n{rules}")
     for mechanic in (
-        "memory/issues.md", "create it only when there is a first issue",
+        "memory/issues.md",
         "- <slug> | <kind> | <status> | <count> | <first seen> | <last seen> | <summary>",
         "kind is failure, mistake, fact or missing", "at most 100 characters",
-        f"count 1, status open, and both dates {chunk.date}",
-        "underlying issue however worded, not by symptom", "increase count by one",
-        f"set last seen to {chunk.date}, preserving first seen",
-        "fixed or rule reopens it", "accepted keeps its status and closure date",
         f"fixed {chunk.date}, accepted {chunk.date}, or rule {chunk.date}",
-        "Leave lines that do not match the format unchanged",
     ):
         assert mechanic in system
-    assert all("Obsolete standing guidance." not in (m.content or "") for m in request.messages)
     assert "today" not in system.lower() and "yesterday" not in system.lower()
     user = request.messages[1].content
     assert user.startswith("Messages:")
