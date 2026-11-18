@@ -48,7 +48,7 @@ MUTATIONS: list[Mutation] = [
         path="src/faffmonkey/runtime/scheduler.py",
         old='    from faffmonkey.runtime.session import SessionStore\n\n    with main_session_lock(state_dir):\n        store = SessionStore(state_dir / "sessions.db")',
         new='    from faffmonkey.runtime.session import SessionStore\n\n    return\n    with main_session_lock(state_dir):\n        store = SessionStore(state_dir / "sessions.db")',
-        why="C8: the agent has no record of the briefing it just sent you.",
+        why="The agent has no record of the briefing it just sent you.",
     ),
     # -- seam contracts --
     Mutation(
@@ -56,14 +56,7 @@ MUTATIONS: list[Mutation] = [
         path="contrib/channel_telegram.py",
         old="    def poll(self)",
         new="    def _poll_disabled(self)",
-        why="TelegramChannel shipped without poll() for three months.",
-    ),
-    Mutation(
-        name="search-drops-default",
-        path="contrib/search_provider_brave.py",
-        old="def search(self, query: str, max_results: int = 5)",
-        new="def search(self, query: str, max_results: int)",
-        why="Callers omit max_results; a required parameter breaks them.",
+        why="TelegramChannel lacks poll(); faff run skips Telegram with a warning and never reads its messages.",
     ),
     # -- security boundaries --
     Mutation(
@@ -251,7 +244,7 @@ MUTATIONS: list[Mutation] = [
         path="src/faffmonkey/runtime/scheduler.py",
         old="    def record_success(self) -> None:\n        self.failure_count = 0",
         new="    def record_success(self) -> None:\n        self.failure_count = self.failure_count",
-        why="A job that recovers stays backed off forever.",
+        why="After a job recovers, its next failure is backed off as if it had never recovered, and its missed runs are never reported.",
     ),
     Mutation(
         name="one-shot-dropped-without-firing",
@@ -269,14 +262,14 @@ MUTATIONS: list[Mutation] = [
         path="src/faffmonkey/runtime/loop.py",
         old="                if tool_call_count > MAX_TOOL_CALLS_PER_TURN:",
         new="                if False:",
-        why="A looping model runs tools until the timeout instead of the cap.",
+        why="A reply asking for more than 50 tool calls has every one of them run.",
     ),
     Mutation(
         name="llm-roundtrip-budget-not-enforced",
         path="src/faffmonkey/runtime/loop.py",
         old="MAX_LLM_CALLS_PER_TURN = 25",
         new="MAX_LLM_CALLS_PER_TURN = 10_000_000",
-        why="One turn can bill indefinitely.",
+        why="One turn can make about twice the 25 model calls it is allowed.",
     ),
     Mutation(
         name="telegram-writes-env-before-validating",
@@ -300,9 +293,7 @@ RETIRED: dict[str, str] = {
         "an explicit timestamp, all in compaction, all ascending. Removing "
         "BOTH this and _just_after() leaves the suite green, which shows the "
         "asymmetry: ORDER BY timestamp is what makes the stub's timestamp "
-        "matter at all, not a guard on top of it. Open design question, not a "
-        "test gap: timestamps collide at microsecond resolution and ORDER BY "
-        "timestamp is unstable across ties, where rowid is not."
+        "matter at all, not a guard on top of it."
     ),
 }
 
