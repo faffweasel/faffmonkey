@@ -1388,6 +1388,61 @@ class TestSearchRefresh:
 
 
 class TestIncompleteReads:
+    def test_broken_worksheet_marks_workbook_unreadable(self, workspace: Path) -> None:
+        """A malformed worksheet makes the whole workbook unreadable and names the sheet."""
+        namespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        relationships = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        with zipfile.ZipFile(workspace / "documents/broken.xlsx", "w") as zf:
+            zf.writestr("xl/workbook.xml", (
+                f'<workbook xmlns="{namespace}" xmlns:r="{relationships}"><sheets>'
+                '<sheet name="Budget" sheetId="1" r:id="rId1"/>'
+                '<sheet name="Forecast" sheetId="2" r:id="rId2"/>'
+                '</sheets></workbook>'
+            ))
+            zf.writestr("xl/_rels/workbook.xml.rels", (
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                f'<Relationship Id="rId1" Type="{relationships}/worksheet" '
+                'Target="worksheets/sheet1.xml"/>'
+                f'<Relationship Id="rId2" Type="{relationships}/worksheet" '
+                'Target="worksheets/sheet2.xml"/></Relationships>'
+            ))
+            zf.writestr("xl/worksheets/sheet1.xml", (
+                f'<worksheet xmlns="{namespace}"><sheetData><row r="1">'
+                '<c r="A1" t="inlineStr"><is><t>projector</t></is></c>'
+                '</row></sheetData></worksheet>'
+            ))
+            zf.writestr("xl/worksheets/sheet2.xml", "<broken")
+
+        result = _run_script(workspace, "index")
+        assert result.returncode == 0, result.stderr
+        reason = "documents/broken.xlsx: ValueError: worksheet 'Forecast':"
+        assert reason in result.stdout
+        result = _run_script(workspace, "search", ["projector"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == (
+            "No matches.\n1 file(s) could not be read in full; run index to list them.\n"
+        )
+
+    def test_unopenable_file_does_not_block_search(self, workspace: Path) -> None:
+        """An unopenable file is reported and leaves other files searchable."""
+        blocked = workspace / "documents/blocked.txt"
+        blocked.write_text("hidden text")
+        (workspace / "documents/ok.txt").write_text("narwhal")
+        blocked.chmod(0o000)
+        try:
+            result = _run_script(workspace, "search", ["narwhal"])
+            assert result.returncode == 0, result.stderr
+            assert result.stdout == (
+                "[documents/ok.txt]\n  narwhal\n"
+                "1 file(s) could not be read in full; run index to list them.\n"
+            )
+            result = _run_script(workspace, "index")
+            assert result.returncode == 0, result.stderr
+            reason = "documents/blocked.txt: PermissionError:"
+            assert reason in result.stdout
+        finally:
+            blocked.chmod(0o600)
+
     def test_unchanged_failure_is_not_extracted_again(self, workspace, document_index, capsys):
         """An extraction failure and its hash survive the next indexing run."""
         doc = workspace / "documents/unreadable.txt"

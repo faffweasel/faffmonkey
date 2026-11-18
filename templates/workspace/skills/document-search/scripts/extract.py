@@ -113,8 +113,8 @@ def _extract_xlsx(path: Path) -> list[tuple[str, str]]:
         for sheet_name, archive_path in _xlsx_sheet_names(zf):
             try:
                 root = ElementTree.fromstring(zf.read(archive_path))
-            except (KeyError, ElementTree.ParseError):
-                continue
+            except (KeyError, ElementTree.ParseError) as e:
+                raise ValueError(f"worksheet {sheet_name!r}: {e}") from e
             rows: list[tuple[int, str]] = []
             row_number = 0
             for row in root.iter(f"{_XLSX_NS}row"):

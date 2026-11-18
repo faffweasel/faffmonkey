@@ -224,21 +224,26 @@ def index_documents(*, quiet: bool = False) -> int:
                 continue
             rel = path.relative_to(WORKSPACE).as_posix()
             seen.add(rel)
-            size = path.stat().st_size
-            if size > max_file_mb * 1024 * 1024:
+            content_hash = ""
+            reason = ""
+            try:
+                size = path.stat().st_size
+                if size > max_file_mb * 1024 * 1024:
+                    reason = f"file is {size / (1024 * 1024):.1f} MB, over the {max_file_mb} MB limit"
+                else:
+                    content_hash = _file_hash(path)
+            except OSError as e:
+                reason = " ".join(f"{type(e).__name__}: {e}".splitlines())
+            if reason:
                 conn.execute("DELETE FROM chunks WHERE source_file = ?", (rel,))
                 conn.execute(
                     "INSERT OR REPLACE INTO files"
                     " (source_file, content_hash, indexed_at, reason)"
                     " VALUES (?, '', ?, ?)",
-                    (
-                        rel, time.time(),
-                        f"file is {size / (1024 * 1024):.1f} MB, over the {max_file_mb} MB limit",
-                    ),
+                    (rel, time.time(), reason),
                 )
                 conn.commit()
                 continue
-            content_hash = _file_hash(path)
             if known.get(rel) == content_hash:
                 unchanged += 1
                 continue
