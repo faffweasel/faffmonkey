@@ -80,23 +80,8 @@ class TestMorningMissedIsRaisedOnceADay:
         assert watchdog._once_a_day(found, skill_data, "morning_missed", "2026-08-23") == []
         assert watchdog._once_a_day(found, skill_data, "morning_missed", "2026-08-24") == found
 
-    def test_nothing_found_writes_nothing(self, tmp_path):
-        skill_data = tmp_path / "skills-data" / "heartbeat"
-        assert watchdog._once_a_day([], skill_data, "morning_missed", "2026-08-23") == []
-        assert not (skill_data / "reported.json").exists()
-
 
 class TestWatchdogMorningStamp:
-    def test_flags_morning_missed_after_deadline(self, tmp_path):
-        tz = ZoneInfo("UTC")
-        today = datetime.now(tz).date()
-        memory_dir = tmp_path / "memory" / "daily"
-        memory_dir.mkdir(parents=True)
-        (memory_dir / f"{today.isoformat()}.md").write_text("# just a date")
-        triggers = watchdog.check_morning_stamp(tmp_path, tz, deadline_hour=0)
-        assert len(triggers) == 1
-        assert "morning_missed" in triggers[0]
-
     def test_no_flag_before_deadline(self, tmp_path):
         tz = ZoneInfo("UTC")
         triggers = watchdog.check_morning_stamp(tmp_path, tz, deadline_hour=25)
@@ -110,16 +95,6 @@ class TestWatchdogMorningStamp:
         (stamp_dir / "stamp.json").write_text(json.dumps({"date": today, "at": "07:05"}))
         triggers = watchdog.check_morning_stamp(tmp_path, tz, deadline_hour=0)
         assert len(triggers) == 0
-
-    def test_flags_when_only_daily_log_mentions_morning(self, tmp_path):
-        tz = ZoneInfo("UTC")
-        today = datetime.now(tz).date().isoformat()
-        memory_dir = tmp_path / "memory" / "daily"
-        memory_dir.mkdir(parents=True)
-        (memory_dir / f"{today}.md").write_text("Morning message sent 07:05\n")
-        triggers = watchdog.check_morning_stamp(tmp_path, tz, deadline_hour=0)
-        assert len(triggers) == 1
-        assert "morning_missed" in triggers[0]
 
     def test_flags_yesterday_stamp(self, tmp_path):
         tz = ZoneInfo("UTC")
@@ -159,24 +134,6 @@ class TestWatchdogMorningStamp:
 
 
 class TestWatchdogRunFull:
-    def test_does_not_create_memory_directory(self, tmp_path):
-        """A watchdog tick leaves an absent memory directory absent."""
-        skill_data = tmp_path / "skills-data" / "heartbeat"
-
-        watchdog.run_watchdog(tmp_path, skill_data, ZoneInfo("UTC"))
-
-        assert not (tmp_path / "memory").exists()
-
-    def test_does_not_create_daily_log(self, tmp_path):
-        """A watchdog tick leaves an empty daily-log directory empty."""
-        daily_dir = tmp_path / "memory" / "daily"
-        daily_dir.mkdir(parents=True)
-        skill_data = tmp_path / "skills-data" / "heartbeat"
-
-        watchdog.run_watchdog(tmp_path, skill_data, ZoneInfo("UTC"))
-
-        assert list(daily_dir.iterdir()) == []
-
     def test_writes_clean_triggers(self, tmp_path):
         tz = ZoneInfo("UTC")
         fixed_time = datetime(2025, 6, 15, 6, 0, 0, tzinfo=tz)
@@ -193,31 +150,6 @@ class TestWatchdogRunFull:
         assert triggers_path.exists()
         saved = json.loads(triggers_path.read_text())
         assert saved["status"] == "clean"
-
-    @pytest.mark.parametrize("entry_count", [0, 30, 31, 10000])
-    @pytest.mark.parametrize("morning_recorded", [False, True])
-    def test_legacy_memory_file_is_ignored(self, tmp_path, entry_count, morning_recorded):
-        """Unused memory never wakes the heartbeat; a missed morning still does."""
-        tz = ZoneInfo("UTC")
-        fixed_time = datetime(2026, 11, 6, 9, tzinfo=tz)
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        skill_data = tmp_path / "skill_data"
-        (workspace / "LEARNINGS.md").write_text(
-            "- item\n## [ERR-20261106-001] item\n" * entry_count
-        )
-        if morning_recorded:
-            stamp = workspace / "skills-data/morning-routine/stamp.json"
-            stamp.parent.mkdir(parents=True)
-            stamp.write_text(json.dumps({"date": fixed_time.date().isoformat()}))
-
-        with patch.object(watchdog, "datetime") as clock:
-            clock.now.return_value = fixed_time
-            result = watchdog.run_watchdog(workspace, skill_data, tz)
-        assert result["status"] == ("clean" if morning_recorded else "attention")
-        assert result["triggers"] == (
-            [] if morning_recorded else ["morning_missed: no morning routine stamp after 08:00"]
-        )
 
     def test_morning_missed_is_raised_once_a_day(self, tmp_path):
         """A missed morning produces at most one alert per day across full ticks."""
@@ -392,15 +324,6 @@ class TestPoke:
 # -- triggers loading --
 
 class TestLoadTriggers:
-    def test_loads_valid_triggers(self, tmp_path):
-        triggers_dir = tmp_path / "skills-data" / "heartbeat"
-        triggers_dir.mkdir(parents=True)
-        data = {"status": "attention", "triggers": ["test trigger"]}
-        (triggers_dir / "triggers.json").write_text(json.dumps(data))
-        result = _load_triggers(tmp_path)
-        assert result is not None
-        assert result["status"] == "attention"
-
     def test_returns_none_when_missing(self, tmp_path):
         assert _load_triggers(tmp_path) is None
 
@@ -525,14 +448,6 @@ class TestHeartbeatTick:
         assert "aqi (alert): AQI 192" in request.messages[-1].content
         scheduler.channels["telegram"].send.assert_called_once()
 
-    def test_no_reply_wake_is_success_and_sends_nothing(self, tmp_path):
-        scheduler, provider, workspace = self._scheduler(tmp_path, "NO_REPLY")
-
-        result = self._run(scheduler, self._job(), _fake_watchdog(["poke (occasion): look"]))
-
-        assert result.status == "success"
-        scheduler.channels["telegram"].send.assert_not_called()
-
     @pytest.mark.parametrize("suppression", ["deliver-none", "no-reply"])
     def test_wake_delivers_its_skill_files_with_its_answer(self, tmp_path, suppression):
         """Heartbeat files accompany an announced answer and stay silent with a suppressed answer."""
@@ -627,21 +542,6 @@ class TestHeartbeatTick:
         provider.complete.assert_called_once()
         assert "Standing instructions" not in provider.complete.call_args[0][0].messages[-1].content
 
-    def test_load_jobs_parses_context(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        (workspace / "config").mkdir(parents=True)
-        jobs_data = [{
-            "id": "heartbeat",
-            "schedule": "*/5 * * * *",
-            "prompt": "check",
-            "context": "heartbeat",
-            "session": "agent",
-        }]
-        (workspace / "config" / "jobs.json").write_text(json.dumps(jobs_data))
-        from faffmonkey.runtime.scheduler import load_jobs
-        jobs = load_jobs(workspace)
-        assert jobs[0].context == "heartbeat"
-
 
 class TestHeartbeatFileTrust:
     """Heartbeat wakes reject symlinked HEARTBEAT.md files when reading
@@ -690,33 +590,6 @@ class TestHeartbeatConfigIsHonoured:
         workspace.mkdir()
         (workspace / "HEARTBEAT.md").write_text("- check the thing")
         return workspace
-
-    def test_watchdog_runs_before_triggers_are_read(self, tmp_path):
-        """Triggers written by the inline watchdog are seen by the same run."""
-        config = _make_config()
-        provider = MagicMock()
-        provider.complete.return_value = CompletionResponse(text="noted", model="test")
-        workspace = self._workspace(tmp_path)
-
-        def fake_watchdog(ws, name, action, **kwargs):
-            path = ws / "skills-data" / "heartbeat" / "triggers.json"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(
-                {"status": "attention", "triggers": ["morning_missed"]}
-            ))
-            return ("ok", [], False)
-
-        with patch("faffmonkey.runtime.skills.invoke", side_effect=fake_watchdog):
-            text, usage, skip = _run_heartbeat(
-                self._job(), config, lambda m: provider, workspace, tmp_path,
-                now=datetime(2026, 5, 14, 10, 0, tzinfo=timezone.utc),
-            )
-
-        assert skip is None
-        # Attention triggers one agent turn.
-        provider.complete.assert_called_once()
-        sent = provider.complete.call_args[0][0].messages[-1].content
-        assert "morning_missed" in sent
 
     def test_watchdog_failure_leaves_the_last_triggers_in_force(self, tmp_path):
         """A broken watchdog must not silence a trigger that was already

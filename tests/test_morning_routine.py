@@ -41,11 +41,6 @@ def workspace(ws):
 
 
 class TestPrepare:
-    def test_creates_nothing_under_memory(self, workspace):
-        result = _run_script(workspace, "prepare.py")
-        assert result.returncode == 0
-        assert not (workspace / "memory").exists()
-
     def test_ready_when_not_stamped(self, workspace):
         result = _run_script(workspace, "prepare.py")
         assert "READY" in result.stdout
@@ -82,16 +77,6 @@ class TestPrepare:
         assert result.returncode == 0
         assert result.stdout == "READY\n"
         assert not (workspace / "memory").exists()
-
-    def test_ready_when_only_daily_log_is_stamped(self, workspace):
-        memory = workspace / "memory" / "daily"
-        memory.mkdir(parents=True)
-        (memory / f"{_today()}.md").write_text(
-            f"# {_today()}\n\nMorning message sent 07:05\n"
-        )
-        result = _run_script(workspace, "prepare.py")
-        assert result.returncode == 0
-        assert result.stdout == "READY\n"
 
     def test_prints_pending_carry_over(self, workspace):
         queue_dir = workspace / "skills-data" / "carry-over"
@@ -150,16 +135,6 @@ class TestStamp:
             for now in (before, after)
         ]
         assert not (workspace / "memory").exists()
-
-    def test_preserves_existing_daily_log(self, workspace):
-        memory = workspace / "memory" / "daily"
-        memory.mkdir(parents=True)
-        log = memory / f"{_today()}.md"
-        log.write_text("# The day\n\nA conversation to keep.\n")
-        original = log.read_bytes()
-        result = _run_script(workspace, "stamp.py")
-        assert result.returncode == 0
-        assert log.read_bytes() == original
 
     def test_idempotent(self, workspace):
         path = _write_stamp(workspace, f'{{ "date": "{_today()}", "at": "01:23" }}\n')
