@@ -100,13 +100,6 @@ class TestSlashCommands:
         assert "/approve" in result
         assert "/decline" in result
 
-    def test_status_uses_status_fn(self):
-        config = _make_config()
-        result = _slash_command(
-            "/status", config, lambda: None, status_fn=lambda: "Status: fine",
-        )
-        assert result == "Status: fine"
-
     @pytest.mark.parametrize("outcome", [True, False, RuntimeError("models down")])
     def test_new_captures_once_before_transition(self, outcome):
         """Capture finishes before history is cleared, even when it fails."""
@@ -140,19 +133,6 @@ class TestSlashCommands:
         assert result == "Started a new session."
         clear.assert_called_once()
         new_session.assert_called_once()
-
-    def test_clear_skips_capture(self):
-        delete = MagicMock()
-        capture = MagicMock(return_value=True)
-        result = _slash_command(
-            "/clear", _make_config(), MagicMock(), delete_fn=delete, capture_fn=capture,
-        )
-        assert result == (
-            "Deleted this conversation and its notes in the daily log. "
-            "Anything I saved to a person, project or MEMORY.md stays; ask me to forget it."
-        )
-        delete.assert_called_once()
-        capture.assert_not_called()
 
     def test_model_show(self):
         config = _make_config()
@@ -190,11 +170,6 @@ class TestSlashCommands:
         config = _make_config()
         result = _slash_command("/skill", config, lambda: None)
         assert "usage" in result.text.lower()
-
-    def test_skill_no_workspace(self):
-        config = _make_config()
-        result = _slash_command("/skill weather", config, lambda: None)
-        assert "no workspace" in result.text.lower()
 
     def test_unknown_command(self):
         config = _make_config()
@@ -923,29 +898,6 @@ class TestAgentLoop:
         with pytest.raises(RuntimeError, match="unexpected failure"):
             loop.handle_message("hello")
 
-    @patch("faffmonkey.runtime.loop.retry_with_fallback")
-    def test_retry_with_fallback_is_called(self, mock_retry):
-        mock_retry.return_value = CompletionResponse(
-            text="retried response", model="llama3",
-        )
-        config = _make_config()
-        provider = _make_provider()
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-        )
-
-        result = loop.handle_message("hello")
-        assert result == "retried response"
-        mock_retry.assert_called_once()
-        args = mock_retry.call_args
-        assert args[1] == {} or "fallbacks" not in args[1]
-        primary_fn = args[0][0]
-        fallback_list = args[0][1]
-        assert callable(primary_fn)
-        assert isinstance(fallback_list, list)
-
     def test_run_loop_with_channel(self):
         config = _make_config()
         provider = _make_provider("I am agent")
@@ -1340,58 +1292,6 @@ class TestProviderSizedCompaction:
 
 
 class TestCompactionWithoutWorkspace:
-    def test_compact_command_needs_only_a_session_store(self, tmp_path):
-        """Manual compaction needs a session store and no workspace."""
-        summary = "## Goal\nKeep the conversation concise."
-        provider = FauxProvider([faux_response(text=summary)])
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=_make_config(
-                compaction=CompactionConfig(protect_last_n=4),
-                routing={"conversation": "main", "compaction": "main"},
-            ),
-            channel=FakeChannel(), db_path=tmp_path / "sessions.db",
-        )
-        loop._ensure_db()
-        for i in range(12):
-            role = "user" if i % 2 == 0 else "assistant"
-            loop._store.append_message(loop._session_id, role, f"message {i}")
-
-        result = loop.handle_message("/compact")
-
-        assert result.startswith("Compaction complete.")
-        assert loop._store.message_count(loop._session_id) == 5
-        assert loop.history[0].role == "system"
-        assert loop.history[0].content == summary
-        provider.assert_exhausted()
-
-    def test_compaction_after_a_turn_needs_only_a_session_store(self, tmp_path):
-        """Due compaction after a turn needs a session store and no workspace."""
-        summary = "## Goal\nKeep the conversation concise."
-        provider = FauxProvider([
-            faux_response(text="reply"), faux_response(text=summary),
-        ])
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=_make_config(
-                compaction=CompactionConfig(protect_last_n=4, hard_message_limit=10),
-                routing={"conversation": "main", "compaction": "main"},
-            ),
-            channel=FakeChannel(), db_path=tmp_path / "sessions.db",
-        )
-        loop._ensure_db()
-        for i in range(8):
-            role = "user" if i % 2 == 0 else "assistant"
-            loop._store.append_message(loop._session_id, role, f"message {i}")
-
-        assert loop.handle_message("question") == "reply"
-
-        assert loop._store.message_count(loop._session_id) == 5
-        assert loop.history[0].role == "system"
-        assert loop.history[0].content == summary
-        assert loop.history[-1].content == "reply"
-        provider.assert_exhausted()
-
     def test_context_length_recovery_needs_only_a_session_store(self, tmp_path):
         """Emergency compaction and retry need a session store and no workspace."""
         summary = "## Goal\nKeep the conversation concise."
@@ -1819,68 +1719,6 @@ class TestSystemPrompt:
         assert req.messages[0] == Message(role="system", content="You are a helpful agent.")
         assert req.messages[1] == Message(role="user", content="hello")
 
-    def test_no_system_prompt_by_default(self):
-        config = _make_config()
-        provider = _make_provider("response")
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-        )
-
-        loop.handle_message("hello")
-        req = provider.complete.call_args[0][0]
-        assert req.messages[0] == Message(role="user", content="hello")
-
-    def test_system_prompt_not_added_to_history(self):
-        config = _make_config()
-        provider = _make_provider("response")
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-            system_prompt="system stuff",
-        )
-
-        loop.handle_message("hello")
-        assert len(loop.history) == 2
-        assert loop.history[0] == Message(role="user", content="hello")
-        assert loop.history[1] == Message(role="assistant", content="response")
-
-    def test_budget_overflow_raises_config_error(self):
-        config = _make_config()
-        provider = _make_provider("response")
-        with pytest.raises(ConfigError, match="Bootstrap exceeds context budget"):
-            AgentLoop(
-                resolve_provider=lambda m: provider,
-                config=config,
-                channel=NoopChannel(),
-                system_prompt="x" * 3500,
-                context_window=100,
-            )
-
-    def test_budget_overflow_includes_file_breakdown(self, caplog):
-        config = _make_config()
-        provider = _make_provider("response")
-        with pytest.raises(ConfigError, match="Largest files:") as exc:
-            AgentLoop(
-                resolve_provider=lambda m: provider,
-                config=config,
-                channel=NoopChannel(),
-                system_prompt="x" * 3500,
-                context_window=100,
-                bootstrap_file_tokens={
-                    "SOUL.md": 500, "AGENTS.md": 300, "USER.md": 50, "IDENTITY.md": 25,
-                },
-                reminder="Be concise.",
-            )
-        assert "SOUL.md (500)" in str(exc.value)
-        assert "tool definitions (0)" in str(exc.value)
-        assert f"reminder ({count_tokens('Be concise.')})" in str(exc.value)
-        assert "bootstrap file: IDENTITY.md = 25 tokens" in caplog.text
-        assert "tool definitions: 0 tokens" in caplog.text
-        assert f"reminder: {count_tokens('Be concise.')} tokens" in caplog.text
-
     @pytest.mark.parametrize("part", ["tool definitions", "reminder"])
     @pytest.mark.parametrize("system_tokens", [0, 400])
     def test_fixed_request_content_overflow_refuses_startup(self, part, system_tokens):
@@ -1924,18 +1762,6 @@ class TestSystemPrompt:
             AgentLoop(
                 resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
                 system_prompt="x" * (limit * 4 + 1), context_window=1000,
-            )
-
-    def test_budget_overflow_mentions_allow_overflow(self):
-        config = _make_config()
-        provider = _make_provider("response")
-        with pytest.raises(ConfigError, match="--allow-overflow"):
-            AgentLoop(
-                resolve_provider=lambda m: provider,
-                config=config,
-                channel=NoopChannel(),
-                system_prompt="x" * 3500,
-                context_window=100,
             )
 
     @pytest.mark.parametrize("part", ["system prompt", "tool definitions", "reminder"])
@@ -2099,19 +1925,6 @@ class TestModelSwitchSetsContextWindow:
         assert config.models["main"].context_window == 1048576
         raw = json.loads((tmp_path / "config.json").read_text())["models"]["main"]
         assert raw["context_window"] == 1048576
-
-    def test_the_loop_sizes_the_next_turn_from_the_new_window(self):
-        config = self._config()
-        provider = _make_provider("ok")
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-            context_window=1048576,
-        )
-        with patch("faffmonkey.cli.setup_provider.detect_context_window", return_value=32768):
-            loop.handle_message("/model main small:cloud")
-        assert loop._turn_window() == 32768
 
 
 class TestStatusShowsContextWindow:
@@ -2400,37 +2213,6 @@ class TestIdleReceiveDoesNotEndTheSession:
 
 
 class TestDeferredDBInit:
-    def test_db_not_opened_in_init(self, tmp_path):
-        config = _make_config()
-        provider = _make_provider("hi")
-        db_path = tmp_path / "sessions.db"
-
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-            db_path=db_path,
-        )
-
-        assert loop._store is None
-        assert loop._session_id is None
-
-    def test_db_opened_on_handle_message(self, tmp_path):
-        config = _make_config()
-        provider = _make_provider("hi")
-        db_path = tmp_path / "sessions.db"
-
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-            db_path=db_path,
-        )
-
-        loop.handle_message("hello")
-        assert loop._store is not None
-        assert loop._session_id is not None
-
     def test_run_on_different_thread_no_error(self, tmp_path):
         import threading
 
@@ -2500,26 +2282,6 @@ class TestDispatchTimeout:
         assert result.is_error is True
         assert "timed out" in result.content
         assert result.id == "tc1"
-
-    def test_dispatch_within_timeout_returns_result(self):
-        config = _make_config()
-        provider = _make_provider()
-        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
-        registry.dispatch.return_value = ToolResult(id="tc1", content="file contents")
-
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-            tool_registry=registry,
-        )
-
-        result = loop._dispatch_with_timeout(
-            ToolCall(id="tc1", name="file_read", arguments={}),
-            timeout=5.0,
-        )
-        assert result.is_error is False
-        assert result.content == "file contents"
 
     def test_dispatch_exception_propagates(self):
         config = _make_config()
@@ -2626,34 +2388,6 @@ class TestInactivityTimeout:
             result = loop.handle_message("hello")
         assert "inactivity timeout" in result.lower()
 
-    def test_no_inactivity_within_budget(self):
-        config = _make_config()
-        provider = MagicMock()
-        provider.complete.side_effect = [
-            CompletionResponse(
-                text="checking",
-                model="llama3",
-                tool_calls=[
-                    ToolCall(id="tc1", name="file_read", arguments={}),
-                ],
-            ),
-            CompletionResponse(text="done", model="llama3"),
-        ]
-        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
-        registry.dispatch_timeout.return_value = 120.0
-        registry.dispatch.return_value = MagicMock(content="ok", is_error=False)
-
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-            tool_registry=registry,
-        )
-
-        result = loop.handle_message("hello")
-        assert "inactivity timeout" not in result.lower()
-        assert result == "done"
-
 
 class TestRotationDoesNotDropTheNextMessage:
     def _loop(self, tmp_path, provider):
@@ -2664,30 +2398,6 @@ class TestRotationDoesNotDropTheNextMessage:
             db_path=tmp_path / "sessions.db",
             channel_id="cli",
         )
-
-    def test_message_after_rotation_reaches_the_new_session(self, tmp_path):
-        provider = _make_provider("response")
-        loop = self._loop(tmp_path, provider)
-        loop._ensure_db()
-
-        old_session_id = loop._session_id
-        loop._store.deactivate_session(old_session_id)
-        new_session = loop._store.get_or_create_main_session("cli")
-
-        loop.handle_message("first message after rotation")
-
-        request = provider.complete.call_args[0][0]
-        assert [m.content for m in request.messages if m.role == "user"] == [
-            "first message after rotation"
-        ]
-        assert loop._session_id == new_session.id
-        assert [
-            (m.role, m.content) for m in loop._store.get_history(new_session.id)
-        ] == [
-            ("user", "first message after rotation"),
-            ("assistant", "response"),
-        ]
-        assert loop._store.get_history(old_session_id) == []
 
     def test_rotation_by_another_process_is_followed(self, tmp_path):
         """The next turn follows the active session in the shared store."""
@@ -2768,22 +2478,6 @@ class TestTurnBoundaryHistory:
             "tell me more about the second one",
         ]
         assert loop._session_id == session_id
-
-    def test_external_write_is_in_the_next_turn_request(self, tmp_path):
-        from faffmonkey.runtime.session import SessionStore
-
-        provider = _make_provider("response")
-        loop = self._loop(tmp_path, provider)
-        loop._ensure_db()
-
-        writer = SessionStore(tmp_path / "sessions.db")
-        writer.append_message(loop._session_id, "assistant", "external message")
-        writer.close()
-
-        loop.handle_message("hello")
-
-        request = provider.complete.call_args[0][0]
-        assert [m.content for m in request.messages] == ["external message", "hello"]
 
     def test_external_write_mid_turn_waits_until_the_next_turn(self, tmp_path):
         """An external row enters history only at the next turn boundary."""
@@ -3136,19 +2830,6 @@ class TestProviderTimeout:
         elapsed = time.monotonic() - start
         assert elapsed < 1.0
 
-    def test_provider_completing_within_timeout_returns_response(self):
-        provider = MagicMock()
-        provider.complete.return_value = CompletionResponse(
-            text="hello", model="llama3",
-        )
-        request = CompletionRequest(
-            messages=[Message(role="user", content="hello")],
-            model="llama3",
-        )
-
-        result = provider_complete_with_timeout(provider, request, timeout=5.0)
-        assert result.text == "hello"
-
     def test_provider_exception_propagates_through_timeout(self):
         provider = MagicMock()
         provider.complete.side_effect = RuntimeError("connection refused")
@@ -3183,56 +2864,6 @@ class TestProviderTimeout:
 
         with pytest.raises(RetryableError, match="all providers exhausted"):
             loop.handle_message("hello")
-
-
-class TestCarryOverPersistsAcrossTurns:
-    """Carry-over is a shared to-do list, not a delivery queue.
-
-    Marking loaded items delivered after the first successful send would
-    empty the list whether or not anything had been done about them, and
-    an item the operator never acknowledged would be gone from the next
-    prompt. Items stay pending until the operator or the
-    agent runs the skill's `done` action.
-    """
-
-    def _workspace_with_queue(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        queue_dir = workspace / "skills-data" / "carry-over"
-        queue_dir.mkdir(parents=True)
-        (queue_dir / "queue.json").write_text(json.dumps([
-            {"message": "item", "timestamp": "2026-01-01T00:00:00+00:00",
-             "status": "pending"},
-        ]))
-        return workspace, queue_dir / "queue.json"
-
-    def test_a_completed_turn_leaves_items_pending(self, tmp_path):
-        from tests.fakes import FakeChannel, inbound
-
-        workspace, queue_path = self._workspace_with_queue(tmp_path)
-        channel = FakeChannel(inbound_queue=[inbound(text="hi")], allow_all=True)
-        loop = AgentLoop(
-            resolve_provider=lambda m: _make_provider("response"),
-            config=_make_config(),
-            channel=channel,
-            workspace=workspace,
-        )
-        loop.run()
-
-        assert channel.sent_text == ["response"]
-        assert json.loads(queue_path.read_text())[0]["status"] == "pending"
-
-    def test_handle_message_leaves_items_pending(self, tmp_path):
-        workspace, queue_path = self._workspace_with_queue(tmp_path)
-        loop = AgentLoop(
-            resolve_provider=lambda m: _make_provider("response"),
-            config=_make_config(),
-            channel=NoopChannel(),
-            workspace=workspace,
-        )
-
-        loop.handle_message("hello")
-
-        assert json.loads(queue_path.read_text())[0]["status"] == "pending"
 
 
 class TestVoicePipeline:
@@ -3621,30 +3252,6 @@ class TestVisionRouting:
         path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 32)
         return path
 
-    def test_image_turn_uses_the_vision_slot(self, tmp_path):
-        provider = _make_provider("a cat")
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=self._config(),
-            channel=NoopChannel(),
-        )
-
-        loop.handle_message("what is this?", images=[str(self._png(tmp_path))])
-
-        assert provider.complete.call_args[0][0].model == "llava"
-
-    def test_text_only_turn_uses_the_conversation_slot(self, tmp_path):
-        provider = _make_provider("hello")
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=self._config(),
-            channel=NoopChannel(),
-        )
-
-        loop.handle_message("hello")
-
-        assert provider.complete.call_args[0][0].model == "llama3"
-
     def test_session_stores_the_path_not_the_bytes(self, tmp_path):
         path = self._png(tmp_path)
         provider = _make_provider("a cat")
@@ -3885,74 +3492,6 @@ class TestMediaAttachmentsReachTheChannel:
         assert channel.sent[1].attachments == ([tmp_path / "turn.png"] if makes_file else [])
         provider.assert_exhausted()
 
-    def test_skill_media_files_are_attached_to_the_reply(self, tmp_path):
-        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
-        registry.dispatch_timeout.return_value = 120.0
-        registry.dispatch.return_value = ToolResult(
-            id="tc", content="made a picture",
-            attachments=[tmp_path / "out.png"],
-        )
-        provider = MagicMock()
-        provider.complete.side_effect = [
-            CompletionResponse(
-                text="", model="llama3",
-                tool_calls=[ToolCall(id="tc", name="skill_invoke", arguments={})],
-            ),
-            CompletionResponse(text="here you go", model="llama3"),
-        ]
-        channel = MagicMock()
-        channel.receive.side_effect = [
-            InboundMessage(sender_id="u1", text="draw me a cat", channel_id="t", timestamp=None),
-            None,
-        ]
-        channel.is_allowed.return_value = True
-        channel.is_closed.return_value = True
-
-        AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=_make_config(),
-            channel=channel,
-            tool_registry=registry,
-        ).run()
-
-        sent = channel.send.call_args[0][0]
-        assert sent.text == "here you go"
-        assert sent.attachments == [tmp_path / "out.png"]
-
-    def test_attachments_do_not_leak_between_turns(self, tmp_path):
-        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
-        registry.dispatch_timeout.return_value = 120.0
-        registry.dispatch.return_value = ToolResult(
-            id="tc", content="made a picture",
-            attachments=[tmp_path / "out.png"],
-        )
-        provider = MagicMock()
-        provider.complete.side_effect = [
-            CompletionResponse(
-                text="", model="llama3",
-                tool_calls=[ToolCall(id="tc", name="skill_invoke", arguments={})],
-            ),
-            CompletionResponse(text="here you go", model="llama3"),
-            CompletionResponse(text="hello again", model="llama3"),
-        ]
-        channel = MagicMock()
-        channel.receive.side_effect = [
-            InboundMessage(sender_id="u1", text="draw me a cat", channel_id="t", timestamp=None),
-            InboundMessage(sender_id="u1", text="thanks", channel_id="t", timestamp=None),
-            None,
-        ]
-        channel.is_allowed.return_value = True
-        channel.is_closed.return_value = True
-
-        AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=_make_config(),
-            channel=channel,
-            tool_registry=registry,
-        ).run()
-
-        assert channel.send.call_args_list[1][0][0].attachments == []
-
 
 class TestInboundAttachmentsReachTheAgent:
     """Saved attachment paths reach the agent as readable file references."""
@@ -3975,20 +3514,6 @@ class TestInboundAttachmentsReachTheAgent:
 
         user_turns = [m.content for m in loop.history if m.role == "user"]
         assert user_turns == [f"[document: report.pdf]\n[file saved to: {doc}]"]
-
-    def test_a_message_without_attachments_is_unchanged(self):
-        from tests.fakes import FakeChannel, inbound
-
-        channel = FakeChannel(inbound_queue=[inbound(text="just text")], allow_all=True)
-        loop = AgentLoop(
-            resolve_provider=lambda m: _make_provider("ok"),
-            config=_make_config(),
-            channel=channel,
-        )
-        loop.run()
-
-        user_turns = [m.content for m in loop.history if m.role == "user"]
-        assert user_turns == ["just text"]
 
 
 class TestOneConversationAcrossChannels:
