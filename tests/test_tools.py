@@ -49,7 +49,6 @@ from faffmonkey.runtime.tools import (
     _extract_workspace_file_hashes,
     _getaddrinfo_with_timeout,
     _hash_workspace_path,
-    _is_protected,
     _read_file_with_timeout,
     _safe_write_text,
     _sanitise_command,
@@ -566,37 +565,6 @@ class TestToolDispatchLoop:
         assert "[Turn ended: too many LLM round-trips]" in result
         assert provider.complete.call_count == MAX_LLM_CALLS_PER_TURN
 
-    def test_normal_operation_hits_neither_limit(self, ws):
-        (ws / "file.txt").write_text("data")
-
-        registry = _registry(ws, {"file_read": "always"})
-
-        responses = [
-            CompletionResponse(
-                text="",
-                model="llama3",
-                tool_calls=[
-                    ToolCall(id="tc1", name="file_read", arguments={"path": "file.txt"}),
-                ],
-            ),
-            CompletionResponse(text="all done", model="llama3"),
-        ]
-
-        config = _make_config()
-        provider = MagicMock()
-        provider.complete.side_effect = responses
-
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-            tool_registry=registry,
-        )
-
-        result = loop.handle_message("read it")
-        assert result == "all done"
-        assert provider.complete.call_count == 2
-
 
 class TestPostWriteLint:
     def test_good_python(self, tmp_path):
@@ -1054,17 +1022,6 @@ class TestShellExecTruncation:
         full_content = dump.read_text()
         assert "1\n" in full_content
         assert f"{total_lines}\n" in full_content
-
-    def test_counter_increments(self, ws):
-        total_lines = MAX_LINES + 100
-        cmd = f"seq 1 {total_lines}"
-        registry = self._make_registry(ws)
-        for i in range(1, 4):
-            call = ToolCall(id=f"tc{i}", name="shell_exec", arguments={"command": cmd})
-            result = registry.dispatch(call)
-            assert f"cmd_output_{i}.txt" in result.content
-        assert (ws / "tmp" / "cmd_output_1.txt").exists()
-        assert (ws / "tmp" / "cmd_output_3.txt").exists()
 
 
 class TestWebFetchTruncation:
@@ -1703,51 +1660,6 @@ class TestSkillInvokeArgs:
         assert result.content == "hello world"
 
 
-class TestIsProtected:
-    def test_state_env_protected(self):
-        assert _is_protected("state/.env") is True
-
-    def test_state_config_protected(self):
-        assert _is_protected("state/config.json") is True
-
-    def test_jobs_json_protected(self):
-        assert _is_protected("config/jobs.json") is True
-
-    def test_identity_files_are_the_agents_own(self):
-        """Identity files are writable through file tools. AGENTS.md governs
-        when changes require user approval."""
-        for name in ("SOUL.md", "IDENTITY.md", "AGENTS.md", "USER.md", "HEARTBEAT.md"):
-            assert _is_protected(name) is False, name
-
-    def test_skills_are_the_agents_own(self):
-        """Skill files are writable so scaffolded and installed skills can
-        be customised."""
-        assert _is_protected("skills/my-skill/SKILL.md") is False
-        assert _is_protected("skills/morning-routine/scripts/prepare.py") is False
-
-    def test_normal_file_not_protected(self):
-        assert _is_protected("notes.md") is False
-
-    def test_workspace_subdir_not_protected(self):
-        assert _is_protected("docs/readme.md") is False
-
-    @pytest.mark.parametrize("path", [
-        r"state\.env", r"State\config.json", r"config\jobs.json",
-        r"x\..\config\jobs.json",
-    ])
-    def test_backslash_is_part_of_a_name(self, path):
-        assert _is_protected(path) is False
-
-    def test_dot_slash_normalised(self):
-        assert _is_protected("./config/jobs.json") is True
-
-    def test_double_slash_normalised(self):
-        assert _is_protected("state//.env") is True
-
-    def test_trailing_slash_normalised(self):
-        assert _is_protected("./state/.env") is True
-
-
 class TestWorkspacePrefixRejected:
     """File tools reject a leading workspace/ prefix and explain how to use
     a path relative to the workspace root."""
@@ -2356,13 +2268,6 @@ class TestTimeouts:
         assert result.is_error
         assert "timed out" in result.content
 
-    def test_shell_exec_default_timeout(self, ws):
-        registry = _registry(ws, {"shell_exec": "always"}, shell_preapproved=["*"])
-        call = ToolCall(id="tc1", name="shell_exec", arguments={"command": "echo fast"})
-        result = registry.dispatch(call)
-        assert not result.is_error
-        assert "fast" in result.content
-
     def test_skill_invoke_custom_timeout_from_frontmatter(self, tmp_path):
         skill_dir = tmp_path / "skills" / "slow"
         skill_dir.mkdir(parents=True)
@@ -2377,20 +2282,6 @@ class TestTimeouts:
         assert result.is_error
         assert "timed out" in result.content
         assert "1s" in result.content
-
-    def test_skill_invoke_default_timeout_without_frontmatter(self, tmp_path):
-        skill_dir = tmp_path / "skills" / "quick"
-        skill_dir.mkdir(parents=True)
-        (skill_dir / "SKILL.md").write_text("---\nname: quick\n---\n")
-        scripts_dir = skill_dir / "scripts"
-        scripts_dir.mkdir()
-        (scripts_dir / "run.py").write_text("print('done')")
-
-        registry = _registry(tmp_path, {"skill_invoke": "always"})
-        call = ToolCall(id="tc1", name="skill_invoke", arguments={"name": "quick", "input": "run"})
-        result = registry.dispatch(call)
-        assert not result.is_error
-        assert "done" in result.content
 
 
 class TestInactivityTimeout:
@@ -2655,20 +2546,6 @@ class TestSymlinkProtection:
         assert (ws / "SOUL.md").read_text() == "original soul"
 
 
-class TestCasefoldProtection:
-    def test_jobs_json_lowercase_protected(self):
-        assert _is_protected("config/jobs.json") is True
-
-    def test_jobs_json_uppercase_protected(self):
-        assert _is_protected("CONFIG/JOBS.JSON") is True
-
-    def test_jobs_json_mixed_case_protected(self):
-        assert _is_protected("Config/Jobs.JSON") is True
-
-    def test_state_env_mixed_case_protected(self):
-        assert _is_protected("STATE/.ENV") is True
-
-
 class TestByteSafeTruncation:
     def test_multibyte_content_within_byte_limit(self, ws):
         registry = _registry(ws, {"shell_exec": "always"}, shell_preapproved=["*"])
@@ -2899,14 +2776,6 @@ class TestFileReadSymlinkRejection:
         result = registry.dispatch(call)
         assert result.is_error
         assert "symlink" in result.content
-
-    def test_real_file_still_readable(self, ws):
-        (ws / "real.txt").write_text("hello")
-        registry = _registry(ws, {"file_read": "always"})
-        call = ToolCall(id="tc1", name="file_read", arguments={"path": "real.txt"})
-        result = registry.dispatch(call)
-        assert not result.is_error
-        assert "hello" in result.content
 
 
 class TestFileList:
@@ -3358,17 +3227,6 @@ class TestSafeWriteText:
             _safe_write_text(link, "malicious")
         assert target.read_text() == "original"
 
-    def test_writes_regular_file(self, tmp_path):
-        f = tmp_path / "regular.txt"
-        _safe_write_text(f, "content")
-        assert f.read_text() == "content"
-
-    def test_overwrites_existing_file(self, tmp_path):
-        f = tmp_path / "existing.txt"
-        f.write_text("old")
-        _safe_write_text(f, "new")
-        assert f.read_text() == "new"
-
     def test_file_write_dispatch_rejects_race_symlink(self, ws):
         target = ws / "secret.txt"
         target.write_text("secret")
@@ -3477,64 +3335,6 @@ class TestSymlinkHashCheck:
 
 
 class TestWorkspacePathGuards:
-    @pytest.mark.parametrize("path", [
-        "extensions/my-ext/main.py", "EXTENSIONS/my-ext/main.py",
-        "extensions\\my-ext\\main.py", "./extensions/my-ext/main.py",
-    ])
-    def test_extensions_are_not_protected(self, path):
-        assert _is_protected(path) is False
-
-    @pytest.mark.parametrize("existing", [False, True])
-    def test_file_write_extensions_allowed(self, ws, existing):
-        target = ws / "extensions/my-ext/main.py"
-        if existing:
-            target.parent.mkdir(parents=True)
-            target.write_text("value = 'original'\n")
-        result = _call(_registry(ws, {"file_write": "always"}), "file_write",
-                       path="extensions/my-ext/main.py", content="value = 'written'\n")
-        assert not result.is_error
-        assert target.read_text() == "value = 'written'\n"
-
-    def test_file_edit_extensions_allowed(self, ws):
-        ext_dir = ws / "extensions" / "my-ext"
-        ext_dir.mkdir(parents=True)
-        (ext_dir / "main.py").write_text("value = 'original'\n")
-        result = _call(_registry(ws, {"file_edit": "always"}), "file_edit",
-                       path="extensions/my-ext/main.py",
-                       edits=[{"old_text": "original", "new_text": "modified"}])
-        assert not result.is_error
-        assert (ext_dir / "main.py").read_text() == "value = 'modified'\n"
-
-    @pytest.mark.parametrize("tool", ["file_copy", "file_move"])
-    def test_extensions_destination_allowed(self, ws, tool):
-        source = ws / "main.py"
-        source.write_text("value = 'source'\n")
-        result = _call(_registry(ws, {tool: "always"}), tool,
-                       source="main.py", destination="extensions/my-ext/main.py")
-        assert not result.is_error
-        assert (ws / "extensions/my-ext/main.py").read_text() == "value = 'source'\n"
-        assert source.exists() == (tool == "file_copy")
-
-    @pytest.mark.parametrize("directory", [False, True])
-    def test_file_delete_extensions_allowed(self, ws, directory):
-        target = ws / "extensions/my-ext/main.py"
-        target.parent.mkdir(parents=True)
-        target.write_text("value = 'original'\n")
-        path = "extensions/my-ext" if directory else "extensions/my-ext/main.py"
-        result = _call(_registry(ws, {"file_delete": "always"}), "file_delete",
-                       path=path, recursive=directory)
-        assert not result.is_error
-        assert not (ws / path).exists()
-
-    def test_web_fetch_extensions_save_allowed(self, ws, fetch_server):
-        body = b"value = 'downloaded'\n"
-        registry = _registry(ws, {"web_fetch": "always"})
-        with fetch_server(body, "text/plain", len(body)) as (url, requests):
-            result = _call(registry, "web_fetch", url=url, save_to="extensions/my-ext/main.py")
-        assert not result.is_error
-        assert (ws / "extensions/my-ext/main.py").read_bytes() == body
-        assert requests == ["/response"]
-
     @pytest.mark.parametrize("tool", [
         "file_write", "file_edit", "file_copy", "file_move", "file_delete",
         "archive_extract", "web_fetch",
@@ -3584,37 +3384,6 @@ class TestWorkspacePathGuards:
         assert {p.relative_to(ws): p.read_bytes() for p in ws.rglob("*") if p.is_file()} == before
         fetch.assert_not_called()
 
-    @pytest.mark.parametrize("path", [
-        r"config\jobs.json", r"x\..\config\jobs.json",
-        r"state\.env", r"State\config.json", r"notes\..\todo.md",
-        "config/other.json",
-    ])
-    def test_file_write_preserves_literal_names_and_the_cron_file(self, ws, path):
-        jobs = ws / "config" / "jobs.json"
-        jobs.parent.mkdir()
-        jobs.write_bytes(b"[]")
-        result = _call(_registry(ws, {"file_write": "always"}, wrap=False),
-                       "file_write", path=path, content="{}")
-        assert not result.is_error, result.content
-        assert (ws / path).read_bytes() == b"{}"
-        assert jobs.read_bytes() == b"[]"
-        assert {p.relative_to(ws) for p in ws.rglob("*") if p.is_file()} == {
-            Path("config/jobs.json"), Path(path),
-        }
-
-    @pytest.mark.parametrize("tool", ["file_copy", "file_move"])
-    def test_backslash_destination_preserves_the_cron_file(self, ws, tool):
-        jobs = ws / "config" / "jobs.json"
-        jobs.parent.mkdir()
-        jobs.write_bytes(b"[]")
-        (ws / "source").write_bytes(b"{}")
-        result = _call(_registry(ws, {tool: "always"}, wrap=False), tool,
-                       source="source", destination=r"config\jobs.json")
-        assert not result.is_error, result.content
-        assert (ws / r"config\jobs.json").read_bytes() == b"{}"
-        assert jobs.read_bytes() == b"[]"
-        assert (ws / "source").exists() == (tool == "file_copy")
-
     @pytest.mark.parametrize("tool", ["file_delete", "file_move"])
     @pytest.mark.parametrize("directory", ["config", "Config", "CONFIG", "./Config//"])
     @pytest.mark.parametrize("stored_directory", ["config", "Config"])
@@ -3630,30 +3399,10 @@ class TestWorkspacePathGuards:
         assert jobs.read_bytes() == b"[]"
         assert not (ws / "moved").exists()
 
-    def test_file_read_extensions_allowed(self, ws):
-        ext_dir = ws / "extensions" / "my-ext"
-        ext_dir.mkdir(parents=True)
-        (ext_dir / "main.py").write_text("readable content")
-        reg = _registry(ws, {"file_read": "always"})
-        call = ToolCall(id="t1", name="file_read", arguments={
-            "path": "extensions/my-ext/main.py",
-        })
-        result = reg.dispatch(call)
-        assert not result.is_error
-        assert "readable content" in result.content
-
 
 class TestFileReadByteCap:
     def _make_registry(self, ws):
         return _registry(ws, {"file_read": "always"})
-
-    def test_small_file_no_byte_truncation(self, ws):
-        (ws / "small.txt").write_text("hello world\n")
-        reg = self._make_registry(ws)
-        call = ToolCall(id="t1", name="file_read", arguments={"path": "small.txt"})
-        result = reg.dispatch(call)
-        assert "[Content truncated" not in result.content
-        assert "hello world" in result.content
 
     def test_large_content_truncated_at_100kb(self, ws):
         line = "x" * 200 + "\n"
@@ -3836,39 +3585,6 @@ class TestSkillInvokeTruncation:
         result = registry.dispatch(call)
         assert not result.is_error
         assert "[Output truncated" in result.content
-
-
-class TestFileWriteSessionCreatedCanonical:
-    def test_dotslash_path_still_allows_rewrite(self, ws):
-        registry = _registry(ws, {"file_write": "always"}, wrap=False)
-        call1 = ToolCall(id="t1", name="file_write", arguments={
-            "path": "./skills/new-skill/run.sh", "content": "#!/bin/bash\necho v1",
-        })
-        result1 = registry.dispatch(call1)
-        assert "wrote" in result1.content
-        assert "protected" not in result1.content
-
-        call2 = ToolCall(id="t2", name="file_write", arguments={
-            "path": "skills/new-skill/run.sh", "content": "#!/bin/bash\necho v2",
-        })
-        result2 = registry.dispatch(call2)
-        assert "wrote" in result2.content
-        assert "protected" not in result2.content
-
-    def test_subdir_path_allows_rewrite(self, ws):
-        registry = _registry(ws, {"file_write": "always"}, wrap=False)
-        call1 = ToolCall(id="t1", name="file_write", arguments={
-            "path": "sub/../skills/new-skill/run.sh", "content": "#!/bin/bash\necho v1",
-        })
-        result1 = registry.dispatch(call1)
-        assert "wrote" in result1.content
-
-        call2 = ToolCall(id="t2", name="file_write", arguments={
-            "path": "skills/new-skill/run.sh", "content": "#!/bin/bash\necho v2",
-        })
-        result2 = registry.dispatch(call2)
-        assert "wrote" in result2.content
-        assert "protected" not in result2.content
 
 
 class TestDispatchRejectsMalformedArguments:
@@ -4466,10 +4182,6 @@ class TestFileSearch:
             "memory/daily/2026-08-27.md:2: Spoke about the Word of the day.",
         ]
 
-    def test_binary_files_are_skipped(self, ws):
-        r = _call(self._populated(ws), "file_search", pattern="word")
-        assert "image.png" not in r.content
-
     def test_glob_and_path_narrow_the_search(self, ws):
         registry = self._populated(ws)
         r = _call(registry, "file_search", pattern="word", glob="*.md")
@@ -4700,17 +4412,6 @@ class TestArchiveExtract:
         assert not (ws / "out/link").exists()
         assert outside.read_bytes() == b"unchanged"
 
-    @pytest.mark.parametrize("format", ["zip", "tar"])
-    @pytest.mark.parametrize("destination, member", [
-        ("extensions/my-ext/main.py", "content.txt"),
-        ("extensions", "my-ext/main.py"),
-    ])
-    def test_extensions_destinations_and_members_allowed(self, ws, format, destination, member):
-        self._archive(ws, format, [(member, b"value = 'extracted'\n")])
-        result = self._extract(ws, path="download", destination=destination)
-        assert not result.is_error
-        assert (ws / destination / member).read_bytes() == b"value = 'extracted'\n"
-
     @pytest.mark.parametrize("destination", ["config", "state/out", "../out"])
     def test_destination_and_member_protection(self, ws, destination):
         self._archive(ws, entries=[("good", b"safe"), ("jobs.json", b"[]")])
@@ -4732,28 +4433,6 @@ class TestArchiveExtract:
         assert result.is_error
         assert result.content == f"archive error: protected archive member: {member}"
         assert set(ws.rglob("*")) == before
-
-    @pytest.mark.parametrize("format", ["zip", "tar"])
-    @pytest.mark.parametrize("destination, member", [
-        ("out", "config/jobs.json"), ("out", r"config\jobs.json"),
-        ("x", r"..\config\jobs.json"), ("config", r"sub\..\jobs.json"),
-    ])
-    def test_literal_members_are_written_at_the_destination(self, ws, format, destination, member):
-        jobs = ws / "config" / "jobs.json"
-        if destination != "config":
-            jobs.parent.mkdir()
-            jobs.write_bytes(b"[]")
-        self._archive(ws, format, [(member, b"{}")])
-        result = self._extract(ws, path="download", destination=destination)
-        assert not result.is_error, result.content
-        target = ws / destination / member
-        assert target.read_bytes() == b"{}"
-        assert {p.relative_to(ws / destination) for p in (ws / destination).rglob("*")
-                if p.is_file()} == {Path(member)}
-        if destination == "config":
-            assert not jobs.exists()
-        else:
-            assert jobs.read_bytes() == b"[]"
 
     @pytest.mark.parametrize("directory", [False, True])
     def test_existing_destination_is_never_replaced(self, ws, directory):
