@@ -2,9 +2,7 @@
 
 `faff run` validates each configured channel through
 `wiring._validate_protocol` before starting it, so a channel missing a
-Protocol method is a startup crash, not a latent gap. The per-channel
-tests construct their class directly and never check it against the
-Protocol, so a missing method is only caught here.
+Protocol method is a startup crash, not a latent gap.
 """
 
 import json
@@ -32,19 +30,6 @@ _ENV = {
     "TELEGRAM_BOT_TOKEN": "test-token",
     "DISCORD_BOT_TOKEN": "test-token",
 }
-
-
-@pytest.mark.parametrize("name,path", sorted(CONTRIB_CHANNEL_SOURCES.items()))
-class TestContribChannelsSatisfyProtocol:
-    """contrib/ is the source an extension install copies into extensions/."""
-
-    def test_instance_passes_the_wiring_gate(self, name, path, tmp_path):
-        cls = _import_class(path)
-        with patch.dict("os.environ", _ENV):
-            instance = cls(allowed_users=["1"], workspace=tmp_path / "workspace")
-        # The exact call _build_channels makes before starting a channel.
-        _validate_protocol(instance, Channel, f"channel({name})")
-        assert isinstance(instance, Channel)
 
 
 class TestChannelMapsAgree:

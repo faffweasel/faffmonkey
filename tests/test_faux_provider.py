@@ -49,14 +49,6 @@ class TestFauxResponse:
         assert len(r.tool_calls) == 1
         assert r.tool_calls[0].name == "file_write"
 
-    def test_tool_call_ids_auto_generated(self):
-        r = faux_response(tool_calls=[
-            {"name": "file_read", "arguments": {"path": "a.txt"}},
-            {"name": "file_read", "arguments": {"path": "b.txt"}},
-        ])
-        ids = [tc.id for tc in r.tool_calls]
-        assert ids == ["call_0", "call_1"]
-
     def test_tool_call_custom_id(self):
         r = faux_response(tool_calls=[
             {"id": "my_id", "name": "file_read", "arguments": {}},

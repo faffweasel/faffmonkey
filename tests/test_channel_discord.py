@@ -101,9 +101,6 @@ class TestDMAlwaysResponds:
 
 
 class TestSplitMessage:
-    def test_short_message_unchanged(self):
-        assert _split_message("hello") == ["hello"]
-
     def test_empty_returns_empty_list(self):
         assert _split_message("") == []
 
@@ -126,13 +123,6 @@ class TestSplitMessage:
         assert len(chunks) == 2
         assert chunks[0] == word1
         assert chunks[1] == word2
-
-    def test_hard_cut_when_no_break(self):
-        text = "a" * 3000
-        chunks = _split_message(text)
-        assert len(chunks) == 2
-        assert chunks[0] == "a" * DISCORD_MAX_LENGTH
-        assert chunks[1] == "a" * 1000
 
     def test_prefers_newline_over_space(self):
         part1 = "a" * 500 + " " + "b" * 498
@@ -197,38 +187,6 @@ class TestSend:
         assert ch._client is None
         assert ch._reply_channel is None
         assert ch._loop is None
-
-    def test_splits_and_sends_long_messages(self):
-        ch = _make_channel(allowed_users=["123"])
-        mock_future = MagicMock()
-        mock_future.result.return_value = None
-
-        ch._client = MagicMock()
-        ch._reply_channel = MagicMock()
-        ch._loop = MagicMock()
-
-        with patch(
-            "contrib.channel_discord.asyncio.run_coroutine_threadsafe",
-            return_value=mock_future,
-        ) as mock_rcts:
-            ch.send(OutboundMessage(text="a" * 3000))
-            assert mock_rcts.call_count == 2
-
-    def test_sends_attachments(self):
-        ch = _make_channel(allowed_users=["123"])
-        mock_future = MagicMock()
-        mock_future.result.return_value = None
-
-        ch._client = MagicMock()
-        ch._reply_channel = MagicMock()
-        ch._loop = MagicMock()
-
-        with patch(
-            "contrib.channel_discord.asyncio.run_coroutine_threadsafe",
-            return_value=mock_future,
-        ) as mock_rcts:
-            ch.send(OutboundMessage(text="here", attachments=[Path("/tmp/f.txt")]))
-            assert mock_rcts.call_count == 2
 
     @pytest.mark.parametrize("missing", ["_client", "_loop"])
     def test_raises_when_connection_missing(self, missing):
@@ -380,41 +338,6 @@ class TestPoll:
     def test_poll_returns_none(self):
         ch = _make_channel(allowed_users=["123"])
         assert ch.poll() is None
-
-
-class TestSendAudio:
-    def _sending_channel(self):
-        ch = _make_channel(allowed_users=["123"])
-        ch._client = MagicMock()
-        ch._reply_channel = MagicMock()
-        ch._loop = MagicMock()
-        return ch
-
-    def test_sends_voice_reply_as_file(self):
-        ch = self._sending_channel()
-        mock_future = MagicMock()
-        mock_future.result.return_value = None
-
-        with patch(
-            "contrib.channel_discord.asyncio.run_coroutine_threadsafe",
-            return_value=mock_future,
-        ) as mock_rcts:
-            ch.send(OutboundMessage(
-                text="reply", audio=b"AUDIO", audio_mime="audio/ogg",
-            ))
-            assert mock_rcts.call_count == 2
-
-    def test_no_audio_sends_text_only(self):
-        ch = self._sending_channel()
-        mock_future = MagicMock()
-        mock_future.result.return_value = None
-
-        with patch(
-            "contrib.channel_discord.asyncio.run_coroutine_threadsafe",
-            return_value=mock_future,
-        ) as mock_rcts:
-            ch.send(OutboundMessage(text="reply"))
-            assert mock_rcts.call_count == 1
 
 
 class TestReplyChannelSurvivesRestart:

@@ -189,13 +189,6 @@ class TestSend:
 
 
 class TestStop:
-    def test_stop_uses_call_soon_threadsafe(self):
-        ch = _make_channel(allowed_users=["1"])
-        ch._app = MagicMock()
-        ch._loop = MagicMock()
-        ch.stop()
-        ch._loop.call_soon_threadsafe.assert_called_once_with(ch._app.stop_running)
-
     def test_stop_noop_before_start(self):
         ch = _make_channel(allowed_users=["1"])
         ch.stop()

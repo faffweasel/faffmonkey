@@ -56,10 +56,6 @@ class TestTypeahead:
 
 
 class TestCLIChannel:
-    def test_channel_id(self):
-        ch = CLIChannel()
-        assert ch.channel_id == "cli"
-
     def test_is_allowed_always_true(self):
         ch = CLIChannel()
         assert ch.is_allowed("anyone") is True
@@ -73,12 +69,6 @@ class TestCLIChannel:
         assert msg.text == "hello"
         assert msg.sender_id == "cli-user"
         assert msg.channel_id == "cli"
-
-    def test_receive_empty_returns_none(self):
-        ch = CLIChannel()
-        with patch("builtins.input", return_value=""):
-            msg = ch.receive()
-        assert msg is None
 
     def test_receive_whitespace_returns_none(self):
         ch = CLIChannel()

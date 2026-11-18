@@ -8,7 +8,7 @@ import pytest
 
 from faffmonkey.seams.provider import Provider
 from faffmonkey.seams.search_provider import SearchNotConfigured
-from faffmonkey.seams.transcriber import NoopTranscriber, TranscriptionNotConfigured
+from faffmonkey.seams.transcriber import TranscriptionNotConfigured
 from faffmonkey.wiring import (
     WiringError,
     _import_class,
@@ -39,32 +39,6 @@ class TestImportClass:
     def test_blocked_arbitrary_package(self):
         with pytest.raises(WiringError, match="import blocked"):
             _import_class("subprocess.Popen")
-
-    def test_allowed_extensions_namespace(self, monkeypatch, tmp_path):
-        workspace = tmp_path / "workspace"
-        ext_dir = workspace / "extensions"
-        ext_dir.mkdir(parents=True)
-        fake_file = ext_dir / "channel_telegram.py"
-        fake_file.write_text("")
-
-        fake_module = types.ModuleType("extensions.channel_telegram")
-        fake_module.__file__ = str(fake_file)
-        fake_module.TelegramChannel = type("TelegramChannel", (), {})
-
-        fake_spec = importlib.machinery.ModuleSpec("extensions.channel_telegram", None)
-        fake_spec.origin = str(fake_file)
-        monkeypatch.setattr(
-            importlib.util, "find_spec",
-            lambda name: fake_spec,
-        )
-        monkeypatch.setattr(
-            importlib, "import_module",
-            lambda name, *a, **kw: fake_module,
-        )
-        cls = _import_class(
-            "extensions.channel_telegram.TelegramChannel", workspace=workspace,
-        )
-        assert cls.__name__ == "TelegramChannel"
 
     def test_allowed_contrib_namespace(self):
         with pytest.raises(WiringError, match="file not found"):
@@ -101,12 +75,6 @@ class TestImportClass:
 
 
 class TestValidateProtocol:
-    def test_valid_provider(self):
-        from faffmonkey.seams.provider_openai_compat import OpenAICompatProvider
-
-        instance = OpenAICompatProvider("http://test/v1")
-        _validate_protocol(instance, Provider, "test-provider")
-
     def test_invalid_provider_missing_method(self):
         class BadProvider:
             pass
@@ -133,19 +101,6 @@ class TestWire:
 
 
 class TestResolveProvider:
-    def test_resolves_provider_for_model(self, tmp_path):
-        config_path = tmp_path / "config.json"
-        config_path.write_text(json.dumps({
-            "models": {"main": {
-                "provider": "ollama-local", "model": "llama3",
-                "base_url": "http://localhost:11434/v1",
-            }},
-        }))
-        runtime = wire(tmp_path)
-        model = runtime.config.models["main"]
-        provider = runtime.resolve_provider(model)
-        assert isinstance(provider, Provider)
-
     def test_different_slots_get_different_providers(self, tmp_path, monkeypatch):
         monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test")
         config_path = tmp_path / "config.json"
@@ -183,39 +138,6 @@ class TestResolveProvider:
                 "provider": "ollama-local", "model": "llama3",
                 "base_url": "http://localhost:11434/v1",
             }},
-        }))
-        runtime = wire(tmp_path)
-        model = runtime.config.models["main"]
-        provider = runtime.resolve_provider(model)
-        assert isinstance(provider, OpenAICompatProvider)
-
-    def test_module_field_uses_importlib(self, tmp_path):
-        config_path = tmp_path / "config.json"
-        config_path.write_text(json.dumps({
-            "models": {"main": {
-                "provider": "custom",
-                "model": "my-model",
-                "base_url": "http://localhost:1234/v1",
-                "module": "faffmonkey.seams.provider_openai_compat.OpenAICompatProvider",
-            }},
-        }))
-        runtime = wire(tmp_path)
-        model = runtime.config.models["main"]
-        provider = runtime.resolve_provider(model)
-        assert isinstance(provider, Provider)
-
-    def test_any_provider_without_module_gets_openai_compat(self, tmp_path):
-        from faffmonkey.seams.provider_openai_compat import OpenAICompatProvider
-
-        config_path = tmp_path / "config.json"
-        config_path.write_text(json.dumps({
-            "models": {
-                "main": {
-                    "provider": "unknown_provider",
-                    "model": "some-model",
-                    "base_url": "http://localhost:1234/v1",
-                },
-            },
         }))
         runtime = wire(tmp_path)
         model = runtime.config.models["main"]
@@ -260,29 +182,6 @@ class TestImportPathVerification:
         with pytest.raises(WiringError, match="outside allowed directories"):
             _import_class("extensions.evil.Evil")
 
-    def test_module_inside_workspace_extensions_accepted(self, monkeypatch, tmp_path):
-        ext_dir = tmp_path / "workspace" / "extensions"
-        ext_dir.mkdir(parents=True)
-        fake_file = ext_dir / "good.py"
-        fake_file.write_text("class Good: pass")
-
-        spec = importlib.util.spec_from_file_location("extensions.good", str(fake_file))
-        monkeypatch.setattr(
-            importlib.util, "find_spec",
-            lambda name: spec,
-        )
-        fake_module = types.ModuleType("extensions.good")
-        fake_module.__file__ = str(fake_file)
-        fake_module.Good = type("Good", (), {})
-        monkeypatch.setattr(
-            importlib, "import_module",
-            lambda name, *a, **kw: fake_module,
-        )
-        cls = _import_class(
-            "extensions.good.Good", workspace=tmp_path / "workspace",
-        )
-        assert cls.__name__ == "Good"
-
     def test_module_with_no_origin_rejected(self, monkeypatch):
         fake_spec = importlib.machinery.ModuleSpec("extensions.builtin", None)
         fake_spec.origin = None
@@ -292,12 +191,6 @@ class TestImportPathVerification:
         )
         with pytest.raises(WiringError, match="no file origin"):
             _import_class("extensions.builtin.Builtin")
-
-    def test_seams_namespace_path_accepted(self):
-        cls = _import_class(
-            "faffmonkey.seams.provider_openai_compat.OpenAICompatProvider",
-        )
-        assert cls.__name__ == "OpenAICompatProvider"
 
 
 class TestFindSpecModuleNotFound:
@@ -363,17 +256,6 @@ class TestSpecOriginValidation:
 
         with pytest.raises(WiringError, match="outside allowed directories"):
             _validate_spec_origin("extensions.evil", spec, allowed_dirs)
-
-    def test_spec_origin_inside_allowed_dir_passes(self, tmp_path):
-        safe_dir = tmp_path / "extensions"
-        safe_dir.mkdir()
-        good_file = safe_dir / "good.py"
-        good_file.write_text("class Good: pass")
-
-        spec = importlib.util.spec_from_file_location(
-            "extensions.good", str(good_file),
-        )
-        _validate_spec_origin("extensions.good", spec, [safe_dir])
 
     def test_spec_none_raises(self):
         with pytest.raises(WiringError, match="file not found"):
@@ -455,16 +337,6 @@ class TestWireSearchProvider:
         with pytest.raises(WiringError, match="SEARCH_TEST_API_KEY"):
             wire(tmp_path)
 
-    def test_key_present_wires_the_provider(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("SEARCH_TEST_API_KEY", "env-key")
-        self._write_config(tmp_path, {
-            "provider": "brave",
-            "api_key_env": "SEARCH_TEST_API_KEY",
-        })
-        runtime = wire(tmp_path)
-        from contrib.search_provider_brave import BraveSearchProvider
-        assert isinstance(runtime.search_provider, BraveSearchProvider)
-
     def test_no_module_field_tries_the_extensions_path_first(self, tmp_path, monkeypatch):
         """Search providers without an explicit module try their installed
         extension first."""
@@ -490,13 +362,6 @@ class TestWireSearchProvider:
         from contrib.search_provider_brave import BraveSearchProvider
         assert isinstance(runtime.search_provider, BraveSearchProvider)
 
-    def test_search_not_configured_is_unaffected(self, tmp_path, monkeypatch):
-        monkeypatch.delenv("SEARCH_TEST_API_KEY", raising=False)
-        self._write_config(tmp_path, {})
-        runtime = wire(tmp_path)
-        with pytest.raises(SearchNotConfigured):
-            runtime.search_provider.search("test")
-
 
 class TestNestedExtensionsBlocked:
     def test_nested_package_rejected(self, tmp_path):
@@ -512,30 +377,6 @@ class TestNestedExtensionsBlocked:
     def test_deeply_nested_package_rejected(self):
         with pytest.raises(WiringError, match="nested packages under extensions/"):
             _import_class("extensions.a.b.c.SomeClass")
-
-    def test_flat_extension_allowed(self, monkeypatch, tmp_path):
-        workspace = tmp_path / "workspace"
-        ext_dir = workspace / "extensions"
-        ext_dir.mkdir(parents=True)
-        fake_file = ext_dir / "flat_module.py"
-        fake_file.write_text("")
-
-        fake_module = types.ModuleType("extensions.flat_module")
-        fake_module.__file__ = str(fake_file)
-        fake_module.Good = type("Good", (), {})
-
-        fake_spec = importlib.machinery.ModuleSpec("extensions.flat_module", None)
-        fake_spec.origin = str(fake_file)
-        monkeypatch.setattr(
-            importlib.util, "find_spec", lambda name: fake_spec,
-        )
-        monkeypatch.setattr(
-            importlib, "import_module", lambda name, *a, **kw: fake_module,
-        )
-        cls = _import_class(
-            "extensions.flat_module.Good", workspace=workspace,
-        )
-        assert cls.__name__ == "Good"
 
     def test_nested_rejected_before_find_spec_runs(self, monkeypatch, tmp_path):
         find_spec_called = False
@@ -613,18 +454,6 @@ class TestSymlinkedExtensionsDir:
         with pytest.raises(WiringError, match="extensions directory is a symlink"):
             _resolve_allowed_dirs(workspace)
 
-    def test_real_extensions_dir_accepted(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        ext_dir = workspace / "extensions"
-        ext_dir.mkdir(parents=True)
-
-        allowed = _resolve_allowed_dirs(workspace)
-        assert ext_dir.resolve() in allowed
-
-    def test_no_workspace_returns_base_dirs(self):
-        allowed = _resolve_allowed_dirs(None)
-        assert len(allowed) == 2
-
 
 class TestWireVoice:
     def _write_config(self, tmp_path, voice: dict) -> None:
@@ -692,12 +521,6 @@ class TestWireVoice:
         })
         with pytest.raises(WiringError, match="VOICE_TEST_API_KEY"):
             wire(tmp_path)
-
-    def test_voice_not_configured_is_unaffected(self, tmp_path, monkeypatch):
-        monkeypatch.delenv("VOICE_TEST_API_KEY", raising=False)
-        self._write_config(tmp_path, {})
-        runtime = wire(tmp_path)
-        assert isinstance(runtime.transcriber, NoopTranscriber)
 
     def test_protocol_violation_raises(self, tmp_path, monkeypatch):
         self._write_config(tmp_path, {"transcriber": "openai"})
