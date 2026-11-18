@@ -112,13 +112,15 @@ class TestSetupTelegramRun:
         (project_root / "contrib" / "channel_telegram.py").write_text("# contrib")
         mock_root.return_value = project_root
 
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
+        base_dir = tmp_path / "base"
+        state_dir = base_dir / "state"
+        state_dir.mkdir(parents=True)
         (state_dir / "config.json").write_text(json.dumps(
             {"models": {"main": {"provider": "t", "model": "m", "base_url": "http://x"}}}
         ))
-        base_dir = tmp_path / "base"
-        base_dir.mkdir()
+        workspace_config = base_dir / "workspace" / "config"
+        workspace_config.mkdir(parents=True)
+        (workspace_config / "jobs.json").write_text("[]\n")
         mock_input.side_effect = ["", "111222333"]
 
         run_setup_telegram(state_dir, base_dir=base_dir)

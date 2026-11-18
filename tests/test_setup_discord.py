@@ -155,14 +155,16 @@ class TestSetupDiscordExtensionExists:
         (project_root / "contrib" / "channel_discord.py").write_text("# new contrib version")
         mock_root.return_value = project_root
 
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
+        base_dir = tmp_path / "base"
+        state_dir = base_dir / "state"
+        state_dir.mkdir(parents=True)
         (state_dir / "config.json").write_text(json.dumps(
             {"models": {"main": {"provider": "t", "model": "m", "base_url": "http://x"}}}
         ))
+        workspace_config = base_dir / "workspace" / "config"
+        workspace_config.mkdir(parents=True)
+        (workspace_config / "jobs.json").write_text("[]\n")
 
-        base_dir = tmp_path / "base"
-        base_dir.mkdir()
         extensions_dir = base_dir / "extensions"
         extensions_dir.mkdir()
         existing = extensions_dir / "channel_discord.py"
