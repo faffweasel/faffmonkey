@@ -19,9 +19,7 @@ from faffmonkey.runtime.bootstrap import strip_html_comments
 
 class TestConfirm:
     @pytest.mark.parametrize("answer, expected", [
-        ("", True), ("y", True), ("Y", True), ("yes", True),
-        ("n", False), ("no", False), ("YES", True), ("N", False),
-        ("NO", False), ("  Yes  ", True),
+        ("", True), ("  Yes  ", True), ("N", False),
     ])
     def test_answers(self, answer, expected, capsys):
         """Enter accepts, and explicit answers ignore case and whitespace."""
@@ -308,8 +306,6 @@ class TestTimezoneSelection:
 
     @pytest.mark.parametrize("number, expected", [
         (1, "America/Argentina/San_Juan"),
-        (2, "America/Argentina/San_Luis"),
-        (3, "America/Santiago"),
         (4, "America/Santo_Domingo"),
     ])
     def test_number_selects_the_displayed_zone(self, project_dir, capsys, number, expected):

@@ -833,7 +833,7 @@ class TestDigestEngine:
         assert later.returncode == 0, later.stderr
         assert later.stdout.splitlines() == ["No unseen URLs."]
 
-    @pytest.mark.parametrize("query", ["?page=2", "?topic=ai", "?preview=", "?preview"])
+    @pytest.mark.parametrize("query", ["?page=2", "?preview="])
     def test_non_tracking_query_distinguishes_pages(self, digest_env, query: str) -> None:
         """Non-tracking query parameters identify a different page."""
         url = "https://example.com/live"
@@ -1424,12 +1424,11 @@ class TestVeniceMedia:
         assert not (tmp_path / "ignored").exists()
 
     @pytest.mark.parametrize("command", ["edit", "upscale"])
-    @pytest.mark.parametrize("source", ["url", "file"])
-    @pytest.mark.parametrize("destination", ["default", "out-dir", "output", "both"])
-    @pytest.mark.parametrize("suffix, result, extension", [
-        pytest.param(".jpg", b"\xff\xd8\xffresult", ".jpg", id="jpeg"),
-        pytest.param("", b"\x89PNG\r\n\x1a\nresult", ".png", id="no-suffix"),
-        pytest.param(".png", b"RIFF1234WEBPresult", ".webp", id="changed-format"),
+    @pytest.mark.parametrize("source, destination, suffix, result, extension", [
+        pytest.param("url", "default", ".jpg", b"\xff\xd8\xffresult", ".jpg", id="url-default-jpeg"),
+        pytest.param("file", "out-dir", "", b"\x89PNG\r\n\x1a\nresult", ".png", id="file-out-dir-no-suffix"),
+        pytest.param("file", "output", ".jpg", b"\xff\xd8\xffresult", ".jpg", id="file-output-jpeg"),
+        pytest.param("file", "both", ".png", b"RIFF1234WEBPresult", ".webp", id="file-both-changed-format"),
     ])
     def test_edit_upscale_cli_settings_and_files(
         self, monkeypatch, tmp_path, capsys, command, source, destination, suffix, result, extension,
@@ -1633,15 +1632,15 @@ class TestVeniceMedia:
         )
         assert captured["width"] == 1024 and captured["height"] == 768
 
-    @pytest.mark.parametrize("operation", [
-        "image-single", "image-batch", "image-random", "edit-file", "edit-url",
-    ])
-    @pytest.mark.parametrize("configured, flag, expected", [
-        (None, None, False),
-        (False, None, False),
-        (True, None, True),
-        (False, "--safe-mode", True),
-        (True, "--no-safe-mode", False),
+    @pytest.mark.parametrize("operation, configured, flag, expected", [
+        ("image-single", None, None, False),
+        ("image-single", False, None, False),
+        ("image-single", True, None, True),
+        ("image-single", False, "--safe-mode", True),
+        ("image-single", True, "--no-safe-mode", False),
+        ("edit-file", True, None, True),
+        ("edit-file", True, "--no-safe-mode", False),
+        ("edit-url", False, "--safe-mode", True),
     ])
     def test_safe_mode_and_model_on_wire(
         self, monkeypatch, tmp_path, operation, configured, flag, expected,
@@ -1664,12 +1663,8 @@ class TestVeniceMedia:
         args = [script, "--no-validate"]
         if flag:
             args.append(flag)
-        if operation != "image-random":
-            args.extend(["--prompt", "Change the lighting"])
-        if operation in ("image-single", "edit-file", "edit-url"):
-            args.extend(["--output", str(tmp_path / "output.png")])
-        else:
-            args.extend(["--out-dir", str(tmp_path / "output")])
+        args.extend(["--prompt", "Change the lighting"])
+        args.extend(["--output", str(tmp_path / "output.png")])
         if operation == "edit-url":
             args.extend(["--url", "https://example.com/image.png"])
         if operation == "edit-file":

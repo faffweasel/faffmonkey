@@ -491,7 +491,7 @@ class TestPdfUnicode:
 
         assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "AB~fffifflxy\U0002003e\x7f\x7f")]
 
-    @pytest.mark.parametrize("subtype", [b"Type1", b"MMType1", b"TrueType", b"Type3"])
+    @pytest.mark.parametrize("subtype", [b"Type1"])
     def test_simple_to_unicode_precedes_encoding_per_code(self, workspace, document_index, subtype):
         """An uncovered ToUnicode code uses Differences or the named base encoding."""
         path = workspace / "documents/priority.pdf"

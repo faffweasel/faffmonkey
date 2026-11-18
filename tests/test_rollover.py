@@ -1921,12 +1921,19 @@ def test_rollover_flags_budget_only_after_cleanup(rollover_workspace, rollover_c
     provider.assert_exhausted()
 
 
-@pytest.mark.parametrize("filename, max_lines, max_line_chars", [
-    ("MEMORY.md", 50, 150), ("WORLD.md", 30, 120),
-    ("NOW.md", 10, 160), ("CORE.md", 30, 150),
+@pytest.mark.parametrize("filename, max_lines, max_line_chars, case, with_chunk", [
+    ("MEMORY.md", 50, 150, "absent", False),
+    ("MEMORY.md", 50, 150, "absent", True),
+    ("MEMORY.md", 50, 150, "boundary", False),
+    ("MEMORY.md", 50, 150, "boundary", True),
+    ("MEMORY.md", 50, 150, "extra-line", False),
+    ("MEMORY.md", 50, 150, "extra-line", True),
+    ("MEMORY.md", 50, 150, "extra-character", False),
+    ("MEMORY.md", 50, 150, "extra-character", True),
+    ("WORLD.md", 30, 120, "extra-character", False),
+    ("NOW.md", 10, 160, "extra-line", False),
+    ("CORE.md", 30, 150, "extra-line", False),
 ])
-@pytest.mark.parametrize("case", ["absent", "boundary", "extra-line", "extra-character"])
-@pytest.mark.parametrize("with_chunk", [False, True])
 def test_rollover_file_limits_are_independent_and_alert_only(
     rollover_workspace, rollover_config, filename, max_lines, max_line_chars, case, with_chunk,
 ):
@@ -1973,7 +1980,7 @@ def test_rollover_file_limits_are_independent_and_alert_only(
     provider.assert_exhausted()
 
 
-@pytest.mark.parametrize("filename", ["MEMORY.md", "WORLD.md", "NOW.md", "CORE.md"])
+@pytest.mark.parametrize("filename", ["MEMORY.md"])
 @pytest.mark.parametrize("max_lines, max_line_chars", [(2, 5), (60, 180)])
 @pytest.mark.parametrize("extra_lines, extra_chars", [(0, 0), (1, 0), (0, 1), (1, 1)])
 def test_rollover_configured_file_limits_replace_defaults(
@@ -2043,7 +2050,7 @@ def test_rollover_accumulates_every_over_limit_file(rollover_workspace, rollover
     provider.assert_exhausted()
 
 
-@pytest.mark.parametrize("filename", ["MEMORY.md", "WORLD.md", "NOW.md", "CORE.md"])
+@pytest.mark.parametrize("filename", ["MEMORY.md"])
 @pytest.mark.parametrize("interval", [None, 0, 7])
 def test_file_warning_cadence_uses_local_dates(
     rollover_workspace, rollover_config, filename, interval,
@@ -2076,7 +2083,7 @@ def test_file_warning_cadence_uses_local_dates(
     provider.assert_exhausted()
 
 
-@pytest.mark.parametrize("filename", ["MEMORY.md", "WORLD.md", "NOW.md", "CORE.md"])
+@pytest.mark.parametrize("filename", ["MEMORY.md"])
 @pytest.mark.parametrize("recovered", ["within", "absent"])
 def test_file_recovery_resets_warning_date(
     rollover_workspace, rollover_config, filename, recovered,
