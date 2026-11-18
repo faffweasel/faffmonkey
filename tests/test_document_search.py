@@ -257,6 +257,42 @@ class TestIndexAndSearch:
         assert "[documents/budget.xlsx (Budget rows" in result.stdout
         assert "Budget" in result.stdout
 
+    def test_xlsx_results_use_workbook_order_and_sheet_row_numbers(self, workspace: Path) -> None:
+        """Search cites source sheet rows and read follows the workbook's sheet order."""
+        namespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        relationships = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        with zipfile.ZipFile(workspace / "documents/accounts.xlsx", "w") as zf:
+            zf.writestr("xl/workbook.xml", (
+                f'<workbook xmlns="{namespace}" xmlns:r="{relationships}"><sheets>'
+                '<sheet name="Expenses" sheetId="2" r:id="rId2"/>'
+                '<sheet name="Income" sheetId="1" r:id="rId1"/>'
+                '</sheets></workbook>'
+            ))
+            zf.writestr("xl/_rels/workbook.xml.rels", (
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                f'<Relationship Id="rId1" Type="{relationships}/worksheet" '
+                'Target="/xl/worksheets/sheet1.xml"/>'
+                f'<Relationship Id="rId2" Type="{relationships}/worksheet" '
+                'Target="worksheets/sheet2.xml"/></Relationships>'
+            ))
+            for filename, row, text in (("sheet1.xml", 20, "salary"), ("sheet2.xml", 1, "rent")):
+                zf.writestr(f"xl/worksheets/{filename}", (
+                    f'<worksheet xmlns="{namespace}"><sheetData><row r="{row}">'
+                    f'<c r="A{row}" t="inlineStr"><is><t>{text}</t></is></c>'
+                    '</row></sheetData></worksheet>'
+                ))
+
+        result = _run_script(workspace, "search", ["salary"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "[documents/accounts.xlsx (Income rows 20-20)]\n  salary\n"
+
+        result = _run_script(workspace, "read", ["documents/accounts.xlsx"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == (
+            "[Expenses rows 1-1]\nrent\n[Income rows 20-20]\nsalary\n"
+            "End of documents/accounts.xlsx.\n"
+        )
+
     def test_unsupported_extension_ignored(self, workspace):
         (workspace / "documents" / "binary.bin").write_bytes(b"\x00\x01")
         result = _run_script(workspace, "index")

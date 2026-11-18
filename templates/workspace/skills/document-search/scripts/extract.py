@@ -10,6 +10,7 @@ import csv
 import re
 import zipfile
 from pathlib import Path
+from urllib.parse import urljoin
 from xml.etree import ElementTree
 
 from pdf_reader import PdfPageCounts, read_pdf
@@ -55,6 +56,7 @@ def _extract_csv(path: Path) -> list[tuple[str, str]]:
 
 
 _XLSX_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+_XLSX_REL_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 
 
 def _xlsx_shared_strings(zf: zipfile.ZipFile) -> list[str]:
@@ -72,10 +74,23 @@ def _xlsx_shared_strings(zf: zipfile.ZipFile) -> list[str]:
 def _xlsx_sheet_names(zf: zipfile.ZipFile) -> list[tuple[str, str]]:
     """Return (sheet display name, archive path) pairs in workbook order."""
     names: list[tuple[str, str]] = []
+    workbook = None
     try:
         workbook = ElementTree.fromstring(zf.read("xl/workbook.xml"))
+        relationships = ElementTree.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
     except (KeyError, ElementTree.ParseError):
-        workbook = None
+        pass
+    else:
+        targets = {
+            relationship.get("Id"): relationship.get("Target", "")
+            for relationship in relationships
+            if relationship.get("Id") and relationship.get("TargetMode") != "External"
+        }
+        for sheet in workbook.iter(f"{_XLSX_NS}sheet"):
+            target = targets.get(sheet.get(f"{_XLSX_REL_NS}id"), "")
+            if target:
+                names.append((sheet.get("name", ""), urljoin("xl/", target).lstrip("/")))
+        return names
     sheet_files = sorted(
         n for n in zf.namelist()
         if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n)
@@ -100,8 +115,10 @@ def _extract_xlsx(path: Path) -> list[tuple[str, str]]:
                 root = ElementTree.fromstring(zf.read(archive_path))
             except (KeyError, ElementTree.ParseError):
                 continue
-            rows: list[str] = []
+            rows: list[tuple[int, str]] = []
+            row_number = 0
             for row in root.iter(f"{_XLSX_NS}row"):
+                row_number = int(row.get("r", str(row_number + 1)))
                 cells: list[str] = []
                 for cell in row.iter(f"{_XLSX_NS}c"):
                     v = cell.find(f"{_XLSX_NS}v")
@@ -120,9 +137,9 @@ def _extract_xlsx(path: Path) -> list[tuple[str, str]]:
                     else:
                         cells.append(v.text)
                 if cells:
-                    rows.append(", ".join(cells))
+                    rows.append((row_number, ", ".join(cells)))
             for start in range(0, len(rows), _CSV_BATCH_ROWS):
                 batch = rows[start:start + _CSV_BATCH_ROWS]
-                locator = f"{sheet_name} rows {start + 1}-{start + len(batch)}"
-                segments.append((locator, "\n".join(batch)))
+                locator = f"{sheet_name} rows {batch[0][0]}-{batch[-1][0]}"
+                segments.append((locator, "\n".join(text for _, text in batch)))
     return segments
