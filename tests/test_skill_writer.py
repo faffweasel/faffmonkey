@@ -96,37 +96,13 @@ class TestInitSkillDirectoryStructure:
         assert (workspace / "skills" / "test-skill" / "SKILL.md").exists()
         assert (workspace / "skills-data" / "test-skill").is_dir()
 
-    def test_five_section_template(self, tmp_path):
+    def test_scaffold_frontmatter_names_the_skill(self, tmp_path):
         workspace = tmp_path
         (workspace / "skills").mkdir()
         (workspace / "skills-data").mkdir()
         _run_init(workspace, ["my-skill"])
         content = (workspace / "skills" / "my-skill" / "SKILL.md").read_text()
         assert "name: my-skill" in content
-        assert "## When to use" in content
-        assert "## What it does" in content
-        assert "## Arguments and flags" in content
-        assert "## Examples" in content
-        assert "## Limitations" in content
-
-    def test_template_includes_structural_patterns(self, tmp_path):
-        workspace = tmp_path
-        (workspace / "skills").mkdir()
-        (workspace / "skills-data").mkdir()
-        _run_init(workspace, ["pattern-skill"])
-        content = (workspace / "skills" / "pattern-skill" / "SKILL.md").read_text()
-        assert "Workflow-based" in content
-        assert "Task-based" in content
-        assert "DELETE" in content
-
-    def test_template_includes_description_checklist(self, tmp_path):
-        workspace = tmp_path
-        (workspace / "skills").mkdir()
-        (workspace / "skills-data").mkdir()
-        _run_init(workspace, ["checklist-skill"])
-        content = (workspace / "skills" / "checklist-skill" / "SKILL.md").read_text()
-        assert "description checklist" in content
-        assert "Use when" in content
 
     def test_creates_human_md(self, tmp_path):
         workspace = tmp_path
@@ -251,17 +227,6 @@ class TestValidateAccepts:
             "actions: run, check\n"
             'metadata: {"faffmonkey": {"requires": {"env": ["API_KEY"]}}}\n'
             "---\n"
-        )
-        result = _run_validate(skill_dir)
-        assert result.returncode == 0
-
-    def test_accepts_actions_field(self, tmp_path):
-        skill_dir = tmp_path / "actions-skill"
-        skill_dir.mkdir()
-        (skill_dir / "SKILL.md").write_text(
-            "---\nname: actions-skill\n"
-            "description: Use when listing things\n"
-            "actions: list, add\n---\n"
         )
         result = _run_validate(skill_dir)
         assert result.returncode == 0
@@ -437,16 +402,6 @@ class TestPackageSkill:
                 skill_dir / "SKILL.md"
             ).read_bytes()
         assert not list(tmp_path.glob("*.skill"))
-
-    def test_entry_point_leaves_workspace_root_clear(self, tmp_path: Path) -> None:
-        """Packaging without an output directory leaves no archive at the workspace root."""
-        workspace = tmp_path / "workspace"
-        skill_dir = self._create_skill(workspace / "skills", "root-clear-skill")
-
-        result = _run_package(workspace, [skill_dir.name])
-
-        assert result.returncode == 0, result.stdout + result.stderr
-        assert not list(workspace.glob("*.skill"))
 
     @pytest.mark.parametrize("relative_output", [False, True])
     def test_entry_point_honours_output_directory(

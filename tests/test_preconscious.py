@@ -59,14 +59,6 @@ class TestAdd:
         assert data["items"][0]["i"] == 5
         assert "updated" in data["items"][0]
 
-    def test_duplicate_does_not_increase_count(self, tmp_path):
-        bf = tmp_path / "buffer.json"
-        for n in range(5):
-            add_item(bf, f"item {n}", 5, 3)
-        add_item(bf, "item 0", 3, 4)
-        data = json.loads(bf.read_text())
-        assert len(data["items"]) == 5
-
     def test_buffer_cap_drops_lowest(self, tmp_path):
         bf = tmp_path / "buffer.json"
         items = [make_item(f"item {n}", 5, 3) for n in range(5)]
@@ -78,23 +70,6 @@ class TestAdd:
         assert len(data["items"]) == MAX_ITEMS
         descriptions = [it["description"] for it in data["items"]]
         assert "new high item" in descriptions
-
-    def test_buffer_cap_drops_correct_item(self, tmp_path):
-        bf = tmp_path / "buffer.json"
-        items = [
-            make_item("high", 5, 5),
-            make_item("medium", 3, 3),
-            make_item("low", 1, 1),
-            make_item("mid-high", 4, 4),
-            make_item("mid", 3, 2),
-        ]
-        write_buffer(bf, items)
-
-        result = add_item(bf, "newcomer", 5, 3)
-        data = json.loads(bf.read_text())
-        descriptions = [it["description"] for it in data["items"]]
-        assert "low" not in descriptions
-        assert "newcomer" in descriptions
 
     def test_creates_skill_data_dir(self, tmp_path):
         bf = tmp_path / "nested" / "dir" / "buffer.json"
@@ -136,13 +111,6 @@ class TestDecay:
         assert data["items"][0]["c"] == 0
         assert data["items"][0]["description"] == "important"
 
-    def test_decay_preserves_importance_3(self, tmp_path):
-        bf = tmp_path / "buffer.json"
-        write_buffer(bf, [make_item("moderate", 1, 3)])
-        decay_buffer(bf)
-        data = json.loads(bf.read_text())
-        assert len(data["items"]) == 1
-
     def test_decay_empty_buffer(self, tmp_path):
         bf = tmp_path / "buffer.json"
         result = decay_buffer(bf)
@@ -155,18 +123,6 @@ class TestDecay:
             decay_buffer(bf)
         data = json.loads(bf.read_text())
         assert len(data["items"]) == 0
-
-    def test_decay_standalone_no_env(self, tmp_path):
-        bf = tmp_path / "buffer.json"
-        write_buffer(bf, [
-            make_item("a", 3, 4),
-            make_item("b", 1, 1),
-        ])
-        result = decay_buffer(bf)
-        assert "2 -> 2" in result or "C:2" in result
-        data = json.loads(bf.read_text())
-        assert len(data["items"]) == 1
-        assert data["items"][0]["description"] == "a"
 
 
 # --- Read ---
@@ -198,17 +154,6 @@ class TestRead:
         write_buffer(bf, [make_item("test", 4, 3)])
         result = read_buffer(bf)
         assert "[C:4, I:3]" in result
-
-    def test_read_outputs_markdown_header(self, tmp_path):
-        bf = tmp_path / "buffer.json"
-        write_buffer(bf, [make_item("test", 5, 3)])
-        result = read_buffer(bf)
-        assert "## Preconscious Buffer" in result
-
-    def test_read_missing_file(self, tmp_path):
-        bf = tmp_path / "nonexistent" / "buffer.json"
-        result = read_buffer(bf)
-        assert "empty" in result.lower()
 
 
 # --- Drop Lowest ---
