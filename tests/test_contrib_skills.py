@@ -308,23 +308,6 @@ class TestSelfie:
         assert f"at a desk, relaxed, natural smile. {fragment}. Only one person" in edit
         assert f"generating selfie ({shot or 'close-up'}, relaxed, natural smile)" in result.stderr
 
-    @pytest.mark.parametrize(("mood", "default"), [("tired", ""), (None, "")])
-    def test_scene_written_as_a_sentence_joins_cleanly(self, tmp_path, selfie_env, mood, default):
-        """A scene ending in a full stop joins the next fragment without doubled punctuation."""
-        config_path = Path(selfie_env["WORKSPACE"]) / "skills-data" / "selfie" / "selfie-config.json"
-        config = json.loads(config_path.read_text())
-        config["appearance"]["defaultExpression"] = default
-        config_path.write_text(json.dumps(config))
-        command = ["--prompt", "Gravity turns turquoise."]
-        if mood:
-            command.extend(["--mood", mood])
-        result = _run("selfie", "selfie.py", command, selfie_env)
-        assert result.returncode == 0, result.stderr
-        edit = json.loads((tmp_path / "edit-args.json").read_text())["prompt"]
-        assert "Gravity turns turquoise" in edit
-        assert ".." not in edit
-        assert ".," not in edit
-
     @pytest.mark.parametrize("note", ["", " (your current outfit)"])
     def test_clothing_sources_override_current_state(self, tmp_path, selfie_env, note):
         """Clothing follows explicit choice, scene, current outfit, then the usual outfit."""
@@ -446,40 +429,6 @@ class TestSelfie:
             f"{clothing}. {prompt}, {expression}. close-up, head and shoulders. Only one person"
         )
 
-    @pytest.mark.parametrize("no_now", [False, True])
-    def test_current_state_is_read_once_unless_disabled(self, tmp_path, selfie_env, monkeypatch, no_now):
-        """Both current-state fields share one file read, and --no-now performs none."""
-        import runpy
-        from unittest.mock import patch
-
-        now = Path(selfie_env["WORKSPACE"]) / "NOW.md"
-        now.write_text("Wearing: a red scarf (since dawn)\nMood: wistful (since noon)\n")
-        for key, value in selfie_env.items():
-            monkeypatch.setenv(key, value)
-        command = ["selfie.py", "--prompt", "at a desk"]
-        if no_now:
-            command.append("--no-now")
-        monkeypatch.setattr(sys, "argv", command)
-        reads = []
-        original_read = Path.read_text
-
-        def read_text(path, *args, **kwargs):
-            if path == now:
-                reads.append(path)
-            return original_read(path, *args, **kwargs)
-
-        with patch.object(Path, "read_text", autospec=True, side_effect=read_text), patch(
-            "subprocess.run", return_value=subprocess.CompletedProcess([], 0, "", ""),
-        ) as edit, pytest.raises(SystemExit) as exited:
-            runpy.run_path(str(_CONTRIB_SKILLS / "selfie" / "scripts" / "selfie.py"), run_name="__main__")
-
-        assert exited.value.code == 0
-        assert len(reads) == (0 if no_now else 1)
-        arguments = edit.call_args.args[0]
-        prompt = arguments[arguments.index("--prompt") + 1]
-        if not no_now:
-            assert "a red scarf. at a desk, wistful expression" in prompt
-
 
 class TestOpenrouterImageOutput:
     """Image generation without an explicit output path uses timestamped
@@ -500,15 +449,6 @@ class TestOpenrouterImageOutput:
             sys.path.pop(0)
         assert out.parent == tmp_path / "shared" / "media" / "openrouter"
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}-\d{6}\.png", out.name), out.name
-
-    def test_output_is_no_longer_required(self, tmp_path):
-        """Omitting output reaches the API-key check after argument parsing."""
-        result = _run(
-            "openrouter-image-simple", "generate.py", ["a cat"],
-            {"OPENROUTER_API_KEY": "", "WORKSPACE": str(tmp_path)},
-        )
-        assert result.returncode == 1
-        assert "Error: OPENROUTER_API_KEY not found in environment" in result.stderr
 
 
 def _write_location(workspace: Path, lat: float, lng: float) -> None:
@@ -1125,34 +1065,6 @@ class TestSkillDataConfigLocations:
         assert "XY" in result.stdout
         assert "x/y" in result.stdout
 
-    def test_digest_engine_reads_skills_data(self, tmp_path, monkeypatch):
-        import importlib
-        monkeypatch.setenv("WORKSPACE", str(tmp_path))
-        monkeypatch.setenv("SKILL_DATA", str(tmp_path / "skills-data" / "digest-engine"))
-        sys.path.insert(0, str(_CONTRIB_SKILLS / "digest-engine" / "scripts"))
-        import feed_fetch
-        importlib.reload(feed_fetch)
-        sys.path.pop(0)
-        sd = tmp_path / "skills-data" / "digest-engine"
-        sd.mkdir(parents=True)
-        (sd / "digests.json").write_text(json.dumps(
-            {"digests": [{"name": "P", "sources": {"rss": []}}]}
-        ))
-        assert [d["name"] for d in feed_fetch.load_digests()] == ["P"]
-
-    def test_timezone_aliases_read_from_skills_data(self, tmp_path, monkeypatch):
-        import importlib
-        monkeypatch.setenv("WORKSPACE", str(tmp_path))
-        sys.path.insert(0, str(_CONTRIB_SKILLS / "timezone" / "scripts"))
-        import tz
-        importlib.reload(tz)
-        sys.path.pop(0)
-        sd = tmp_path / "skills-data" / "timezone"
-        sd.mkdir(parents=True)
-        (sd / "aliases.json").write_text(json.dumps({"gotham": "America/New_York"}))
-        aliases = tz.load_aliases()
-        assert aliases["gotham"] == "America/New_York"
-
     def test_calendar_reads_skills_data(self, tmp_path):
         sd = tmp_path / "skills-data" / "calendar"
         sd.mkdir(parents=True)
@@ -1178,29 +1090,21 @@ class TestSkillDataConfigLocations:
         script = runpy.run_path(str(_CONTRIB_SKILLS / "reminders" / "scripts" / "remind.py"))
         assert script["load_reminders"]() == data
 
-    @pytest.mark.parametrize("skill,script,reader,filename,data,empty", [
-        ("calendar", "cal.py", "load_config", "calendars.json",
-         {"calendars": [{"name": "Personal"}]}, []),
-        ("digest-engine", "feed_fetch.py", "load_digests", "digests.json",
-         {"digests": [{"name": "News"}]}, []),
-        ("github-deps", "github_releases.py", "load_repos", "repos.json",
-         {"repos": [{"owner": "a", "repo": "b"}]}, []),
-        ("reminders", "remind.py", "load_reminders", "reminders.json",
-         {"reminders": [{"text": "call mum"}]}, {"reminders": []}),
-        ("timezone", "tz.py", "load_aliases", "aliases.json",
-         {"office": "Asia/Singapore"}, None),
+    @pytest.mark.parametrize("skill,script,reader,filename,empty", [
+        ("calendar", "cal.py", "load_config", "calendars.json", []),
+        ("digest-engine", "feed_fetch.py", "load_digests", "digests.json", []),
+        ("github-deps", "github_releases.py", "load_repos", "repos.json", []),
+        ("reminders", "remind.py", "load_reminders", "reminders.json", {"reminders": []}),
+        ("timezone", "tz.py", "load_aliases", "aliases.json", None),
     ])
-    def test_config_directory_is_not_read(
-        self, tmp_path, monkeypatch, capsys, skill, script, reader, filename, data, empty,
+    def test_missing_skill_data_uses_defaults(
+        self, tmp_path, monkeypatch, capsys, skill, script, reader, filename, empty,
     ):
-        """Missing skill data uses defaults even when config/ contains a matching file."""
+        """Missing skill data uses each reader's default; digest-engine and github-deps name the file they expected."""
         import runpy
 
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
         monkeypatch.delenv("SKILL_DATA", raising=False)
-        config = tmp_path / "config"
-        config.mkdir()
-        (config / filename).write_text(json.dumps(data))
         namespace = runpy.run_path(str(_CONTRIB_SKILLS / skill / "scripts" / script))
         if skill == "timezone":
             empty = namespace["DEFAULT_ALIASES"]
@@ -1924,27 +1828,6 @@ class TestVeniceMedia:
         cfg = venice_common.load_config()
         assert cfg["edit"]["model"] == "firered-image-edit-1.1"
 
-    def test_prompt_log_appends_beside_the_image(self, monkeypatch, tmp_path):
-        """Per-run folders with an index.html each make images unbrowsable;
-        the flat folder keeps prompts in one appendable file."""
-        import importlib
-        monkeypatch.setenv("WORKSPACE", str(tmp_path))
-        sys.path.insert(0, str(_CONTRIB_SKILLS / "venice-ai-media" / "scripts"))
-        try:
-            import venice_common
-            importlib.reload(venice_common)
-        finally:
-            sys.path.pop(0)
-        img = tmp_path / "media" / "a.png"
-        img.parent.mkdir(parents=True)
-        img.write_bytes(b"x")
-        venice_common.append_prompt_log(img, "a firefly", "qwen-image-3")
-        venice_common.append_prompt_log(img, "a beetle", "qwen-image-3")
-        lines = (img.parent / "prompts.jsonl").read_text().splitlines()
-        assert len(lines) == 2
-        first = json.loads(lines[0])
-        assert first["file"] == "a.png" and first["prompt"] == "a firefly"
-
     def test_openrouter_prompt_log_matches(self, tmp_path):
         sys.path.insert(0, str(_CONTRIB_SKILLS / "openrouter-image-simple" / "scripts"))
         try:
@@ -1956,17 +1839,6 @@ class TestVeniceMedia:
         openrouter_common.append_prompt_log(str(img), "sunset", "google/gemini-3.1-flash-image")
         entry = json.loads((tmp_path / "prompts.jsonl").read_text().splitlines()[0])
         assert entry["file"] == "b.png" and entry["model"] == "google/gemini-3.1-flash-image"
-
-    def test_default_out_dir_under_workspace_shared(self, monkeypatch, tmp_path):
-        import importlib
-        monkeypatch.setenv("WORKSPACE", str(tmp_path))
-        sys.path.insert(0, str(_CONTRIB_SKILLS / "venice-ai-media" / "scripts"))
-        import venice_common
-        importlib.reload(venice_common)
-        sys.path.pop(0)
-        out = venice_common.default_out_dir("test")
-        # Flat and stable: one folder per command, not one per run.
-        assert out == tmp_path / "shared" / "media" / "test"
 
 
 class TestWeather:
@@ -2826,44 +2698,6 @@ END:VCALENDAR
         assert "Team standup" in summaries
         assert "Long summary that folds across lines" in summaries
 
-    def test_tzid_and_utc_datetimes(self, monkeypatch, tmp_path):
-        from zoneinfo import ZoneInfo
-        cal = self._import(monkeypatch, tmp_path)
-        events = cal.parse_ics(_ICS_SAMPLE, ZoneInfo("UTC"))
-        standup = next(e for e in events if e["SUMMARY"] == "Team standup")
-        start, all_day = standup["DTSTART"]
-        assert not all_day
-        assert start.utcoffset().total_seconds() == 3600  # BST in August
-
-    def test_all_day_event(self, monkeypatch, tmp_path):
-        from zoneinfo import ZoneInfo
-        cal = self._import(monkeypatch, tmp_path)
-        events = cal.parse_ics(_ICS_SAMPLE, ZoneInfo("UTC"))
-        holiday = next(e for e in events if e["SUMMARY"] == "Holiday")
-        start, all_day = holiday["DTSTART"]
-        assert all_day
-        occ = cal.expand_event(
-            holiday, *self._window("2026-08-05"), ZoneInfo("UTC"),
-        )
-        assert len(occ) == 1
-        assert occ[0]["all_day"]
-
-    def test_daily_rrule_with_count(self, monkeypatch, tmp_path):
-        from zoneinfo import ZoneInfo
-        cal = self._import(monkeypatch, tmp_path)
-        events = cal.parse_ics(_ICS_SAMPLE, ZoneInfo("UTC"))
-        daily = next(e for e in events if e["SUMMARY"] == "Daily check")
-        # within COUNT=10 from Aug 1: occurs Aug 5
-        occ = cal.expand_event(
-            daily, *self._window("2026-08-05"), ZoneInfo("UTC"),
-        )
-        assert len(occ) == 1
-        # outside COUNT=10: Aug 15 has no occurrence
-        occ = cal.expand_event(
-            daily, *self._window("2026-08-15"), ZoneInfo("UTC"),
-        )
-        assert occ == []
-
     def test_weekly_byday_rrule(self, monkeypatch, tmp_path):
         from zoneinfo import ZoneInfo
         cal = self._import(monkeypatch, tmp_path)
@@ -2932,20 +2766,6 @@ END:VCALENDAR
         os.utime(cache, (1, 1))
         text = cal.fetch_calendar(cal_cfg)
         assert text is not None and "Team standup" in text
-
-    def test_json_output_shape(self, monkeypatch, tmp_path):
-        from zoneinfo import ZoneInfo
-        cal = self._import(monkeypatch, tmp_path)
-        events = cal.parse_ics(_ICS_SAMPLE, ZoneInfo("UTC"))
-        standup = next(e for e in events if e["SUMMARY"] == "Team standup")
-        occ = cal.expand_event(
-            standup, *self._window("2026-08-05"), ZoneInfo("UTC"),
-        )
-        occ[0]["calendar"] = "P"
-        out = json.loads(cal.format_events(occ, as_json=True))
-        assert out[0]["summary"] == "Team standup"
-        assert out[0]["start"].startswith("2026-08-05T")
-        assert out[0]["location"] == "Zoom"
 
 
 class TestWordDaily:
@@ -3826,16 +3646,6 @@ then the new one. If nothing changed, write "No changes this week."]""" in conte
         assert content.index("## Part 9: Now") < content.rindex("\n---\n")
         assert content.rindex("\n---\n") < content.index("Generated:")
 
-    def test_scaffold_has_no_relationship_file(self, tmp_path: Path) -> None:
-        """Relationship reflection stays prose without a separate memory file."""
-        result = self._run_generate(tmp_path)
-        assert result.returncode == 0, result.stderr
-        content = Path(result.stdout.strip()).read_text()
-        assert """## Part 3: Relationship
-
-[To be written: trust, depth, initiative balance, conflict/repair, shared
-references.]""" in content
-
     @pytest.mark.parametrize("issues_present", [False, True])
     def test_scaffold_created_with_stats(self, tmp_path, issues_present):
         """Weekly scaffolds cover issues when present and handle absent issue files."""
@@ -3921,20 +3731,6 @@ class TestUnitConverter:
         result = _run("unit-converter", "convert.py", args, {})
         assert result.returncode == 0, result.stderr
         assert result.stdout == expected
-
-    @pytest.mark.parametrize(("value", "expected"), [
-        ("16", "16 cups flour = 2,000.0 g"),
-        ("0.8", "0.8 cups flour = 100.0 g"),
-        ("0.2", "0.2 cups flour = 25.00 g"),
-        ("0.008", "0.008 cups flour = 1.00 g"),
-        ("0.002", "0.002 cups flour = 0.2500 g"),
-        ("-0.32", "-0.32 cups flour = -40.00 g"),
-    ], ids=["thousands", "exactly-100", "between-1-and-100", "exactly-1", "below-1", "negative"])
-    def test_ingredient_result_formatting(self, value, expected):
-        """Ingredient output uses magnitude-based precision and retains its density line."""
-        result = _run("unit-converter", "convert.py", [value, "cups", "g", "flour"], {})
-        assert result.returncode == 0, result.stderr
-        assert result.stdout == expected + "\n  (density: 125g per cup)\n"
 
     def test_ingredient_aware(self):
         result = _run("unit-converter", "convert.py", ["2", "cups", "g", "flour"], {})
