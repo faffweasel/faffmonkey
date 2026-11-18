@@ -13,7 +13,8 @@ from faffmonkey.types import SearchResult
 
 
 class TestBraveSearchProvider:
-    def test_requires_api_key(self):
+    def test_requires_api_key(self, monkeypatch):
+        monkeypatch.delenv("BRAVE_API_KEY", raising=False)
         provider = BraveSearchProvider(api_key="")
         with pytest.raises(RuntimeError, match="BRAVE_API_KEY"):
             provider.search("test query")

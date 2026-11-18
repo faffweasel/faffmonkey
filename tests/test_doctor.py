@@ -708,7 +708,12 @@ class TestRunDoctor:
         }
         (state_dir / "config.json").write_text(json.dumps(config))
 
-        exit_code = run_doctor(tmp_path)
+        with patch(
+            "faffmonkey.runtime.scheduler.provider_preflight", return_value=True
+        ), patch(
+            "faffmonkey.cli.doctor.detect_context_window", return_value=None
+        ):
+            exit_code = run_doctor(tmp_path)
         out = capsys.readouterr().out
         assert "does not exist" in out
         assert exit_code == 1

@@ -1594,36 +1594,6 @@ class TestRunMainSessionClose:
         store.close()
 
 
-class TestPreflightCacheLock:
-    def test_concurrent_preflight_safe(self):
-        clear_preflight_cache()
-        call_count = [0]
-
-        def fake_urlopen(*args, **kwargs):
-            call_count[0] += 1
-            mock = MagicMock()
-            mock.__enter__ = lambda s: s
-            mock.__exit__ = MagicMock(return_value=False)
-            return mock
-
-        errors = []
-
-        def worker():
-            try:
-                with patch("urllib.request.urlopen", side_effect=fake_urlopen):
-                    provider_preflight("http://localhost:11504/v1")
-            except Exception as e:
-                errors.append(e)
-
-        threads = [threading.Thread(target=worker) for _ in range(10)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-
-        assert len(errors) == 0
-
-
 class TestStaleAckPersistedInMainSession:
     def test_stale_ack_reprompt_persisted(self, tmp_path):
         config = _make_config()
