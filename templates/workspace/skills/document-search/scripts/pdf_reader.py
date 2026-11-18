@@ -232,6 +232,7 @@ def _unpredict(data: bytes, params: dict[str, _Value], budget: _Budget) -> bytes
     if len(data) % (row_bytes + 1):
         raise ValueError("incomplete PNG predictor row")
     stride = (colors * bits + 7) // 8
+    budget.consume(row_bytes)
     previous = bytearray(row_bytes)
     for start in range(0, len(data), row_bytes + 1):
         budget.check()

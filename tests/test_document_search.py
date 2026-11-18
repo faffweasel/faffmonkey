@@ -813,6 +813,28 @@ class TestPdfUnicode:
 
 
 class TestPdfLimits:
+    def test_predictor_row_obeys_remaining_unpack_allowance(
+        self, workspace: Path, pdf_reader: ModuleType,
+    ) -> None:
+        """Even an empty stream refuses a predictor row over its allowance before allocating it."""
+        path = workspace / "documents/predictor-row.pdf"
+        _write_pdf_objects(path, [
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            (3, b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"),
+            (4, _pdf_stream(zlib.compress(b""), b"/Filter /FlateDecode "
+                            b"/DecodeParms << /Predictor 12 /Columns 1048576 >>")),
+        ])
+
+        tracemalloc.start()
+        try:
+            with pytest.raises(pdf_reader.PdfLimitError, match="PDF unpacks to more than"):
+                pdf_reader.read_pdf(path, max_unpacked_bytes=8)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert peak < 1024 * 1024
+
     @pytest.mark.parametrize("limit_mb", [64, 1.5])
     def test_unpacked_reason_names_the_original_limit(self, pdf_reader, limit_mb):
         """The unpacked-size reason names the full allowance in MB after partial use."""
