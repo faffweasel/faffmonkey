@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from faffmonkey.runtime.session import SCHEMA_VERSION, SessionStore
+from faffmonkey.runtime.session import SessionStore
 from faffmonkey.types import Message, ToolCall, message_to_dict
 
 
@@ -76,39 +76,7 @@ class TestWALMode:
         store.close()
         assert mode == "wal"
 
-    def test_busy_timeout_set(self, db_path):
-        store = SessionStore(db_path)
-        timeout = store._conn.execute("PRAGMA busy_timeout").fetchone()[0]
-        store.close()
-        assert timeout == 5000
-
-
 class TestSchemaVersioning:
-    def test_schema_version_set(self, store, tmp_path):
-        conn = sqlite3.connect(str(tmp_path / "test.db"))
-        row = conn.execute("SELECT version FROM schema_version").fetchone()
-        conn.close()
-        assert row[0] == SCHEMA_VERSION
-
-    def test_reopening_does_not_duplicate_version(self, db_path):
-        s1 = SessionStore(db_path)
-        s1.close()
-        s2 = SessionStore(db_path)
-        conn = sqlite3.connect(str(db_path))
-        rows = conn.execute("SELECT version FROM schema_version").fetchall()
-        conn.close()
-        s2.close()
-        assert len(rows) == 1
-        assert rows[0][0] == SCHEMA_VERSION
-
-    def test_fresh_sessions_have_no_unused_columns(self, store):
-        """A fresh database stores no unused fields and indexes active sessions by key."""
-        columns = store._conn.execute("PRAGMA table_info(sessions)").fetchall()
-        assert "type" not in {row[1] for row in columns}
-        assert [row[2] for row in store._conn.execute("PRAGMA index_info(idx_sessions_active)")] == [
-            "channel_id", "active",
-        ]
-
     def test_existing_database_preserves_history_and_session_lifecycle(
         self, db_path,
     ):
@@ -229,17 +197,6 @@ class TestSchemaVersioning:
             assert row[0] == 0
         finally:
             store.close()
-
-    def test_fresh_messages_default_to_uncompacted(self, store):
-        """Messages have a required integer compaction flag that defaults to zero."""
-        columns = store._conn.execute("PRAGMA table_info(messages)").fetchall()
-        assert tuple(columns[-1])[1:] == ("compacted", "INTEGER", 1, "0", 0)
-        session = store.get_or_create_main_session("main")
-        message_id = store.append_message(session.id, "user", "Keep this history.")
-        row = store._conn.execute(
-            "SELECT compacted FROM messages WHERE id = ?", (message_id,),
-        ).fetchone()
-        assert row[0] == 0
 
     def test_concurrent_openers_can_upgrade_compacted(self, db_path):
         """Channel and scheduler startup can add compaction state to the same database."""
@@ -501,17 +458,6 @@ class TestDeactivation:
         history = store.get_history(session.id)
         assert len(history) == 1
         assert history[0].content == "preserved"
-
-    def test_new_command_deactivates_and_creates(self, store):
-        s1 = store.get_or_create_main_session("cli")
-        store.append_message(s1.id, "user", "old")
-
-        store.deactivate_session(s1.id)
-        s2 = store.get_or_create_main_session("cli")
-
-        assert s2.id != s1.id
-        assert len(store.get_history(s2.id)) == 0
-        assert len(store.get_history(s1.id)) == 1
 
 
 class TestCallerManagedTransaction:

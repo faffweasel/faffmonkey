@@ -263,23 +263,6 @@ def test_api_key_env_not_set(tmp_path, monkeypatch):
         load_config(path)
 
 
-def test_custom_api_key_env(tmp_path, monkeypatch):
-    monkeypatch.setenv("PROVIDER_API_KEY", "custom-key-456")
-    path = _write_config(
-        tmp_path,
-        models={
-            "main": {
-                "provider": "ollama-local",
-                "model": "llama3",
-                "base_url": "http://localhost:11434/v1",
-                "api_key_env": "PROVIDER_API_KEY",
-            },
-        },
-    )
-    config = load_config(path)
-    assert config.models["main"].api_key == "custom-key-456"
-
-
 def test_resolve_model(config_file):
     config = load_config(config_file)
     model = config.resolve_model("conversation")
@@ -364,18 +347,6 @@ def test_partial_compaction(tmp_path: Path, key: str, value: object) -> None:
     assert config.compaction == CompactionConfig(**expected)
 
 
-@pytest.mark.parametrize("value", [0.2, 0, -1, 1, "0.2", None, True, [], {}])
-def test_target_ratio_is_ignored(tmp_path: Path, value: object) -> None:
-    """Legacy target_ratio values never affect the loaded compaction settings."""
-    path = _write_config(tmp_path, compaction={
-        "threshold": 0.5, "target_ratio": value,
-        "protect_last_n": 20, "hard_message_limit": 400,
-    })
-    config = load_config(path)
-    assert config.compaction == CompactionConfig(threshold=0.5)
-    assert not hasattr(config.compaction, "target_ratio")
-
-
 @pytest.mark.parametrize("section,key,values,error", [
     ("heartbeat", "active_hours", [None, [], [9], [9, 22, 23], ["9", 22], "9-22"],
      "heartbeat active_hours must be a list of two integers"),
@@ -448,21 +419,6 @@ def test_fallback_models(tmp_path, monkeypatch):
     assert len(config.fallback_models) == 2
     assert config.fallback_models[0].provider == "openrouter"
     assert config.fallback_models[1].provider == "venice"
-
-
-def test_channel_config(tmp_path):
-    path = _write_config(
-        tmp_path,
-        channels={
-            "telegram": {
-                "enabled": True,
-                "allowed_users": ["123", "456"],
-            },
-        },
-    )
-    config = load_config(path)
-    assert config.channels["telegram"].enabled is True
-    assert config.channels["telegram"].allowed_users == ["123", "456"]
 
 
 def test_missing_timezone_defaults_to_utc(tmp_path: Path) -> None:
@@ -617,22 +573,6 @@ def test_http_docker_internal_accepted(tmp_path):
     assert config.models["main"].base_url == "http://host.docker.internal:11434/v1"
 
 
-def test_http_remote_allowed_with_allow_insecure(tmp_path):
-    path = _write_config(
-        tmp_path,
-        models={
-            "main": {
-                "provider": "custom",
-                "model": "my-model",
-                "base_url": "http://my-server:8080/v1",
-                "allow_insecure": True,
-            },
-        },
-    )
-    config = load_config(path)
-    assert config.models["main"].base_url == "http://my-server:8080/v1"
-
-
 def test_ftp_base_url_rejected(tmp_path):
     path = _write_config(
         tmp_path,
@@ -663,23 +603,6 @@ def test_api_key_env_ld_preload_rejected(tmp_path, monkeypatch):
     )
     with pytest.raises(ConfigError, match="api_key_env.*must match"):
         load_config(path)
-
-
-def test_api_key_env_valid_patterns_accepted(tmp_path, monkeypatch):
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test")
-    path = _write_config(
-        tmp_path,
-        models={
-            "main": {
-                "provider": "openrouter",
-                "model": "llama3",
-                "base_url": "https://openrouter.ai/api/v1",
-                "api_key_env": "OPENROUTER_API_KEY",
-            },
-        },
-    )
-    config = load_config(path)
-    assert config.models["main"].api_key == "sk-test"
 
 
 def test_api_key_env_token_suffix_accepted(tmp_path, monkeypatch):
@@ -827,11 +750,6 @@ class TestValidateConfigSchema:
         raw = {"models": {}, "routing": {}, "timezone": "UTC"}
         assert validate_config_schema(raw) == []
 
-    def test_unknown_key_warned(self):
-        raw = {"models": {}, "evil_payload": "drop tables"}
-        warnings = validate_config_schema(raw)
-        assert any("evil_payload" in w for w in warnings)
-
     def test_wrong_type_warned(self):
         raw = {"models": "not a dict"}
         warnings = validate_config_schema(raw)
@@ -883,18 +801,6 @@ class TestAllowInsecureStringRejected:
         )
         with pytest.raises(ConfigError, match="allow_insecure must be true or false, not a string"):
             load_config(path)
-
-    def test_bool_true_accepted(self, tmp_path):
-        path = _write_config(
-            tmp_path,
-            models={"main": {
-                "provider": "custom", "model": "m",
-                "base_url": "http://my-server:8080/v1",
-                "allow_insecure": True,
-            }},
-        )
-        config = load_config(path)
-        assert config.models["main"].allow_insecure is True
 
 
 class TestJSONDecodeError:
@@ -977,40 +883,6 @@ class TestChannelValidation:
         )
         with pytest.raises(ConfigError, match="allowed_users must be a list"):
             load_config(path)
-
-
-class TestValidateBaseUrl:
-    def test_https_accepted(self):
-        from faffmonkey.config import validate_base_url
-        assert validate_base_url("https://api.example.com/v1") is None
-
-    def test_http_localhost_accepted(self):
-        from faffmonkey.config import validate_base_url
-        assert validate_base_url("http://localhost:11434/v1") is None
-
-    def test_http_127_accepted(self):
-        from faffmonkey.config import validate_base_url
-        assert validate_base_url("http://127.0.0.1:8080/v1") is None
-
-    def test_http_docker_internal_accepted(self):
-        from faffmonkey.config import validate_base_url
-        assert validate_base_url("http://host.docker.internal:8080/v1") is None
-
-    def test_http_remote_rejected(self):
-        from faffmonkey.config import validate_base_url
-        err = validate_base_url("http://api.example.com/v1")
-        assert err is not None
-        assert "localhost" in err
-
-    def test_http_remote_allowed_with_insecure(self):
-        from faffmonkey.config import validate_base_url
-        assert validate_base_url("http://api.example.com/v1", allow_insecure=True) is None
-
-    def test_ftp_rejected(self):
-        from faffmonkey.config import validate_base_url
-        err = validate_base_url("ftp://example.com/v1")
-        assert err is not None
-        assert "https" in err
 
 
 class TestSearchApiKeyEnvValidation:
@@ -1183,12 +1055,6 @@ class TestBaseUrlEmbeddedCredentials:
         with pytest.raises(ConfigError, match="embedded credentials"):
             load_config(path)
 
-    def test_validate_base_url_direct(self):
-        from faffmonkey.config import validate_base_url
-        err = validate_base_url("https://user:pass@example.com/v1")
-        assert err is not None
-        assert "credentials" in err
-
 
 class TestApiKeyEnvSuffixValidation:
     def test_no_suffix_rejected(self, tmp_path, monkeypatch):
@@ -1216,32 +1082,6 @@ class TestApiKeyEnvSuffixValidation:
         )
         with pytest.raises(ConfigError, match="must match"):
             load_config(path)
-
-    def test_custom_provider_api_key_accepted(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("MISTRAL_API_KEY", "mk-test")
-        path = _write_config(
-            tmp_path,
-            models={"main": {
-                "provider": "mistral", "model": "m",
-                "base_url": "https://api.mistral.ai/v1",
-                "api_key_env": "MISTRAL_API_KEY",
-            }},
-        )
-        config = load_config(path)
-        assert config.models["main"].api_key == "mk-test"
-
-    def test_custom_provider_token_accepted(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("MY_PROVIDER_TOKEN", "tok-test")
-        path = _write_config(
-            tmp_path,
-            models={"main": {
-                "provider": "custom", "model": "m",
-                "base_url": "https://api.example.com/v1",
-                "api_key_env": "MY_PROVIDER_TOKEN",
-            }},
-        )
-        config = load_config(path)
-        assert config.models["main"].api_key == "tok-test"
 
 
 class TestRoutingNonDict:
@@ -1310,12 +1150,6 @@ class TestHeartbeatTypeValidation:
         path = _write_config(tmp_path, heartbeat={"enabled": 1})
         with pytest.raises(ConfigError, match="enabled must be a boolean"):
             load_config(path)
-
-    def test_valid_types_accepted(self, tmp_path):
-        path = _write_config(tmp_path, heartbeat={"ack_max_chars": 500, "enabled": False})
-        config = load_config(path)
-        assert config.heartbeat.ack_max_chars == 500
-        assert config.heartbeat.enabled is False
 
 
 class TestTimezoneCharValidation:

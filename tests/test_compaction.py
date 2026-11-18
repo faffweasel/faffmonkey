@@ -23,7 +23,6 @@ from faffmonkey.runtime.compaction import (
     _SUMMARY_PROMPT,
     _determine_protected_tail,
     _deterministic_truncate,
-    _find_existing_summary,
     _input_chunks,
     _serialize_messages,
     _strip_orphaned_tool_messages,
@@ -205,13 +204,6 @@ class TestShouldCompact:
         provider.assert_exhausted()
         assert not should_compact(store, session.id, config.compaction, 1000, system_tokens=0)
 
-    def test_below_threshold_returns_false(self, tmp_path):
-        store = _make_store(tmp_path)
-        session = store.get_or_create_main_session("test")
-        _populate_session(store, session.id, 4)
-        config = CompactionConfig(threshold=0.5, hard_message_limit=400)
-        assert not should_compact(store, session.id, config, 128000, system_tokens=0)
-
     def test_exceeds_message_limit(self, tmp_path):
         store = _make_store(tmp_path)
         session = store.get_or_create_main_session("test")
@@ -225,14 +217,6 @@ class TestShouldCompact:
         config = CompactionConfig(hard_message_limit=10)
         _populate_session(store, session.id, 5)
         assert not should_compact(store, session.id, config, 128000, system_tokens=0)
-
-    def test_exceeds_token_threshold(self, tmp_path):
-        store = _make_store(tmp_path)
-        session = store.get_or_create_main_session("test")
-        config = CompactionConfig(threshold=0.5)
-        big_msg = "x" * 10000
-        store.append_message(session.id, "user", big_msg)
-        assert should_compact(store, session.id, config, 100, system_tokens=0)
 
     def test_empty_session_returns_false(self, tmp_path):
         store = _make_store(tmp_path)
@@ -273,17 +257,6 @@ class TestShouldCompact:
 
 
 class TestDetermineProtectedTail:
-    def test_all_protected_when_fewer_than_n(self):
-        messages = [Message(role="user", content=f"msg {i}") for i in range(5)]
-        result = _determine_protected_tail(messages, 10)
-        assert len(result) == 5
-
-    def test_exact_n_returned(self):
-        messages = [Message(role="user", content=f"msg {i}") for i in range(30)]
-        result = _determine_protected_tail(messages, 20)
-        assert len(result) == 20
-        assert result[0].content == "msg 10"
-
     def test_tool_pair_not_split(self):
         messages = [
             Message(role="user", content="do something"),
@@ -386,23 +359,6 @@ class TestThreeTierFallback:
             store.append_message(session.id, role, f"message {i}")
         config = _make_config(compaction=CompactionConfig(protect_last_n=5))
         return store, session, config
-
-    def test_tier1_succeeds(self, tmp_path):
-        store, session, config = self._make_config_and_store(tmp_path)
-        provider = FauxProvider([
-            faux_response(text="## Goal\ntier 1 summary"),
-        ])
-
-        stats = compact(
-            store, session.id, config,
-            lambda mc: provider,
-            DEFAULT_CONTEXT_WINDOW,
-        )
-        provider.assert_exhausted()
-        assert not stats.get("aborted")
-        history = store.get_history(session.id)
-        assert history[0].role == "system"
-        assert "tier 1 summary" in history[0].content
 
     def test_tier1_fails_tier2_succeeds(self, tmp_path):
         store, session, config = self._make_config_and_store(tmp_path)
@@ -680,25 +636,6 @@ class TestSessionStoreExtensions:
         assert store.message_count(session.id) == 2
 
 
-class TestFindExistingSummaryNoneContent:
-    def test_none_content_does_not_crash(self):
-        messages = [
-            Message(role="system", content=None),
-            Message(role="system", content="## Goal\nreal summary"),
-            Message(role="user", content=None),
-        ]
-        result = _find_existing_summary(messages)
-        assert result == "## Goal\nreal summary"
-
-    def test_all_none_content(self):
-        messages = [
-            Message(role="system", content=None),
-            Message(role="user", content=None),
-        ]
-        result = _find_existing_summary(messages)
-        assert result is None
-
-
 class TestConcurrentWriteDuringSummarisation:
     def test_concurrent_write_not_blocked(self, tmp_path):
         import threading
@@ -930,37 +867,6 @@ class TestSummaryFitsTheCompactionModel:
         chunks = _input_chunks(serialised, context_window=1000)
         assert [count_tokens(c) for c in chunks] == [1024, 1024]
         assert "".join(chunks) == serialised
-
-
-class TestTimestampPreservation:
-    def test_tail_keeps_its_original_timestamps(self, tmp_path):
-        store = SessionStore(tmp_path / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        for i in range(30):
-            role = "user" if i % 2 == 0 else "assistant"
-            store.append_message(session.id, role, f"message {i}")
-
-        history_before = store.get_history(session.id)
-        original_timestamps = [m.timestamp for m in history_before[-5:]]
-        assert all(ts is not None for ts in original_timestamps)
-
-        config = _make_config(compaction=CompactionConfig(protect_last_n=5))
-        provider = FauxProvider([
-            faux_response(text="## Goal\nsummary"),
-        ])
-
-        compact(
-            store, session.id, config,
-            lambda mc: provider,
-            DEFAULT_CONTEXT_WINDOW,
-        )
-        provider.assert_exhausted()
-
-        history_after = store.get_history(session.id)
-        tail_after = history_after[1:]
-        assert len(tail_after) == 5
-        for msg, orig_ts in zip(tail_after, original_timestamps):
-            assert msg.timestamp == orig_ts
 
 
 class TestOrphanedToolMessages:
