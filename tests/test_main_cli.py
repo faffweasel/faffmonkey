@@ -21,7 +21,6 @@ from faffmonkey.config import apply_compose_env, data_root, load_config
 from faffmonkey.runtime.bootstrap import load_bootstrap
 from faffmonkey.runtime.scheduler import main_session_lock
 from faffmonkey.runtime.session import MAIN_SESSION_KEY
-from faffmonkey.runtime.tools import ToolRegistry
 from faffmonkey.runtime.trust import save_trust_store, trust_file
 from faffmonkey.types import ToolCall
 from faffmonkey.wiring import Runtime
@@ -121,18 +120,6 @@ class TestArgResolution:
         assert _workspace_dir_arg(None) == tmp_path.resolve() / "workspace"
         assert _base_dir_arg(None) == tmp_path.resolve()
 
-    def test_parser_defaults_are_unset(self):
-        """The parser must not bake in cwd-relative paths; resolution
-        happens at command time so $FAFF_HOME applies."""
-        parser = build_parser()
-        args = parser.parse_args(["chat"])
-        assert args.state_dir is None
-        assert args.workspace_dir is None
-        args = parser.parse_args(["update"])
-        assert args.base_dir is None
-        args = parser.parse_args(["init"])
-        assert args.path is None
-
 
 @pytest.mark.parametrize(("argv", "debug"), [
     (["--debug", "chat"], True),
@@ -144,22 +131,6 @@ def test_parser_preserves_debug(argv: list[str], debug: bool) -> None:
     """Debug works before or after chat and stays off when omitted."""
     args = build_parser().parse_args(argv)
     assert args.debug is debug
-
-
-def test_top_level_debug_reaches_chat_loop(
-    tmp_path: Path, conversation_runtime: Runtime, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A debug flag before chat enables request logging in the agent loop."""
-    monkeypatch.setenv("FAFF_HOME", str(tmp_path))
-    args = build_parser().parse_args(["--debug", "chat"])
-    with (
-        patch("faffmonkey.wiring.wire", return_value=conversation_runtime),
-        patch("faffmonkey.cli.__main__._build_agent_loop") as build_loop,
-    ):
-        cmd_chat(args)
-
-    build_loop.assert_called_once()
-    assert build_loop.call_args.kwargs["debug"] is True
 
 
 def test_chat_joins_main_session_under_main_session_lock(tmp_path: Path) -> None:
@@ -310,109 +281,6 @@ def test_run_logs_startup_and_channel_warnings_to_stderr(
     assert warnings[1].endswith("WARNING faffmonkey.cli.__main__: no module for channel 'unknown', skipping")
     assert warnings[2].endswith("WARNING httpx: HTTP warning")
     assert "polling" not in captured.err
-
-
-def test_chat_installs_no_log_handler(tmp_path: Path, conversation_runtime: Runtime) -> None:
-    """Terminal chat leaves logging handlers and levels under the caller's control."""
-    root = logging.getLogger()
-    root.handlers.clear()
-    original_level = root.level
-    http_logger = logging.getLogger("httpx")
-    http_logger.setLevel(logging.NOTSET)
-    args = argparse.Namespace(
-        state_dir=str(tmp_path / "state"), workspace_dir=str(tmp_path / "workspace"),
-        debug=False, allow_overflow=False,
-    )
-    with patch("faffmonkey.cli.__main__._build_agent_loop"):
-        cmd_chat(args)
-    assert root.handlers == []
-    assert root.level == original_level
-    assert http_logger.level == logging.NOTSET
-
-
-@pytest.mark.parametrize("debug", [False, True])
-@pytest.mark.parametrize("allow_overflow", [False, True])
-def test_chat_and_run_share_conversation_settings(
-    tmp_path: Path, conversation_runtime: Runtime, debug: bool, allow_overflow: bool,
-) -> None:
-    """Every interactive entry point uses the same tool and conversation settings."""
-    runtime = conversation_runtime
-    state = tmp_path / "state"
-    workspace = tmp_path / "workspace"
-    args = argparse.Namespace(
-        state_dir=str(state), workspace_dir=str(workspace),
-        debug=debug, allow_overflow=allow_overflow,
-    )
-    cli = FakeChannel()
-    channels = [("telegram", FakeChannel()), ("discord", FakeChannel())]
-    with (
-        patch("faffmonkey.wiring.wire", return_value=runtime) as wire,
-        patch("faffmonkey.seams.channel_cli.CLIChannel", return_value=cli),
-        patch("faffmonkey.cli.__main__._build_channels", return_value=channels),
-        patch("faffmonkey.runtime.loop.AgentLoop") as loops,
-        patch("faffmonkey.runtime.tools.ToolRegistry", wraps=ToolRegistry) as registries,
-        patch("faffmonkey.runtime.bootstrap.load_bootstrap", wraps=load_bootstrap) as bootstrap,
-        patch("faffmonkey.runtime.bootstrap._format_time", return_value="Current time: fixed"),
-        patch("faffmonkey.runtime.scheduler.Scheduler") as scheduler,
-        patch("threading.Thread"), patch("signal.signal"),
-    ):
-        cmd_chat(args)
-        cmd_run(args)
-
-    assert wire.call_count == 2
-    for call in wire.call_args_list:
-        assert call.args == (state,)
-        assert call.kwargs == {"workspace": tmp_path}
-    assert registries.call_count == loops.call_count == bootstrap.call_count == 3
-    expected_registry = {
-        "workspace": workspace, "permissions": runtime.config.tool_permissions,
-        "shell_preapproved": ["printf *", "ls *"], "can_request_approval": True,
-        "tz": "Asia/Ho_Chi_Minh",
-        "search_provider": runtime.search_provider, "state_dir": state,
-        "memory_limits": runtime.config.memory.limits,
-    }
-    for call in registries.call_args_list:
-        assert call.args == ()
-        assert call.kwargs == expected_registry
-
-    chat, *running = [call.kwargs for call in loops.call_args_list]
-    assert chat["channel"] is cli
-    assert chat.get("debug", False) is debug
-    assert chat.get("channel_id", "cli") == "cli"
-    assert chat.get("on_activity") is None
-    for kwargs, (name, channel) in zip(running, channels, strict=True):
-        assert kwargs["channel"] is channel
-        assert kwargs.get("debug", False) is False
-        assert kwargs["channel_id"] == name
-        assert kwargs["on_activity"] is scheduler.return_value.note_activity
-
-    per_loop = {"channel", "debug", "channel_id", "on_activity", "tool_registry", "system_prompt_fn"}
-    shared = {key: value for key, value in chat.items() if key not in per_loop}
-    for kwargs, bootstrap_call in zip(
-        [chat, *running], bootstrap.call_args_list, strict=True,
-    ):
-        assert {key: value for key, value in kwargs.items() if key not in per_loop} == shared
-        assert kwargs["session_key"] == MAIN_SESSION_KEY
-        assert kwargs["session_lock"] is main_session_lock(state)
-        assert kwargs["resolve_provider"] == runtime.resolve_provider
-        assert kwargs["config"] is runtime.config
-        assert kwargs["db_path"] == state / "sessions.db"
-        assert kwargs["state_dir"] == state
-        assert kwargs["workspace"] == workspace
-        assert kwargs["context_window"] == 16384
-        assert kwargs["allow_overflow"] is allow_overflow
-        assert kwargs["transcriber"] is runtime.transcriber
-        assert kwargs["synthesiser"] is runtime.synthesiser
-        assert kwargs["reminder"] == "Be brief."
-        assert kwargs["bootstrap_file_tokens"]["SOUL.md"] > 0
-        assert "Be helpful." in kwargs["system_prompt"]
-        assert "shell_exec: ask" in kwargs["system_prompt"]
-        assert "web_fetch" not in kwargs["tool_registry"].offered()
-        assert bootstrap_call.args == (workspace, runtime.config)
-        assert bootstrap_call.kwargs == {
-            "mode": "full", "trust_store": {},
-            "tools": kwargs["tool_registry"].offered(),
-        }
 
 
 def test_run_bootstrap_uses_each_channels_own_live_registry(

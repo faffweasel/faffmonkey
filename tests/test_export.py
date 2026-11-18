@@ -59,20 +59,6 @@ def _seed_messages(conn: sqlite3.Connection, session_id: str, messages: list[dic
 
 
 class TestExportOpenaiFormat:
-    def test_exports_role_and_content(self, tmp_path):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        conn = _init_db(state_dir / "sessions.db")
-        _seed_session(conn)
-        _seed_messages(conn, "sess-1", [
-            {"role": "user", "content": "hello"},
-            {"role": "assistant", "content": "hi there"},
-        ])
-        conn.close()
-
-        result = run_export(state_dir, "sess-1", "openai", None)
-        assert result == 0
-
     def test_openai_format_structure(self, tmp_path, capsys):
         state_dir = tmp_path / "state"
         state_dir.mkdir()

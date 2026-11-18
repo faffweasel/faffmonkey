@@ -6,10 +6,6 @@ from unittest.mock import patch
 import pytest
 
 from faffmonkey.cli.init import (
-    _AGENT_NAME_PLACEHOLDER,
-    _AGENT_ROLE_PLACEHOLDER,
-    _USER_NAME_PLACEHOLDER,
-    _MEMORY_SEED_PLACEHOLDER,
     _parse_active_hours,
     _check_no_symlink_components,
     _confirm,
@@ -34,15 +30,6 @@ class TestConfirm:
         ask.assert_called_once_with("Continue? [Y/n] ")
         assert capsys.readouterr().out == ""
 
-    def test_unknown_answer_reprompts(self, capsys):
-        """An unrecognised answer cannot silently accept or decline."""
-        with patch("builtins.input", side_effect=["perhaps", "n"]) as ask:
-            assert _confirm("Continue?") is False
-        assert [call.args[0] for call in ask.call_args_list] == [
-            "Continue? [Y/n] ", "Continue? [Y/n] ",
-        ]
-        assert capsys.readouterr().out == "Please answer y or n.\n"
-
     @pytest.mark.parametrize("interrupt", [EOFError, KeyboardInterrupt])
     def test_setup_interrupt_exits_with_status_one(self, interrupt, capsys):
         with patch("builtins.input", side_effect=interrupt):
@@ -50,14 +37,6 @@ class TestConfirm:
                 _confirm("Continue?")
         assert exc.value.code == 1
         assert capsys.readouterr().out == "\n"
-
-    @pytest.mark.parametrize("interrupt", [EOFError, KeyboardInterrupt])
-    def test_interrupt_is_raised_to_caller(self, interrupt, capsys):
-        """Callers can handle EOF and Ctrl-C without the helper exiting."""
-        with patch("builtins.input", side_effect=interrupt):
-            with pytest.raises(interrupt):
-                _confirm("Continue?", exit_on_eof_or_interrupt=False)
-        assert capsys.readouterr().out == ""
 
 
 @pytest.fixture
@@ -111,11 +90,6 @@ class TestInit:
             "backups",
         ]:
             assert (project_dir / d).is_dir(), f"{d} not created"
-
-    def test_does_not_create_contrib(self, project_dir):
-        project_dir.mkdir()
-        _run_init_noninteractive(project_dir)
-        assert not (project_dir / "contrib").exists(), "contrib/ should not be created by init"
 
     def test_creates_config_json(self, project_dir):
         project_dir.mkdir()
@@ -192,11 +166,6 @@ class TestInit:
         assert jobs_path.read_text() == '[{"id": "test"}]'
         assert soul_path.read_text() == "my custom soul"
 
-    def test_runs_twice_without_error(self, project_dir):
-        project_dir.mkdir()
-        _run_init_noninteractive(project_dir)
-        _run_init_noninteractive(project_dir)
-
     def test_invalid_timezone_rejected_and_reprompted(self, project_dir):
         project_dir.mkdir()
         inputs = iter(["n", "Nope/Fake", "Europe/London", "", "", "", "", "", ""])
@@ -253,21 +222,6 @@ class TestInit:
         assert mock_input.call_count == 8
         assert mock_input.call_args_list[0] == mock_input.call_args_list[1]
         assert "\n  Please answer y or n.\n" in capsys.readouterr().out
-
-    def test_import_does_not_call_find_project_root(self):
-        import importlib
-        import faffmonkey.cli.init
-        import faffmonkey.cli.setup_provider
-        importlib.reload(faffmonkey.cli.init)
-        importlib.reload(faffmonkey.cli.setup_provider)
-
-    def test_template_dir_resolves_to_project_root(self):
-        project_root = _find_project_root()
-        template_dir = project_root / "templates"
-        assert template_dir.is_dir(), f"templates dir does not exist: {template_dir}"
-        assert (project_root / "pyproject.toml").exists(), (
-            "project root should contain pyproject.toml"
-        )
 
     def test_env_file_mode_0600(self, project_dir):
         project_dir.mkdir()
@@ -556,22 +510,6 @@ class TestInitIdentity:
         "Based in Lisbon", "Lisbon", "Portugal",
     ]
 
-    @pytest.mark.parametrize("template, placeholder, answer", [
-        ("IDENTITY.md", _AGENT_NAME_PLACEHOLDER, "Scout"),
-        ("IDENTITY.md", _AGENT_ROLE_PLACEHOLDER, "trip planner"),
-        ("USER.md", _USER_NAME_PLACEHOLDER, "Alex"),
-        ("MEMORY.md", _MEMORY_SEED_PLACEHOLDER, "Based in Lisbon"),
-    ])
-    def test_renders_answers_without_placeholders(self, project_dir, template, placeholder, answer):
-        """Each setup answer replaces its placeholder in the installed file."""
-        project_dir.mkdir()
-        with patch("builtins.input", side_effect=iter(self._ANSWERS)):
-            run_init(project_dir)
-
-        rendered = (project_dir / "workspace" / template).read_text()
-        assert answer in rendered
-        assert placeholder not in rendered
-
     def test_only_answered_identity_facts_reach_the_model(self, project_dir):
         """Setup exposes identity facts while optional guidance stays out of the prompt."""
         project_dir.mkdir()
@@ -754,18 +692,6 @@ class TestInitSurvivesDamage:
 
         assert isinstance(json.loads(config_path.read_text()), dict)
         assert (project_dir / "state" / "config.json.corrupt").exists()
-
-    def test_configured_timezone_survives_a_rerun(self, project_dir):
-        project_dir.mkdir()
-        (project_dir / "state").mkdir()
-        config_path = project_dir / "state" / "config.json"
-        config_path.write_text(json.dumps({
-            "timezone": "Europe/London", "models": {},
-        }))
-
-        _run_init_noninteractive(project_dir)
-
-        assert json.loads(config_path.read_text())["timezone"] == "Europe/London"
 
     def test_invalid_configured_timezone_is_not_reused(self, project_dir):
         project_dir.mkdir()

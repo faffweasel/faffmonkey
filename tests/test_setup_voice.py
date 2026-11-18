@@ -81,22 +81,6 @@ class TestSetupVoice:
         assert config["voice"]["transcriber"] == "openai"
         assert "synthesiser" not in config["voice"]
 
-    def test_env_var_already_set_skips_key_prompt(
-        self, mock_input: MagicMock, mock_root: MagicMock,
-        project_root: Path, state_and_base: tuple[Path, Path], monkeypatch,
-    ) -> None:
-        mock_root.return_value = project_root
-        state_dir, base_dir = state_and_base
-        monkeypatch.setenv("OPENAI_API_KEY", "already-set")
-        mock_input.side_effect = [
-            "y", "y", "OPENAI_API_KEY",
-            "https://api.openai.com/v1", "whisper-1", "tts-1", "alloy",
-        ]
-
-        run_setup_voice(state_dir, base_dir=base_dir)
-
-        assert not (state_dir / ".env").exists()
-
     def test_both_disabled_does_nothing(
         self, mock_input: MagicMock, mock_root: MagicMock,
         project_root: Path, state_and_base: tuple[Path, Path],

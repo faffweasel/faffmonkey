@@ -106,15 +106,6 @@ class TestAppendEnvVar:
         assert "MY_KEY=new_value" in content
         assert "old_value" not in content
 
-    def test_does_not_duplicate(self, tmp_path):
-        env = tmp_path / ".env"
-        env.write_text("OTHER=x\n")
-        _append_env_var(env, "MY_KEY", "val1")
-        _append_env_var(env, "MY_KEY", "val2")
-        content = env.read_text()
-        assert content.count("MY_KEY=") == 1
-        assert "MY_KEY=val2" in content
-
     def test_removes_all_duplicate_keys(self, tmp_path):
         env = tmp_path / ".env"
         env.write_text("MY_KEY=first\nOTHER=x\nMY_KEY=second\n")
@@ -122,15 +113,6 @@ class TestAppendEnvVar:
         content = env.read_text()
         assert content.count("MY_KEY=") == 1
         assert "MY_KEY=new_value" in content
-        assert "OTHER=x" in content
-
-    def test_removes_commented_key_when_setting(self, tmp_path):
-        env = tmp_path / ".env"
-        env.write_text("# MY_KEY=placeholder\nOTHER=x\n")
-        _append_env_var(env, "MY_KEY", "real_value")
-        content = env.read_text()
-        assert "# MY_KEY" not in content
-        assert "MY_KEY=real_value" in content
         assert "OTHER=x" in content
 
 

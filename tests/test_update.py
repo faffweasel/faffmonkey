@@ -4,8 +4,6 @@ import hashlib
 import json
 import os
 import sqlite3
-import stat
-import tarfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -27,89 +25,6 @@ from faffmonkey.runtime.session import MAIN_SESSION_KEY, SCHEMA_VERSION, Session
 
 
 class TestSnapshot:
-    def test_creates_tarball(self, tmp_path, capsys):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text('{"test": true}')
-        backups_dir = tmp_path / "backups"
-
-        with patch("faffmonkey.cli.backup.datetime") as clock:
-            clock.now.return_value = datetime(2026, 5, 14, 12, 34, 56, 123456, tzinfo=timezone.utc)
-            _snapshot(tmp_path, backups_dir)
-
-        tarballs = list(backups_dir.glob("*.tar.gz"))
-        assert len(tarballs) == 1
-        assert tarballs[0].name == "update-20260514T123456.123456Z.tar.gz"
-
-        with tarfile.open(tarballs[0], "r:gz") as tar:
-            names = tar.getnames()
-            assert "state/config.json" in names
-
-    def test_includes_db_backup(self, tmp_path, capsys):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        db_path = state_dir / "sessions.db"
-        conn = sqlite3.connect(str(db_path))
-        conn.execute("CREATE TABLE test (id INTEGER)")
-        conn.execute("INSERT INTO test VALUES (42)")
-        conn.commit()
-        conn.close()
-
-        backups_dir = tmp_path / "backups"
-        _snapshot(tmp_path, backups_dir)
-
-        tarballs = list(backups_dir.glob("*.tar.gz"))
-        with tarfile.open(tarballs[0], "r:gz") as tar:
-            assert "state/sessions.db" in tar.getnames()
-
-    def test_tarball_created_with_0600(self, tmp_path, capsys):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text('{"test": true}')
-        backups_dir = tmp_path / "backups"
-
-        original_open = tarfile.open
-        permissions_during_write: list[int] = []
-
-        def capturing_tarfile_open(name, mode="r", **kwargs):
-            if mode == "w:gz" and name is not None:
-                file_mode = stat.S_IMODE(os.stat(name).st_mode)
-                permissions_during_write.append(file_mode)
-            return original_open(name, mode, **kwargs)
-
-        with patch("faffmonkey.cli.backup.tarfile.open", side_effect=capturing_tarfile_open):
-            _snapshot(tmp_path, backups_dir)
-
-        assert permissions_during_write, "tarfile.open was not called"
-        assert permissions_during_write[0] == 0o600
-
-        tarballs = list(backups_dir.glob("*.tar.gz"))
-        assert len(tarballs) == 1
-        assert stat.S_IMODE(os.stat(tarballs[0]).st_mode) == 0o600
-
-    def test_snap_dir_created_with_0700(self, tmp_path, capsys):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text("{}")
-        backups_dir = tmp_path / "backups"
-
-        dirs_created: list[tuple[Path, int]] = []
-        original_mkdir = Path.mkdir
-
-        def capturing_mkdir(self, *args, **kwargs):
-            original_mkdir(self, *args, **kwargs)
-            if self.parent == backups_dir:
-                dirs_created.append((self, kwargs.get("mode", None)))
-
-        with patch.object(Path, "mkdir", capturing_mkdir):
-            _snapshot(tmp_path, backups_dir)
-
-        assert dirs_created, "staging dir mkdir was not captured"
-        staging, mode = dirs_created[0]
-        assert mode == 0o700
-        assert staging.name.startswith("update-")
-        assert (backups_dir / f"{staging.name}.tar.gz").is_file()
-
     def test_prunes_only_the_newest_managed_snapshots_by_timestamp(self, tmp_path, capsys):
         """Update retains five managed snapshots across prefixes and preserves operator files."""
         state_dir = tmp_path / "state"

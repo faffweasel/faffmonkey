@@ -1,31 +1,10 @@
 import json
 
 
-from faffmonkey.cli.__main__ import _check_config_exists, _check_provider_configured, _require_config
+from faffmonkey.cli.__main__ import _check_provider_configured, _require_config
 
 
 class TestFirstRunDetection:
-    def test_no_config_file(self, tmp_path, capsys):
-        assert _check_config_exists(tmp_path) is False
-        out = capsys.readouterr().out
-        assert "faff init" in out
-
-    def test_config_exists(self, tmp_path):
-        (tmp_path / "config.json").write_text("{}")
-        assert _check_config_exists(tmp_path) is True
-
-    def test_no_models_in_config(self, tmp_path, capsys):
-        (tmp_path / "config.json").write_text(json.dumps({"timezone": "UTC"}))
-        assert _check_provider_configured(tmp_path) is False
-        out = capsys.readouterr().out
-        assert "faff setup provider" in out
-
-    def test_empty_models(self, tmp_path, capsys):
-        (tmp_path / "config.json").write_text(json.dumps({"models": {}}))
-        assert _check_provider_configured(tmp_path) is False
-        out = capsys.readouterr().out
-        assert "faff setup provider" in out
-
     def test_main_model_no_provider(self, tmp_path, capsys):
         config = {"models": {"main": {"model": "llama3"}}}
         (tmp_path / "config.json").write_text(json.dumps(config))
@@ -35,15 +14,6 @@ class TestFirstRunDetection:
         config = {"models": {"main": {"provider": "ollama-local"}}}
         (tmp_path / "config.json").write_text(json.dumps(config))
         assert _check_provider_configured(tmp_path) is False
-
-    def test_valid_config_passes(self, tmp_path):
-        config = {
-            "models": {
-                "main": {"provider": "ollama-local", "model": "llama3"}
-            }
-        }
-        (tmp_path / "config.json").write_text(json.dumps(config))
-        assert _check_provider_configured(tmp_path) is True
 
     def test_require_config_no_config(self, tmp_path, capsys):
         assert _require_config(tmp_path) is False

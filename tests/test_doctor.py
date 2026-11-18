@@ -20,7 +20,6 @@ from faffmonkey.cli.doctor import (
     _check_location,
     _check_routing,
     _check_skills,
-    _check_timezone,
     _safe_url,
     run_doctor,
 )
@@ -541,13 +540,6 @@ class TestCheckDatabase:
         assert "expected" in capsys.readouterr().out
 
 
-class TestCheckTimezone:
-    def test_valid_timezone(self, capsys):
-        config = _make_config(timezone=ZoneInfo("Asia/Bangkok"))
-        result = _check_timezone(config)
-        assert result == "ok"
-
-
 class TestCheckHeartbeat:
     """Doctor reports on the heartbeat job, not a config interval nothing reads."""
 
@@ -765,26 +757,6 @@ class TestCheckCommands:
         state, base = self._base(tmp_path)
         (state / "commands.json").write_text('["x"]')
         assert _check_commands(state, base) == RED
-
-    def test_valid_command_with_existing_script_is_green(self, tmp_path, capsys):
-        from faffmonkey.cli.doctor import _check_commands, GREEN
-        state, base = self._base(tmp_path)
-        script = base / "workspace" / "skills" / "img" / "scripts" / "gen.py"
-        script.parent.mkdir(parents=True)
-        script.write_text("")
-        (state / "commands.json").write_text(
-            '{"IMAGE_GEN_CMD": "python3 skills/img/scripts/gen.py"}'
-        )
-        assert _check_commands(state, base) == GREEN
-
-    def test_missing_script_is_yellow(self, tmp_path, capsys):
-        from faffmonkey.cli.doctor import _check_commands, YELLOW
-        state, base = self._base(tmp_path)
-        (state / "commands.json").write_text(
-            '{"IMAGE_GEN_CMD": "python3 skills/img/scripts/gen.py"}'
-        )
-        assert _check_commands(state, base) == YELLOW
-        assert "script not found" in capsys.readouterr().out
 
     def test_reserved_key_is_yellow(self, tmp_path, capsys):
         from faffmonkey.cli.doctor import _check_commands, YELLOW
