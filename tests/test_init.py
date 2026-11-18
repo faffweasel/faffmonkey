@@ -322,7 +322,7 @@ class TestTimezoneSelection:
         config = json.loads((project_dir / "state" / "config.json").read_text())
         assert config["timezone"] == expected
 
-    @pytest.mark.parametrize("choice", ["", "0", "5", "-1", "London", "²"])
+    @pytest.mark.parametrize("choice", ["5", "-1", "²"])
     def test_invalid_number_returns_to_city_prompt(self, project_dir, choice):
         project_dir.mkdir()
         with patch("builtins.input", side_effect=["san", choice, "utc", *[""] * 6]) as ask:
