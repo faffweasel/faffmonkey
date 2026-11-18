@@ -38,12 +38,14 @@ Supported formats: `.md`, `.txt`, `.csv`, `.xlsx`, `.pdf`.
   setting. Parts stop earlier to keep the complete output below 2,000 lines
   and 50 KB in UTF-8. Invalid limits fall back to their defaults.
 - A file that cannot be read is not tried again until it changes. `index` lists
-  every file not read in full, with the reason.
+  the first 50 files not read in full by path, with the reason, then `and N more`
+  if any remain.
 - PDFs are read page by page with a standard-library reader, and results name
   the page. An encrypted PDF, one whose page list cannot be found, and one
   over a reading limit (more than 100,000 objects, forms nested more than 16
   deep, more than 60 seconds) are listed by `index` as not read. `index` lists
-  how many of a PDF's pages gave no text. Text in a font that carries no character
+  how many pages gave no text for the first 50 such PDFs by path, then
+  `and N more` if any remain. Text in a font that carries no character
   map may come out garbled. If a PDF matters and doesn't index, convert it to text
   or markdown.
 - XLSX cell values come from the shared-strings table and inline strings;

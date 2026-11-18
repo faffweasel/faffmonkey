@@ -16,7 +16,7 @@ Do not use for memory recall (memory-search) or for files outside `workspace/doc
 
 ## Actions
 
-**index**, scans `documents/` and `shared/`, subfolders included, indexes new and changed files, prunes deleted ones. Cheap when nothing changed; `search` updates the index itself, so `index` need not be run first.
+**index**, scans `documents/` and `shared/`, subfolders included, indexes new and changed files, prunes deleted ones. Cheap when nothing changed; `search` updates the index itself, so `index` need not be run first. It lists files not read in full and PDFs with pages that gave no text, the first 50 of each by path, then `and N more` if any remain.
 
 ```
 index
