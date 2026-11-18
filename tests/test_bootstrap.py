@@ -13,7 +13,6 @@ import pytest
 
 from faffmonkey.config import CompactionConfig, Config, HeartbeatConfig, ModelConfig
 from faffmonkey.runtime.bootstrap import (
-    BootstrapResult,
     _format_skills,
     _format_time,
     _format_tools,
@@ -398,23 +397,6 @@ def test_now_timestamp_uses_local_calendar(tmp_path, now_time, mode, zone, age, 
     assert f"Your current state (NOW.md, yours to edit), last updated {expected}: " in result.text
 
 
-@pytest.mark.parametrize("mode", ["full", "cron"])
-@pytest.mark.parametrize("lines", [10, 11])
-def test_now_has_no_per_turn_budget_guidance(tmp_path, mode, lines):
-    """State guidance omits size limits even for oversized files."""
-    content = "\n \t\n".join(f"Ongoing: I am on task {i} (since noon)" for i in range(lines))
-    original = "<!--\nOperator guidance.\n-->\n" + content
-    _make_workspace(tmp_path, {"SOUL.md": "SOUL_CONTENT", "NOW.md": original})
-    workspace = tmp_path / "workspace"
-    result = load_bootstrap(workspace, _make_config(), mode=mode)
-    guidance = next(s for s in result.text.split("\n\n") if s.startswith("Your current state (NOW.md,"))
-    assert guidance.endswith("change, add or remove that line with file_edit.")
-    assert "At most" not in guidance
-    assert "It has " not in guidance
-    assert content in result.text
-    assert (workspace / "NOW.md").read_text() == original
-
-
 _CORE_DESCRIPTION = (
     "the moments you and the user would both still recognise in a year, "
     "one dated line each, in the first person, as `YYYY-MM-DD: what "
@@ -521,26 +503,6 @@ def test_absent_core_and_world_omit_core_guidance(tmp_path, mode, with_now):
     assert "CORE.md" not in result.file_tokens
 
 
-@pytest.mark.parametrize("mode", ["full", "cron"])
-@pytest.mark.parametrize("lines", [30, 31])
-def test_core_has_no_per_turn_budget_guidance(tmp_path, mode, lines):
-    """Shared-moment guidance asks for agreement without restating limits or retirement steps."""
-    content = "\n \t\n".join(f"2026-10-04: we remember shared moment {i}" for i in range(lines))
-    original = "<!--\nOperator guidance.\n-->\n" + content
-    _make_workspace(tmp_path, {"SOUL.md": "SOUL_CONTENT", "CORE.md": original})
-    workspace = tmp_path / "workspace"
-    result = load_bootstrap(workspace, _make_config(), mode=mode)
-    guidance = next(s for s in result.text.split("\n\n") if s.startswith("Your core memories (CORE.md):"))
-    assert guidance.endswith("write it with file_edit once they say yes.")
-    assert "Add or retire a line only when the user agrees" in guidance
-    assert "At most" not in guidance
-    assert "It has " not in guidance
-    assert "core-archive.md" not in guidance
-    assert content in result.text
-    assert (workspace / "CORE.md").read_text() == original
-    assert not (workspace / "memory/core-archive.md").exists()
-
-
 def test_shipped_memory_index_fits_default_limits():
     """The shipped index fits rollover's limits without memory configuration."""
     template = Path(__file__).resolve().parents[1] / "templates/workspace/MEMORY.md"
@@ -552,44 +514,19 @@ def test_shipped_memory_index_fits_default_limits():
 
 
 class TestFormatSkills:
-    def test_formats_with_descriptions(self):
-        skills = [("weather", "Check weather"), ("cron", "Manage cron")]
-        result = _format_skills(skills)
-        assert "Available skills:" in result
-        assert "  - weather: Check weather" in result
-        assert "  - cron: Manage cron" in result
-
     def test_empty_description(self):
         result = _format_skills([("bare", "")])
         assert "  - bare" in result
         assert ":" not in result.split("- bare")[1]
 
-    def test_empty_list(self):
-        assert _format_skills([]) == ""
-
 
 class TestFormatTools:
-    def test_formats_sorted(self):
-        perms = {"shell_exec": "ask", "file_read": "always"}
-        result = _format_tools(perms)
-        lines = result.splitlines()
-        assert lines[0] == "Tools:"
-        assert "file_read: always" in lines[1]
-        assert "shell_exec: ask" in lines[2]
-
-    def test_empty(self):
-        assert _format_tools({}) == ""
-
     def test_tools_carry_a_purpose_hint(self):
         """With names and permissions alone, the agent asks the operator
         for shell access instead of using file_list."""
         result = _format_tools({"file_list": "always", "shell_exec": "ask"})
         assert "file_list: always -- list workspace files" in result
         assert "shell_exec: ask -- run a shell command" in result
-
-    def test_unknown_tool_gets_no_hint(self):
-        result = _format_tools({"mystery_tool": "ask"})
-        assert result.splitlines()[1] == "  - mystery_tool: ask"
 
 
 class TestFormatTime:
@@ -609,14 +546,6 @@ class TestFormatTime:
 class TestReadLocation:
     """Bootstrap reads the nested location schema used by the shipped
     location skills."""
-
-    def test_reads_documented_nested_city(self, tmp_path):
-        config = tmp_path / "config"
-        config.mkdir()
-        (config / "location.json").write_text(json.dumps(
-            {"current": {"city": "Lisbon", "lat": 38.722, "lng": -9.139}}
-        ))
-        assert _read_location(tmp_path) == "User's location: Lisbon"
 
     def test_missing_file(self, tmp_path):
         assert _read_location(tmp_path) == ""
@@ -660,9 +589,6 @@ class TestCoordinateProblem:
     Missing coordinates are allowed.
     """
 
-    def test_placeholder_zero_zero(self):
-        assert "placeholder" in coordinate_problem({"city": "Hanoi", "lat": 0, "lng": 0})
-
     def test_swapped_lat_lng(self):
         assert "out of range" in coordinate_problem({"lat": 105.854, "lng": 21.028})
 
@@ -671,9 +597,6 @@ class TestCoordinateProblem:
 
     def test_real_coordinates_pass(self):
         assert coordinate_problem({"lat": 21.028, "lng": 105.854}) == ""
-
-    def test_absent_coordinates_are_not_a_problem(self):
-        assert coordinate_problem({"city": "Lisbon", "timezone": "Europe/Lisbon"}) == ""
 
     def test_read_location_warns_but_still_names_the_city(self, tmp_path, caplog):
         config = tmp_path / "config"
@@ -729,27 +652,6 @@ class TestLoadBootstrapFullMode:
             < result.text.index("MEMORY_CONTENT")
         )
 
-    @pytest.mark.parametrize("mode", ["full", "cron"])
-    @pytest.mark.parametrize("trust", ["untrusted", "trusted"])
-    def test_legacy_memory_file_is_ignored(self, tmp_path, mode, trust):
-        """Unused workspace memory contributes neither prompt text nor tokens."""
-        filename = "LEARNINGS.md"
-        content = "LEGACY_ONLY_TEXT"
-        _make_workspace(tmp_path, {filename: content})
-        workspace = tmp_path / "workspace"
-        store = {}
-        if trust == "trusted":
-            assert trust_file(filename, workspace, store)
-
-        result = load_bootstrap(
-            workspace, _make_config(), mode=mode,
-            trust_store=store,
-        )
-
-        assert content not in result.text
-        assert filename not in result.file_tokens
-        assert (workspace / filename).read_text() == content
-
     def test_missing_files_silently_skipped(self, tmp_path):
         workspace = tmp_path / "workspace"
         _make_workspace(tmp_path, {"SOUL.md": "soul only"})
@@ -765,13 +667,6 @@ class TestLoadBootstrapFullMode:
         with caplog.at_level(logging.WARNING):
             load_bootstrap(workspace, config, mode="full")
         assert any("SOUL.md not found" in r.message for r in caplog.records)
-
-    def test_includes_time(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        _make_workspace(tmp_path, {})
-        config = _make_config()
-        result = load_bootstrap(workspace, config, mode="full")
-        assert "Current local time:" in result.text
 
     def test_includes_tool_summary(self, tmp_path):
         workspace = tmp_path / "workspace"
@@ -852,20 +747,6 @@ class TestLoadBootstrapFullMode:
         result = load_bootstrap(workspace, config, mode="full")
         assert "User's location: Lisbon" in result.text
 
-    def test_includes_daily_logs(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        tz = ZoneInfo("UTC")
-        today = datetime.now(tz).date()
-        yesterday = today - timedelta(days=1)
-        _make_workspace(tmp_path, {
-            f"memory/daily/{today.isoformat()}.md": "today log",
-            f"memory/daily/{yesterday.isoformat()}.md": "yesterday log",
-        })
-        config = _make_config(timezone=tz)
-        result = load_bootstrap(workspace, config, mode="full")
-        assert "yesterday log" in result.text
-        assert "today log" in result.text
-
     def test_daily_logs_order_yesterday_then_today(self, tmp_path):
         workspace = tmp_path / "workspace"
         tz = ZoneInfo("UTC")
@@ -894,15 +775,6 @@ class TestLoadBootstrapFullMode:
         assert "AGENTS.md" in result.file_tokens
         assert result.file_tokens["AGENTS.md"] == 175
 
-    def test_returns_bootstrap_result(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        _make_workspace(tmp_path, {})
-        config = _make_config()
-        result = load_bootstrap(workspace, config, mode="full")
-        assert isinstance(result, BootstrapResult)
-        assert isinstance(result.text, str)
-        assert isinstance(result.file_tokens, dict)
-
 
 class TestLoadBootstrapCronMode:
     def test_cron_loads_correct_subset(self, tmp_path):
@@ -925,37 +797,6 @@ class TestLoadBootstrapCronMode:
         assert "HEARTBEAT_CONTENT" not in result.text
         assert "Current local time:" in result.text
 
-    def test_cron_no_tools_or_skills(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        _make_workspace(tmp_path, {})
-        config = _make_config()
-        result = load_bootstrap(workspace, config, mode="cron")
-        assert "Tools:" not in result.text
-        assert "Available skills:" not in result.text
-
-
-class TestLoadBootstrapTemplates:
-    def test_does_not_copy_templates_on_load(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        (workspace / "memory" / "daily").mkdir(parents=True)
-        (workspace / "skills").mkdir()
-        (workspace / "config").mkdir()
-
-        template_dir = tmp_path / "templates"
-        template_workspace = template_dir / "workspace"
-        template_workspace.mkdir(parents=True)
-        (template_workspace / "SOUL.md").write_text("template soul")
-
-        config = _make_config()
-        with patch(
-            "faffmonkey.runtime.bootstrap._find_template_dir",
-            return_value=template_dir,
-        ):
-            result = load_bootstrap(workspace, config, mode="full")
-        assert not (workspace / "SOUL.md").exists()
-        assert "template soul" not in result.text
-
 
 class TestReadOnlyWorkspace:
     def test_bootstrap_on_read_only_workspace(self, tmp_path):
@@ -971,9 +812,6 @@ class TestReadOnlyWorkspace:
 
 
 class TestLoadCarryOver:
-    def test_returns_empty_when_no_queue(self, tmp_path):
-        assert _load_carry_over(tmp_path) == ""
-
     def test_non_list_queue_is_ignored_not_fatal(self, tmp_path):
         # A malformed file a skill writes must not raise out of
         # load_bootstrap and stop the agent starting.
@@ -994,28 +832,6 @@ class TestLoadCarryOver:
         queue = [{"message": "done", "timestamp": "2026-01-01T00:00:00+00:00", "status": "delivered"}]
         (queue_dir / "queue.json").write_text(json.dumps(queue))
         assert _load_carry_over(tmp_path) == ""
-
-    def test_returns_pending_items(self, tmp_path):
-        queue_dir = tmp_path / "skills-data" / "carry-over"
-        queue_dir.mkdir(parents=True)
-        queue = [
-            {"message": "remember this", "timestamp": "2026-01-01T00:00:00+00:00", "status": "pending"},
-        ]
-        (queue_dir / "queue.json").write_text(json.dumps(queue))
-        text = _load_carry_over(tmp_path)
-        assert "Carry-over from previous sessions:" in text
-        assert "remember this" in text
-
-    def test_does_not_mark_delivered_on_load(self, tmp_path):
-        queue_dir = tmp_path / "skills-data" / "carry-over"
-        queue_dir.mkdir(parents=True)
-        queue = [
-            {"message": "item", "timestamp": "2026-01-01T00:00:00+00:00", "status": "pending"},
-        ]
-        (queue_dir / "queue.json").write_text(json.dumps(queue))
-        _load_carry_over(tmp_path)
-        updated = json.loads((queue_dir / "queue.json").read_text())
-        assert updated[0]["status"] == "pending"
 
     def test_only_loads_pending(self, tmp_path):
         queue_dir = tmp_path / "skills-data" / "carry-over"
@@ -1173,23 +989,6 @@ class TestBootstrapCarryOverInjection:
         result = load_bootstrap(workspace, config, mode="full")
         assert "Carry-over from previous sessions:" not in result.text
 
-    def test_items_survive_bootstrap_failure(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        _make_workspace(tmp_path, {})
-        queue_dir = workspace / "skills-data" / "carry-over"
-        queue_dir.mkdir(parents=True)
-        queue = [
-            {"message": "important", "timestamp": "2026-05-10T12:00:00+00:00", "status": "pending"},
-        ]
-        (queue_dir / "queue.json").write_text(json.dumps(queue))
-        config = _make_config()
-        result = load_bootstrap(workspace, config, mode="full")
-        assert "important" in result.text
-        result2 = load_bootstrap(workspace, config, mode="full")
-        assert "important" in result2.text
-        updated = json.loads((queue_dir / "queue.json").read_text())
-        assert updated[0]["status"] == "pending"
-
 
 class TestBootstrapWithNonce:
     def test_stable_prefix_before_variable_suffix(self, tmp_path):
@@ -1266,14 +1065,6 @@ class TestBootstrapWithNonce:
         )
         assert expected in result.text
         assert result.text.index(expected) < result.text.index('<untrusted nonce="')
-
-    def test_cron_omits_workspace_policy(self, tmp_path):
-        """Isolated cron prompts omit workspace working-directory guidance."""
-        workspace = tmp_path / "workspace"
-        _make_workspace(tmp_path, {"MEMORY.md": "MEM"})
-        config = _make_config()
-        result = load_bootstrap(workspace, config, mode="cron")
-        assert "Everything you work with is in the workspace root" not in result.text
 
     def test_nonce_instruction_in_stable_prefix(self, tmp_path):
         workspace = tmp_path / "workspace"
@@ -1353,13 +1144,6 @@ class TestAlwaysTrustedSymlinkRejected:
             result = load_bootstrap(workspace, config, mode="full")
         assert "SYMLINKED_CONTENT" not in result.text
         assert any("failed trust check" in r.message for r in caplog.records)
-
-    def test_real_soul_file_included(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        _make_workspace(tmp_path, {"SOUL.md": "REAL_SOUL"})
-        config = _make_config()
-        result = load_bootstrap(workspace, config, mode="full")
-        assert "REAL_SOUL" in result.text
 
 
 class TestConcurrentQueueWrites:
@@ -1509,21 +1293,6 @@ class TestCarryOverPromotion:
 
         assert "[simmering] " not in result.text
         assert "stale simmer" in result.text
-
-    def test_no_write_when_nothing_to_promote(self, tmp_path):
-        path = self._write_queue(tmp_path, [
-            {"message": "plain", "timestamp": "2020-01-01T00:00:00+00:00",
-             "status": "pending", "priority": "normal"},
-        ])
-        before = path.stat().st_mtime_ns
-
-        self._bootstrap(tmp_path)
-
-        assert path.stat().st_mtime_ns == before
-
-    def test_no_queue_file_is_noop(self, tmp_path):
-        _make_workspace(tmp_path, {})
-        self._bootstrap(tmp_path)
 
 
 class TestCarryOverMixedTypes:

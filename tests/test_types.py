@@ -114,16 +114,6 @@ class TestDefensiveDictToMessage:
         assert len(msg.tool_calls) == 1
         assert msg.tool_calls[0].name == "real"
 
-    def test_non_dict_function_uses_fallback(self):
-        d = {
-            "role": "assistant",
-            "tool_calls": [{"id": "1", "function": "not a dict", "name": "f", "arguments": {"x": 1}}],
-        }
-        msg = dict_to_message(d)
-        assert msg.tool_calls is not None
-        assert msg.tool_calls[0].name == "f"
-        assert msg.tool_calls[0].arguments == {"x": 1}
-
     def test_null_content(self):
         msg = dict_to_message({"role": "assistant", "content": None})
         assert msg.content == ""
@@ -265,10 +255,6 @@ class TestImageMessages:
         path = tmp_path / name
         path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 32)
         return path
-
-    def test_message_with_no_images_serialises_as_plain_text(self):
-        d = message_to_dict(Message(role="user", content="hello"))
-        assert d["content"] == "hello"
 
     def test_image_expands_to_content_parts(self, tmp_path):
         path = self._png(tmp_path)

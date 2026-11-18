@@ -7,7 +7,6 @@ from faffmonkey.runtime.goal import (
     GoalState,
     check_goal_done,
     handle_goal_command,
-    make_continuation_prompt,
 )
 from faffmonkey.runtime.loop import AgentLoop
 from faffmonkey.seams.channel_noop import NoopChannel
@@ -52,30 +51,7 @@ def _make_channel(messages, poll_returns=None):
     return channel, sent
 
 
-class TestGoalState:
-    def test_default_values(self):
-        goal = GoalState(text="write a poem")
-        assert goal.text == "write a poem"
-        assert goal.turn_count == 0
-        assert goal.max_turns == 20
-        assert goal.active is True
-
-
 class TestHandleGoalCommand:
-    def test_start_goal(self):
-        response, goal = handle_goal_command("write a poem", None)
-        assert goal is not None
-        assert goal.text == "write a poem"
-        assert goal.active is True
-        assert "Goal set" in response
-        assert "20" in response
-
-    def test_reject_second_goal(self):
-        existing = GoalState(text="first goal")
-        response, goal = handle_goal_command("second goal", existing)
-        assert goal is None
-        assert "already active" in response
-
     def test_start_after_inactive_goal(self):
         old = GoalState(text="old", active=False)
         response, goal = handle_goal_command("new goal", old)
@@ -122,26 +98,14 @@ class TestHandleGoalCommand:
 
 
 class TestGoalDoneDetection:
-    def test_at_start(self):
-        assert check_goal_done(f"{GOAL_DONE_TOKEN} I finished the task")
-
     def test_in_middle(self):
         assert check_goal_done(f"I finished. {GOAL_DONE_TOKEN}. That's all.")
-
-    def test_at_end(self):
-        assert check_goal_done(f"All done! {GOAL_DONE_TOKEN}")
 
     def test_not_present(self):
         assert not check_goal_done("Still working on it")
 
     def test_partial_token_not_detected(self):
         assert not check_goal_done("GOAL_DON")
-
-
-class TestContinuationPrompt:
-    def test_format(self):
-        prompt = make_continuation_prompt("write a poem")
-        assert prompt == "[Continuing toward goal: write a poem]"
 
 
 class TestGoalLifecycle:

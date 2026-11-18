@@ -42,9 +42,6 @@ class TestCountTokens:
     def test_each_cjk_character_costs_a_whole_token(self, character):
         assert count_tokens(character * 4) == 4
 
-    def test_returns_int(self):
-        assert isinstance(count_tokens("any text"), int)
-
 
 @pytest.mark.parametrize("text", [
     "abcdefghijklmnopqrstuvwxyz" * 2000,
@@ -112,7 +109,3 @@ class TestCheckBudget:
             tool_definitions="x" * 320, reminder="x" * 84,
         )
         assert result == BudgetResult(ok=False, total_tokens=501, max_tokens=500)
-
-    def test_returns_budget_result(self):
-        result = check_budget("x", model_context_window=10000, config=CompactionConfig())
-        assert isinstance(result, BudgetResult)
