@@ -21,28 +21,50 @@ def data_root() -> Path:
     return Path(os.environ.get("FAFF_HOME") or "~/.faffmonkey").expanduser().resolve()
 
 
+def read_compose_env(path: Path, var: str) -> str:
+    """Read the last assignment to var using Compose's basic .env syntax.
+
+    Support export, surrounding whitespace, quotes and inline comments.
+    Missing or unreadable files and absent variables return an empty string.
+    Interpolation, escapes, multiline values and colon separators are unsupported.
+    """
+    try:
+        lines = path.read_text().splitlines()
+    except OSError:
+        return ""
+    result = ""
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        line = re.sub(r"^export\s+", "", line)
+        key, sep, value = line.partition("=")
+        if not sep or key.strip() != var:
+            continue
+        value = value.strip()
+        if value.startswith(("'", '"')):
+            value, closing_quote, _ = value[1:].partition(value[0])
+            if not closing_quote:
+                continue
+        else:
+            value = value.partition(" #")[0].rstrip()
+        result = value
+    return result
+
+
 def apply_compose_env(checkout: Path) -> None:
     """Honour FAFF_HOME from the .env beside docker-compose.yml.
 
     Compose reads that file for its mounts, so the host CLI must resolve
     the same data root or a setup wizard writes into a different install.
-    The shell environment wins; a relative value resolves against the
-    checkout, exactly as compose resolves it.
+    The shell environment wins; otherwise the last FAFF_HOME assignment
+    wins. Expand ~ and resolve relative paths against the checkout.
     """
     if os.environ.get("FAFF_HOME"):
         return
-    try:
-        lines = (checkout / ".env").read_text().splitlines()
-    except OSError:
-        return
-    for line in lines:
-        key, sep, value = line.strip().partition("=")
-        if not sep or key.strip() != "FAFF_HOME":
-            continue
-        value = value.strip().strip("'\"")
-        if value:
-            os.environ["FAFF_HOME"] = str((checkout / Path(value).expanduser()).resolve())
-        return
+    value = read_compose_env(checkout / ".env", "FAFF_HOME")
+    if value:
+        os.environ["FAFF_HOME"] = str((checkout / Path(value).expanduser()).resolve())
 
 
 class ConfigError(Exception):

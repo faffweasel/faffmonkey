@@ -9,6 +9,7 @@ from faffmonkey.config import (
     HeartbeatConfig,
     ModelConfig,
     load_config,
+    read_compose_env,
     validate_config_schema,
 )
 from faffmonkey.runtime.loop import INACTIVITY_TIMEOUT
@@ -17,6 +18,38 @@ MAIN_MODEL = {
     "provider": "ollama-local", "model": "llama3",
     "base_url": "http://localhost:11434/v1",
 }
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("KEY=value\n", "value"),
+    ("export KEY=value\n", "value"),
+    ("  KEY = value  \n", "value"),
+    ('KEY="a b"\n', "a b"),
+    ("KEY='a b'\n", "a b"),
+    ("KEY=value # note\n", "value"),
+    ("KEY=val#ue\n", "val#ue"),
+    ('KEY="v # x"\n', "v # x"),
+    ('KEY="value" # note\n', "value"),
+    ("# KEY=value\n", ""),
+    ("KEY=\n", ""),
+    ('KEY=""\n', ""),
+    ("KEY=''\n", ""),
+    ("KEY=first\nKEY=last\n", "last"),
+    ('KEY=first\nKEY=""\n', ""),
+    ("OTHER=value\n", ""),
+    ("KEY_SUFFIX=value\n", ""),
+    ("\n", ""),
+])
+def test_read_compose_env(tmp_path: Path, text: str, expected: str) -> None:
+    """Basic Compose assignments return their final value without quotes or comments."""
+    path = tmp_path / ".env"
+    path.write_text(text)
+    assert read_compose_env(path, "KEY") == expected
+
+
+def test_read_compose_env_missing_file(tmp_path: Path) -> None:
+    """An absent .env file supplies no value."""
+    assert read_compose_env(tmp_path / ".env", "KEY") == ""
 
 
 def _write_config(tmp_path, **extra):

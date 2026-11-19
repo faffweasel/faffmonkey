@@ -82,6 +82,13 @@ class TestComposeEnv:
         apply_compose_env(tmp_path)
         assert data_root() == (tmp_path / "shell").resolve()
 
+    def test_last_faff_home_assignment_wins(self, tmp_path, monkeypatch):
+        """The host CLI uses the final FAFF_HOME assignment, matching Compose."""
+        monkeypatch.delenv("FAFF_HOME", raising=False)
+        (tmp_path / ".env").write_text("FAFF_HOME=first\nFAFF_HOME=last\n")
+        apply_compose_env(tmp_path)
+        assert data_root() == (tmp_path / "last").resolve()
+
     def test_relative_path_resolves_against_checkout_like_compose(
         self, tmp_path, monkeypatch,
     ):

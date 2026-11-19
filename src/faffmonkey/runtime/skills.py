@@ -8,6 +8,7 @@ import secrets
 import shutil
 import signal
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -85,36 +86,54 @@ def parse_frontmatter(text: str) -> dict[str, str]:
     return result
 
 
-def unmet_requirements(
-    frontmatter: dict[str, str], commands: dict[str, str],
-) -> list[str]:
-    """What a skill's `requires` block asks for and this host lacks, so a
-    skill whose API key is not set stays out of the catalog.
+@dataclass
+class SkillRequirements:
+    env: list[str]
+    bins: list[str]
 
-    `commands` is the loaded commands.json. invoke() merges it into the
-    subprocess environment, so a required env var it supplies is met at
-    run time and must count here, not only os.environ.
+
+def skill_requirements(frontmatter: dict[str, str]) -> SkillRequirements:
+    """Read required env and command names from frontmatter metadata.
+
+    Missing, invalid JSON or non-object metadata supplies no requirements.
+    Invalid JSON is logged; non-string requirement names are ignored.
     """
     raw = frontmatter.get("metadata", "")
     if not raw:
-        return []
+        return SkillRequirements([], [])
     try:
         meta = json.loads(raw)
     except json.JSONDecodeError:
         logger.warning("skill metadata is not valid JSON, ignoring: %r", raw[:80])
-        return []
+        return SkillRequirements([], [])
     if not isinstance(meta, dict):
-        return []
+        return SkillRequirements([], [])
     requires = (meta.get("faffmonkey") or {}).get("requires") or {}
     if not isinstance(requires, dict):
-        return []
+        return SkillRequirements([], [])
+    return SkillRequirements(
+        env=[var for var in requires.get("env") or [] if isinstance(var, str)],
+        bins=[binary for binary in requires.get("bins") or [] if isinstance(binary, str)],
+    )
+
+
+def unmet_requirements(
+    frontmatter: dict[str, str], commands: dict[str, str],
+) -> list[str]:
+    """Report required env vars and commands unavailable to skill scripts.
+
+    Env vars are satisfied by the process environment or commands.json,
+    which invoke() merges into the subprocess environment. Commands must
+    be available on PATH.
+    """
+    requires = skill_requirements(frontmatter)
 
     missing: list[str] = []
-    for var in requires.get("env") or []:
-        if isinstance(var, str) and not (os.environ.get(var) or commands.get(var)):
+    for var in requires.env:
+        if not (os.environ.get(var) or commands.get(var)):
             missing.append(f"env {var}")
-    for binary in requires.get("bins") or []:
-        if isinstance(binary, str) and shutil.which(binary) is None:
+    for binary in requires.bins:
+        if shutil.which(binary) is None:
             missing.append(f"command {binary}")
     return missing
 

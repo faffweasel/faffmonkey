@@ -351,7 +351,9 @@ inherit that environment, every key included; see
 is not set at startup is a config error, not a runtime surprise. A
 `faff` command run on the host outside compose does not see the file
 either; the setup wizards export what they write for their own run,
-and `faff skill install` reads it to check a skill's required vars.
+and `faff skill install` counts a skill's required var as set only when
+`state/.env` or `state/commands.json` supplies a non-empty value. A var
+set only in the shell does not count for installation.
 
 `state/.env` is separate from the `.env` next to `docker-compose.yml`,
 which only holds `FAFF_UID`, `FAFF_GID` and `FAFF_HOME`.

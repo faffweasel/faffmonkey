@@ -7,11 +7,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from faffmonkey.cli.init import _check_no_symlink_components, _find_project_root
+from faffmonkey.config import read_compose_env
 from faffmonkey.runtime.skills import (
     load_commands,
     parse_frontmatter,
     scan_skills,
-    unmet_requirements,
+    skill_requirements,
 )
 
 _SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -134,27 +135,13 @@ def run_skill_install(workspace_dir: Path, name: str, force: bool = False) -> in
     return 0
 
 
-def _env_satisfied(var: str, state_env: Path) -> bool:
-    """Present in the process environment, or declared in state/.env.
-
-    Installs run on the host too, where state/.env is not loaded into the
-    environment; reporting a key as missing when the operator has already
-    written it would send them chasing a problem that does not exist.
-    """
-    if os.environ.get(var):
-        return True
-    try:
-        for line in state_env.read_text().splitlines():
-            line = line.strip()
-            if line.startswith(f"{var}=") and line.split("=", 1)[1].strip():
-                return True
-    except OSError:
-        pass
-    return False
-
-
 def _print_setup_checklist(dest: Path, workspace_dir: Path) -> None:
-    """Report dependencies and the skill's human-facing setup steps."""
+    """Report missing dependencies and the skill's human-facing setup steps.
+
+    Required variables need a non-empty value in state/.env or commands.json;
+    the host shell does not supply the container's environment. Required
+    commands are checked on PATH.
+    """
     skill_md = dest / "SKILL.md"
     missing: list[str] = []
     if skill_md.is_file():
@@ -164,13 +151,14 @@ def _print_setup_checklist(dest: Path, workspace_dir: Path) -> None:
             frontmatter = {}
         state_dir = workspace_dir.parent / "state"
         state_env = state_dir / ".env"
-        for item in unmet_requirements(frontmatter, load_commands(state_dir)):
-            if item.startswith("env "):
-                var = item[4:]
-                if not _env_satisfied(var, state_env):
-                    missing.append(f"{var} in state/.env")
-            else:
-                missing.append(item)
+        commands = load_commands(state_dir)
+        requires = skill_requirements(frontmatter)
+        for var in requires.env:
+            if not (commands.get(var) or read_compose_env(state_env, var)):
+                missing.append(f"{var} in state/.env")
+        for binary in requires.bins:
+            if shutil.which(binary) is None:
+                missing.append(f"command {binary}")
 
     if missing:
         print("\n  Before this skill works, this install still needs:")
