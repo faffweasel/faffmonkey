@@ -904,11 +904,12 @@ supplies it, since the latter is merged into every skill subprocess.
 
 An in-process scheduler reads `workspace/config/jobs.json`. Schedules
 are written in the user's timezone; candidate minutes are walked in UTC.
-That is what makes the transitions work: on fall-back the repeated hour
-produces distinct instants rather than comparing equal and being
-suppressed, and on spring-forward the wall-clock minutes that never
-happen are detected as a gap, so a job inside the lost hour still runs
-at the first real instant after it.
+On fall-back, a job naming specific hours runs once at the first
+occurrence of a repeated time. A job naming every hour runs in both
+occurrences. `faff cron list` and the missed-run check expect the same
+fires as the scheduler. On spring-forward the wall-clock minutes that
+never happen are detected as a gap, so a job inside the lost hour still
+runs at the first real instant after it.
 
 Job fields: `id`; `schedule` (5-field cron, day-of-week accepts 7 for
 Sunday) or `at` (one-shot, deleted on success only); `prompt` or

@@ -573,8 +573,10 @@ def next_fire_time(
     Walks UTC minutes for the same reason due_fire_time does, so what
     `faff cron list` prints is what the scheduler will actually do; walking
     wall clock can land inside the spring-forward gap, on an instant that
-    does not exist.
+    does not exist. On fall-back, jobs naming specific hours use only the
+    first occurrence; jobs naming every hour use both.
     """
+    names_specific_hours = len(fields["hour"]) < 24
     candidate = after.astimezone(timezone.utc).replace(second=0, microsecond=0)
     prev_wall = candidate.astimezone(tz).replace(tzinfo=None)
     candidate += timedelta(minutes=1)
@@ -586,7 +588,7 @@ def next_fire_time(
             if _matches_cron(prev_wall + timedelta(minutes=i), fields):
                 return candidate.astimezone(tz)
         prev_wall = wall
-        if _matches_cron(local, fields):
+        if _matches_cron(local, fields) and not (local.fold == 1 and names_specific_hours):
             return candidate.astimezone(tz)
         candidate += timedelta(minutes=1)
     raise ValueError("no matching fire time found within one year")

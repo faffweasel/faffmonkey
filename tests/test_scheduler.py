@@ -535,6 +535,27 @@ class TestTimezone:
         assert (nft.month, nft.day, nft.hour, nft.minute) == (11, 1, 1, 30)
         assert nft.utcoffset() == timedelta(hours=-4)
 
+    @pytest.mark.parametrize("hour, minute", [(0, 30), (0, 45), (1, 15)])
+    def test_fall_back_specific_hour_predicts_the_following_day(self, hour, minute):
+        """A specific-hour job has no second fire in the repeated hour."""
+        tz = ZoneInfo("Europe/London")
+        after = datetime(2026, 10, 25, hour, minute, tzinfo=timezone.utc)
+        predicted = next_fire_time(parse_cron("30 1 * * *"), after, tz)
+        assert predicted.astimezone(timezone.utc) == datetime(2026, 10, 26, 1, 30, tzinfo=timezone.utc)
+        assert predicted.tzname() == "GMT"
+
+    @pytest.mark.parametrize("schedule", ["30 * * * *", "30 */1 * * *", "30 0-23 * * *"])
+    def test_fall_back_every_hour_predicts_both_occurrences(self, schedule):
+        """Every-hour schedules predict both real instants of a repeated minute."""
+        tz = ZoneInfo("Europe/London")
+        fields = parse_cron(schedule)
+        before = datetime(2026, 10, 25, 0, 0, tzinfo=timezone.utc)
+        first = next_fire_time(fields, before, tz)
+        second = next_fire_time(fields, first, tz)
+        assert first.astimezone(timezone.utc) == datetime(2026, 10, 25, 0, 30, tzinfo=timezone.utc)
+        assert second.astimezone(timezone.utc) == datetime(2026, 10, 25, 1, 30, tzinfo=timezone.utc)
+        assert (first.fold, second.fold) == (0, 1)
+
     def test_next_fire_advances_past_current_minute(self):
         fields = parse_cron("*/5 * * * *")
         tz = ZoneInfo("UTC")
@@ -4981,6 +5002,37 @@ class TestJobHealth:
         restarted.load_state()
         assert restarted.tick(self._time(day=21, minute=32)) == []
         assert not flag.exists()
+
+    @pytest.mark.parametrize("schedule, fire_minutes", [
+        ("30 1 * * *", [30]), ("30 * * * *", [30, 90]),
+    ])
+    def test_fall_back_runs_only_predicted_fires_without_missed_alerts(self, tmp_path, schedule, fire_minutes):
+        """Minute ticks honour the fall-back policy without reporting an owed run as missed."""
+        job = {
+            "id": "nightly", "schedule": schedule, "skill": "preconscious",
+            "session": "none", "deliver": {"mode": "none"},
+        }
+        scheduler = self._make(tmp_path, [job])
+        scheduler.config.timezone = ZoneInfo("Europe/London")
+        start = datetime(2026, 10, 25, 0, 0, tzinfo=timezone.utc)
+        fired = []
+        predictions = []
+        with patch("faffmonkey.runtime.scheduler._run_none", return_value=("NO_REPLY", TokenUsage())) as run_skill:
+            for minute in range(121):
+                now = start + timedelta(minutes=minute)
+                for run in scheduler.tick(now):
+                    fired.append((now, run.job_id, run.status))
+                    predictions.append(next_fire_time(parse_cron(schedule), now, scheduler.config.timezone))
+        assert fired == [
+            (start + timedelta(minutes=minute), "nightly", "success") for minute in fire_minutes
+        ]
+        assert run_skill.call_count == len(fire_minutes)
+        assert not (self._tray(scheduler) / "job-nightly.json").exists()
+        expected = [datetime(2026, 10, 26, 1, 30, tzinfo=timezone.utc)] if len(fire_minutes) == 1 else [
+            datetime(2026, 10, 25, 1, 30, tzinfo=timezone.utc),
+            datetime(2026, 10, 25, 2, 30, tzinfo=timezone.utc),
+        ]
+        assert [predicted.astimezone(timezone.utc) for predicted in predictions] == expected
 
     @pytest.mark.parametrize("excluded", [
         "backoff", "no-last-fire", "disabled", "one-shot", "no-schedule", "heartbeat",

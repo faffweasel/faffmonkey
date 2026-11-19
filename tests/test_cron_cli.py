@@ -1,7 +1,12 @@
 """Tests for faff cron list/history CLI commands."""
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+import pytest
 
 
 from faffmonkey.cli.cron import run_cron_history, run_cron_list
@@ -43,6 +48,31 @@ class TestCronList:
         assert "[enabled]" in out
         assert "[disabled]" in out
         assert "next:" in out
+
+    @pytest.mark.parametrize("hour, minute", [(0, 30), (0, 45), (1, 15)])
+    def test_fall_back_lists_the_following_day_after_first_occurrence(self, tmp_path, capsys, hour, minute):
+        """Cron list omits a specific-hour job's repeated occurrence after its first run."""
+        state_dir = tmp_path / "state"
+        state_dir.mkdir()
+        _make_config_file(state_dir)
+        config_path = state_dir / "config.json"
+        config = json.loads(config_path.read_text())
+        config["timezone"] = "Europe/London"
+        config_path.write_text(json.dumps(config))
+        workspace = tmp_path / "workspace"
+        (workspace / "config").mkdir(parents=True)
+        (workspace / "config/jobs.json").write_text(json.dumps([{
+            "id": "nightly", "schedule": "30 1 * * *", "skill": "preconscious",
+            "session": "none", "deliver": {"mode": "none"},
+        }]))
+        now = datetime(2026, 10, 25, hour, minute, tzinfo=timezone.utc)
+        with patch("faffmonkey.cli.cron.datetime") as clock:
+            clock.now.return_value = now.astimezone(ZoneInfo("Europe/London"))
+            run_cron_list(state_dir, workspace)
+        out = capsys.readouterr().out
+        assert "nightly" in out
+        assert "next: 2026-10-26 01:30 GMT" in out
+        assert "next: 2026-10-25" not in out
 
     def test_no_jobs(self, tmp_path, capsys):
         state_dir = tmp_path / "state"
