@@ -457,6 +457,52 @@ class TestCheckExtensions:
         out = capsys.readouterr().out
         assert "unverifiable" in out
 
+    def test_absolute_source_unverifiable_by_filename(self, tmp_path, capsys):
+        """Absolute provenance lists the filename under unverifiable extension integrity."""
+        ext_dir = tmp_path / "extensions"
+        ext_dir.mkdir()
+        (ext_dir / "search_provider_brave.py").write_text("# extension")
+        (ext_dir / ".origin.json").write_text(json.dumps({
+            "search_provider_brave.py": {
+                "source": "/opt/old/contrib/search_provider_brave.py",
+                "contrib_source_hash": "abc",
+            }
+        }))
+
+        result = _check_extensions(tmp_path)
+        out = capsys.readouterr().out
+        assert result == YELLOW
+        assert [" ".join(line.split()) for line in out.splitlines()] == [
+            "Extension integrity -- 1 extension(s) unverifiable",
+            "search_provider_brave.py -- reinstall to enable verification",
+        ]
+        assert "('search_provider_brave.py'," not in out
+
+    @pytest.mark.parametrize("source", [
+        "/opt/old/contrib/search_provider_brave.py",
+        "contrib/search_provider_brave.py",
+    ])
+    def test_absent_extension_not_reported(self, tmp_path, capsys, source):
+        """Absolute and valid relative provenance do not report absent extensions."""
+        ext_dir = tmp_path / "extensions"
+        ext_dir.mkdir()
+        contrib_dir = tmp_path / "contrib"
+        contrib_dir.mkdir()
+        (contrib_dir / "search_provider_brave.py").write_text("# extension")
+        (ext_dir / ".origin.json").write_text(json.dumps({
+            "search_provider_brave.py": {
+                "source": source,
+                "contrib_source_hash": "abc",
+            }
+        }))
+
+        result = _check_extensions(tmp_path)
+        out = capsys.readouterr().out
+        assert result == GREEN
+        assert "search_provider_brave.py" not in out
+        assert "Extension integrity" not in out
+        assert "unverifiable" not in out
+
     def test_old_contrib_hash_entry_unverifiable(self, tmp_path, capsys):
         import hashlib
         ext_dir = tmp_path / "extensions"

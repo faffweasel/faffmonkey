@@ -683,6 +683,47 @@ class TestContribStaleness:
         out = capsys.readouterr().out
         assert "unverifiable" in out
 
+    def test_absolute_source_unverifiable_by_filename(self, tmp_path, capsys):
+        """An installed extension with absolute provenance is named as unverifiable."""
+        ext_dir = tmp_path / "extensions"
+        ext_dir.mkdir()
+        (ext_dir / "search_provider_brave.py").write_text("# extension")
+        (ext_dir / ".origin.json").write_text(json.dumps({
+            "search_provider_brave.py": {
+                "source": "/opt/old/contrib/search_provider_brave.py",
+                "contrib_source_hash": "abc",
+            }
+        }))
+
+        _check_contrib_staleness(tmp_path)
+        out = capsys.readouterr().out
+        assert out == (
+            "  !! search_provider_brave.py: unverifiable "
+            "(reinstall to enable verification)\n"
+        )
+        assert "('search_provider_brave.py'," not in out
+
+    @pytest.mark.parametrize("source", [
+        "/opt/old/contrib/search_provider_brave.py",
+        "contrib/search_provider_brave.py",
+    ])
+    def test_absent_extension_not_reported(self, tmp_path, capsys, source):
+        """Absolute and valid relative provenance do not report absent extensions."""
+        ext_dir = tmp_path / "extensions"
+        ext_dir.mkdir()
+        contrib_dir = tmp_path / "contrib"
+        contrib_dir.mkdir()
+        (contrib_dir / "search_provider_brave.py").write_text("# extension")
+        (ext_dir / ".origin.json").write_text(json.dumps({
+            "search_provider_brave.py": {
+                "source": source,
+                "contrib_source_hash": "abc",
+            }
+        }))
+
+        _check_contrib_staleness(tmp_path)
+        assert capsys.readouterr().out == ""
+
     def test_old_contrib_hash_entry_unverifiable(self, tmp_path, capsys):
         ext_dir = tmp_path / "extensions"
         ext_dir.mkdir()

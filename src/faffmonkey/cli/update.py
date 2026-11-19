@@ -337,14 +337,7 @@ def classify_origin(base: Path, origin: dict) -> dict[str, list]:
         source = info.get("source", "")
         install_hash = info.get("contrib_source_hash", "")
 
-        if source:
-            if Path(source).is_absolute():
-                # Absolute source paths are unverifiable provenance, not evidence
-                # of tampering.
-                result["unverifiable"].append(
-                    (filename, "absolute source path (reinstall to enable verification)"),
-                )
-                continue
+        if source and not Path(source).is_absolute():
             contrib_path = (project_root / source).resolve()
             if not str(contrib_path).startswith(str(contrib_base) + "/") and contrib_path != contrib_base:
                 result["bad_source"].append(
