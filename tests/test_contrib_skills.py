@@ -2746,6 +2746,11 @@ END:VCALENDAR
         pytest.param("FREQ=MONTHLY;BYDAY=SU;BYSETPOS=-1,1,1", "20261129", "2027-02-01",
                      ["2026-11-29", "2026-12-06", "2026-12-27", "2027-01-03", "2027-01-31"],
                      id="setpos-list-no-start-before-dtstart"),
+        pytest.param("FREQ=YEARLY;BYMONTH=6", "20260613", "2028-01-01",
+                     ["2026-06-13", "2027-06-13"], id="yearly-bymonth-alone"),
+        pytest.param("FREQ=YEARLY;BYMONTH=1,2,3", "20260131", "2027-02-01",
+                     ["2026-01-31", "2026-03-31", "2027-01-31"],
+                     id="yearly-bymonth-missing-day-31"),
         pytest.param("FREQ=YEARLY;BYMONTH=11;BYDAY=4TH", "20261126", "2028-01-01",
                      ["2026-11-26", "2027-11-25"], id="yearly-fourth-thursday"),
         pytest.param("FREQ=YEARLY;BYMONTH=9;BYMONTHDAY=-1", "20260930", "2028-01-01",
@@ -2868,6 +2873,28 @@ END:VCALENDAR
         )
         assert [occ["start"].date().isoformat() for occ in occurrences] == expected
 
+    def test_yearly_june_and_july_count(self, monkeypatch, tmp_path, capsys):
+        """Yearly BYMONTH alone preserves DTSTART's day and time and counts each occurrence."""
+        cal = self._import(monkeypatch, tmp_path)
+        tz = ZoneInfo("America/New_York")
+        text = (
+            "BEGIN:VEVENT\nDTSTART;TZID=America/New_York:19970610T090000\n"
+            "RRULE:FREQ=YEARLY;COUNT=10;BYMONTH=6,7\nEND:VEVENT\n"
+        )
+        event = cal.parse_ics(text, tz)[0]
+        occurrences = cal.expand_event(
+            event, datetime(1997, 1, 1, tzinfo=tz), datetime(2003, 1, 1, tzinfo=tz), tz,
+        )
+        assert [occ["start"].isoformat() for occ in occurrences] == [
+            "1997-06-10T09:00:00-04:00", "1997-07-10T09:00:00-04:00",
+            "1998-06-10T09:00:00-04:00", "1998-07-10T09:00:00-04:00",
+            "1999-06-10T09:00:00-04:00", "1999-07-10T09:00:00-04:00",
+            "2000-06-10T09:00:00-04:00", "2000-07-10T09:00:00-04:00",
+            "2001-06-10T09:00:00-04:00", "2001-07-10T09:00:00-04:00",
+        ]
+        assert all(occ["start"].tzinfo == tz for occ in occurrences)
+        assert capsys.readouterr().err == ""
+
     def test_monthly_setpos_keeps_local_time_across_clock_change(self, monkeypatch, tmp_path):
         """A monthly wall-clock time keeps its timezone while its UTC offset changes."""
         cal = self._import(monkeypatch, tmp_path)
@@ -2945,7 +2972,7 @@ END:VCALENDAR
         "FREQ=MONTHLY;BYDAY=2TU;INTERVAL=0", "FREQ=MONTHLY;BYDAY=2TU;INTERVAL=x",
         "FREQ=MONTHLY;BYDAY=2TU;COUNT=0", "FREQ=MONTHLY;BYDAY=2TU;COUNT=x",
         "FREQ=MONTHLY;BYDAY=2TU;UNTIL=x",
-        "FREQ=MONTHLY;BYDAY=1MO,TU", "FREQ=YEARLY;BYMONTH=6", "FREQ=MONTHLY;BYDAY=TU",
+        "FREQ=MONTHLY;BYDAY=1MO,TU", "FREQ=MONTHLY;BYDAY=TU",
         "FREQ=YEARLY;BYDAY=2TU", "FREQ=WEEKLY;BYDAY=2TU", "FREQ=WEEKLY;BYMONTHDAY=5",
         "FREQ=MONTHLY;BYDAY=2TU;BYSETPOS=2", "FREQ=MONTHLY;BYMONTHDAY=5;BYDAY=1MO",
         "FREQ=MONTHLY;BYMONTH=6;BYDAY=2TU", "FREQ=YEARLY;BYMONTH=6;BYDAY=TU",

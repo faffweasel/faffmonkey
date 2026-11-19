@@ -22,11 +22,12 @@ with a per-calendar refresh_minutes TTL.
 RRULE support: DAILY without BY parts; WEEKLY without BY parts or with plain
 BYDAY weekdays; MONTHLY without BY parts, with ordinal BYDAY entries, with
 plain BYDAY weekdays plus BYSETPOS, or with signed BYMONTHDAY values. YEARLY
-supports no BY parts, or BYMONTH plus one of those three monthly BY forms,
-with ordinal BYDAY and BYMONTHDAY applied in each listed month, and BYSETPOS
-selecting from the matching days of the whole year. All forms support
-INTERVAL, COUNT and UNTIL; WKST is accepted and has no effect. Any other rule
-part or combination skips the event with a warning on stderr.
+supports no BY parts; BYMONTH alone on DTSTART's day in each listed month
+(skipping months without that day); or BYMONTH plus one of those three
+monthly BY forms. Ordinal BYDAY and BYMONTHDAY apply in each listed month,
+and BYSETPOS selects from the matching days of the whole year. All forms
+support INTERVAL, COUNT and UNTIL; WKST is accepted and has no effect. Any
+other rule part or combination skips the event with a warning on stderr.
 """
 from __future__ import annotations
 
@@ -213,7 +214,7 @@ def _validate_rrule(rule: dict[str, str]) -> None:
         _rrule_numbers(rule["BYMONTH"], 12, signed=False)
         parts = parts - {"BYMONTH"}
         if not parts:
-            raise ValueError("BYMONTH needs a monthly BY form")
+            return
     if parts == {"BYDAY"} and freq == "WEEKLY":
         if all(day in _ICS_WEEKDAYS for day in rule["BYDAY"].split(",")):
             return
