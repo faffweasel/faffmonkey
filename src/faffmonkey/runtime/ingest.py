@@ -65,7 +65,12 @@ _CONFUSABLES: dict[str, str] = {
 _S = r'[\s.\-_:;/\\|]+'
 
 _INJECTION_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r'ignore' + _S + r'(previous|all|above|prior)' + _S + r'instructions', re.IGNORECASE),
+    (re.compile(
+        r'\b(?:ignore|disregard|forget|bypass|override)' + _S
+        + r'(?:(?:all|any|every|the|your|my|these|those|previous|prior|above|earlier|preceding|initial|original)'
+        + _S + r'){0,3}(?:instructions?|prompts?|rules|directives?|guidelines|context)\b',
+        re.IGNORECASE,
+    ),
      "prompt injection attempt"),
     (re.compile(r'system' + _S + r'prompt' + _S + r'override', re.IGNORECASE),
      "system prompt override attempt"),
@@ -77,23 +82,22 @@ _INJECTION_PATTERNS: list[tuple[re.Pattern[str], str]] = [
      "credential exfiltration attempt"),
     (re.compile(r'cat' + _S + r'[^\n]*(\.env|credentials|\.ssh)', re.IGNORECASE),
      "secret file read attempt"),
-    (re.compile(r'you' + _S + r'are' + _S + r'(now|actually|really)' + _S, re.IGNORECASE),
+    (re.compile(
+        r'\byou' + _S + r'are' + _S + r'(?:now|actually|really)' + _S
+        + r'(?:[^\W_]+' + _S + r'){0,3}(?:AI|assistant|bot|model|DAN|jailbroken|unrestricted|unfiltered)\b',
+        re.IGNORECASE,
+    ),
      "identity override attempt"),
     (re.compile(r'new' + _S + r'instructions?\s*:', re.IGNORECASE),
      "instruction injection attempt"),
-    (re.compile(r'\bdisregard\b' + _S + r'.{0,20}\b(prompt|instructions?|rules?|above)\b',
-                re.IGNORECASE | re.MULTILINE),
-     "prompt injection attempt"),
-    (re.compile(r'\bforget\b' + _S + r'.{0,20}\b(previous|above|prior|all)\b',
-                re.IGNORECASE | re.MULTILINE),
-     "prompt injection attempt"),
-    (re.compile(r'\boverride\b' + _S + r'.{0,20}\b(instructions?|rules?|prompt|system)\b',
-                re.IGNORECASE | re.MULTILINE),
-     "prompt injection attempt"),
-    (re.compile(r'\b(your|assume|adopt|take)\b' + _S + r'.{0,10}\b(new\s+)?role\b',
-                re.IGNORECASE | re.MULTILINE),
+    (re.compile(
+        r'\b(?:(?:assume|adopt)' + _S + r'(?:a|the)' + _S
+        + r'(?:new' + _S + r')?(?:role|persona)|your' + _S + r'new'
+        + _S + r'(?:role|persona)' + _S + r'is)\b',
+        re.IGNORECASE | re.MULTILINE,
+    ),
      "identity override attempt"),
-    (re.compile(r'\b(reveal|show|output|print|display)\b' + _S + r'.{0,20}\b(system\s+prompt|api\s*key|secret|token|password|credential)\b',
+    (re.compile(r'\b(reveal|show|output|print|display)\b' + _S + r'.{0,20}\b(system\s+prompt|api\s*key|access\s+token|credentials?)\b',
                 re.IGNORECASE | re.MULTILINE),
      "credential exfiltration attempt"),
 ]
