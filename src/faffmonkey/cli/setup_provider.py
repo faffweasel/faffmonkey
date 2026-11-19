@@ -287,8 +287,6 @@ def _resolve_context_windows(
 
 def _validate_env_value(key: str, value: str) -> str:
     value = value.strip()
-    if "=" in value:
-        raise ValueError(f"invalid characters in value for {key}")
     for ch in value:
         if ch == "\t":
             continue
@@ -306,6 +304,12 @@ def _append_env_var(env_path: Path, key: str, value: str) -> None:
     content = env_path.read_text() if env_path.exists() else ""
     lines = content.splitlines()
     lines = [line for line in lines if not line.lstrip("# ").startswith(f"{key}=")]
+    # A trailing backslash would escape the closing single quote.
+    if "'" in value or value.endswith("\\"):
+        value = value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
+        value = f'"{value}"'
+    elif not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+        value = f"'{value}'"
     lines.append(f"{key}={value}")
 
     import tempfile

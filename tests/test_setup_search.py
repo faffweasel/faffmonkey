@@ -60,6 +60,25 @@ def test_wizard_uses_only_persisted_keys(
     assert config["search"]["api_key_env"] == "BRAVE_API_KEY"
 
 
+def test_wizard_accepts_equals_in_key(
+    state_and_base: tuple[Path, Path], project_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Search setup persists keys containing equals without rejecting them."""
+    state_dir, base_dir = state_and_base
+    monkeypatch.delenv("BRAVE_API_KEY", raising=False)
+    with patch(
+        "faffmonkey.cli.setup_provider._find_project_root", return_value=project_root,
+    ), patch(
+        "faffmonkey.cli.setup_search._read_input", side_effect=["1", "abc123=="],
+    ):
+        run_setup_search(state_dir, base_dir=base_dir)
+
+    assert read_compose_env(state_dir / ".env", "BRAVE_API_KEY") == "abc123=="
+    config = json.loads((state_dir / "config.json").read_text())
+    assert config["search"]["provider"] == "brave"
+
+
 class TestExtensionsDirUsesBaseDir:
     @patch("faffmonkey.cli.setup_provider._find_project_root")
     @patch("faffmonkey.cli.setup_search._read_input")

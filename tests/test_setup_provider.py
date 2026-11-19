@@ -115,6 +115,38 @@ class TestAppendEnvVar:
         assert "MY_KEY=new_value" in content
         assert "OTHER=x" in content
 
+    @pytest.mark.parametrize(("value", "expected_line"), [
+        ("ab$cd1234", "KEY='ab$cd1234'\n"),
+        ("${HOME}x", "KEY='${HOME}x'\n"),
+        ("abc123==", "KEY='abc123=='\n"),
+        ("a#b", "KEY='a#b'\n"),
+        ("a #b", "KEY='a #b'\n"),
+        ("a b", "KEY='a b'\n"),
+        ("a'b", 'KEY="a\'b"\n'),
+        ('a"b', 'KEY=\'a"b\'\n'),
+        (r"a\b", "KEY='a\\b'\n"),
+        ("ab\\", r'KEY="ab\\"' + "\n"),
+        ("a'$b", r'''KEY="a'\$b"''' + "\n"),
+        ("a'\"b", r'''KEY="a'\"b"''' + "\n"),
+        (r"a'\b", r'''KEY="a'\\b"''' + "\n"),
+        (r"a\'b", r'''KEY="a\\'b"''' + "\n"),
+        ("$\\", r'KEY="\$\\"' + "\n"),
+        ("\\\\", r'KEY="\\\\"' + "\n"),
+        ("a\tb", "KEY='a\tb'\n"),
+        ("", "KEY=''\n"),
+    ])
+    def test_compose_literal_values(self, tmp_path, value, expected_line):
+        """Compose quoting preserves literals, including adjacent escape characters."""
+        env = tmp_path / ".env"
+        existing = "# keep this comment\nOTHER=ab$cd1234\nQUOTED=\"a #b\"\n\n"
+        env.write_text(existing + "# KEY=placeholder\nKEY=old\n")
+
+        _append_env_var(env, "KEY", value)
+
+        # Single quotes are literal; double quotes escape backslash, quote and dollar.
+        assert env.read_text() == existing + expected_line
+        assert read_compose_env(env, "KEY") == value
+
 
 class TestLoadProviders:
     def test_shipped_ollama_preset_reaches_docker_host(self):
@@ -571,11 +603,11 @@ class TestEnvValueValidation:
     def test_allows_normal_value(self):
         _validate_env_value("K", "sk-or-v1-abc123")
 
-    def test_rejects_equals_in_value(self, tmp_path):
+    def test_allows_equals_in_value(self, tmp_path):
         env = tmp_path / ".env"
         env.write_text("")
-        with pytest.raises(ValueError, match="invalid characters"):
-            _append_env_var(env, "KEY", "foo=bar")
+        _append_env_var(env, "KEY", "foo=bar")
+        assert read_compose_env(env, "KEY") == "foo=bar"
 
     def test_strips_trailing_whitespace(self, tmp_path):
         env = tmp_path / ".env"

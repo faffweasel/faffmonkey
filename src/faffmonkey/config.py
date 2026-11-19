@@ -24,9 +24,10 @@ def data_root() -> Path:
 def read_compose_env(path: Path, var: str) -> str:
     """Read the last assignment to var using Compose's basic .env syntax.
 
-    Support export, surrounding whitespace, quotes and inline comments.
+    Support export, surrounding whitespace, quotes, quote escapes and inline comments.
     Missing or unreadable files and absent variables return an empty string.
-    Interpolation, escapes, multiline values and colon separators are unsupported.
+    Decode escaped backslashes and dollars in double quotes. Interpolation,
+    other shell escapes, multiline values and colon separators are unsupported.
     """
     try:
         lines = path.read_text().splitlines()
@@ -43,9 +44,26 @@ def read_compose_env(path: Path, var: str) -> str:
             continue
         value = value.strip()
         if value.startswith(("'", '"')):
-            value, closing_quote, _ = value[1:].partition(value[0])
-            if not closing_quote:
+            quote = value[0]
+            chars: list[str] = []
+            i = 1
+            while i < len(value):
+                ch = value[i]
+                if ch == quote:
+                    break
+                if ch == "\\" and i + 1 < len(value):
+                    following = value[i + 1]
+                    if following == quote or (quote == '"' and following in "\\$"):
+                        chars.append(following)
+                    else:
+                        chars.extend((ch, following))
+                    i += 2
+                else:
+                    chars.append(ch)
+                    i += 1
+            else:
                 continue
+            value = "".join(chars)
         else:
             value = value.partition(" #")[0].rstrip()
         result = value

@@ -26,6 +26,26 @@ MAIN_MODEL = {
     ("  KEY = value  \n", "value"),
     ('KEY="a b"\n', "a b"),
     ("KEY='a b'\n", "a b"),
+    ("KEY='ab$cd1234'\n", "ab$cd1234"),
+    ("KEY='${HOME}x'\n", "${HOME}x"),
+    ("KEY='abc123=='\n", "abc123=="),
+    ("KEY='a#b'\n", "a#b"),
+    ("KEY='a #b'\n", "a #b"),
+    ('KEY="a\'b"\n', "a'b"),
+    ('KEY=\'a"b\'\n', 'a"b'),
+    ("KEY='a\\b'\n", r"a\b"),
+    (r'KEY="ab\\"' + "\n", "ab\\"),
+    (r'''KEY="a'\$b"''' + "\n", "a'$b"),
+    (r'''KEY="a'\"b"''' + "\n", "a'\"b"),
+    (r'''KEY="a'\\b"''' + "\n", r"a'\b"),
+    (r'''KEY="a\\'b"''' + "\n", r"a\'b"),
+    (r'KEY="\$\\"' + "\n", "$\\"),
+    (r'KEY="\\\\"' + "\n", "\\\\"),
+    ("KEY='a\tb'\n", "a\tb"),
+    (r"KEY='a\'b'" + "\n", "a'b"),
+    (r'''KEY="\${HOME}x" # note''' + "\n", "${HOME}x"),
+    (r'KEY="a\qb"' + "\n", r"a\qb"),
+    ('KEY=first\nKEY="unterminated\n', "first"),
     ("KEY=value # note\n", "value"),
     ("KEY=val#ue\n", "val#ue"),
     ('KEY="v # x"\n', "v # x"),
@@ -41,7 +61,7 @@ MAIN_MODEL = {
     ("\n", ""),
 ])
 def test_read_compose_env(tmp_path: Path, text: str, expected: str) -> None:
-    """Basic Compose assignments return their final value without quotes or comments."""
+    """Compose assignments decode literal quoting and keep the last valid value."""
     path = tmp_path / ".env"
     path.write_text(text)
     assert read_compose_env(path, "KEY") == expected
