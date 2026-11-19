@@ -138,11 +138,12 @@ docker compose up -d
 ```
 
 1. Asks which sides to enable: transcription, synthesis, or both.
-2. Asks for the API key env var name (default `OPENAI_API_KEY`; if you
-   paste the key itself here it asks again), then the key unless
-   `state/.env` already gives that variable a value.
-3. Asks for the API base URL (default `https://api.openai.com/v1`; any
+2. Asks for the API base URL (default `https://api.openai.com/v1`; any
    OpenAI-compatible audio endpoint works).
+3. Asks for the API key env var name. For the host `api.openai.com`,
+   Enter selects `OPENAI_API_KEY`; for any other host, Enter means no
+   key. A named variable prompts for the key unless `state/.env` already
+   gives it a value. Pasting a key at the name prompt asks again.
 4. Copies `transcriber_openai.py` and/or `synthesiser_openai.py`.
 5. Asks for the model names (defaults `whisper-1`, `tts-1`, voice
    `alloy`) and writes the `voice` block.

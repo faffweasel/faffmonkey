@@ -217,13 +217,9 @@ _SYNTHESISER_LOOKUP: dict[str, str] = {
 
 
 def _voice_api_key(config: Config) -> str:
-    """The voice API key, or a hard error when voice is enabled without one.
+    """Resolve the voice key: no name means no key is sent.
 
-    A missing key must not wire a real transcriber holding an empty string,
-    which fails on every audio message with nothing useful to say.
-
-    This fires only when voice is actually configured. An install with no
-    transcriber and no synthesiser never reaches here and is unaffected.
+    A named key with no value is a startup error when voice is configured.
     """
     if not config.voice.api_key_env:
         return ""

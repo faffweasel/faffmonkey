@@ -322,6 +322,9 @@ and cannot be overridden.
 | `base_url` | `"https://api.openai.com/v1"` |
 
 Written by `faff setup voice`. Either side can be configured alone.
+An empty or absent `api_key_env` sends no key (no `Authorization` header),
+for servers that need none. A named variable with no value in the runtime
+environment is a startup error.
 
 ## Data root
 

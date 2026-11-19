@@ -26,26 +26,23 @@ class TestOpenAISynthesiser:
         assert s.synthesise("") is None
         assert s.synthesise("   ") is None
 
-    def test_requires_api_key(self):
-        s = OpenAISynthesiser(api_key="")
-        with pytest.raises(RuntimeError, match="API key"):
-            s.synthesise("hello")
-
     def test_strips_trailing_slash_from_base_url(self):
         s = OpenAISynthesiser(api_key="key", base_url="https://api.example.com/v1/")
         assert s.base_url == "https://api.example.com/v1"
 
+    @pytest.mark.parametrize("api_key", ["", "key"])
     @patch("contrib.synthesiser_openai._no_redirect_opener.open")
-    def test_synthesises_audio(self, mock_urlopen):
+    def test_synthesises_audio(self, mock_urlopen, api_key):
+        """A server result is returned with optional Bearer authentication."""
         mock_urlopen.return_value = _mock_response(b"OGGDATA")
-        s = OpenAISynthesiser(api_key="key", model="tts-1", voice="alloy")
+        s = OpenAISynthesiser(api_key=api_key, model="tts-1", voice="alloy")
 
         result = s.synthesise("hello world")
 
         assert result == (b"OGGDATA", "audio/ogg")
         req = mock_urlopen.call_args[0][0]
         assert req.full_url == "https://api.openai.com/v1/audio/speech"
-        assert req.get_header("Authorization") == "Bearer key"
+        assert req.get_header("Authorization") == (f"Bearer {api_key}" if api_key else None)
         payload = json.loads(req.data.decode())
         assert payload == {
             "model": "tts-1",

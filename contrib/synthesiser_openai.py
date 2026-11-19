@@ -40,8 +40,6 @@ class OpenAISynthesiser:
     def synthesise(self, text: str) -> tuple[bytes, str] | None:
         if not text.strip():
             return None
-        if not self.api_key:
-            raise RuntimeError("synthesiser API key is not set")
 
         if len(text) > _MAX_INPUT_CHARS:
             logger.warning(
@@ -56,13 +54,13 @@ class OpenAISynthesiser:
             "input": text,
             "response_format": "opus",
         }).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
         req = urllib.request.Request(
             f"{self.base_url}/audio/speech",
             data=body,
-            headers={
-                "Authorization": f"Bearer {self.api_key}",
-                "Content-Type": "application/json",
-            },
+            headers=headers,
             method="POST",
         )
 

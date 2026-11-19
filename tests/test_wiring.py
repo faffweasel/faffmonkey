@@ -507,16 +507,37 @@ class TestWireVoice:
         runtime = wire(tmp_path)
         assert runtime.synthesiser.synthesise("hello") is None
 
-    def test_missing_env_var_is_a_hard_error(self, tmp_path, monkeypatch):
-        """Voice configured without its key fails at startup, not per message.
-
-        A transcriber holding an empty key fails every audio message with
-        only "could not be transcribed"; a missing key is a hard config
-        error, as it is for the model API key.
-        """
-        monkeypatch.delenv("VOICE_TEST_API_KEY", raising=False)
+    @pytest.mark.parametrize("key_config", [{}, {"api_key_env": ""}])
+    def test_no_key_name_wires_both_with_empty_keys(self, tmp_path, monkeypatch, key_config):
+        """An absent or empty key name wires both voice seams without a key."""
+        monkeypatch.setenv("OPENAI_API_KEY", "unused-key")
         self._write_config(tmp_path, {
             "transcriber": "openai",
+            "synthesiser": "openai",
+            **key_config,
+        })
+
+        runtime = wire(tmp_path)
+
+        from contrib.transcriber_openai import OpenAITranscriber
+        from contrib.synthesiser_openai import OpenAISynthesiser
+        assert isinstance(runtime.transcriber, OpenAITranscriber)
+        assert isinstance(runtime.synthesiser, OpenAISynthesiser)
+        assert runtime.transcriber.api_key == ""
+        assert runtime.synthesiser.api_key == ""
+
+    @pytest.mark.parametrize("seam", ["transcriber", "synthesiser"])
+    @pytest.mark.parametrize("key_value", [None, ""])
+    def test_missing_env_var_is_a_hard_error(self, tmp_path, monkeypatch, seam, key_value):
+        """A named voice key with no value is a startup error.
+
+        No name means no key is sent.
+        """
+        monkeypatch.delenv("VOICE_TEST_API_KEY", raising=False)
+        if key_value is not None:
+            monkeypatch.setenv("VOICE_TEST_API_KEY", key_value)
+        self._write_config(tmp_path, {
+            seam: "openai",
             "api_key_env": "VOICE_TEST_API_KEY",
         })
         with pytest.raises(WiringError, match="VOICE_TEST_API_KEY"):

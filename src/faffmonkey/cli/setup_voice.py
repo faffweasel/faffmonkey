@@ -1,5 +1,6 @@
 import getpass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from faffmonkey.cli.init import _confirm
 from faffmonkey.cli.setup_provider import (
@@ -36,10 +37,17 @@ def run_setup_voice(
         print("Nothing to set up.")
         return
 
-    api_key_env = _read_api_key_env_name("OPENAI_API_KEY", read_input=_read_input)
+    base_url = _read_input("API base URL", "https://api.openai.com/v1")
+    url_err = validate_base_url(base_url)
+    if url_err is not None:
+        print(f"  Invalid base URL: {url_err}")
+        raise SystemExit(1)
+
+    default_key_env = "OPENAI_API_KEY" if urlsplit(base_url).hostname == "api.openai.com" else ""
+    api_key_env = _read_api_key_env_name(default_key_env, read_input=_read_input)
 
     env_path = state_dir / ".env"
-    if not read_compose_env(env_path, api_key_env):
+    if api_key_env and not read_compose_env(env_path, api_key_env):
         # getpass, as in the provider and channel wizards, so the key is
         # not echoed.
         try:
@@ -53,13 +61,9 @@ def run_setup_voice(
         _append_env_var(env_path, api_key_env, api_key)
         print(f"  Saved to {env_path}")
 
-    base_url = _read_input("API base URL", "https://api.openai.com/v1")
-    url_err = validate_base_url(base_url)
-    if url_err is not None:
-        print(f"  Invalid base URL: {url_err}")
-        raise SystemExit(1)
-
-    voice: dict = {"api_key_env": api_key_env, "base_url": base_url}
+    voice: dict = {"base_url": base_url}
+    if api_key_env:
+        voice["api_key_env"] = api_key_env
 
     if want_stt:
         install_extension(base_dir, TRANSCRIBER_CONTRIB)

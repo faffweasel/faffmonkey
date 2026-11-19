@@ -67,8 +67,6 @@ class OpenAITranscriber:
         self.model = model
 
     def transcribe(self, audio: bytes, mime_type: str) -> str:
-        if not self.api_key:
-            raise RuntimeError("transcriber API key is not set")
         if len(audio) > _MAX_AUDIO_BYTES:
             raise RuntimeError("audio exceeds 25MB transcription limit")
 
@@ -77,13 +75,13 @@ class OpenAITranscriber:
         body, content_type = _multipart_body(
             {"model": self.model}, f"voice.{ext}", audio, mime,
         )
+        headers = {"Content-Type": content_type}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
         req = urllib.request.Request(
             f"{self.base_url}/audio/transcriptions",
             data=body,
-            headers={
-                "Authorization": f"Bearer {self.api_key}",
-                "Content-Type": content_type,
-            },
+            headers=headers,
             method="POST",
         )
 

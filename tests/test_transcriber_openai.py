@@ -39,11 +39,6 @@ class TestMultipartBody:
 
 
 class TestOpenAITranscriber:
-    def test_requires_api_key(self):
-        t = OpenAITranscriber(api_key="")
-        with pytest.raises(RuntimeError, match="API key"):
-            t.transcribe(b"audio", "audio/ogg")
-
     def test_rejects_oversized_audio(self):
         t = OpenAITranscriber(api_key="key")
         with pytest.raises(RuntimeError, match="25MB"):
@@ -53,17 +48,19 @@ class TestOpenAITranscriber:
         t = OpenAITranscriber(api_key="key", base_url="https://api.example.com/v1/")
         assert t.base_url == "https://api.example.com/v1"
 
+    @pytest.mark.parametrize("api_key", ["", "key"])
     @patch("contrib.transcriber_openai._no_redirect_opener.open")
-    def test_transcribes_audio(self, mock_urlopen):
+    def test_transcribes_audio(self, mock_urlopen, api_key):
+        """A server result is returned with optional Bearer authentication."""
         mock_urlopen.return_value = _mock_response({"text": "  hello world  "})
-        t = OpenAITranscriber(api_key="key", model="whisper-1")
+        t = OpenAITranscriber(api_key=api_key, model="whisper-1")
 
         result = t.transcribe(b"AUDIO", "audio/ogg")
 
         assert result == "hello world"
         req = mock_urlopen.call_args[0][0]
         assert req.full_url == "https://api.openai.com/v1/audio/transcriptions"
-        assert req.get_header("Authorization") == "Bearer key"
+        assert req.get_header("Authorization") == (f"Bearer {api_key}" if api_key else None)
         assert b"whisper-1" in req.data
         assert b'filename="voice.ogg"' in req.data
 

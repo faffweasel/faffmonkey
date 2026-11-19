@@ -130,7 +130,8 @@ Enables the `web_search` tool via Brave Search; needs a Brave API key
 Voice notes on Telegram and Discord are transcribed before the agent
 sees them, and replies to voice notes are spoken back, up to their
 first 4,096 characters. Uses an OpenAI-compatible API (Whisper-style
-transcription, TTS-style synthesis) and needs an API key. No rebuild;
+transcription, TTS-style synthesis). OpenAI needs an API key; servers
+that require no key can be used by leaving the key name blank. No rebuild;
 if the agent is already running, `docker compose up -d` applies it.
 
 ### Embeddings (optional)
