@@ -1,4 +1,3 @@
-import os
 from pathlib import Path
 
 from faffmonkey.cli.setup_provider import (
@@ -61,7 +60,6 @@ def run_setup_search(
             print("API key is required.")
             raise SystemExit(1)
         _append_env_var(env_path, api_key_env, api_key)
-        os.environ[api_key_env] = api_key
         print(f"  Saved to {env_path}")
 
     module = f"extensions.{contrib_file.removesuffix('.py')}.{provider['class']}"

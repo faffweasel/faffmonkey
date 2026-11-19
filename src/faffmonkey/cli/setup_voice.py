@@ -1,5 +1,4 @@
 import getpass
-import os
 from pathlib import Path
 
 from faffmonkey.cli.init import _confirm
@@ -52,7 +51,6 @@ def run_setup_voice(
             print("API key is required.")
             raise SystemExit(1)
         _append_env_var(env_path, api_key_env, api_key)
-        os.environ[api_key_env] = api_key
         print(f"  Saved to {env_path}")
 
     base_url = _read_input("API base URL", "https://api.openai.com/v1")

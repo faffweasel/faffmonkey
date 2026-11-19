@@ -136,7 +136,6 @@ def run_setup_embeddings(state_dir: Path) -> None:
     config = read_json_object(config_path, "embeddings setup")
     if key_needs_persist:
         _append_env_var(state_dir / ".env", api_key_env, api_key)
-        os.environ[api_key_env] = api_key
         print("Key saved to state/.env. The running agent sees it only after: docker compose up -d")
     config["embedding"] = embedding
     write_json_object(config_path, config)

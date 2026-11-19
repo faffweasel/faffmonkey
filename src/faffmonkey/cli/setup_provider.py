@@ -660,7 +660,6 @@ def run_setup_provider(state_dir: Path, provider_dir: Path | None = None) -> Non
 
     if key_needs_persist:
         _append_env_var(env_path, api_key_env, api_key)
-        os.environ[api_key_env] = api_key
         print(f"  Saved to {env_path}")
 
     print()
