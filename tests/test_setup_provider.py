@@ -20,7 +20,7 @@ from faffmonkey.cli.setup_provider import (
     detect_context_window,
     run_setup_provider,
 )
-from faffmonkey.config import validate_base_url
+from faffmonkey.config import read_compose_env, validate_base_url
 
 
 class _FakeResp:
@@ -300,6 +300,58 @@ class TestUpdateConfigModels:
         assert set(config["models"]) == {"main", "cheap", "vision"}
 
 
+@pytest.mark.parametrize(("file_value", "process_value"), [
+    (None, "abc"),
+    ("abc", None),
+    ('""', "abc"),
+    ("abc", "stale-key"),
+])
+def test_wizard_uses_only_persisted_keys(
+    state_and_base: tuple[Path, Path], provider_dir: Path,
+    monkeypatch: pytest.MonkeyPatch, file_value: str | None, process_value: str | None,
+) -> None:
+    """Only a non-empty saved key skips input and authenticates both provider checks."""
+    state_dir, _ = state_and_base
+    env_path = state_dir / ".env"
+    contents = "EXISTING_API_KEY=keep\n"
+    if file_value is not None:
+        contents += f"OPENROUTER_API_KEY={file_value}\n"
+    env_path.write_text(contents)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    if process_value is not None:
+        monkeypatch.setenv("OPENROUTER_API_KEY", process_value)
+    saved_key = file_value == "abc"
+    expected_key = "abc" if saved_key else "entered-key"
+
+    def check_connection(base_url: str, api_key: str, model: str) -> bool:
+        assert env_path.read_text() == contents
+        assert api_key == expected_key
+        return True
+
+    with patch("builtins.input", side_effect=["2", "", "y"]), patch(
+        "faffmonkey.cli.setup_provider.getpass.getpass", return_value="entered-key",
+    ) as hidden, patch(
+        "faffmonkey.cli.setup_provider._test_connection", side_effect=check_connection,
+    ) as connection, patch(
+        "faffmonkey.cli.setup_provider.detect_context_window", return_value=32000,
+    ) as context:
+        run_setup_provider(state_dir, provider_dir=provider_dir)
+
+    if saved_key:
+        hidden.assert_not_called()
+        assert env_path.read_text() == contents
+    else:
+        hidden.assert_called_once_with("API key (OPENROUTER_API_KEY): ")
+    connection.assert_called_once_with(
+        "https://openrouter.ai/api/v1", expected_key, "google/gemini-2.5-flash",
+    )
+    context.assert_called_once_with(
+        "https://openrouter.ai/api/v1", expected_key, "google/gemini-2.5-flash",
+    )
+    assert read_compose_env(env_path, "OPENROUTER_API_KEY") == expected_key
+    assert read_compose_env(env_path, "EXISTING_API_KEY") == "keep"
+
+
 class TestWizardWritesContextWindow:
     """Every slot the wizard writes carries an explicit context_window."""
 
@@ -312,7 +364,7 @@ class TestWizardWritesContextWindow:
 
     def test_reported_window_is_written_without_asking(self, tmp_path, provider_dir, monkeypatch):
         state_dir = self._state(tmp_path)
-        monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+        (state_dir / ".env").write_text("OPENROUTER_API_KEY=k\n")
         inputs = iter([
             "2",   # OpenRouter
             "",    # default model
@@ -333,7 +385,7 @@ class TestWizardWritesContextWindow:
 
     def test_asks_when_the_provider_does_not_report_one(self, tmp_path, provider_dir, monkeypatch, capsys):
         state_dir = self._state(tmp_path)
-        monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+        (state_dir / ".env").write_text("OPENROUTER_API_KEY=k\n")
         inputs = iter([
             "2",       # OpenRouter
             "",        # default model
@@ -356,7 +408,7 @@ class TestWizardWritesContextWindow:
 
     def test_each_distinct_model_gets_its_own_window(self, tmp_path, provider_dir, monkeypatch):
         state_dir = self._state(tmp_path)
-        monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+        (state_dir / ".env").write_text("OPENROUTER_API_KEY=k\n")
         inputs = iter([
             "2",           # OpenRouter
             "big-model",   # main
@@ -425,9 +477,10 @@ class TestOllamaModelListing:
             "faffmonkey.cli.setup_provider.urllib.request.urlopen", side_effect=fake_urlopen
         ), patch(
             "faffmonkey.cli.setup_provider.detect_context_window", return_value=8192
-        ):
+        ), patch("faffmonkey.cli.setup_provider.getpass.getpass") as hidden:
             run_setup_provider(state_dir, provider_dir=provider_dir)
 
+        hidden.assert_not_called()
         output = capsys.readouterr().out
         for choice in ("1) llama3:latest", "2) phi3:latest", "3) llava:latest"):
             assert choice in output

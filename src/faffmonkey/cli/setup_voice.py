@@ -10,7 +10,7 @@ from faffmonkey.cli.setup_provider import (
     install_extension,
     merge_config,
 )
-from faffmonkey.config import validate_base_url
+from faffmonkey.config import read_compose_env, validate_base_url
 
 TRANSCRIBER_CONTRIB = "transcriber_openai.py"
 SYNTHESISER_CONTRIB = "synthesiser_openai.py"
@@ -40,7 +40,7 @@ def run_setup_voice(
     api_key_env = _read_api_key_env_name("OPENAI_API_KEY", read_input=_read_input)
 
     env_path = state_dir / ".env"
-    if not os.environ.get(api_key_env, ""):
+    if not read_compose_env(env_path, api_key_env):
         # getpass, as in the provider and channel wizards, so the key is
         # not echoed.
         try:

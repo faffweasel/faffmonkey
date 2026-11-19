@@ -350,10 +350,10 @@ inherit that environment, every key included; see
 `TELEGRAM_BOT_TOKEN`, `BRAVE_API_KEY`. A configured `api_key_env` that
 is not set at startup is a config error, not a runtime surprise. A
 `faff` command run on the host outside compose does not see the file
-either; the setup wizards export what they write for their own run,
-and `faff skill install` counts a skill's required var as set only when
-`state/.env` or `state/commands.json` supplies a non-empty value. A var
-set only in the shell does not count for installation.
+either; the setup wizards ask for a key unless `state/.env` gives it a
+value, and write it there. `faff skill install` counts a skill's required
+var as set only when `state/.env` or `state/commands.json` supplies a
+non-empty value. A var set only in the shell does not count for installation.
 
 `state/.env` is separate from the `.env` next to `docker-compose.yml`,
 which only holds `FAFF_UID`, `FAFF_GID` and `FAFF_HOME`.
@@ -378,10 +378,10 @@ The first setup, before the agent has ever started, uses
 2. For a preset, fills in the base URL. For custom, asks for the base
    URL and the API key env var name (pasting the key itself here is
    caught and asked again).
-3. Asks for the API key (hidden input) unless the env var is already
-   set. Skipped for keyless presets such as local Ollama. The key is
-   written to `state/.env` only after the connection test in step 5
-   passes.
+3. Asks for the API key (hidden input) unless `state/.env` already gives
+   that variable a value. Skipped for keyless presets such as local
+   Ollama. The key is written to `state/.env` only after the connection
+   test in step 5 passes.
 4. Asks for the model. For local Ollama it lists the models at the
    preset's base URL, using native `/api/tags` with the `/v1` suffix removed.
 5. Sends a one-word test request to `{base_url}/chat/completions`.

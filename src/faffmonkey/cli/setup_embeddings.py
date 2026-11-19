@@ -19,7 +19,12 @@ from faffmonkey.cli.setup_provider import (
     _sanitise_display,
     _validate_env_value,
 )
-from faffmonkey.config import read_json_object, validate_base_url, write_json_object
+from faffmonkey.config import (
+    read_compose_env,
+    read_json_object,
+    validate_base_url,
+    write_json_object,
+)
 
 OLLAMA_ROOT = "http://host.docker.internal:11434"
 
@@ -95,7 +100,7 @@ def run_setup_embeddings(state_dir: Path) -> None:
             raise SystemExit(1)
         api_key_env = _read_api_key_env_name(current.get("api_key_env", ""), read_input=_read_input)
         if api_key_env:
-            api_key = os.environ.get(api_key_env, "").strip()
+            api_key = read_compose_env(state_dir / ".env", api_key_env)
             if not api_key:
                 try:
                     api_key = getpass.getpass(f"API key ({api_key_env}): ").strip()

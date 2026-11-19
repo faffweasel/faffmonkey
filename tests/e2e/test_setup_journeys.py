@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from faffmonkey.cli.init import _find_project_root
-from faffmonkey.config import load_config
+from faffmonkey.config import load_config, read_compose_env
 
 from tests.e2e.scripted_provider import message
 
@@ -43,7 +43,8 @@ def _wired(install):
 
 class TestProviderWizard:
     def test_the_config_it_writes_loads_and_wires(self, install, monkeypatch):
-        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+        (install.state / ".env").write_text("OPENROUTER_API_KEY=test-key\n")
+        monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
         inputs = iter(["3", "some-model", ""])
 
         with patch(
@@ -56,6 +57,10 @@ class TestProviderWizard:
             from faffmonkey.cli.setup_provider import run_setup_provider
             run_setup_provider(install.state)
 
+        # Compose loads the saved key when creating the runtime container.
+        monkeypatch.setenv(
+            "OPENROUTER_API_KEY", read_compose_env(install.state / ".env", "OPENROUTER_API_KEY"),
+        )
         config = load_config(install.config_path)
         assert config.models["main"].model == "some-model"
         assert config.resolve_model("conversation").model == "some-model"
@@ -66,7 +71,8 @@ class TestSearchWizard:
     def test_the_config_it_writes_loads_and_resolves_the_seam(
         self, install, monkeypatch,
     ):
-        monkeypatch.setenv("BRAVE_API_KEY", "test-key")
+        (install.state / ".env").write_text("BRAVE_API_KEY=test-key\n")
+        monkeypatch.delenv("BRAVE_API_KEY", raising=False)
 
         with patch(
             "faffmonkey.cli.setup_search._read_input",
@@ -75,6 +81,10 @@ class TestSearchWizard:
             from faffmonkey.cli.setup_search import run_setup_search
             run_setup_search(install.state, base_dir=install.base)
 
+        # Compose loads the saved key when creating the runtime container.
+        monkeypatch.setenv(
+            "BRAVE_API_KEY", read_compose_env(install.state / ".env", "BRAVE_API_KEY"),
+        )
         runtime = _wired(install)
         # The wizard's module string has to name a class that exists.
         from faffmonkey.seams.search_provider import SearchProvider
@@ -86,11 +96,16 @@ class TestVoiceWizard:
     def test_the_config_it_writes_loads_and_resolves_both_seams(
         self, install, monkeypatch,
     ):
-        monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+        (install.state / ".env").write_text("OPENAI_API_KEY=test-key\n")
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         with patch("builtins.input", return_value=""):
             from faffmonkey.cli.setup_voice import run_setup_voice
             run_setup_voice(install.state, base_dir=install.base)
 
+        # Compose loads the saved key when creating the runtime container.
+        monkeypatch.setenv(
+            "OPENAI_API_KEY", read_compose_env(install.state / ".env", "OPENAI_API_KEY"),
+        )
         runtime = _wired(install)
         assert type(runtime.transcriber).__name__ == "OpenAITranscriber"
         assert type(runtime.synthesiser).__name__ == "OpenAISynthesiser"

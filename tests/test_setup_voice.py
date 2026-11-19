@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from faffmonkey.cli.setup_voice import run_setup_voice
+from faffmonkey.config import read_compose_env
 
 
 @pytest.fixture
@@ -16,6 +17,46 @@ def project_root(tmp_path: Path) -> Path:
     (contrib / "transcriber_openai.py").write_text("# transcriber stub")
     (contrib / "synthesiser_openai.py").write_text("# synthesiser stub")
     return root
+
+
+@pytest.mark.parametrize(("file_value", "process_value"), [
+    (None, "abc"),
+    ("abc", None),
+    ('""', "abc"),
+    ("abc", "stale-key"),
+])
+def test_wizard_uses_only_persisted_keys(
+    state_and_base: tuple[Path, Path], project_root: Path,
+    monkeypatch: pytest.MonkeyPatch, file_value: str | None, process_value: str | None,
+) -> None:
+    """Voice prompts and persists a key unless the env file already supplies one."""
+    state_dir, base_dir = state_and_base
+    env_path = state_dir / ".env"
+    contents = "EXISTING_API_KEY=keep\n"
+    if file_value is not None:
+        contents += f"OPENAI_API_KEY={file_value}\n"
+    env_path.write_text(contents)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    if process_value is not None:
+        monkeypatch.setenv("OPENAI_API_KEY", process_value)
+    saved_key = file_value == "abc"
+
+    with patch(
+        "faffmonkey.cli.setup_provider._find_project_root", return_value=project_root,
+    ), patch("builtins.input", return_value=""), patch(
+        "faffmonkey.cli.setup_voice.getpass.getpass", return_value="entered-key",
+    ) as hidden:
+        run_setup_voice(state_dir, base_dir=base_dir)
+
+    if saved_key:
+        hidden.assert_not_called()
+        assert env_path.read_text() == contents
+    else:
+        hidden.assert_called_once_with("API key (OPENAI_API_KEY): ")
+    assert read_compose_env(env_path, "OPENAI_API_KEY") == ("abc" if saved_key else "entered-key")
+    assert read_compose_env(env_path, "EXISTING_API_KEY") == "keep"
+    config = json.loads((state_dir / "config.json").read_text())
+    assert config["voice"]["api_key_env"] == "OPENAI_API_KEY"
 
 
 @patch("faffmonkey.cli.setup_provider._find_project_root")
@@ -67,7 +108,7 @@ class TestSetupVoice:
     ) -> None:
         mock_root.return_value = project_root
         state_dir, base_dir = state_and_base
-        monkeypatch.setenv("OPENAI_API_KEY", "already-set")
+        (state_dir / ".env").write_text("OPENAI_API_KEY=already-set\n")
         mock_input.side_effect = [
             "y", "n", "OPENAI_API_KEY", "https://api.openai.com/v1", "whisper-1",
         ]
@@ -123,7 +164,7 @@ class TestSetupVoice:
     ) -> None:
         mock_root.return_value = project_root
         state_dir, base_dir = state_and_base
-        monkeypatch.setenv("OPENAI_API_KEY", "already-set")
+        (state_dir / ".env").write_text("OPENAI_API_KEY=already-set\n")
         mock_input.side_effect = [
             "y", "y", "OPENAI_API_KEY", "http://not-local.example.com/v1",
         ]

@@ -19,7 +19,7 @@ import pytest
 
 from faffmonkey.cli import setup_embeddings
 from faffmonkey.cli.__main__ import build_parser, cmd_setup
-from faffmonkey.config import ConfigError
+from faffmonkey.config import ConfigError, read_compose_env
 
 SKILL = Path(__file__).resolve().parents[1] / "templates/workspace/skills/memory-search"
 
@@ -240,15 +240,80 @@ def test_invalid_endpoint_is_refused_before_network_or_writes(state, monkeypatch
     server.assert_not_called()
 
 
+@pytest.mark.parametrize(("file_value", "process_value"), [
+    (None, "abc"),
+    ("abc", None),
+    ('""', "abc"),
+    ("abc", "stale-key"),
+])
+def test_wizard_uses_only_persisted_keys(
+    state: Path, monkeypatch: pytest.MonkeyPatch, server: MagicMock,
+    scripts: MagicMock, file_value: str | None, process_value: str | None,
+) -> None:
+    """Only a non-empty saved key skips input and authenticates the test embedding."""
+    env_path = state / ".env"
+    contents = "EXISTING_API_KEY=keep\n"
+    if file_value is not None:
+        contents += f"EMBEDDING_API_KEY={file_value}\n"
+    env_path.write_text(contents)
+    monkeypatch.delenv("EMBEDDING_API_KEY", raising=False)
+    if process_value is not None:
+        monkeypatch.setenv("EMBEDDING_API_KEY", process_value)
+    saved_key = file_value == "abc"
+    expected_key = "abc" if saved_key else "entered-key"
+    answers = ["2", "https://embed.example/v1/embeddings", "chosen-model", "EMBEDDING_API_KEY"]
+    answer = server.side_effect
+
+    def check_key(req, **kwargs):
+        assert req.get_header("Authorization") == f"Bearer {expected_key}"
+        if json.loads(req.data)["input"] == "Embedding connection test.":
+            assert env_path.read_text() == contents
+        return answer(req, **kwargs)
+
+    server.side_effect = check_key
+    with patch("builtins.input", side_effect=answers), patch.object(
+        setup_embeddings.getpass, "getpass", return_value="entered-key",
+    ) as hidden:
+        setup_embeddings.run_setup_embeddings(state)
+
+    if saved_key:
+        hidden.assert_not_called()
+        assert env_path.read_text() == contents
+    else:
+        hidden.assert_called_once_with("API key (EMBEDDING_API_KEY): ")
+    probe = scripts.call_args_list[0]
+    assert probe.args[0][-1] == "--test-embedding"
+    assert probe.kwargs["env"]["EMBEDDING_API_KEY"] == expected_key
+    assert server.call_count == 4
+    assert read_compose_env(env_path, "EMBEDDING_API_KEY") == expected_key
+    assert read_compose_env(env_path, "EXISTING_API_KEY") == "keep"
+
+
+def test_keyless_openai_server_needs_no_key(state: Path, server: MagicMock) -> None:
+    """An embeddings endpoint without an API key variable needs no hidden input."""
+    answers = ["2", "http://localhost:9999/embed", "chosen-model", ""]
+    with patch("builtins.input", side_effect=answers), patch.object(
+        setup_embeddings.getpass, "getpass",
+    ) as hidden:
+        setup_embeddings.run_setup_embeddings(state)
+    hidden.assert_not_called()
+    assert not (state / ".env").exists()
+    config = json.loads((state / "config.json").read_text())
+    assert "api_key_env" not in config["embedding"]
+    assert server.call_count == 4
+    assert all(call.args[0].get_header("Authorization") is None for call in server.call_args_list)
+
+
 def test_existing_key_and_local_http_with_name_reprompt(state, monkeypatch, server, capsys):
     """Existing keys need no hidden input; invalid key names are retried without echoing them."""
-    monkeypatch.setenv("EMBEDDING_API_KEY", "already-set-test-key")
+    monkeypatch.delenv("EMBEDDING_API_KEY", raising=False)
+    (state / ".env").write_text("EMBEDDING_API_KEY=already-set-test-key\n")
     answers = iter(["2", "http://127.0.0.1:9999/embed", "m", "pasted-key-value", "EMBEDDING_API_KEY"])
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
     with patch.object(setup_embeddings.getpass, "getpass") as hidden:
         setup_embeddings.run_setup_embeddings(state)
         hidden.assert_not_called()
-    assert not (state / ".env").exists()
+    assert (state / ".env").read_text() == "EMBEDDING_API_KEY=already-set-test-key\n"
     assert "pasted-key-value" not in capsys.readouterr().out
     assert server.call_args.args[0].get_header("Authorization") == "Bearer already-set-test-key"
 

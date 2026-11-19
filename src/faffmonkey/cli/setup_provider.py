@@ -15,6 +15,7 @@ from faffmonkey.cli.init import _confirm, _find_project_root
 from faffmonkey.config import (
     DEFAULT_CONTEXT_WINDOW,
     _API_KEY_ENV_RE,
+    read_compose_env,
     read_json_object,
     validate_base_url,
     write_json_object,
@@ -614,7 +615,7 @@ def run_setup_provider(state_dir: Path, provider_dir: Path | None = None) -> Non
     env_path = state_dir / ".env"
     key_needs_persist = False
     if api_key_env:
-        api_key = os.environ.get(api_key_env, "")
+        api_key = read_compose_env(env_path, api_key_env)
         if not api_key:
             try:
                 api_key = getpass.getpass(f"API key ({api_key_env}): ").strip()

@@ -122,8 +122,8 @@ docker compose up -d
 
 1. Lists the available search providers (currently Brave Search).
 2. Copies `search_provider_brave.py`.
-3. Asks for the Brave API key (brave.com/search/api) and writes it to
-   `state/.env`.
+3. Asks for the Brave API key (brave.com/search/api) unless `state/.env`
+   already gives `BRAVE_API_KEY` a value, and writes it there.
 4. Writes the `search` block to `state/config.json`.
 
 Search has no pip dependency. With `search.provider` set to `brave`
@@ -139,8 +139,8 @@ docker compose up -d
 
 1. Asks which sides to enable: transcription, synthesis, or both.
 2. Asks for the API key env var name (default `OPENAI_API_KEY`; if you
-   paste the key itself here it asks again), then the key if that
-   variable is not already set.
+   paste the key itself here it asks again), then the key unless
+   `state/.env` already gives that variable a value.
 3. Asks for the API base URL (default `https://api.openai.com/v1`; any
    OpenAI-compatible audio endpoint works).
 4. Copies `transcriber_openai.py` and/or `synthesiser_openai.py`.

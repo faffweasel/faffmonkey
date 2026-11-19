@@ -7,6 +7,7 @@ from faffmonkey.cli.setup_provider import (
     install_extension,
     merge_config,
 )
+from faffmonkey.config import read_compose_env
 
 SEARCH_PROVIDERS = [
     {
@@ -52,8 +53,8 @@ def run_setup_search(
     install_extension(base_dir, contrib_file)
 
     api_key_env = provider["api_key_env"]
-    api_key = os.environ.get(api_key_env, "")
     env_path = state_dir / ".env"
+    api_key = read_compose_env(env_path, api_key_env)
     if not api_key:
         api_key = _read_input(f"API key ({api_key_env})")
         if not api_key:
