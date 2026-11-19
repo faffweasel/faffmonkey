@@ -108,7 +108,10 @@ def skill_requirements(frontmatter: dict[str, str]) -> SkillRequirements:
         return SkillRequirements([], [])
     if not isinstance(meta, dict):
         return SkillRequirements([], [])
-    requires = (meta.get("faffmonkey") or {}).get("requires") or {}
+    faffmonkey = meta.get("faffmonkey")
+    if not isinstance(faffmonkey, dict):
+        return SkillRequirements([], [])
+    requires = faffmonkey.get("requires") or {}
     if not isinstance(requires, dict):
         return SkillRequirements([], [])
     return SkillRequirements(

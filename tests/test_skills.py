@@ -18,6 +18,7 @@ from faffmonkey.runtime.skills import (
     parse_frontmatter,
     parse_media_lines,
     scan_skills,
+    skill_requirements,
 )
 from faffmonkey.runtime.tools import ToolRegistry
 from faffmonkey.types import OutboundMessage, ToolCall
@@ -993,6 +994,20 @@ class TestInvokeCommandsEnv:
         assert "CMD=found" in output
 
 
+class TestSkillRequirements:
+    @pytest.mark.parametrize(("metadata", "env"), [
+        ('{"faffmonkey":"python3"}', []),
+        ('{"faffmonkey":5}', []),
+        ('{"faffmonkey":["x"]}', []),
+        ('{"faffmonkey":true}', []),
+        ('{"faffmonkey":{"requires":{"env":["K"]}}}', ["K"]),
+    ])
+    def test_only_object_faffmonkey_metadata_supplies_requirements(self, metadata, env):
+        requires = skill_requirements({"metadata": metadata})
+        assert requires.env == env
+        assert requires.bins == []
+
+
 class TestRequiresGating:
     """Skills declare `requires`; the catalog reads it and hides what cannot run."""
 
@@ -1026,6 +1041,10 @@ class TestRequiresGating:
     def test_unparseable_metadata_does_not_hide_the_skill(self, tmp_path):
         self._skill(tmp_path, "broken", "{not json")
         assert [n for n, _ in scan_skills(tmp_path)] == ["broken"]
+
+    def test_non_object_faffmonkey_metadata_does_not_hide_the_skill(self, tmp_path):
+        self._skill(tmp_path, "unrestricted", '{"faffmonkey":"python3"}')
+        assert scan_skills(tmp_path) == [("unrestricted", "does unrestricted")]
 
     def test_empty_env_var_counts_as_missing(self, tmp_path, monkeypatch):
         self._skill(tmp_path, "weather", '{"faffmonkey":{"requires":{"env":["WEATHER_KEY"]}}}')

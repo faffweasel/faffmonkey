@@ -399,6 +399,17 @@ class TestInstallSetupChecklist:
         assert "Declared dependencies are satisfied" in out
         assert "Setup to check" not in out
 
+    def test_non_object_faffmonkey_metadata_reports_satisfied(
+        self, project_root, workspace, capsys,
+    ):
+        self._make_skill(
+            project_root, "unrestricted", metadata='{"faffmonkey":"python3"}',
+        )
+        assert _install(project_root, workspace, "unrestricted") == 0
+        out = capsys.readouterr().out
+        assert "Declared dependencies are satisfied" in out
+        assert "Skill unrestricted installed." in out
+
     def test_setup_steps_are_visible_without_dumping_the_manual(
         self, project_root, workspace, capsys,
     ):
