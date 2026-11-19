@@ -21,106 +21,112 @@ import sys
 # Standard unit conversion factors are public-domain facts.
 # Ingredient weights are approximate grams per US cup (236.588 ml);
 # product type, preparation and packing affect the result.
+INGREDIENT_CATEGORIES = {
+    "Flours": {
+        "flour":              125,   # all-purpose, spoon & level
+        "all-purpose-flour":  125,
+        "ap-flour":           125,
+        "bread-flour":        130,
+        "cake-flour":         115,
+        "pastry-flour":       115,
+        "whole-wheat-flour":  128,
+        "ww-flour":           128,
+        "almond-flour":       96,
+        "coconut-flour":      128,
+        "rye-flour":          102,
+        "semolina":           167,
+        "cornstarch":         128,
+        "cornflour":          128,
+    },
+    "Sugars": {
+        "sugar":              200,   # granulated white
+        "granulated-sugar":   200,
+        "caster-sugar":       200,
+        "brown-sugar":        220,   # packed
+        "powdered-sugar":     120,
+        "icing-sugar":        120,
+        "confectioners-sugar":120,
+        "demerara-sugar":     220,
+        "coconut-sugar":      180,
+        "maple-syrup":        312,
+        "honey":              340,
+        "molasses":           328,
+        "golden-syrup":       340,
+        "corn-syrup":         328,
+    },
+    "Fats": {
+        "butter":             227,
+        "margarine":          227,
+        "coconut-oil":        218,
+        "vegetable-oil":      218,
+        "olive-oil":          216,
+        "lard":               205,
+        "shortening":         191,
+        "ghee":               224,
+    },
+    "Dairy": {
+        "milk":               245,
+        "cream":              238,
+        "heavy-cream":        238,
+        "sour-cream":         230,
+        "yogurt":             245,
+        "cream-cheese":       232,
+        "ricotta":            246,
+    },
+    "Grains & starches": {
+        "rice":               195,   # uncooked white
+        "white-rice":         195,
+        "brown-rice":         190,
+        "oats":               90,    # rolled/old-fashioned
+        "rolled-oats":        90,
+        "quick-oats":         80,
+        "quinoa":             170,
+        "couscous":           173,
+        "breadcrumbs":        120,
+        "panko":              60,
+        "cornmeal":           163,
+        "polenta":            163,
+    },
+    "Nuts & seeds": {
+        "almonds":            143,   # whole
+        "walnuts":            120,   # halves
+        "pecans":             110,   # halves
+        "cashews":            137,
+        "peanuts":            146,
+        "pine-nuts":          135,
+        "sunflower-seeds":    140,
+        "sesame-seeds":       144,
+        "chia-seeds":         170,
+        "flax-seeds":         150,
+        "pumpkin-seeds":      130,
+        "peanut-butter":      258,
+        "almond-butter":      256,
+    },
+    "Cocoa & chocolate": {
+        "cocoa":              85,
+        "cocoa-powder":       85,
+        "chocolate-chips":    170,
+    },
+    "Dried fruit": {
+        "raisins":            165,
+        "dried-cranberries":  160,
+        "dates":              178,   # chopped
+    },
+    "Misc": {
+        "salt":               288,
+        "baking-powder":      230,
+        "baking-soda":        230,
+        "yeast":              150,   # instant dry
+        "gelatin":            150,
+        "protein-powder":     120,
+        "matcha":             120,
+        "water":              237,
+    },
+}
 INGREDIENTS = {
-    # Flours
-    "flour":              125,   # all-purpose, spoon & level
-    "all-purpose-flour":  125,
-    "ap-flour":           125,
-    "bread-flour":        130,
-    "cake-flour":         115,
-    "pastry-flour":       115,
-    "whole-wheat-flour":  128,
-    "ww-flour":           128,
-    "almond-flour":       96,
-    "coconut-flour":      128,
-    "rye-flour":          102,
-    "semolina":           167,
-    "cornstarch":         128,
-    "cornflour":          128,
-
-    # Sugars
-    "sugar":              200,   # granulated white
-    "granulated-sugar":   200,
-    "caster-sugar":       200,
-    "brown-sugar":        220,   # packed
-    "powdered-sugar":     120,
-    "icing-sugar":        120,
-    "confectioners-sugar":120,
-    "demerara-sugar":     220,
-    "coconut-sugar":      180,
-    "maple-syrup":        312,
-    "honey":              340,
-    "molasses":           328,
-    "golden-syrup":       340,
-    "corn-syrup":         328,
-
-    # Fats
-    "butter":             227,
-    "margarine":          227,
-    "coconut-oil":        218,
-    "vegetable-oil":      218,
-    "olive-oil":          216,
-    "lard":               205,
-    "shortening":         191,
-    "ghee":               224,
-
-    # Dairy
-    "milk":               245,
-    "cream":              238,
-    "heavy-cream":        238,
-    "sour-cream":         230,
-    "yogurt":             245,
-    "cream-cheese":       232,
-    "ricotta":            246,
-
-    # Grains & starches
-    "rice":               195,   # uncooked white
-    "white-rice":         195,
-    "brown-rice":         190,
-    "oats":               90,    # rolled/old-fashioned
-    "rolled-oats":        90,
-    "quick-oats":         80,
-    "quinoa":             170,
-    "couscous":           173,
-    "breadcrumbs":        120,
-    "panko":              60,
-    "cornmeal":           163,
-    "polenta":            163,
-
-    # Nuts & seeds
-    "almonds":            143,   # whole
-    "walnuts":            120,   # halves
-    "pecans":             110,   # halves
-    "cashews":            137,
-    "peanuts":            146,
-    "pine-nuts":          135,
-    "sunflower-seeds":    140,
-    "sesame-seeds":       144,
-    "chia-seeds":         170,
-    "flax-seeds":         150,
-    "pumpkin-seeds":      130,
-    "peanut-butter":      258,
-    "almond-butter":      256,
-
-    # Cocoa & chocolate
-    "cocoa":              85,
-    "cocoa-powder":       85,
-    "chocolate-chips":    170,
-
-    # Dried fruit
-    "raisins":            165,
-    "dried-cranberries":  160,
-    "dates":              178,   # chopped
-
-    # Misc
-    "salt":               288,
-    "baking-powder":      230,
-    "baking-soda":        230,
-    "yeast":              150,   # instant dry
-    "gelatin":            150,
-    "protein-powder":     120,
-    "matcha":             120,
-    "water":              237,
+    name: grams
+    for items in INGREDIENT_CATEGORIES.values()
+    for name, grams in items.items()
 }
 
 # Ingredient aliases — normalise common names
@@ -344,26 +350,12 @@ def convert(value, from_unit, to_unit):
     return None
 
 
-def list_ingredients():
+def list_ingredients() -> None:
     """Print all known ingredients grouped by category."""
-    categories = {
-        "Flours": ["flour", "bread-flour", "cake-flour", "pastry-flour", "whole-wheat-flour",
-                    "almond-flour", "coconut-flour", "rye-flour", "semolina", "cornstarch"],
-        "Sugars & Syrups": ["sugar", "brown-sugar", "powdered-sugar", "coconut-sugar",
-                            "honey", "maple-syrup", "molasses", "golden-syrup", "corn-syrup"],
-        "Fats": ["butter", "coconut-oil", "vegetable-oil", "olive-oil", "lard", "shortening", "ghee"],
-        "Dairy": ["milk", "heavy-cream", "sour-cream", "yogurt", "cream-cheese"],
-        "Grains": ["rice", "brown-rice", "oats", "quinoa", "couscous", "cornmeal", "breadcrumbs", "panko"],
-        "Nuts & Seeds": ["almonds", "walnuts", "pecans", "cashews", "peanut-butter",
-                         "chia-seeds", "flax-seeds", "sunflower-seeds"],
-        "Cocoa": ["cocoa", "chocolate-chips"],
-        "Misc": ["salt", "baking-powder", "baking-soda", "water"],
-    }
-    for cat, items in categories.items():
+    for cat, items in INGREDIENT_CATEGORIES.items():
         print(f"\n{cat}:")
-        for item in items:
-            if item in INGREDIENTS:
-                print(f"  {item:25s} {INGREDIENTS[item]:>4}g per cup")
+        for item, grams in items.items():
+            print(f"  {item:25s} {grams:>4}g per cup")
 
 
 if __name__ == "__main__":

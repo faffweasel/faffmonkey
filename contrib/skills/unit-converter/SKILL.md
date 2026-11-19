@@ -18,7 +18,7 @@ actions: convert
 ```
 convert <amount> <from> <to>               standard conversion
 convert <amount> <from> <to> <ingredient>  volume <-> weight for cooking
-convert ingredients                        list the 60+ known ingredients
+convert ingredients                        list all known ingredients
 ```
 
 Categories: temperature (c, f, k), distance (km, mi, m, ft, cm, in, yd), weight (kg, lb, g, oz, st), volume (l, gal, ml, floz), cooking (cups, tbsp, tsp, ml), data (kb, mb, gb, tb, pb), speed (kmh, mph, ms, knots).

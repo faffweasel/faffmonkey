@@ -3743,11 +3743,56 @@ class TestUnitConverter:
         assert result.returncode == 0, result.stderr
         assert result.stdout == "2 cups flour = 250.0 g\n  (density: 125g per cup)\n"
 
-    def test_ingredients_listing(self):
+    def test_ingredients_listing(self) -> None:
+        """Every supported key is listed once with its density and category."""
+        import runpy
+        from collections import Counter
+
+        module = runpy.run_path(
+            str(_CONTRIB_SKILLS / "unit-converter" / "scripts" / "convert.py")
+        )
+        ingredients = module["INGREDIENTS"]
         result = _run("unit-converter", "convert.py", ["ingredients"], {})
-        assert result.returncode == 0
-        assert "flour" in result.stdout
-        assert "per cup" in result.stdout
+        assert result.returncode == 0, result.stderr
+        rows = [line.split() for line in result.stdout.splitlines() if line.startswith("  ")]
+        assert Counter(row[0] for row in rows) == Counter(ingredients.keys())
+        for name, density, *units in rows:
+            assert density == f"{ingredients[name]}g"
+            assert units == ["per", "cup"]
+        assert [line for line in result.stdout.splitlines() if line.startswith("  ")] == [
+            f"  {name:25s} {density:>4}g per cup"
+            for name, density in ingredients.items()
+        ]
+
+        headings = [line[:-1] for line in result.stdout.splitlines() if line.endswith(":")]
+        assert "Other" not in headings
+        assert headings == [
+            "Flours", "Sugars", "Fats", "Dairy", "Grains & starches",
+            "Nuts & seeds", "Cocoa & chocolate", "Dried fruit", "Misc",
+        ]
+
+        categories = {}
+        category = None
+        for line in result.stdout.splitlines():
+            if line.endswith(":"):
+                category = line[:-1]
+            elif line.startswith("  "):
+                categories[line.split()[0]] = category
+        assert categories == {
+            name: heading
+            for heading, items in module["INGREDIENT_CATEGORIES"].items()
+            for name in items
+        }
+        for name, expected in {
+            "flour": "Flours", "all-purpose-flour": "Flours",
+            "honey": "Sugars", "caster-sugar": "Sugars", "icing-sugar": "Sugars",
+            "butter": "Fats", "milk": "Dairy", "cream": "Dairy",
+            "rice": "Grains & starches", "rolled-oats": "Grains & starches",
+            "almonds": "Nuts & seeds", "sesame-seeds": "Nuts & seeds",
+            "cocoa": "Cocoa & chocolate", "water": "Misc", "yeast": "Misc",
+            "dates": "Dried fruit", "raisins": "Dried fruit",
+        }.items():
+            assert categories[name] == expected
 
 
 class TestCurrency:
