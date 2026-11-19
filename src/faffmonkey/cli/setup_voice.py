@@ -77,5 +77,4 @@ def run_setup_voice(
     config_path = state_dir / "config.json"
     merge_config(config_path, "voice", voice)
     print(f"\n  Config written to {config_path}")
-    print("  If running in Docker, rebuild the image: docker compose build")
     print("\nVoice configured.")
