@@ -63,6 +63,9 @@ equivalent published-ICS URLs.
   BYSETPOS selects from the matching days of the whole year. All forms
   support INTERVAL, COUNT and UNTIL. WKST is accepted and has no effect.
   Any other rule part or combination skips the event with a stderr warning.
+  MONTHLY and YEARLY rules with COUNT that need more than 1000 months or years
+  of counting from DTSTART's period before the requested dates are skipped
+  with a warning.
 - EXDATE excludes the named occurrences, including values on repeated lines
   and comma-separated lists. Excluded occurrences still count towards COUNT.
 - Moved occurrences: a VEVENT with RECURRENCE-ID suppresses the original

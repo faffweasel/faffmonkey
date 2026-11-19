@@ -28,6 +28,9 @@ monthly BY forms. Ordinal BYDAY and BYMONTHDAY apply in each listed month,
 and BYSETPOS selects from the matching days of the whole year. All forms
 support INTERVAL, COUNT and UNTIL; WKST is accepted and has no effect. Any
 other rule part or combination skips the event with a warning on stderr.
+MONTHLY and YEARLY rules with COUNT that need more than 1000 months or years
+of counting from DTSTART's period before the requested dates are skipped
+with a warning.
 """
 from __future__ import annotations
 
@@ -57,7 +60,7 @@ CONFIG_FILE = SKILL_DATA / "calendars.json"
 
 USER_AGENT = "faffmonkey"
 _MAX_ICS_BYTES = 10 * 1024 * 1024
-_MAX_RRULE_ITERATIONS = 1000
+_MAX_COUNT_HISTORY_PERIODS = 1000
 
 _ICS_WEEKDAYS = {"MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6}
 
@@ -324,10 +327,58 @@ def expand_event(event: dict, window_start, window_end, default_tz: ZoneInfo) ->
             current = start.replace(day=1)
         elif freq == "YEARLY":
             current = start.replace(month=1, day=1)
+        elif bydays:
+            current = start - timedelta(days=start.weekday())
         emitted = 0
-        for _ in range(_MAX_RRULE_ITERATIONS):
+        if count is None or freq in ("DAILY", "WEEKLY"):
+            try:
+                cutoff = window_start.astimezone(default_tz) - duration
+                if isinstance(start, datetime):
+                    cutoff = cutoff.astimezone(start.tzinfo)
+            except OverflowError:
+                cutoff = start
+            if freq in ("DAILY", "WEEKLY"):
+                days = 7 if freq == "WEEKLY" else 1
+                periods = (cutoff.toordinal() - current.toordinal()) // (days * interval)
+            elif freq == "MONTHLY":
+                months = (cutoff.year - current.year) * 12 + cutoff.month - current.month
+                periods = months // interval
+            else:
+                periods = (cutoff.year - current.year) // interval
+            # Keep a preceding period to cover offset changes at the overlap boundary.
+            periods = max(0, periods - 1)
+            if periods:
+                if freq in ("DAILY", "WEEKLY"):
+                    emitted = periods * (len(bydays) or 1)
+                    if bydays:
+                        emitted -= sum(day < start.weekday() for day in bydays)
+                nxt = _advance(current, freq, periods * interval)
+                if nxt is None:
+                    return []
+                current = nxt
+        window_period = None
+        if count is not None and freq in ("MONTHLY", "YEARLY"):
+            recurrence_tz = start.tzinfo if isinstance(start, datetime) else default_tz
+            window_period = window_start.astimezone(recurrence_tz).replace(
+                day=1, hour=0, minute=0, second=0, microsecond=0,
+            )
+            if freq == "YEARLY":
+                window_period = window_period.replace(month=1)
+        history_periods = 0
+        while _as_dt(current, default_tz) < window_end:
             if count is not None and emitted >= count:
                 break
+            if window_period is not None and _as_dt(current, default_tz) < window_period:
+                if history_periods >= _MAX_COUNT_HISTORY_PERIODS:
+                    rule_text = ";".join(f"{name}={value}" for name, value in rule.items())
+                    print(
+                        f"warning: RRULE {rule_text} for {event.get('SUMMARY', '?')!r} "
+                        f"needs more than {_MAX_COUNT_HISTORY_PERIODS} periods of "
+                        "counting before the window, skipping",
+                        file=sys.stderr,
+                    )
+                    return []
+                history_periods += 1
             candidates = [current]
             if freq == "MONTHLY":
                 candidates = _month_candidates(start, current.year, current.month, rule)
@@ -341,8 +392,7 @@ def expand_event(event: dict, window_start, window_end, default_tz: ZoneInfo) ->
                     for occ in _month_candidates(start, current.year, month, rule)
                 ]
             elif bydays:
-                week_base = current - timedelta(days=current.weekday())
-                candidates = [week_base + timedelta(days=d) for d in bydays]
+                candidates = [current + timedelta(days=d) for d in bydays]
             if "BYSETPOS" in rule:
                 candidates = sorted({
                     candidates[n - 1 if n > 0 else n]
@@ -355,19 +405,23 @@ def expand_event(event: dict, window_start, window_end, default_tz: ZoneInfo) ->
                     continue
                 if count is not None and emitted >= count:
                     break
+                occ_start = _as_dt(occ, default_tz)
+                if occ_start >= window_end:
+                    stop = True
+                    break
                 if until is not None and _cmp_after(occ, until, default_tz):
                     stop = True
                     break
                 emitted += 1
-                occurrences.append(occ)
+                # COUNT includes history, even when its occurrences cannot overlap the window.
+                if occ_start + duration > window_start:
+                    occurrences.append(occ)
             if stop:
                 break
             nxt = _advance(current, freq, interval)
             if nxt is None:
                 break
             current = nxt
-            if _as_dt(current, default_tz) > window_end + duration:
-                break
 
     excluded = {_occurrence_key(value) for value in event.get("EXDATE", [])}
     results = []

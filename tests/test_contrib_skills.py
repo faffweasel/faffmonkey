@@ -2712,6 +2712,323 @@ END:VCALENDAR
         )
         assert occ == []  # Thursday
 
+    @pytest.mark.parametrize(("start", "rule", "day", "present"), [
+        pytest.param("20230101", "FREQ=DAILY", "2026-11-19", True, id="daily-2023"),
+        pytest.param("20250101", "FREQ=DAILY", "2026-11-19", True, id="daily-2025"),
+        pytest.param("19700101", "FREQ=DAILY", "2026-11-19", True, id="daily-1970"),
+        pytest.param("20230101", "FREQ=DAILY;INTERVAL=3", "2026-11-19", False,
+                     id="interval-off-day"),
+        pytest.param("20230101", "FREQ=DAILY;INTERVAL=3", "2026-11-20", True,
+                     id="interval-on-day"),
+        pytest.param("20230101", "FREQ=DAILY;COUNT=1419", "2026-11-19", True,
+                     id="count-last-occurrence"),
+        pytest.param("20230101", "FREQ=DAILY;COUNT=1419", "2026-11-20", False,
+                     id="count-does-not-extend"),
+        pytest.param("20230101", "FREQ=DAILY;COUNT=1418", "2026-11-19", False,
+                     id="count-exhausted"),
+        pytest.param("20230101", "FREQ=DAILY;COUNT=1418", "2026-11-18", True,
+                     id="shorter-count-last-occurrence"),
+        pytest.param("20230101", "FREQ=DAILY;UNTIL=20261119T090000Z", "2026-11-19", True,
+                     id="until-inclusive"),
+        pytest.param("20230101", "FREQ=DAILY;UNTIL=20261119T085959Z", "2026-11-19", False,
+                     id="until-before-occurrence"),
+        pytest.param("20230101", "FREQ=DAILY;UNTIL=20261118", "2026-11-19", False,
+                     id="until-date-exhausted"),
+        pytest.param("20000106", "FREQ=WEEKLY;BYDAY=TH", "2026-11-19", True,
+                     id="weekly-byday"),
+        pytest.param("20000106", "FREQ=WEEKLY", "2026-11-19", True, id="weekly-no-by"),
+        pytest.param("19000119", "FREQ=MONTHLY;BYMONTHDAY=19", "2026-11-19", True,
+                     id="monthly-bymonthday"),
+        pytest.param("19000119", "FREQ=MONTHLY", "2026-11-19", True, id="monthly-no-by"),
+        pytest.param("19000118", "FREQ=MONTHLY;BYDAY=3TH", "2026-11-19", True,
+                     id="monthly-ordinal"),
+        pytest.param("19000118", "FREQ=MONTHLY;BYDAY=TH;BYSETPOS=3", "2026-11-19", True,
+                     id="monthly-setpos"),
+        pytest.param("19000120", "FREQ=MONTHLY;BYMONTHDAY=-12", "2026-11-19", True,
+                     id="monthly-negative-day"),
+        pytest.param("10001119", "FREQ=YEARLY", "2026-11-19", True, id="yearly-no-by"),
+        pytest.param("10000119", "FREQ=YEARLY;BYMONTH=11", "2026-11-19", True,
+                     id="yearly-bymonth"),
+        pytest.param("10000101", "FREQ=YEARLY;BYMONTH=11;BYMONTHDAY=19", "2026-11-19", True,
+                     id="yearly-bymonthday"),
+        pytest.param("10000101", "FREQ=YEARLY;BYMONTH=11;BYDAY=3TH", "2026-11-19", True,
+                     id="yearly-ordinal"),
+        pytest.param("10000101", "FREQ=YEARLY;BYMONTH=11;BYDAY=TH;BYSETPOS=3",
+                     "2026-11-19", True, id="yearly-setpos"),
+    ])
+    def test_long_running_rrule(self, monkeypatch, tmp_path, start, rule, day, present):
+        """Series age never hides an occurrence, and rule limits stay anchored to DTSTART."""
+        cal = self._import(monkeypatch, tmp_path)
+        text = (
+            "BEGIN:VEVENT\nSUMMARY:Recurring\n"
+            f"DTSTART;TZID=Europe/London:{start}T090000\nRRULE:{rule}\nEND:VEVENT\n"
+        )
+        events = self._events_for_ics(cal, text, day, "Europe/London")
+        expected = [f"{day}T09:00:00+00:00"] if present else []
+        assert [event["start"].isoformat() for event in events] == expected
+
+    def test_long_running_rrule_exceptions(self, monkeypatch, tmp_path):
+        """Exceptions remove only their named starts and never extend COUNT in an old series."""
+        cal = self._import(monkeypatch, tmp_path)
+        text = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:daily@example.test
+SUMMARY:Daily
+DTSTART;TZID=Europe/London:20230101T090000
+RRULE:FREQ=DAILY;COUNT=1420
+EXDATE:20261119T090000Z
+END:VEVENT
+BEGIN:VEVENT
+UID:daily@example.test
+SUMMARY:Moved
+RECURRENCE-ID:20261120T090000Z
+DTSTART;TZID=Europe/London:20261121T110000
+END:VEVENT
+END:VCALENDAR
+"""
+        listed = {
+            day: self._events_for_ics(cal, text, f"2026-11-{day}", "Europe/London")
+            for day in (18, 19, 20, 21, 22)
+        }
+        assert [event["summary"] for event in listed[18]] == ["Daily"]
+        assert listed[19] == []
+        assert listed[20] == []
+        assert [event["summary"] for event in listed[21]] == ["Moved"]
+        assert listed[21][0]["start"].isoformat() == "2026-11-21T11:00:00+00:00"
+        assert listed[22] == []
+
+    def _expand_counting_steps(self, cal, event, window_start, window_end, tz, *, max_steps=32):
+        from unittest.mock import patch
+
+        advance = cal._advance
+        steps = 0
+
+        def counted_advance(current, freq, interval):
+            nonlocal steps
+            steps += 1
+            assert steps <= max_steps, "Expansion exceeded the expected period steps"
+            assert cal._as_dt(current, tz) < window_end
+            return advance(current, freq, interval)
+
+        with patch.object(cal, "_advance", side_effect=counted_advance):
+            occurrences = cal.expand_event(event, window_start, window_end, tz)
+        return occurrences, steps
+
+    @pytest.mark.parametrize(("start", "rule", "skipped"), [
+        pytest.param("00010118", "FREQ=MONTHLY;BYDAY=3TH;COUNT=999999", True,
+                     id="ancient-monthly-count"),
+        pytest.param("19500119", "FREQ=MONTHLY;BYDAY=3TH;COUNT=999", False,
+                     id="monthly-922-periods"),
+        pytest.param("00011115", "FREQ=YEARLY;BYMONTH=11;BYDAY=3TH;COUNT=999999", True,
+                     id="ancient-yearly-count"),
+        pytest.param("19501116", "FREQ=YEARLY;BYMONTH=11;BYDAY=3TH;COUNT=999", False,
+                     id="yearly-76-periods"),
+        pytest.param("00010118", "FREQ=MONTHLY;BYDAY=3TH", False,
+                     id="ancient-monthly-no-count"),
+        pytest.param("19430715", "FREQ=MONTHLY;BYDAY=3TH;COUNT=999999", False,
+                     id="monthly-exactly-1000-periods"),
+        pytest.param("19430617", "FREQ=MONTHLY;BYDAY=3TH;COUNT=999999", True,
+                     id="monthly-1001-periods"),
+        pytest.param("10260101", "FREQ=YEARLY;BYMONTH=11;BYDAY=3TH;COUNT=999999", False,
+                     id="yearly-exactly-1000-periods"),
+        pytest.param("10250101", "FREQ=YEARLY;BYMONTH=11;BYDAY=3TH;COUNT=999999", True,
+                     id="yearly-1001-periods"),
+    ])
+    def test_counted_calendar_rrule_history_limit(
+        self, monkeypatch, tmp_path, capsys, start, rule, skipped,
+    ):
+        """Only COUNT walks beyond 1000 periods before the requested period skip the event."""
+        cal = self._import(monkeypatch, tmp_path)
+        tz = ZoneInfo("Europe/London")
+        window_start = datetime(2026, 11, 19, tzinfo=tz)
+        text = (
+            "BEGIN:VEVENT\nSUMMARY:Counted meeting\n"
+            f"DTSTART;TZID=Europe/London:{start}T090000\nRRULE:{rule}\nEND:VEVENT\n"
+        )
+        event = cal.parse_ics(text, tz)[0]
+        occurrences, steps = self._expand_counting_steps(
+            cal, event, window_start, window_start + timedelta(days=1), tz, max_steps=1001,
+        )
+        expected = [] if skipped else ["2026-11-19T09:00:00+00:00"]
+        assert [occ["start"].isoformat() for occ in occurrences] == expected
+        warning = capsys.readouterr().err
+        if skipped:
+            assert steps <= 1000
+            assert len(warning.splitlines()) == 1
+            assert rule in warning and "Counted meeting" in warning and "skipping" in warning
+        else:
+            assert warning == ""
+
+    def test_count_history_limit_discards_overlapping_history(self, monkeypatch, tmp_path, capsys):
+        """Skipping an event discards all of its occurrences, including overlapping history."""
+        cal = self._import(monkeypatch, tmp_path)
+        tz = ZoneInfo("Europe/London")
+        window_start = datetime(2026, 11, 19, tzinfo=tz)
+        text = (
+            "BEGIN:VEVENT\nSUMMARY:Long meeting\n"
+            "DTSTART;TZID=Europe/London:19430617T090000\n"
+            "DTEND;TZID=Europe/London:29991231T090000\n"
+            "RRULE:FREQ=MONTHLY;BYDAY=3TH;COUNT=999999\nEND:VEVENT\n"
+        )
+        event = cal.parse_ics(text, tz)[0]
+        occurrences, steps = self._expand_counting_steps(
+            cal, event, window_start, window_start + timedelta(days=1), tz, max_steps=1000,
+        )
+        assert occurrences == []
+        assert steps <= 1000
+        assert "skipping" in capsys.readouterr().err
+
+    def test_count_history_limit_leaves_requested_window_unrestricted(self, monkeypatch, tmp_path, capsys):
+        """The history limit never truncates occurrences inside the requested window."""
+        cal = self._import(monkeypatch, tmp_path)
+        tz = ZoneInfo("Europe/London")
+        text = (
+            "BEGIN:VEVENT\nDTSTART;TZID=Europe/London:20000101T090000\n"
+            "RRULE:FREQ=MONTHLY;BYMONTHDAY=1;COUNT=1002\nEND:VEVENT\n"
+        )
+        event = cal.parse_ics(text, tz)[0]
+        occurrences, _ = self._expand_counting_steps(
+            cal, event, datetime(2000, 1, 1, tzinfo=tz), datetime(2083, 7, 1, tzinfo=tz), tz,
+            max_steps=1002,
+        )
+        assert len(occurrences) == 1002
+        assert occurrences[0]["start"].isoformat() == "2000-01-01T09:00:00+00:00"
+        assert occurrences[-1]["start"].isoformat() == "2083-06-01T09:00:00+01:00"
+        assert capsys.readouterr().err == ""
+
+    @pytest.mark.parametrize(("rule", "recent_rule", "present"), [
+        pytest.param("FREQ=DAILY", "FREQ=DAILY", True, id="daily"),
+        pytest.param("FREQ=DAILY;COUNT=999999999", "FREQ=DAILY;COUNT=999260748", True,
+                     id="daily-large-count"),
+        pytest.param("FREQ=DAILY;COUNT=739939", "FREQ=DAILY;COUNT=688", True,
+                     id="daily-count-last"),
+        pytest.param("FREQ=DAILY;COUNT=739938", "FREQ=DAILY;COUNT=687", False,
+                     id="daily-count-exhausted"),
+        pytest.param("FREQ=DAILY;INTERVAL=3", "FREQ=DAILY;INTERVAL=3", True,
+                     id="daily-interval"),
+        pytest.param("FREQ=WEEKLY;BYDAY=MO,TH", "FREQ=WEEKLY;BYDAY=MO,TH", True,
+                     id="weekly"),
+        pytest.param("FREQ=WEEKLY;BYDAY=MO,TH;COUNT=211412",
+                     "FREQ=WEEKLY;BYDAY=MO,TH;COUNT=197", True, id="weekly-count-last"),
+        pytest.param("FREQ=WEEKLY;BYDAY=MO,TH;COUNT=211411",
+                     "FREQ=WEEKLY;BYDAY=MO,TH;COUNT=196", False, id="weekly-count-exhausted"),
+    ])
+    def test_rrule_steps_independent_of_series_age(
+        self, monkeypatch, tmp_path, rule, recent_rule, present,
+    ):
+        """Equivalent overlap windows take the same steps regardless of series age or COUNT."""
+        cal = self._import(monkeypatch, tmp_path)
+        tz = ZoneInfo("Europe/London")
+        window_start = datetime(2026, 11, 19, tzinfo=tz)
+        results = []
+        for start, selected_rule in (("00010101", rule), ("20250101", recent_rule)):
+            text = (
+                f"BEGIN:VEVENT\nDTSTART;TZID=Europe/London:{start}T090000\n"
+                f"RRULE:{selected_rule}\nEND:VEVENT\n"
+            )
+            event = cal.parse_ics(text, tz)[0]
+            occurrences, steps = self._expand_counting_steps(
+                cal, event, window_start, window_start + timedelta(days=1), tz,
+            )
+            expected = ["2026-11-19T09:00:00+00:00"] if present else []
+            assert [occ["start"].isoformat() for occ in occurrences] == expected
+            results.append(steps)
+        assert results[0] == results[1]
+
+    @pytest.mark.parametrize("rule", [
+        "FREQ=MONTHLY;BYMONTHDAY=19", "FREQ=MONTHLY;BYDAY=3TH",
+        "FREQ=MONTHLY;BYDAY=TH;BYSETPOS=3",
+        "FREQ=YEARLY;BYMONTH=11;BYMONTHDAY=19", "FREQ=YEARLY;BYMONTH=11;BYDAY=3TH",
+        "FREQ=YEARLY;BYMONTH=11;BYDAY=TH;BYSETPOS=3",
+    ])
+    def test_uncounted_calendar_rrule_skips_history(self, monkeypatch, tmp_path, rule):
+        """Calendar periods without COUNT jump to the overlap window even from year one."""
+        cal = self._import(monkeypatch, tmp_path)
+        tz = ZoneInfo("Europe/London")
+        window_start = datetime(2026, 11, 19, tzinfo=tz)
+        text = (
+            "BEGIN:VEVENT\nDTSTART;TZID=Europe/London:00010101T090000\n"
+            f"RRULE:{rule}\nEND:VEVENT\n"
+        )
+        event = cal.parse_ics(text, tz)[0]
+        occurrences, steps = self._expand_counting_steps(
+            cal, event, window_start, window_start + timedelta(days=1), tz,
+        )
+        assert [occ["start"].isoformat() for occ in occurrences] == [
+            "2026-11-19T09:00:00+00:00",
+        ]
+        assert steps <= 3
+
+    @pytest.mark.parametrize(("rule", "present"), [
+        ("FREQ=DAILY;INTERVAL=3;COUNT=230", True),
+        ("FREQ=DAILY;INTERVAL=3;COUNT=229", False),
+        ("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TH;COUNT=99", True),
+        ("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TH;COUNT=98", False),
+    ])
+    def test_skipped_rrule_periods_preserve_count_and_interval(
+        self, monkeypatch, tmp_path, rule, present,
+    ):
+        """Skipped intervals count occurrences, including a weekly rule's partial first week."""
+        cal = self._import(monkeypatch, tmp_path)
+        tz = ZoneInfo("Europe/London")
+        window_start = datetime(2026, 11, 19, tzinfo=tz)
+        text = (
+            "BEGIN:VEVENT\nDTSTART;TZID=Europe/London:20250101T090000\n"
+            f"RRULE:{rule}\nEND:VEVENT\n"
+        )
+        event = cal.parse_ics(text, tz)[0]
+        occurrences, _ = self._expand_counting_steps(
+            cal, event, window_start, window_start + timedelta(days=1), tz,
+        )
+        expected = ["2026-11-19T09:00:00+00:00"] if present else []
+        assert [occ["start"].isoformat() for occ in occurrences] == expected
+
+    def test_rrule_steps_stop_at_window_end(self, monkeypatch, tmp_path):
+        """Long durations retain overlapping starts without expanding periods after the window."""
+        cal = self._import(monkeypatch, tmp_path)
+        tz = ZoneInfo("Europe/London")
+        window_start = datetime(2026, 11, 19, tzinfo=tz)
+        results = []
+        for end in ("29991231", "20261231"):
+            text = (
+                "BEGIN:VEVENT\nDTSTART;TZID=Europe/London:20261101T090000\n"
+                f"DTEND;TZID=Europe/London:{end}T090000\nRRULE:FREQ=DAILY\nEND:VEVENT\n"
+            )
+            event = cal.parse_ics(text, tz)[0]
+            occurrences, steps = self._expand_counting_steps(
+                cal, event, window_start, window_start + timedelta(days=1), tz,
+            )
+            assert [occ["start"].isoformat() for occ in occurrences] == [
+                f"2026-11-{day:02}T09:00:00+00:00" for day in range(1, 20)
+            ]
+            results.append(steps)
+        assert results[0] == results[1]
+
+    @pytest.mark.parametrize(("start", "end", "expected"), [
+        (";TZID=Europe/London:20250101T090000", ";TZID=Europe/London:20250103T090000",
+         ["2026-11-17T09:00:00+00:00", "2026-11-18T09:00:00+00:00",
+          "2026-11-19T09:00:00+00:00"]),
+        (";VALUE=DATE:20250101", ";VALUE=DATE:20250103",
+         ["2026-11-18T00:00:00+00:00", "2026-11-19T00:00:00+00:00"]),
+    ])
+    def test_rrule_skip_retains_overlapping_starts(
+        self, monkeypatch, tmp_path, start, end, expected,
+    ):
+        """Skipping history retains earlier overlapping starts and excludes ends at the boundary."""
+        cal = self._import(monkeypatch, tmp_path)
+        tz = ZoneInfo("Europe/London")
+        window_start = datetime(2026, 11, 19, tzinfo=tz)
+        text = (
+            f"BEGIN:VEVENT\nDTSTART{start}\nDTEND{end}\n"
+            "RRULE:FREQ=DAILY\nEND:VEVENT\n"
+        )
+        event = cal.parse_ics(text, tz)[0]
+        occurrences, _ = self._expand_counting_steps(
+            cal, event, window_start, window_start + timedelta(days=1), tz,
+        )
+        assert [occ["start"].isoformat() for occ in occurrences] == expected
+
     @pytest.mark.parametrize(("rule", "start", "end", "expected"), [
         pytest.param("FREQ=MONTHLY;BYDAY=2TU", "20261110", "2027-02-01",
                      ["2026-11-10", "2026-12-08", "2027-01-12"], id="second-tuesday"),
