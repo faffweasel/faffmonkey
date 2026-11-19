@@ -10,6 +10,7 @@ from pathlib import Path
 
 from faffmonkey.config import CompactionConfig, Config, ConfigError, DailyNoteConfig, ModelConfig
 from faffmonkey.runtime.bootstrap import _find_template_dir, strip_html_comments
+from faffmonkey.runtime.ingest import flag_response
 from faffmonkey.runtime.redaction import redact
 from faffmonkey.runtime.session import SessionStore
 from faffmonkey.runtime.skills import invoke as skill_invoke
@@ -245,6 +246,7 @@ def _append_daily_note(workspace: Path, content: str, now: datetime) -> Path:
     """The runtime fixes the file and time from the covered messages.
     Left to choose, the model favours whichever log already has content."""
     path = workspace / "memory" / "daily" / f"{now.date().isoformat()}.md"
+    content, _ = flag_response(content, str(path), "daily note")
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = content.strip().splitlines()
     body = f"- {now.strftime('%H:%M')} " + "\n  ".join(line.strip() for line in lines if line.strip())

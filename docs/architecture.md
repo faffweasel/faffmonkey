@@ -435,6 +435,10 @@ the request so a response crossing midnight still goes to the named file.
 It tries the compaction route first, then the conversation route.
 Each call's content is cut at 2,000 characters, with a warning in the log
 naming its original length and the limit.
+Before storage, the note passes through `flag_response`: a note matching
+an injection pattern is stored with the match redacted and a
+`[WARNING: daily note flagged: <reason>]` line. A note matching no pattern
+is unchanged. Loading still blocks a whole untrusted file if it matches.
 The runtime appends the content, prefixed with the local time, to
 the named file; the model never chooses the path and nothing is ever
 overwritten. The marker advances after a saved note or a reply of exactly
@@ -504,6 +508,12 @@ require merging, deduplicating and correcting that log under
 `memory.daily_log_kb` KB (default 10), reading person and
 project files before updating them, keeping `## Current` accurate and
 appending dated changes to `## History` without removing History lines.
+Before dispatch, write content and each edit's `new_text` pass through
+`flag_response`, including converted files and creation of memory/issues.md.
+A rollover write matching an injection pattern is stored with the match
+redacted and a `[WARNING: rollover write flagged: <reason>]` line. Text
+matching no pattern is unchanged; edit search text is unchanged. Loading
+still blocks a whole untrusted file if it matches.
 When changing a person or project file that MEMORY.md does not list
 under `## Active projects` or `## Key people`, the model must add one
 line there with its path.

@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from faffmonkey.config import Config, ModelConfig
 from faffmonkey.runtime.bootstrap import strip_html_comments
 from faffmonkey.runtime.compaction import load_memory_rules, refresh_memory_index
+from faffmonkey.runtime.ingest import flag_response
 from faffmonkey.runtime.redaction import redact
 from faffmonkey.runtime.retry import provider_complete_with_timeout, retry_with_fallback
 from faffmonkey.runtime.scheduler import MEMORY_BACKUP_PATTERN, _retire_main_session, main_session_lock, write_trigger
@@ -525,6 +526,17 @@ def _run_tool(
                 ), None
     except (OSError, UnicodeError) as error:
         return ToolResult(call.id, f"file error: {error}", is_error=True), None
+    if tool == "file_write" and isinstance(args.get("content"), str):
+        content, _ = flag_response(args["content"], str(resolved), "rollover write")
+        args = args | {"content": content}
+    elif tool == "file_edit" and isinstance(args.get("edits"), list):
+        edits = []
+        for edit in args["edits"]:
+            if isinstance(edit, dict) and isinstance(edit.get("new_text"), str):
+                content, _ = flag_response(edit["new_text"], str(resolved), "rollover write")
+                edit = edit | {"new_text": content}
+            edits.append(edit)
+        args = args | {"edits": edits}
     if tool == "file_write" or (tool == "file_edit" and resolved.is_file()):
         backup_memory_file(backup_dir, workspace, relative)
     try:
