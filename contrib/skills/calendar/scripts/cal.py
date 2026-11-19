@@ -19,9 +19,14 @@ Config: workspace/skills-data/calendar/calendars.json. File calendars are read f
 workspace-relative paths; URL calendars cache in skills-data/calendar/cache/
 with a per-calendar refresh_minutes TTL.
 
-RRULE support covers the common cases (DAILY/WEEKLY/MONTHLY/YEARLY with
-INTERVAL, COUNT, UNTIL, and BYDAY for weekly); events with unsupported rules
-are skipped with a warning on stderr.
+RRULE support: DAILY without BY parts; WEEKLY without BY parts or with plain
+BYDAY weekdays; MONTHLY without BY parts, with ordinal BYDAY entries, with
+plain BYDAY weekdays plus BYSETPOS, or with signed BYMONTHDAY values. YEARLY
+supports no BY parts, or BYMONTH plus one of those three monthly BY forms,
+with ordinal BYDAY and BYMONTHDAY applied in each listed month, and BYSETPOS
+selecting from the matching days of the whole year. All forms support
+INTERVAL, COUNT and UNTIL; WKST is accepted and has no effect. Any other rule
+part or combination skips the event with a warning on stderr.
 """
 from __future__ import annotations
 
@@ -32,6 +37,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from calendar import monthrange
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -180,24 +186,98 @@ def _occurrence_key(value: date | datetime) -> date | datetime:
     return value.astimezone(timezone.utc) if isinstance(value, datetime) else value
 
 
-def _advance(start, rule_freq: str, interval: int):
-    if rule_freq == "DAILY":
-        return start + timedelta(days=interval)
-    if rule_freq == "WEEKLY":
-        return start + timedelta(weeks=interval)
-    if rule_freq == "MONTHLY":
-        month = start.month - 1 + interval
-        year = start.year + month // 12
-        month = month % 12 + 1
-        try:
+def _rrule_numbers(value: str, limit: int, *, signed: bool = True) -> list[int]:
+    parts = value.split(",")
+    if not all(re.fullmatch(r"[+-]?\d+" if signed else r"\d+", part) for part in parts):
+        raise ValueError("invalid recurrence number")
+    numbers = [int(part) for part in parts]
+    if any(n == 0 or abs(n) > limit for n in numbers):
+        raise ValueError("recurrence number out of range")
+    return numbers
+
+
+def _validate_rrule(rule: dict[str, str]) -> None:
+    freq = rule.get("FREQ")
+    if freq not in ("DAILY", "WEEKLY", "MONTHLY", "YEARLY"):
+        raise ValueError("unsupported frequency")
+    parts = rule.keys() - {"FREQ", "INTERVAL", "COUNT", "UNTIL", "WKST"}
+    if "WKST" in rule and rule["WKST"] not in _ICS_WEEKDAYS:
+        raise ValueError("invalid week start")
+    if not parts:
+        return
+    if freq == "DAILY":
+        raise ValueError("daily BY parts")
+    if freq == "YEARLY":
+        if "BYMONTH" not in parts:
+            raise ValueError("yearly BY parts need BYMONTH")
+        _rrule_numbers(rule["BYMONTH"], 12, signed=False)
+        parts = parts - {"BYMONTH"}
+        if not parts:
+            raise ValueError("BYMONTH needs a monthly BY form")
+    if parts == {"BYDAY"} and freq == "WEEKLY":
+        if all(day in _ICS_WEEKDAYS for day in rule["BYDAY"].split(",")):
+            return
+    elif freq in ("MONTHLY", "YEARLY"):
+        if parts == {"BYMONTHDAY"}:
+            _rrule_numbers(rule["BYMONTHDAY"], 31)
+            return
+        if parts == {"BYDAY"}:
+            for day in rule["BYDAY"].split(","):
+                if day[-2:] not in _ICS_WEEKDAYS:
+                    raise ValueError("invalid weekday")
+                _rrule_numbers(day[:-2], 53)
+            return
+        if parts == {"BYDAY", "BYSETPOS"}:
+            if all(day in _ICS_WEEKDAYS for day in rule["BYDAY"].split(",")):
+                _rrule_numbers(rule["BYSETPOS"], 366)
+                return
+    raise ValueError("unsupported rule parts or combination")
+
+
+def _month_candidates(
+    start: date | datetime, year: int, month: int, rule: dict[str, str],
+) -> list[date | datetime]:
+    last_day = monthrange(year, month)[1]
+    if "BYMONTHDAY" in rule:
+        days = {
+            n if n > 0 else last_day + n + 1
+            for n in _rrule_numbers(rule["BYMONTHDAY"], 31)
+        }
+    elif "BYDAY" in rule:
+        days = set()
+        for entry in rule["BYDAY"].split(","):
+            weekday = _ICS_WEEKDAYS[entry[-2:]]
+            first = 1 + (weekday - date(year, month, 1).weekday()) % 7
+            matches = list(range(first, last_day + 1, 7))
+            if entry[:-2]:
+                ordinal = int(entry[:-2])
+                if abs(ordinal) <= len(matches):
+                    days.add(matches[ordinal - 1 if ordinal > 0 else ordinal])
+            else:
+                days.update(matches)
+    else:
+        days = {start.day}
+    return [
+        start.replace(year=year, month=month, day=day)
+        for day in sorted(days) if 1 <= day <= last_day
+    ]
+
+
+def _advance(start: date | datetime, rule_freq: str, interval: int) -> date | datetime | None:
+    try:
+        if rule_freq == "DAILY":
+            return start + timedelta(days=interval)
+        if rule_freq == "WEEKLY":
+            return start + timedelta(weeks=interval)
+        if rule_freq == "MONTHLY":
+            month = start.month - 1 + interval
+            year = start.year + month // 12
+            month = month % 12 + 1
             return start.replace(year=year, month=month)
-        except ValueError:
-            return None  # e.g. 31st in a shorter month; skip occurrence
-    if rule_freq == "YEARLY":
-        try:
+        if rule_freq == "YEARLY":
             return start.replace(year=start.year + interval)
-        except ValueError:
-            return None
+    except (ValueError, OverflowError):
+        return None
     return None
 
 
@@ -218,46 +298,56 @@ def expand_event(event: dict, window_start, window_end, default_tz: ZoneInfo) ->
         occurrences.append(start)
     else:
         freq = rule.get("FREQ", "")
-        if freq not in ("DAILY", "WEEKLY", "MONTHLY", "YEARLY"):
+        try:
+            _validate_rrule(rule)
+            interval = int(rule.get("INTERVAL", "1"))
+            count = int(rule["COUNT"]) if "COUNT" in rule else None
+            until = parse_dt(rule["UNTIL"], {}, default_tz)[0] if "UNTIL" in rule else None
+            if interval < 1 or (count is not None and count < 1):
+                raise ValueError("interval and count must be positive")
+        except ValueError:
+            rule_text = ";".join(f"{name}={value}" for name, value in rule.items())
             print(
-                f"warning: unsupported RRULE FREQ={freq!r} for "
+                f"warning: unsupported RRULE {rule_text} for "
                 f"{event.get('SUMMARY', '?')!r}, skipping",
                 file=sys.stderr,
             )
             return []
-        try:
-            interval = max(1, int(rule.get("INTERVAL", "1")))
-        except ValueError:
-            interval = 1
-        count = None
-        if "COUNT" in rule:
-            try:
-                count = int(rule["COUNT"])
-            except ValueError:
-                count = None
-        until = None
-        if "UNTIL" in rule:
-            try:
-                until, _ = parse_dt(rule["UNTIL"], {}, default_tz)
-            except ValueError:
-                until = None
-
         bydays = []
         if freq == "WEEKLY" and rule.get("BYDAY"):
-            bydays = [
-                _ICS_WEEKDAYS[d] for d in rule["BYDAY"].split(",")
-                if d in _ICS_WEEKDAYS
-            ]
+            bydays = sorted({_ICS_WEEKDAYS[d] for d in rule["BYDAY"].split(",")})
 
         current = start
+        # Periods use their first day so an empty month or year cannot shift the anchor.
+        if freq == "MONTHLY":
+            current = start.replace(day=1)
+        elif freq == "YEARLY":
+            current = start.replace(month=1, day=1)
         emitted = 0
         for _ in range(_MAX_RRULE_ITERATIONS):
             if count is not None and emitted >= count:
                 break
             candidates = [current]
-            if bydays:
+            if freq == "MONTHLY":
+                candidates = _month_candidates(start, current.year, current.month, rule)
+            elif freq == "YEARLY":
+                months = (
+                    sorted(set(_rrule_numbers(rule["BYMONTH"], 12, signed=False)))
+                    if "BYMONTH" in rule else [start.month]
+                )
+                candidates = [
+                    occ for month in months
+                    for occ in _month_candidates(start, current.year, month, rule)
+                ]
+            elif bydays:
                 week_base = current - timedelta(days=current.weekday())
-                candidates = [week_base + timedelta(days=d) for d in sorted(bydays)]
+                candidates = [week_base + timedelta(days=d) for d in bydays]
+            if "BYSETPOS" in rule:
+                candidates = sorted({
+                    candidates[n - 1 if n > 0 else n]
+                    for n in _rrule_numbers(rule["BYSETPOS"], 366)
+                    if abs(n) <= len(candidates)
+                })
             stop = False
             for occ in candidates:
                 if occ < start:
@@ -273,10 +363,7 @@ def expand_event(event: dict, window_start, window_end, default_tz: ZoneInfo) ->
                 break
             nxt = _advance(current, freq, interval)
             if nxt is None:
-                current = _advance(current, freq, interval * 2)
-                if current is None:
-                    break
-                continue
+                break
             current = nxt
             if _as_dt(current, default_tz) > window_end + duration:
                 break

@@ -53,9 +53,15 @@ equivalent published-ICS URLs.
 
 ## Limits
 
-- Recurring events: DAILY/WEEKLY/MONTHLY/YEARLY with INTERVAL, COUNT,
-  UNTIL, and weekly BYDAY are supported. Unsupported frequencies are
-  skipped with a stderr warning; other rule parts such as BYSETPOS are ignored.
+- Recurring events: DAILY without BY parts; WEEKLY without BY parts or with
+  plain BYDAY weekdays; MONTHLY without BY parts, with ordinal BYDAY entries
+  (such as `2TU,-1FR`), with plain BYDAY weekdays plus BYSETPOS, or with
+  BYMONTHDAY (positive or negative days). YEARLY supports no BY parts, or
+  BYMONTH plus one of those three monthly BY forms. On YEARLY, ordinal
+  BYDAY and BYMONTHDAY apply in each listed month; BYSETPOS selects from
+  the matching days of the whole year. All forms support INTERVAL, COUNT
+  and UNTIL. WKST is accepted and has no effect. Any other rule part or
+  combination skips the event with a stderr warning.
 - EXDATE excludes the named occurrences, including values on repeated lines
   and comma-separated lists. Excluded occurrences still count towards COUNT.
 - Moved occurrences: a VEVENT with RECURRENCE-ID suppresses the original

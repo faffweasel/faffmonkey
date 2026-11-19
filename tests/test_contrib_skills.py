@@ -2712,13 +2712,257 @@ END:VCALENDAR
         )
         assert occ == []  # Thursday
 
-    def test_unsupported_rrule_skipped(self, monkeypatch, tmp_path, capsys):
-        from zoneinfo import ZoneInfo
+    @pytest.mark.parametrize(("rule", "start", "end", "expected"), [
+        pytest.param("FREQ=MONTHLY;BYDAY=2TU", "20261110", "2027-02-01",
+                     ["2026-11-10", "2026-12-08", "2027-01-12"], id="second-tuesday"),
+        pytest.param("FREQ=MONTHLY;BYDAY=TU;BYSETPOS=2", "20261110", "2027-02-01",
+                     ["2026-11-10", "2026-12-08", "2027-01-12"], id="second-tuesday-setpos"),
+        pytest.param("FREQ=MONTHLY;BYDAY=-1FR", "20261127", "2027-01-01",
+                     ["2026-11-27", "2026-12-25"], id="last-friday"),
+        pytest.param("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1",
+                     "20261130", "2027-03-01",
+                     ["2026-11-30", "2026-12-31", "2027-01-29", "2027-02-26"],
+                     id="last-weekday"),
+        pytest.param("FREQ=MONTHLY;BYDAY=5TU", "20261229", "2027-04-01",
+                     ["2026-12-29", "2027-03-30"], id="missing-fifth-tuesday"),
+        pytest.param("FREQ=MONTHLY;BYDAY=TU;BYSETPOS=5", "20261229", "2027-04-01",
+                     ["2026-12-29", "2027-03-30"], id="setpos-out-of-range"),
+        pytest.param("FREQ=MONTHLY;BYDAY=TU;BYSETPOS=-5", "20261201", "2027-04-01",
+                     ["2026-12-01", "2027-03-02"], id="negative-setpos-out-of-range"),
+        pytest.param("FREQ=MONTHLY;BYMONTHDAY=-1", "20261130", "2027-03-01",
+                     ["2026-11-30", "2026-12-31", "2027-01-31", "2027-02-28"],
+                     id="last-day"),
+        pytest.param("FREQ=MONTHLY;BYMONTHDAY=31", "20270131", "2027-06-01",
+                     ["2027-01-31", "2027-03-31", "2027-05-31"], id="missing-day-31"),
+        pytest.param("FREQ=MONTHLY;BYMONTHDAY=15,2,2", "20261102", "2027-02-01",
+                     ["2026-11-02", "2026-11-15", "2026-12-02", "2026-12-15",
+                      "2027-01-02", "2027-01-15"], id="multiple-month-days"),
+        pytest.param("FREQ=MONTHLY;BYMONTHDAY=-31", "20270101", "2027-06-01",
+                     ["2027-01-01", "2027-03-01", "2027-05-01"],
+                     id="missing-negative-month-day"),
+        pytest.param("FREQ=MONTHLY;BYDAY=-1SU,1SU,1SU", "20261129", "2027-02-01",
+                     ["2026-11-29", "2026-12-06", "2026-12-27", "2027-01-03", "2027-01-31"],
+                     id="ordinal-list-no-start-before-dtstart"),
+        pytest.param("FREQ=MONTHLY;BYDAY=SU;BYSETPOS=-1,1,1", "20261129", "2027-02-01",
+                     ["2026-11-29", "2026-12-06", "2026-12-27", "2027-01-03", "2027-01-31"],
+                     id="setpos-list-no-start-before-dtstart"),
+        pytest.param("FREQ=YEARLY;BYMONTH=11;BYDAY=4TH", "20261126", "2028-01-01",
+                     ["2026-11-26", "2027-11-25"], id="yearly-fourth-thursday"),
+        pytest.param("FREQ=YEARLY;BYMONTH=9;BYMONTHDAY=-1", "20260930", "2028-01-01",
+                     ["2026-09-30", "2027-09-30"], id="yearly-last-month-day"),
+        pytest.param("FREQ=YEARLY;BYMONTH=12,11,11;BYDAY=2TU", "20261110", "2028-01-01",
+                     ["2026-11-10", "2026-12-08", "2027-11-09", "2027-12-14"],
+                     id="yearly-multiple-months"),
+        pytest.param("FREQ=YEARLY;BYMONTH=11,12;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1",
+                     "20261231", "2028-01-01",
+                     ["2026-12-31", "2027-12-31"], id="yearly-setpos-whole-year"),
+        pytest.param("FREQ=YEARLY;BYMONTH=11,12;BYDAY=TU;BYSETPOS=1,-1",
+                     "20261103", "2028-01-01",
+                     ["2026-11-03", "2026-12-29", "2027-11-02", "2027-12-28"],
+                     id="yearly-first-and-last-tuesday"),
+        pytest.param("FREQ=YEARLY;BYMONTH=12,11,11;BYDAY=TU;BYSETPOS=-1,1,1",
+                     "20261103", "2028-01-01",
+                     ["2026-11-03", "2026-12-29", "2027-11-02", "2027-12-28"],
+                     id="yearly-setpos-date-order"),
+        pytest.param("FREQ=YEARLY;BYMONTH=11;BYDAY=TH;BYSETPOS=4",
+                     "20261126", "2028-01-01", ["2026-11-26", "2027-11-25"],
+                     id="yearly-single-month-setpos"),
+        pytest.param("FREQ=YEARLY;BYMONTH=11,12;BYDAY=TU;BYSETPOS=6",
+                     "20261208", "2028-01-01", ["2026-12-08", "2027-12-07"],
+                     id="yearly-position-beyond-one-month"),
+        pytest.param("FREQ=YEARLY;BYMONTH=2,9;BYMONTHDAY=-1", "20260930", "2028-01-01",
+                     ["2026-09-30", "2027-02-28", "2027-09-30"],
+                     id="yearly-no-month-before-dtstart"),
+        pytest.param("FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29", "20240229", "2033-01-01",
+                     ["2024-02-29", "2028-02-29", "2032-02-29"], id="yearly-leap-day"),
+        pytest.param("FREQ=DAILY", "20261110", "2026-11-13",
+                     ["2026-11-10", "2026-11-11", "2026-11-12"], id="daily-no-by"),
+        pytest.param("FREQ=WEEKLY", "20261110", "2026-11-25",
+                     ["2026-11-10", "2026-11-17", "2026-11-24"], id="weekly-no-by"),
+        pytest.param("FREQ=MONTHLY", "20270131", "2027-06-01",
+                     ["2027-01-31", "2027-03-31", "2027-05-31"], id="monthly-no-by"),
+        pytest.param("FREQ=YEARLY", "20240229", "2033-01-01",
+                     ["2024-02-29", "2028-02-29", "2032-02-29"], id="yearly-no-by"),
+    ])
+    @pytest.mark.parametrize("all_day", [False, True], ids=["timed", "all-day"])
+    def test_supported_rrule_dates(
+        self, monkeypatch, tmp_path, capsys, rule, start, end, expected, all_day,
+    ):
+        """Supported rules yield calendar dates in order, without duplicates or invalid days."""
+        cal = self._import(monkeypatch, tmp_path)
+        tz = ZoneInfo("Europe/London")
+        dtstart = f";VALUE=DATE:{start}" if all_day else f";TZID=Europe/London:{start}T090000"
+        text = f"BEGIN:VEVENT\nSUMMARY:Recurring\nDTSTART{dtstart}\nRRULE:{rule}\nEND:VEVENT\n"
+        event = cal.parse_ics(text, tz)[0]
+        window_start = datetime(int(start[:4]), 1, 1, tzinfo=tz)
+        window_end = datetime.fromisoformat(end).replace(tzinfo=tz)
+        occurrences = cal.expand_event(event, window_start, window_end, tz)
+        assert [occ["start"].date().isoformat() for occ in occurrences] == expected
+        assert all(occ["start"].hour == (0 if all_day else 9) for occ in occurrences)
+        assert all(occ["start"].tzinfo == tz and occ["all_day"] is all_day for occ in occurrences)
+        assert capsys.readouterr().err == ""
+
+    @pytest.mark.parametrize(("rule", "start", "window_start", "end", "expected"), [
+        pytest.param("FREQ=MONTHLY;INTERVAL=2;BYDAY=2TU", "20261110", "2026-11-01", "2027-02-01",
+                     ["2026-11-10", "2027-01-12"], id="month-interval"),
+        pytest.param("FREQ=MONTHLY;COUNT=2;BYDAY=2TU", "20261110", "2026-11-01", "2027-02-01",
+                     ["2026-11-10", "2026-12-08"], id="month-count"),
+        pytest.param("FREQ=MONTHLY;COUNT=2;BYDAY=2TU", "20261110", "2026-12-01", "2027-02-01",
+                     ["2026-12-08"], id="count-from-dtstart-before-window"),
+        pytest.param("FREQ=MONTHLY;UNTIL=20261208T090000Z;BYDAY=TU;BYSETPOS=2",
+                     "20261110", "2026-11-01", "2027-02-01",
+                     ["2026-11-10", "2026-12-08"], id="until-inclusive"),
+        pytest.param("FREQ=MONTHLY;UNTIL=20261208T085959Z;BYDAY=2TU",
+                     "20261110", "2026-11-01", "2027-02-01", ["2026-11-10"],
+                     id="until-before-occurrence"),
+        pytest.param("FREQ=MONTHLY;UNTIL=20261208;BYMONTHDAY=8",
+                     "20261108", "2026-11-01", "2027-02-01",
+                     ["2026-11-08", "2026-12-08"], id="until-date"),
+        pytest.param("FREQ=MONTHLY;COUNT=2;BYDAY=5TU", "20261229", "2026-12-01", "2027-05-01",
+                     ["2026-12-29", "2027-03-30"], id="empty-month-does-not-count"),
+        pytest.param("FREQ=MONTHLY;INTERVAL=2;COUNT=3;BYMONTHDAY=31",
+                     "20261231", "2026-12-01", "2027-10-01",
+                     ["2026-12-31", "2027-08-31"], id="empty-month-keeps-interval-anchor"),
+        pytest.param("FREQ=YEARLY;INTERVAL=2;BYMONTH=9;BYMONTHDAY=-1",
+                     "20260930", "2026-01-01", "2030-01-01",
+                     ["2026-09-30", "2028-09-30"], id="year-interval"),
+        pytest.param("FREQ=YEARLY;COUNT=3;BYMONTH=11,12;BYDAY=2TU",
+                     "20261110", "2026-01-01", "2029-01-01",
+                     ["2026-11-10", "2026-12-08", "2027-11-09"], id="year-count-occurrences"),
+        pytest.param("FREQ=YEARLY;UNTIL=20271130T090000Z;BYMONTH=11,12;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1",
+                     "20261231", "2026-01-01", "2029-01-01",
+                     ["2026-12-31"], id="year-until-before-selected-day"),
+        pytest.param("FREQ=YEARLY;UNTIL=20271231T090000Z;BYMONTH=11,12;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1",
+                     "20261231", "2026-01-01", "2029-01-01",
+                     ["2026-12-31", "2027-12-31"], id="year-setpos-until-inclusive"),
+        pytest.param("FREQ=YEARLY;COUNT=3;BYMONTH=11,12;BYDAY=TU;BYSETPOS=1,-1",
+                     "20261103", "2026-01-01", "2029-01-01",
+                     ["2026-11-03", "2026-12-29", "2027-11-02"], id="year-setpos-count"),
+        pytest.param("FREQ=YEARLY;BYMONTH=11,12;BYDAY=TU;BYSETPOS=1,-1;COUNT=2",
+                     "20261229", "2026-01-01", "2029-01-01",
+                     ["2026-12-29", "2027-11-02"], id="year-setpos-before-dtstart-filter"),
+        pytest.param("FREQ=MONTHLY;INTERVAL=2;COUNT=10;BYDAY=1SU,-1SU",
+                     "19970907", "1997-09-01", "1998-07-01",
+                     ["1997-09-07", "1997-09-28", "1997-11-02", "1997-11-30", "1998-01-04",
+                      "1998-01-25", "1998-03-01", "1998-03-29", "1998-05-03", "1998-05-31"],
+                     id="rfc-5545-first-and-last-sunday"),
+        pytest.param("FREQ=MONTHLY;BYMONTHDAY=15,30;COUNT=5",
+                     "20070115", "2007-01-01", "2007-05-01",
+                     ["2007-01-15", "2007-01-30", "2007-02-15", "2007-03-15", "2007-03-30"],
+                     id="rfc-5545-invalid-date"),
+    ])
+    def test_rrule_limits_and_intervals(
+        self, monkeypatch, tmp_path, rule, start, window_start, end, expected,
+    ):
+        """Intervals stay anchored to DTSTART and limits count occurrences before filtering."""
+        cal = self._import(monkeypatch, tmp_path)
+        tz = ZoneInfo("Europe/London")
+        text = (
+            f"BEGIN:VEVENT\nDTSTART;TZID=Europe/London:{start}T090000\n"
+            f"RRULE:{rule}\nEND:VEVENT\n"
+        )
+        event = cal.parse_ics(text, tz)[0]
+        occurrences = cal.expand_event(
+            event, datetime.fromisoformat(window_start).replace(tzinfo=tz),
+            datetime.fromisoformat(end).replace(tzinfo=tz), tz,
+        )
+        assert [occ["start"].date().isoformat() for occ in occurrences] == expected
+
+    def test_monthly_setpos_keeps_local_time_across_clock_change(self, monkeypatch, tmp_path):
+        """A monthly wall-clock time keeps its timezone while its UTC offset changes."""
+        cal = self._import(monkeypatch, tmp_path)
+        tz = ZoneInfo("America/New_York")
+        text = (
+            "BEGIN:VEVENT\nDTSTART;TZID=America/New_York:19970904T090000\n"
+            "RRULE:FREQ=MONTHLY;COUNT=3;BYDAY=TU,WE,TH;BYSETPOS=3\nEND:VEVENT\n"
+        )
+        event = cal.parse_ics(text, tz)[0]
+        occurrences = cal.expand_event(
+            event, datetime(1997, 9, 1, tzinfo=tz), datetime(1997, 12, 1, tzinfo=tz), tz,
+        )
+        assert [occ["start"].isoformat() for occ in occurrences] == [
+            "1997-09-04T09:00:00-04:00", "1997-10-07T09:00:00-04:00", "1997-11-06T09:00:00-05:00",
+        ]
+        assert all(occ["start"].tzinfo == tz for occ in occurrences)
+
+    def test_monthly_timed_exdate_and_recurrence_id(self, monkeypatch, tmp_path):
+        """Timed monthly exceptions match instants after a clock change without extending COUNT."""
+        cal = self._import(monkeypatch, tmp_path)
+        text = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:monthly@example.test
+SUMMARY:Monthly
+DTSTART;TZID=Europe/London:20270209T090000
+RRULE:FREQ=MONTHLY;BYDAY=2TU;COUNT=4
+EXDATE:20270413T080000Z
+END:VEVENT
+BEGIN:VEVENT
+UID:monthly@example.test
+RECURRENCE-ID:20270511T080000Z
+DTSTART;TZID=Europe/London:20270512T110000
+DTEND;TZID=Europe/London:20270512T113000
+SUMMARY:Moved
+END:VEVENT
+END:VCALENDAR
+"""
+        listed = {
+            day: self._events_for_ics(cal, text, day, "Europe/London")
+            for day in ("2027-02-09", "2027-03-09", "2027-04-13", "2027-05-11",
+                        "2027-05-12", "2027-06-08")
+        }
+        assert [len(events) for events in listed.values()] == [1, 1, 0, 0, 1, 0]
+        moved = listed["2027-05-12"][0]
+        assert moved["summary"] == "Moved"
+        assert moved["start"].isoformat() == "2027-05-12T11:00:00+01:00"
+        assert moved["end"].isoformat() == "2027-05-12T11:30:00+01:00"
+
+    @pytest.mark.parametrize("rule", [
+        "FREQ=DAILY", "FREQ=WEEKLY;BYDAY=MO", "FREQ=MONTHLY;BYDAY=2TU",
+        "FREQ=YEARLY;BYMONTH=11;BYDAY=4TH",
+    ])
+    def test_wkst_accepted_without_effect(self, monkeypatch, tmp_path, capsys, rule):
+        """WKST is accepted for every supported frequency without changing its dates."""
+        cal = self._import(monkeypatch, tmp_path)
+        tz = ZoneInfo("UTC")
+        results = []
+        for suffix in ("", ";WKST=SU"):
+            text = (
+                "BEGIN:VEVENT\nSUMMARY:Recurring\nDTSTART:20261102T090000Z\n"
+                f"RRULE:{rule};COUNT=4{suffix}\nEND:VEVENT\n"
+            )
+            event = cal.parse_ics(text, tz)[0]
+            results.append(cal.expand_event(
+                event, datetime(2026, 11, 1, tzinfo=tz), datetime(2030, 1, 1, tzinfo=tz), tz,
+            ))
+        assert len(results[0]) == 4
+        assert results[0] == results[1]
+        assert capsys.readouterr().err == ""
+
+    @pytest.mark.parametrize("rule", [
+        "FREQ=HOURLY", "FREQ=MONTHLY;BYDAY=2TU;BYHOUR=9", "FREQ=DAILY;BYDAY=MO",
+        "BYHOUR=9;BYDAY=2TU;FREQ=MONTHLY",
+        "FREQ=MONTHLY;BYDAY=2TU;INTERVAL=0", "FREQ=MONTHLY;BYDAY=2TU;INTERVAL=x",
+        "FREQ=MONTHLY;BYDAY=2TU;COUNT=0", "FREQ=MONTHLY;BYDAY=2TU;COUNT=x",
+        "FREQ=MONTHLY;BYDAY=2TU;UNTIL=x",
+        "FREQ=MONTHLY;BYDAY=1MO,TU", "FREQ=YEARLY;BYMONTH=6", "FREQ=MONTHLY;BYDAY=TU",
+        "FREQ=YEARLY;BYDAY=2TU", "FREQ=WEEKLY;BYDAY=2TU", "FREQ=WEEKLY;BYMONTHDAY=5",
+        "FREQ=MONTHLY;BYDAY=2TU;BYSETPOS=2", "FREQ=MONTHLY;BYMONTHDAY=5;BYDAY=1MO",
+        "FREQ=MONTHLY;BYMONTH=6;BYDAY=2TU", "FREQ=YEARLY;BYMONTH=6;BYDAY=TU",
+        "FREQ=YEARLY;BYMONTH=6;BYDAY=2TU;BYMONTHDAY=9", "FREQ=DAILY;X-UNKNOWN=1",
+        "FREQ=MONTHLY;BYMONTHDAY=0", "FREQ=MONTHLY;BYMONTHDAY=32",
+        "FREQ=MONTHLY;BYDAY=0TU", "FREQ=MONTHLY;BYDAY=54TU", "FREQ=MONTHLY;BYDAY=2XX",
+        "FREQ=MONTHLY;BYDAY=TU;BYSETPOS=0", "FREQ=MONTHLY;BYDAY=TU;BYSETPOS=367",
+        "FREQ=YEARLY;BYMONTH=13;BYMONTHDAY=1", "FREQ=MONTHLY;BYMONTHDAY=last",
+        "FREQ=WEEKLY;BYDAY=MO,XX", "FREQ=MONTHLY;BYDAY=", "FREQ=MONTHLY;BYMONTHDAY=",
+    ])
+    def test_unsupported_rrule_skipped(self, monkeypatch, tmp_path, capsys, rule):
+        """Unsupported parts, combinations and values skip the event with an identifying warning."""
         cal = self._import(monkeypatch, tmp_path)
         text = (
             "BEGIN:VEVENT\nSUMMARY:Odd\n"
             "DTSTART:20260805T070000Z\n"
-            "RRULE:FREQ=HOURLY\n"
+            f"RRULE:{rule}\n"
             "END:VEVENT\n"
         )
         event = cal.parse_ics(text, ZoneInfo("UTC"))[0]
@@ -2726,7 +2970,11 @@ END:VCALENDAR
             event, *self._window("2026-08-05"), ZoneInfo("UTC"),
         )
         assert occ == []
-        assert "unsupported RRULE" in capsys.readouterr().err
+        warning = capsys.readouterr().err
+        assert len(warning.splitlines()) == 1
+        assert "unsupported RRULE" in warning and "Odd" in warning and "skipping" in warning
+        assert rule in warning
+        assert "{" not in warning
 
     def test_file_calendar_and_day_filtering(self, monkeypatch, tmp_path):
         cal = self._import(monkeypatch, tmp_path)
