@@ -303,6 +303,7 @@ class VoiceConfig:
     synthesiser_voice: str = "alloy"
     api_key_env: str = ""
     base_url: str = "https://api.openai.com/v1"
+    allow_insecure: bool = False
 
 
 @dataclass
@@ -525,7 +526,11 @@ def _parse_voice(raw: dict | None) -> VoiceConfig:
             f"[A-Z][A-Z0-9_]*_(API_KEY|TOKEN|SECRET)"
         )
     base_url = raw.get("base_url", defaults.base_url)
-    url_err = validate_base_url(base_url)
+    allow_insecure_raw = raw.get("allow_insecure", False)
+    if isinstance(allow_insecure_raw, str):
+        raise ConfigError("voice: allow_insecure must be true or false, not a string")
+    allow_insecure = bool(allow_insecure_raw)
+    url_err = validate_base_url(base_url, allow_insecure=allow_insecure)
     if url_err is not None:
         raise ConfigError(f"voice: {url_err}")
     return VoiceConfig(
@@ -538,6 +543,7 @@ def _parse_voice(raw: dict | None) -> VoiceConfig:
         synthesiser_voice=raw.get("synthesiser_voice", defaults.synthesiser_voice),
         api_key_env=api_key_env,
         base_url=base_url,
+        allow_insecure=allow_insecure,
     )
 
 

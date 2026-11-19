@@ -320,11 +320,17 @@ and cannot be overridden.
 | `synthesiser`, `synthesiser_module`, `synthesiser_model`, `synthesiser_voice` | `""`, `""`, `"tts-1"`, `"alloy"` |
 | `api_key_env` | `""` |
 | `base_url` | `"https://api.openai.com/v1"` |
+| `allow_insecure` | `false` |
 
 Written by `faff setup voice`. Either side can be configured alone.
 An empty or absent `api_key_env` sends no key (no `Authorization` header),
 for servers that need none. A named variable with no value in the runtime
 environment is a startup error.
+
+`allow_insecure: true` permits a plain `http://` base URL to any host,
+including another Compose service or a LAN machine. When absent or
+`false`, HTTP is allowed only for `localhost`, `127.0.0.1`, `::1` and
+`host.docker.internal`. String values are rejected; use a JSON boolean.
 
 ## Data root
 

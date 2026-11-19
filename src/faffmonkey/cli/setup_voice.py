@@ -39,6 +39,11 @@ def run_setup_voice(
 
     base_url = _read_input("API base URL", "https://api.openai.com/v1")
     url_err = validate_base_url(base_url)
+    allow_insecure = False
+    if url_err is not None and validate_base_url(base_url, allow_insecure=True) is None:
+        allow_insecure = _confirm(f"Allow plain http to {urlsplit(base_url).hostname}?")
+        if allow_insecure:
+            url_err = None
     if url_err is not None:
         print(f"  Invalid base URL: {url_err}")
         raise SystemExit(1)
@@ -62,6 +67,8 @@ def run_setup_voice(
         print(f"  Saved to {env_path}")
 
     voice: dict = {"base_url": base_url}
+    if allow_insecure:
+        voice["allow_insecure"] = True
     if api_key_env:
         voice["api_key_env"] = api_key_env
 

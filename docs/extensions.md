@@ -139,7 +139,10 @@ docker compose up -d
 
 1. Asks which sides to enable: transcription, synthesis, or both.
 2. Asks for the API base URL (default `https://api.openai.com/v1`; any
-   OpenAI-compatible audio endpoint works).
+   OpenAI-compatible audio endpoint works). For a plain `http://` URL
+   to a non-local host, asks whether to allow plain HTTP to that host.
+   Yes writes `allow_insecure: true`; no stops without writing anything.
+   HTTPS and local HTTP URLs do not trigger this question.
 3. Asks for the API key env var name. For the host `api.openai.com`,
    Enter selects `OPENAI_API_KEY`; for any other host, Enter means no
    key. A named variable prompts for the key unless `state/.env` already

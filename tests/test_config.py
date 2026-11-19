@@ -1232,6 +1232,7 @@ class TestVoiceConfig:
         assert config.voice.synthesiser_voice == "alloy"
         assert config.voice.api_key_env == ""
         assert config.voice.base_url == "https://api.openai.com/v1"
+        assert config.voice.allow_insecure is False
 
     def test_parses_voice_section(self, tmp_path, valid_config_data):
         valid_config_data["voice"] = {
@@ -1279,11 +1280,38 @@ class TestVoiceConfig:
         with pytest.raises(ConfigError, match="transcriber must be a string"):
             load_config(path)
 
-    def test_insecure_base_url_rejected(self, tmp_path, valid_config_data):
-        valid_config_data["voice"] = {"base_url": "http://remote.example.com/v1"}
+    @pytest.mark.parametrize("base_url", [
+        "http://speaches:8000/v1", "http://192.168.1.10:8000/v1",
+    ])
+    @pytest.mark.parametrize("opt_in", [{}, {"allow_insecure": False}])
+    def test_insecure_base_url_rejected(self, tmp_path, valid_config_data, base_url, opt_in):
+        valid_config_data["voice"] = {"base_url": base_url, **opt_in}
         path = tmp_path / "config.json"
         path.write_text(json.dumps(valid_config_data))
-        with pytest.raises(ConfigError, match="voice:"):
+        with pytest.raises(ConfigError, match="voice: http://.*only allowed for localhost"):
+            load_config(path)
+
+    @pytest.mark.parametrize("base_url", [
+        "http://speaches:8000/v1", "http://192.168.1.10:8000/v1",
+    ])
+    def test_insecure_base_url_allowed_with_opt_in(self, tmp_path, valid_config_data, base_url):
+        valid_config_data["voice"] = {"base_url": base_url, "allow_insecure": True}
+        path = tmp_path / "config.json"
+        path.write_text(json.dumps(valid_config_data))
+
+        config = load_config(path)
+
+        assert config.voice.base_url == base_url
+        assert config.voice.allow_insecure is True
+
+    @pytest.mark.parametrize("value", ["true", "false", ""])
+    def test_string_allow_insecure_rejected(self, tmp_path, valid_config_data, value):
+        valid_config_data["voice"] = {"allow_insecure": value}
+        path = tmp_path / "config.json"
+        path.write_text(json.dumps(valid_config_data))
+        with pytest.raises(
+            ConfigError, match="voice: allow_insecure must be true or false, not a string",
+        ):
             load_config(path)
 
     def test_schema_warning_for_non_object_voice(self):
