@@ -67,8 +67,8 @@ MAX_TURN_DURATION = 3600
 # grow into a megabyte of base64 per turn.
 MAX_REQUEST_IMAGES = 4
 EMPTY_RESPONSE_RETRIES = 3
-# /model validates the name: a slot pointing at a model that does not
-# resolve stops every cron job listed after it.
+# /model names come from chat messages and are saved to state/config.json,
+# so validate their format before changing the slot.
 _MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
 EMPTY_RESPONSE_NUDGE = "[Runtime notice, not from the user: your last turn had no visible response. Please continue.]"
 
@@ -215,8 +215,8 @@ def _handle_model(args: str, config: Config, state_dir: Path | None = None) -> s
     if not _MODEL_NAME_RE.match(new_model):
         return (
             f"Invalid model name {new_model!r}. Nothing was changed. "
-            f"A slot pointing at a model that does not resolve stops every "
-            f"cron job listed after it."
+            "A model name starts with a letter or digit and uses only "
+            "letters, digits and . _ : / -"
         )
 
     old_model = mc.model

@@ -141,13 +141,39 @@ class TestSlashCommands:
         assert "llama3" in result
         assert "ollama-local" in result
 
-    def test_model_switch(self):
+    @pytest.mark.parametrize("model", ["gpt-4o", "qwen3:cloud"])
+    def test_model_switch(self, model):
         config = _make_config()
         with patch("faffmonkey.cli.setup_provider.detect_context_window", return_value=None):
-            result = _slash_command("/model main gpt-4o", config, lambda: None)
+            result = _slash_command(f"/model main {model}", config, lambda: None)
         assert result is not None
-        assert "gpt-4o" in result
-        assert config.models["main"].model == "gpt-4o"
+        assert model in result
+        assert config.models["main"].model == model
+
+    def test_model_invalid_name_explains_format_without_changing_state(self, tmp_path):
+        """An invalid name gives format guidance and preserves the slot and config file."""
+        config = _make_config()
+        original_slot = dataclasses.replace(config.models["main"])
+        config_path = tmp_path / "config.json"
+        config_path.write_text(json.dumps({"models": {"main": {
+            "provider": original_slot.provider,
+            "model": original_slot.model,
+            "base_url": original_slot.base_url,
+        }}}))
+        original_bytes = config_path.read_bytes()
+
+        result = _slash_command(
+            "/model main gpt@4o", config, lambda: None, state_dir=tmp_path,
+        )
+
+        assert result == (
+            "Invalid model name 'gpt@4o'. Nothing was changed. "
+            "A model name starts with a letter or digit and uses only "
+            "letters, digits and . _ : / -"
+        )
+        assert "cron" not in result.lower()
+        assert config.models["main"] == original_slot
+        assert config_path.read_bytes() == original_bytes
 
     def test_model_switch_unknown_slot(self):
         config = _make_config()
