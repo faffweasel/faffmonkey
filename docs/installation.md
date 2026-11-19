@@ -21,36 +21,38 @@ The checkout is only code: your data lives in the data root, `$FAFF_HOME`
 ### File ownership
 
 The container runs as uid 1000, not root, so everything it writes to
-the `workspace/` and `state/` bind mounts is owned by uid 1000 on the
-host. If your user is not 1000:1000, set `FAFF_UID` and `FAFF_GID` for
-every compose command, either in the shell or in a `.env` file next to
-`docker-compose.yml` (that file holds `FAFF_UID`, `FAFF_GID` and
-`FAFF_HOME`, is read by compose and by `./bin/faff`, and is separate
-from `state/.env`):
+the data root is owned by uid 1000 on the host. If your user is not
+1000:1000, set `FAFF_UID` and `FAFF_GID` for every compose command,
+either in the shell or, from the checkout, in the `.env` file next to
+`docker-compose.yml`:
 
 ```bash
 echo "FAFF_UID=$(id -u)" >> .env
 echo "FAFF_GID=$(id -g)" >> .env
 ```
 
-Create the data-root directories before the first compose command (the
-`mkdir -p` in the quickstart), so compose never has to create them as
-root. If an older run already left root-owned files behind, repair them
-once with `sudo chown -R $(id -u):$(id -g) ~/.faffmonkey`.
+That file holds `FAFF_UID`, `FAFF_GID` and `FAFF_HOME`, is read by
+compose and by `./bin/faff`, and is separate from `state/.env`. Files
+you add to the data root as that user stay writable by the agent.
+
+If an earlier run left root-owned files behind, repair them once with
+`sudo chown -R $(id -u):$(id -g) ~/.faffmonkey`, or your `FAFF_HOME`.
 
 ### Build and initialise
 
-Configure file ownership as described above before running these commands.
-Create the data-root directories yourself so Docker does not create
-them as root.
-
-To use another data root, set `FAFF_HOME=/absolute/path` in the checkout's
-`.env` before running these commands. Replace `~/.faffmonkey` in the
-directory-creation command with that path. All four are bind mounts;
-one you have not created is created by Docker as root and the container
-cannot write to it. Both compose and `./bin/faff` read the file. A
-relative path resolves against the checkout, which is exactly where
+To use another data root, set `FAFF_HOME=/absolute/path` in the
+checkout's `.env` and use that path in place of `~/.faffmonkey` below.
+A relative path resolves against the checkout, which is exactly where
 data must not live.
+
+Create the four data-root directories yourself. They are bind mounts,
+and Docker creates a missing one as root, which the container cannot
+write to.
+
+If your LLM is Ollama on this machine, make it reachable from the
+container before `faff setup provider`: it must listen on an address
+the container reaches, never `0.0.0.0`
+([Local Ollama](configuration.md#local-ollama)).
 
 ```bash
 mkdir -p ~/.faffmonkey/{workspace,state,extensions,backups}
@@ -59,41 +61,43 @@ docker compose run --rm faffmonkey faff init
 docker compose run --rm faffmonkey faff setup provider
 ```
 
-### Several agents on one machine
+`faff init` asks for the timezone (detected and confirmed; in the
+container detection fails, so type a city or zone name), the
+heartbeat's active hours (the window in which it may message you),
+your name, the agent's name, its role, one thing the agent should
+remember about you, and your city and country. Enter skips every other
+question. A skipped name or memory answer leaves a placeholder to edit
+later; a skipped role is written as "personal assistant". City and
+country are asked only when `workspace/config/location.json` is
+missing; skipping the city writes no location file, and skipping the
+country leaves it out.
 
-One checkout and one data root per agent. Clone into directories with
-different names (compose names the container, image and network after
-the directory), give each checkout's `.env` its own absolute
-`FAFF_HOME`, and run every command for that agent from its own
-checkout. Nothing is shared: each container sees only its own four
-mounts, and each `./bin/faff` writes only to its own data root.
-
-`faff init` asks a short setup: timezone (detected and confirmed),
-the heartbeat's active hours (the window in which it may
-message you), your name, the agent's name, its role, one thing the
-agent should remember about you, and your city and country. The city and
-country questions are asked only when `workspace/config/location.json`
-is missing. Enter skips them; skipping the city writes no location file,
-and skipping the country leaves it out. Every question can be skipped with
-Enter except the timezone when detection fails, as in the container:
-you must type a city or zone name. Skipped identity answers leave template placeholders to
-edit later. Re-running init offers the
-configured values as defaults and never touches identity files that
-already exist.
+Re-running init offers the configured values as defaults and asks only
+for identity files that are missing. It keeps every existing file,
+except that built-in skills you have not changed are updated,
+`state/config.json` gets the timezone and active hours you answer, and
+an unreadable `config.json` is kept as `config.json.corrupt` and
+replaced.
 
 `faff setup provider` walks through LLM provider configuration and
-writes the `main`, `cheap` and `vision` model slots. See
-[configuration.md](configuration.md) for what it writes and how to
-change it.
+writes the `main`, `cheap` and `vision` model slots
+([Provider setup](configuration.md#provider-setup)).
+
+### Terminal only
+
+```bash
+docker compose run --rm faffmonkey faff chat
+```
+
+The same agent and conversation as the channels, in your terminal.
+Cron, the heartbeat and nightly rollover run only under `faff run`,
+which needs a channel.
 
 ### Channels
 
-`faff run` needs at least one channel. The wizards run on the host, not
-in the container: they copy the extension module into
-`$FAFF_HOME/extensions/` (which the container mounts read-only) and add
-its pip dependency to `$FAFF_HOME/requirements.extra.txt`, mirroring it
-into the checkout for `docker compose build` to pick up. Run inside the container they detect the read-only
-mount and refuse with this guidance.
+`faff run` needs at least one channel. The wizards run on the host:
+they install the extension into the data root's `extensions/`, which
+the container mounts read-only, and refuse when run inside it.
 
 ```bash
 ./bin/faff setup telegram   # Telegram
@@ -102,10 +106,10 @@ docker compose build        # rebuild so the image installs the dependency
 ```
 
 Each wizard walks through creating the bot, validates its token, asks
-for your user id and configures access. It also adds any missing default
-jobs; see [Cron](operating.md#cron) for their schedules and behaviour.
-Discord replies in guild channels are visible to everyone in the channel.
-See [Extensions](extensions.md) for the wizard steps.
+for your user id and configures access ([Telegram](extensions.md#telegram),
+[Discord](extensions.md#discord)). It also adds any missing default
+jobs (heartbeat, morning and preconscious-decay); see
+[Cron](operating.md#cron).
 
 ### Web search (optional)
 
@@ -114,10 +118,8 @@ See [Extensions](extensions.md) for the wizard steps.
 ```
 
 Enables the `web_search` tool via Brave Search; needs a Brave API key
-(brave.com/search/api) but no extra pip packages.
-
-After setup, run `docker compose up -d` to reload
-the agent with the updated configuration and API key. No rebuild is needed.
+(brave.com/search/api). No rebuild; if the agent is already running,
+`docker compose up -d` applies it.
 
 ### Voice (optional)
 
@@ -126,39 +128,38 @@ the agent with the updated configuration and API key. No rebuild is needed.
 ```
 
 Voice notes on Telegram and Discord are transcribed before the agent
-sees them, and replies to voice notes are spoken back. Uses an
-OpenAI-compatible API (Whisper-style transcription, TTS-style
-synthesis); needs an API key but no extra pip packages.
-
-After setup, run `docker compose up -d` to reload
-the agent with the updated configuration and API key. No rebuild is needed.
+sees them, and replies to voice notes are spoken back, up to their
+first 4,096 characters. Uses an OpenAI-compatible API (Whisper-style
+transcription, TTS-style synthesis) and needs an API key. No rebuild;
+if the agent is already running, `docker compose up -d` applies it.
 
 ### Embeddings (optional)
 
-Run setup in the container, where memory-search reaches the embedding
+With embeddings, memory-search (the built-in skill the agent searches
+its memory with) finds passages by meaning as well as by keyword. Run
+setup in the container, where memory-search reaches the embedding
 server from:
 
 ```bash
-docker compose exec faffmonkey faff setup embeddings
+docker compose run --rm faffmonkey faff setup embeddings
 ```
 
-Before the first start, use
-`docker compose run --rm faffmonkey faff setup embeddings` instead.
-For local Ollama, first follow [Local Ollama](configuration.md#local-ollama)
-to make the host server reachable from the container and pull an embedding
+Once the agent is running, use
+`docker compose exec faffmonkey faff setup embeddings` instead. For
+local Ollama, make it reachable as for the provider
+([Local Ollama](configuration.md#local-ollama)) and pull an embedding
 model, such as `nomic-embed-text`.
 
 The wizard offers local Ollama, another OpenAI-compatible embeddings
-server, or Off. It tests one embedding before saving any settings or key,
-then updates the memory index and fills all missing vectors with progress.
-There is no total time budget for this fill. It stops at the first failed
-call; completed vectors stay saved and later refreshes fill the rest.
-Changing the model replaces the old vectors. If memory-search is absent
-from the workspace, setup saves the settings and skips the fill.
+server, or Off. It tests one embedding before saving anything, then
+embeds your existing memory. If that stops at a failed call, the
+vectors made so far stay, and memory-search fills in the rest each time
+it refreshes its index (after daily notes, rollover and every search).
+Changing the model replaces the old vectors. Off removes only the
+`embedding` block from `state/config.json`.
 
 If setup saved a new key, run `docker compose up -d` so the running agent
 receives it. `docker compose restart` does not apply environment changes.
-Off removes only the `embedding` block from `state/config.json`.
 
 ### Start and verify
 
@@ -167,18 +168,8 @@ docker compose up -d
 docker compose exec faffmonkey faff doctor
 ```
 
-`faff doctor` checks: directory structure, config validity, provider
-configuration (local endpoints are contacted, remote hosts are only
-validated, not called), the conversation model's context window against
-what the provider reports, channel module loading, extension integrity,
-`state/commands.json` validity, heartbeat config and job, bootstrap
-files (SOUL.md, IDENTITY.md, USER.md, AGENTS.md), skills, database
-schema version, cron jobs the scheduler would reject, and timezone. It
-prints a next-step hint based on what is missing and exits non-zero if
-any check is red.
-
-It also repairs a `schema_version` table left without a row by an
-interrupted first run.
+`faff doctor` checks the install, prints a hint for the next step, and
+exits non-zero if any check is red.
 
 If the container keeps restarting, `faff run` is exiting because no
 channel is configured or every channel failed to start; `docker compose
@@ -188,6 +179,27 @@ logs --tail=30 faffmonkey` shows the reason. For more, run
 and run `docker compose up -d`.
 
 Send the bot a message. From here, [operating.md](operating.md).
+
+### Several agents on one machine
+
+Each agent has its own checkout, data root and bot. For another agent,
+clone into a directory with a different name (compose names the
+container, image and network after it), and in that checkout's `.env`:
+
+```bash
+echo "FAFF_HOME=/absolute/path/to/agent2" >> .env
+echo "FAFF_UID=$(id -u)" >> .env   # if your user is not 1000:1000
+echo "FAFF_GID=$(id -g)" >> .env
+```
+
+Then, from that checkout, follow [Build and initialise](#build-and-initialise)
+with that path, [Channels](#channels) with a new bot, and
+[Start and verify](#start-and-verify).
+
+Leave `FAFF_HOME` unset in your shell: an exported `FAFF_HOME`
+overrides every checkout's `.env`. Run every command for an agent from
+its own checkout. Each container then sees only its own data root, and
+each `./bin/faff` writes only to it.
 
 ## Local development
 
@@ -213,25 +225,26 @@ export FAFF_HOME="$HOME/faff-dev"
 .venv/bin/python bin/faff setup provider
 ```
 
-Host commands read API keys from their environment, not `state/.env`.
-Before starting chat, securely supply the variables required by your
-provider; see [Configuration](configuration.md#stateenv).
+For Ollama on this machine, choose "Custom OpenAI-compatible" with the
+base URL `http://localhost:11434/v1` and a blank key name: the
+`ollama-local` preset's `host.docker.internal` is how a container
+reaches the host.
 
 There is no container here, so shell_exec and skill scripts run on
-your machine as you.
+your machine as you. Host commands read API keys from their
+environment, not `state/.env`, so load it before starting chat:
 
 ```bash
+set -a; . "$FAFF_HOME/state/.env"; set +a
 .venv/bin/python bin/faff chat
 ```
-
-`faff chat` is an interactive terminal session with the same agent
-loop and workspace as the channels. Type `/help` for commands, Ctrl+C
-to exit.
 
 Keep `FAFF_HOME` set throughout the test. Remove the disposable data
 directory when finished.
 
 ## What `faff init` creates
+
+All paths are in the data root.
 
 ```
 workspace/              The agent's world
@@ -244,10 +257,10 @@ workspace/shared/inbox/ Inbound media from channels
 workspace/config/       Agent-facing config (jobs.json)
 workspace/documents/    Files the agent writes for you, and files you give it; searchable
 workspace/tmp/          Scratch space
-state/                  Runtime config and secrets (0700)
-state/backups/          Memory file backups from nightly rollover (0700)
-extensions/             Extension modules (0700)
-backups/                Snapshots from faff backup, faff update and restore (0700)
+state/                  Runtime config and secrets
+state/backups/          Memory file backups from nightly rollover
+extensions/             Extension modules
+backups/                Snapshots from faff backup, faff update and restore
 ```
 
 | File | Source | Content |
@@ -256,19 +269,14 @@ backups/                Snapshots from faff backup, faff update and restore (070
 | `workspace/IDENTITY.md` | template | Name and role as `Label: value` lines; optional fields in a comment; longer content under its own `##` heading |
 | `workspace/USER.md` | template | Your name as a `Label: value` line; optional facts in a comment; longer topics under their own `##` headings |
 | `workspace/AGENTS.md` | template | Working rules: output style, tool use, memory, its own files |
-| `workspace/HEARTBEAT.md` | template | What the heartbeat watches for |
+| `workspace/HEARTBEAT.md` | template | How to weigh what wakes the heartbeat, and when to stay quiet |
 | `workspace/skills/*` | template | Built-in skills |
 | `workspace/MEMORY.md` | template | Index skeleton (key facts, projects, people); the memory question's answer goes under key facts |
 | `workspace/memory/issues.md` | rollover | Issues and recurrence counts, created on the first issue; changes reported through the heartbeat |
 | `workspace/config/jobs.json` | generated | `[]`; the first channel wizard adds the heartbeat, morning and preconscious-decay jobs |
 | `state/config.json` | generated | Defaults with your timezone and active hours |
-| `state/.env` | generated | API key template (0600) |
-| `state/commands.json` | generated | `{}`, the command seam between skills; not for secrets, keys go in `state/.env` |
+| `state/.env` | generated | API key template |
+| `state/commands.json` | generated | `{}`; commands skills run, such as `IMAGE_GEN_CMD`, passed to skill scripts as environment variables; not for secrets, keys go in `state/.env` |
 | `state/memory-rules.md` | template | What memory keeps, for rollover and capture |
 | `extensions/.origin.json` | generated | `{}` |
-| `requirements.extra.txt` | generated | Empty, for extension pip dependencies |
-
-Template files are only copied if the destination does not exist.
-Existing files are never overwritten. All paths in the table are
-relative to the data root (`$FAFF_HOME`, default `~/.faffmonkey`),
-except the `requirements.extra.txt` build mirror the checkout keeps.
+| `requirements.extra.txt` | generated | Empty; extension pip dependencies, which the wizards copy into the checkout for `docker compose build` |
