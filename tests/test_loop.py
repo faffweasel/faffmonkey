@@ -685,7 +685,13 @@ class TestRetryCommand:
         assert after[0].id == before_target[0].id
         assert [m.content for m in after] == [before_target[0].content, "Replacement"]
         assert provider.complete.call_count == 1
-        assert provider.complete.call_args[0][0].messages == before_target[:1]
+        expected = before_target[:1]
+        if group_id is not None:
+            expected = [Message(
+                role="system",
+                content="This message is from a group chat; everyone in it reads your reply.",
+            ), *expected]
+        assert provider.complete.call_args[0][0].messages == expected
         assert loop.channel.sent[-1].text == "Replacement"
         assert loop.channel.sent[-1].group_id == group_id
 
@@ -2412,7 +2418,7 @@ class TestInactivityTimeout:
             mock_time.monotonic = advancing_monotonic
 
             result = loop.handle_message("hello")
-        assert "inactivity timeout" in result.lower()
+        assert result == "Turn ended: time limit reached."
 
 
 class TestRotationDoesNotDropTheNextMessage:
@@ -2548,6 +2554,43 @@ class TestTurnBoundaryHistory:
 
 
 class TestAbandonedThreadCircuitBreaker:
+    def test_fifth_timeout_stops_dispatch_and_leaves_valid_history(self, tmp_path):
+        """The fifth hung call ends the turn with every batch call answered durably."""
+        from tests.fakes import inbound
+
+        calls = [ToolCall(id=f"hung{i}", name="file_read", arguments={}) for i in range(7)]
+        provider = MagicMock()
+        provider.complete.side_effect = [
+            CompletionResponse(text="working", model="llama3", tool_calls=calls),
+            CompletionResponse(text="next turn accepted", model="llama3"),
+        ]
+        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
+        registry.dispatch_timeout.return_value = 120.0
+        registry.dispatch.side_effect = TimeoutError("hung")
+        channel = FakeChannel()
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider, config=_make_config(), channel=channel,
+            tool_registry=registry, db_path=tmp_path / "state" / "sessions.db",
+        )
+
+        loop._turn(inbound("go"))
+
+        assert channel.sent[-1].text == "Turn ended: too many hung tools."
+        assert provider.complete.call_count == 1
+        assert [call.args[0].id for call in registry.dispatch.call_args_list] == [tc.id for tc in calls[:5]]
+        for history in [loop.history, loop._store.get_history(loop._session_id)]:
+            _assert_answered_calls(history)
+            results = [m for m in history if m.role == "tool"]
+            assert [m.tool_call_id for m in results] == [tc.id for tc in calls]
+            assert all("timed out" in m.content for m in results[:4])
+            assert [m.content for m in results[4:]] == ["turn stopped: too many hung tools"] * 3
+
+        loop._turn(inbound("try again"))
+
+        assert channel.sent[-1].text == "next turn accepted"
+        assert provider.complete.call_count == 2
+        _assert_answered_calls(provider.complete.call_args.args[0].messages)
+
     def test_turn_aborted_after_max_abandoned_threads(self):
         config = _make_config()
         registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
@@ -2580,7 +2623,6 @@ class TestAbandonedThreadCircuitBreaker:
             timeout=0.01,
         )
         assert result.is_error
-        assert "too many hung tools" in result.content
         assert loop._abandoned_threads == 5
 
     def test_counter_resets_between_turns(self):
@@ -3644,6 +3686,42 @@ class TestOneConversationAcrossChannels:
         loop._turn(inbound("hi", sender_id="me", channel_id="telegram", group_id="g1"))
         loop._turn(inbound("hi", sender_id="me", channel_id="telegram"))
         assert seen == ["telegram"]
+
+
+class TestRoomNotice:
+    LINE = "This message is from a group chat; everyone in it reads your reply."
+
+    def test_only_room_requests_carry_the_notice_and_nothing_stores_it(self, tmp_path):
+        """Each request of a room turn carries the notice once; goal and direct requests and stored history never do."""
+        from tests.fakes import inbound
+
+        provider = MagicMock()
+        provider.complete.side_effect = [
+            CompletionResponse(text="", model="llama3", tool_calls=[
+                ToolCall(id="read", name="file_read", arguments={}),
+            ]),
+            CompletionResponse(text="room reply", model="llama3"),
+            CompletionResponse(text="goal reply", model="llama3"),
+            CompletionResponse(text="direct reply", model="llama3"),
+        ]
+        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
+        registry.dispatch_timeout.return_value = 120.0
+        registry.dispatch.return_value = ToolResult(id="read", content="data")
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider, config=_make_config(), channel=FakeChannel(),
+            channel_id="telegram", db_path=tmp_path / "sessions.db", tool_registry=registry,
+            system_prompt="Be helpful.",
+        )
+
+        loop._turn(inbound("question", channel_id="telegram", group_id="room"))
+        loop._handle_goal("finish the task")
+        loop._goal_turn()
+        for history in [loop.history, loop._store.get_history(loop._session_id, include_compacted=True)]:
+            assert all(self.LINE not in m.content for m in history)
+        loop._turn(inbound("direct question", channel_id="telegram"))
+
+        requests = [call.args[0].messages for call in provider.complete.call_args_list]
+        assert [sum(m.content.count(self.LINE) for m in r) for r in requests] == [1, 1, 0, 0]
 
 
 class TestCronCommand:

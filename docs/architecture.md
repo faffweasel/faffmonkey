@@ -103,9 +103,10 @@ slash-command dispatch, persist the user message, resolve the model
 slot, then the completion loop: call the provider, dispatch any tool
 calls through the registry, append results, repeat until a text-only
 response. Guards: 50 tool calls per turn, 25 LLM round-trips per turn,
-and two turn clocks: a 600s inactivity timeout that genuinely resets on
-each provider response and each tool result, plus a 3600s absolute cap
-so a turn that keeps making progress cannot run all day. Each provider
+five hung tools per turn, and two turn clocks: a 600s inactivity
+timeout that genuinely resets on each provider response and each tool
+result, plus a 3600s absolute cap so a turn that keeps making progress
+cannot run all day. Each provider
 call uses the model entry's `timeout` and `retries`. With the defaults
 (`timeout: 120`, `retries: 2`), a hung provider spends its 3 tries inside
 one inactivity window and fails over. With a higher timeout or more
@@ -176,7 +177,8 @@ note and starts no agent turn.
   only target a channel remembers across restarts. The group session
   isolates history only: the system prompt is the full bootstrap,
   memory files included, and AGENTS.md rather than code keeps it out
-  of the room.
+  of the room. A group turn's system prompt adds one line: everyone in
+  the group reads the reply.
   `faff chat` joins the main session and takes the same lock. Cron
   deliveries recorded in the main session are in its history from its
   next turn but are not printed to the terminal. `deliver.channel: "last"`

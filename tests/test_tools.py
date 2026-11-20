@@ -2310,7 +2310,7 @@ class TestInactivityTimeout:
         loop._check_turn_duration = lambda: True
 
         result = loop.handle_message("test")
-        assert "inactivity timeout" in result.lower()
+        assert result == "Turn ended: time limit reached."
 
     def test_turn_duration_check_respects_threshold(self):
         config = _make_config()

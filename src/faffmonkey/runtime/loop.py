@@ -521,6 +521,7 @@ class AgentLoop:
         self._context_window = context_window
         self.history: list[Message] = []
         self._turn_arrived_at: datetime | None = None
+        self._turn_is_group = False
         self._db_path = db_path
         self._state_dir = state_dir
         self._store: SessionStore | None = None
@@ -681,11 +682,6 @@ class AgentLoop:
             logger.error(
                 "too many abandoned tool threads (%d), aborting turn",
                 self._abandoned_threads,
-            )
-            return ToolResult(
-                id=tc.id,
-                content="internal error: too many hung tools, aborting",
-                is_error=True,
             )
         return ToolResult(
             id=tc.id,
@@ -852,7 +848,13 @@ class AgentLoop:
                         messages[cutoff],
                         content=f"[{amount} {unit}{suffix} later] {messages[cutoff].content}",
                     )
-        return with_system_prompt(messages, self.system_prompt)
+        system_prompt = self.system_prompt
+        if self._turn_is_group:
+            system_prompt = (
+                f"{system_prompt}\n\n"
+                "This message is from a group chat; everyone in it reads your reply."
+            ).strip()
+        return with_system_prompt(messages, system_prompt)
 
     def _turn_task(self) -> str:
         """Which routing task this turn needs.
@@ -994,7 +996,7 @@ class AgentLoop:
 
         while True:
             if self._check_turn_duration():
-                return "Turn ended: inactivity timeout."
+                return "Turn ended: time limit reached."
             llm_call_count += 1
             if llm_call_count > MAX_LLM_CALLS_PER_TURN:
                 # history[-1] is usually a tool result at this point, and
@@ -1090,10 +1092,10 @@ class AgentLoop:
                         # value, and two identical tool calls in one batch
                         # would both resolve to the first.
                         for remaining in tool_calls[idx:]:
-                            err = "turn killed: inactivity timeout"
+                            err = "turn stopped: time limit reached"
                             self.history.append(Message(role="tool", content=err, tool_call_id=remaining.id))
                             self._persist_message("tool", err, tool_call_id=remaining.id)
-                    return "Turn ended: inactivity timeout."
+                    return "Turn ended: time limit reached."
 
                 tc_hit = scan_patterns(tc.name, path="<provider:tool_call>")
                 if tc_hit is None:
@@ -1116,6 +1118,13 @@ class AgentLoop:
                     except Exception:
                         dispatch_ceiling = 120.0
                     result = self._dispatch_with_timeout(tc, dispatch_ceiling)
+                    if self._abandoned_threads >= self._MAX_ABANDONED_THREADS:
+                        with _lock:
+                            for remaining in tool_calls[idx:]:
+                                err = "turn stopped: too many hung tools"
+                                self.history.append(Message(role="tool", content=err, tool_call_id=remaining.id))
+                                self._persist_message("tool", err, tool_call_id=remaining.id)
+                        return "Turn ended: too many hung tools."
                     self._mark_activity()
                     self._turn_attachments.extend(result.attachments)
                     redacted_content = redact(result.content)
@@ -1491,7 +1500,11 @@ class AgentLoop:
                 self._switch_session(key)
                 if self._on_activity is not None and not msg.group_id:
                     self._on_activity(self._channel_id)
-                response_text = self.handle_message(text, images=images, arrived_at=arrived_at)
+                self._turn_is_group = bool(msg.group_id)
+                try:
+                    response_text = self.handle_message(text, images=images, arrived_at=arrived_at)
+                finally:
+                    self._turn_is_group = False
         except Exception as e:
             logger.exception("turn failed on channel %s", self._channel_id)
             response_text = f"Sorry, that turn failed: {e}"
