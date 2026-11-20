@@ -167,9 +167,10 @@ def flag_response(text: str, path: str, label: str) -> tuple[str, str | None]:
     return f"[WARNING: {label} flagged: {hit}]\n{redact_injection_patterns(text)}", hit
 
 
-def ingest(content: str, path: str = "<unknown>") -> str:
+def ingest(content: str, path: str | None = None, *, label: str = "<unknown>") -> str:
     cleaned = strip_invisible(content)
-    reason = scan_patterns(cleaned, path)
+    reason = scan_patterns(cleaned, path if path is not None else label)
     if reason is not None:
-        return f"[Content blocked: {reason}. Review {path} manually.]"
+        review = f" Review {path} manually." if path is not None else ""
+        return f"[Content blocked: {reason}.{review}]"
     return wrap_untrusted(cleaned)

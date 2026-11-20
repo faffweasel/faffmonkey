@@ -559,13 +559,13 @@ def load_bootstrap(
 
         carry_over = _load_carry_over(workspace)
         if carry_over:
-            carry_over = ingest_content(carry_over, path="carry-over")
+            carry_over = ingest_content(carry_over, label="carry-over")
             sections.append(carry_over)
 
         preconscious = _load_preconscious(workspace)
         if preconscious:
             file_tokens["preconscious"] = count_tokens(preconscious)
-            preconscious = ingest_content(preconscious, path="preconscious")
+            preconscious = ingest_content(preconscious, label="preconscious")
             sections.append(preconscious)
 
     text = "\n\n".join(s for s in sections if s)
