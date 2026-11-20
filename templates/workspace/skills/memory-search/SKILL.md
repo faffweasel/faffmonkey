@@ -48,17 +48,18 @@ search --check     report index status without searching
 - `--json`: structured output; semantic search availability messages go to stderr
 - `--no-recency`: disable recency weighting for this search
 
-Results show source file, line range, and heading path:
+Results show source file, line range, and heading:
 
 ```
 --- Result 1 (score: 0.0323) ---
-Source: memory/daily/2026-05-08.md (lines 12-18) > ## Morning
+File: memory/daily/2026-05-08.md (lines 12-18)
+Heading: Morning
 The user mentioned the visa appointment is on May 16...
 ```
 
 ## Interpreting results
 
-- Results are recency-weighted: a match from today outranks an equally good match from months ago, so the top result reflects the current state, not a stale note. When you specifically want the oldest mentions ("when did I first mention..."), pass `--no-recency`.
+- Results are recency-weighted: a match from today outranks an equally good match from months ago. When you specifically want the oldest mentions ("when did I first mention..."), pass `--no-recency`.
 - For fuller context, file_read the source file at the line range shown.
 - FTS mode is keyword-based (OR across query terms), good for names, IDs, and specific terms; it misses conceptual matches with different wording. A hyphenated term such as `alpha-beta` requires adjacent words in order, matching both `alpha-beta` and `alpha beta`. Operator words such as `AND` are searched literally. Vector/hybrid finds meaning-based matches but needs a configured embedding provider (see HUMAN.md). When configured semantic search cannot embed the query, the output says why it is unavailable and that results are keyword results only. Without an embedding provider, search uses FTS.
 - No matches does not mean the fact is absent: try different terms, or use file_search if you know the literal text.
@@ -66,6 +67,6 @@ The user mentioned the visa appointment is on May 16...
 ## Limitations
 
 - The index refreshes automatically before every search and after daily notes and rollover writes (incremental, hash-based).
-- Chunks are capped at ~1600 characters; very long sections split, which can break context across chunk boundaries.
+- Very long sections are split into chunks, which can break context across chunk boundaries.
 
 Related: memory-search finds past context and issues in `memory/issues.md`. carry-over queues messages for the user.

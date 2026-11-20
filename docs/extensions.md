@@ -107,9 +107,8 @@ whichever room you last spoke in. Telegram groups work the same way.
 
 Known gap: the separate conversation is the history only. A group turn
 still gets the full system prompt, which includes MEMORY.md, USER.md,
-the daily logs and the carry-over and preconscious items. AGENTS.md
-tells the agent not to repeat any of that in a room; nothing in the
-code withholds it. If a room has people in it you would not show your
+the daily logs and the carry-over and preconscious items. The code does
+not withhold it. If a room has people in it you would not show your
 memory files to, set `group_policy: "dm_only"` (Discord) or keep the
 bot out of the group (Telegram) until that is fixed.
 

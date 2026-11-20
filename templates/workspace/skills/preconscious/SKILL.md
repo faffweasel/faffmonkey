@@ -62,6 +62,6 @@ drop_lowest
 
 ## Limitations
 
-- Max 5 items; adding a 6th silently drops the lowest-scoring one.
+- Max 5 items; adding a 6th drops the lowest-scoring item, or refuses the new one if it scores lowest; the result says which.
 - An I:5 item at C:0 persists indefinitely until manually dropped or displaced. Intentional, but choose I honestly.
 - Not for durable facts (MEMORY.md), user reminders (carry-over), or scheduled checks (cron).

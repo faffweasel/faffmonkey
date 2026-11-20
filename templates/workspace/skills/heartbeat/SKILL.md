@@ -1,6 +1,6 @@
 ---
 name: heartbeat
-description: The heartbeat's watchdog and trigger tray. Every few minutes a zero-token script runs health checks, collects triggers dropped by sensor skills and the latest readings, and wakes you (an agent turn with tools) only when there is a trigger. A sensor skill makes the heartbeat notice something by dropping a trigger file; poke wakes you on the next tick by hand.
+description: A zero-token script runs health checks, collects triggers dropped by sensor skills and the latest readings, and wakes you (an agent turn with tools) only when there is a trigger. A sensor skill makes the heartbeat notice something by dropping a trigger file; poke wakes you on the next tick by hand.
 actions: run, poke
 metadata: '{"faffmonkey":{"requires":{"bins":["python3"]}}}'
 ---

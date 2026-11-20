@@ -176,8 +176,7 @@ note and starts no agent turn.
   is every cron announcement, goes to the owner's direct chat, the
   only target a channel remembers across restarts. The group session
   isolates history only: the system prompt is the full bootstrap,
-  memory files included, and AGENTS.md rather than code keeps it out
-  of the room. A group turn's system prompt adds one line: everyone in
+  including private memory. A group turn's system prompt adds one line: everyone in
   the group reads the reply.
   `faff chat` joins the main session and takes the same lock. Cron
   deliveries recorded in the main session are in its history from its

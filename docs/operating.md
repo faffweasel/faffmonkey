@@ -419,6 +419,10 @@ issues in `memory/issues.md`. The agent acknowledges failures and
 corrections plainly in its reply. When you say to make an issue a rule,
 it adds the rule to `AGENTS.md` immediately and says so.
 
+The shipped `AGENTS.md` tells the agent to find and remove every mention
+with memory-search when you ask it to forget something, without noting
+that it was forgotten. Capture and rollover are told not to write it again.
+
 Nightly rollover also maintains `memory/issues.md` in the same memory
 model conversation. It creates the file on the first issue. The Issues
 section in `state/memory-rules.md` controls what counts: a tool, skill or
@@ -462,8 +466,8 @@ issues. Open issues stay whatever their age. Lines outside the format stay untou
 are ignored by both reporting and removal.
 
 Group conversations still receive private memory in their system prompt.
-`AGENTS.md` tells the agent not to disclose it, but the code does not
-withhold it. See the [group-chat limitation](extensions.md#discord).
+The code does not withhold it. See the
+[group-chat limitation](extensions.md#discord).
 Group conversations are not captured into the daily log.
 
 After each reply, the loop checks the [daily-note thresholds](configuration.md#daily_note)

@@ -26,5 +26,5 @@ During rollover, keep one issue in memory/issues.md for each underlying:
 ## Always
 
 - The latest statement wins.
-- If the user asked to forget something, leave it out everywhere and
+- If the user asked to forget something, do not write it again and
   do not note that it was forgotten.
