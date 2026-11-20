@@ -35,6 +35,7 @@ from faffmonkey.runtime.skills import (
     _MAX_SKILL_TIMEOUT,
     invoke as skill_invoke,
     load_full as skill_load_full,
+    parse_frontmatter,
 )
 from faffmonkey.runtime.tools import (
     MAX_DUMP_BYTES,
@@ -3143,6 +3144,19 @@ class TestUnattendedDenial:
 
 class TestAdvertisedSchemas:
     """Schemas and prompt summaries offer exactly the tools usable here."""
+
+    def test_skill_invoke_example_uses_shipped_skill_action(self, ws: Path) -> None:
+        """The offered skill example names a shipped skill and one of its declared actions."""
+        registry = _registry(ws, {"skill_invoke": "always"})
+        schema = next(s["function"] for s in registry.schemas() if s["function"]["name"] == "skill_invoke")
+        example = re.search(r'Example: name="([^"]+)", input="([^"]+)"\.', schema["description"])
+        assert example is not None
+        name, command = example.groups()
+        skill_md = Path(__file__).resolve().parents[1] / "templates" / "workspace" / "skills" / name / "SKILL.md"
+        assert skill_md.is_file()
+        frontmatter = parse_frontmatter(skill_md.read_text(encoding="utf-8"))
+        assert frontmatter["name"] == name
+        assert command.split()[0] in [action.strip() for action in frontmatter["actions"].split(",")]
 
     def test_file_list_directs_listing_away_from_shell(self, ws: Path) -> None:
         """The offered file_list description steers directory listing away from the shell."""

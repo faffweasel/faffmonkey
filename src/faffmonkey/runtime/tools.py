@@ -331,7 +331,7 @@ TOOL_SCHEMAS: list[dict] = [
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "Relative path within workspace."},
-                    "offset": {"type": "integer", "description": "Line offset to start reading from (0-based). A negative value counts back from the end (-50 reads the last 50 lines).", "default": 0},
+                    "offset": {"type": "integer", "description": "Line offset to start reading from (0-based). A negative value counts back from the end.", "default": 0},
                     "limit": {"type": "integer", "description": "Maximum number of lines to return.", "default": MAX_LINES},
                 },
                 "required": ["path"],
@@ -358,11 +358,11 @@ TOOL_SCHEMAS: list[dict] = [
         "type": "function",
         "function": {
             "name": "file_write",
-            "description": "Write a file, creating directories as needed. Paths are relative to the workspace root (no workspace/ prefix); files for the user go in documents/. To change part of an existing file, use file_edit: overwrite replaces the whole file with the content you send, so every other line is retyped. mode=append adds to the end instead of replacing. Post-write lint checks syntax.",
+            "description": "Write a file, creating directories as needed. Paths are relative to the workspace root (no workspace/ prefix); files for the user go in documents/. To change part of an existing file, use file_edit: overwrite replaces the whole file with the content you send, so every other line is retyped. Post-write lint checks syntax.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "Path relative to the workspace root, e.g. documents/notes.md."},
+                    "path": {"type": "string", "description": "Path relative to the workspace root."},
                     "content": {"type": "string", "description": "File content to write."},
                     "mode": {"type": "string", "enum": ["overwrite", "append"], "description": "overwrite (default) replaces the file; append adds the content at the end, creating the file if missing.", "default": "overwrite"},
                 },
@@ -453,7 +453,7 @@ TOOL_SCHEMAS: list[dict] = [
         "type": "function",
         "function": {
             "name": "file_edit",
-            "description": "Apply surgical edits to a file within workspace/. Each edit replaces old_text with new_text (must match exactly once). Post-write lint checks syntax. Returns unified diff.",
+            "description": "Apply surgical edits to a file within workspace/. Each edit replaces old_text with new_text. Post-write lint checks syntax. Returns unified diff.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -529,8 +529,8 @@ TOOL_SCHEMAS: list[dict] = [
             "description": (
                 "Run a command from a skill's SKILL.md. This is the only way "
                 "to run a skill's scripts; never run them through shell_exec. "
-                "Example: name=\"digest-engine\", "
-                "input=\"feed_fetch --digest NAME --json\". When an argument "
+                "Example: name=\"carry-over\", "
+                "input=\"done 1 3\". When an argument "
                 "contains quotes or JSON, send 'args' instead of 'input'."
             ),
             "parameters": {
