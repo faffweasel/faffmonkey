@@ -342,7 +342,7 @@ TOOL_SCHEMAS: list[dict] = [
         "type": "function",
         "function": {
             "name": "file_list",
-            "description": "List a directory or directory tree within the workspace: relative paths, with / after directories, sizes after files, and modified time in the agent's timezone. Recursive listings collect at most 5000 entries; all listings display at most 500 entries. Use \".\" for the workspace root.",
+            "description": "List a directory or directory tree within the workspace: relative paths, with / after directories, sizes after files, and modified time in the agent's timezone. Recursive listings collect at most 5000 entries; all listings display at most 500 entries. Use \".\" for the workspace root. Use instead of ls.",
             "parameters": {
                 "type": "object",
                 "properties": {

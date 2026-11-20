@@ -321,8 +321,8 @@ heartbeat prompt, `USER.md` in rollover's prompt, and `state/memory-rules.md`
 disk file. `file_read` and rollover's `read_file`, including its daily-log
 read, keep comments so the model can edit by matching the disk text.
 Trust checks include the comments on disk; removal precedes injection
-scanning and wrapping. Per-file prompt token counts and NOW.md/CORE.md
-non-blank-line counts use the filtered text, so a file holding only comments
+scanning and wrapping. Per-file prompt token counts and NOW.md's
+non-blank-line count use the filtered text, so a file holding only comments
 counts as empty.
 
 Put the style rule your agent drifts from first in SOUL.md's `## Reminder`
@@ -338,7 +338,7 @@ but fails the request on providers or chat templates that require system
 messages first. Compaction, daily capture and rollover receive no reminder.
 
 `WORLD.md` is optional, for character agents. The operator creates it in
-`workspace/`, in the first person: home, job, places, people, routine,
+`workspace/`: home, job, places, people, routine,
 and the running jokes, nicknames and phrases shared with the user.
 The agent keeps it up as its life changes and as new shorthand sticks.
 It loads every turn after `IDENTITY.md` as data, using the same trust
@@ -350,17 +350,18 @@ flags excess; it never edits WORLD.md or sends it to its model.
 shape its next reply or action. The user creates it, optionally empty.
 Whoever writes it chooses the labels, with any guidance in brackets in
 the label: `Mood (how you feel right now): content (since 14:00)`.
-The agent keeps it in the first person as `Label: value (since when)`,
-preserving each label including its brackets, and changes, adds or removes
-individual lines with `file_edit` as things change.
+The agent uses `Label: value (since when)` lines, preserving
+each label including its brackets, and changes a line when it stops being
+true or something new starts to matter.
 Its guidance and content are offered only when `NOW.md` exists,
 independently of other files. It loads every turn after the optional
-`WORLD.md` section as data, with its last updated time, or "empty" when
-no non-blank lines remain after comment removal.
+`WORLD.md` section as data, with its last updated time. When no non-blank
+lines remain after comment removal, only guidance is shown, without a
+timestamp.
 The agent's writes enforce its `memory.limits` entry. Nothing ever clears it.
 
-`CORE.md` holds shared moments as dated first-person lines. The user
-creates it and may seed it; after that, the agent adds or retires lines
+`CORE.md` holds shared moments, one `YYYY-MM-DD: what happened` line each.
+The user creates it and may seed it; after that, the agent adds or retires lines
 only when the user agrees. This is guidance, not a restriction enforced by code. Its
 guidance and content are offered only when `CORE.md` exists,
 independently of other files. The agent's writes enforce its

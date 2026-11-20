@@ -3144,6 +3144,12 @@ class TestUnattendedDenial:
 class TestAdvertisedSchemas:
     """Schemas and prompt summaries offer exactly the tools usable here."""
 
+    def test_file_list_directs_listing_away_from_shell(self, ws: Path) -> None:
+        """The offered file_list description steers directory listing away from the shell."""
+        registry = _registry(ws, {"file_list": "always", "shell_exec": "ask"})
+        schema = next(s["function"] for s in registry.schemas() if s["function"]["name"] == "file_list")
+        assert "Use instead of ls." in schema["description"]
+
     def test_file_write_directs_partial_changes_to_file_edit(self, ws: Path) -> None:
         """The offered file_write description directs partial changes to file_edit."""
         registry = _registry(ws, {"file_write": "always", "file_edit": "always"})

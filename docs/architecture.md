@@ -231,8 +231,8 @@ mode, so `"cron_default": "cheap"` covers every job without a `model`.
 WORLD.md (when present, fixed guidance then file content as data),
 NOW.md (when present, state guidance then file content as data),
 CORE.md (when present, core guidance then file content as data),
-USER.md, AGENTS.md, tool summary (exactly the tools that loop offers the
-model), voice note (when a transcriber or
+USER.md, AGENTS.md, tool summary (names and permission levels for exactly
+the tools that loop offers the model), voice note (when a transcriber or
 synthesiser is configured), skill catalog (names and descriptions
 only), instruction-source policy, workspace guidance (the agent works
 in the workspace root and stays in it), current time and the user's location, MEMORY.md,
@@ -247,6 +247,11 @@ bootstrap; main jobs include conversation history but have no tools.
 The heartbeat runs the watchdog first. When triggered, it starts an
 agent turn with the full bootstrap and adds the triggers, readings,
 HEARTBEAT.md and recent announcements to the job prompt.
+
+Tool descriptions are sent in the tool schemas; file_list's description
+directs directory listing away from the shell. The instruction-source
+policy includes a skill's SKILL.md loaded with skill_invoke. A separate
+paragraph states the rule for nonce-wrapped untrusted blocks.
 
 SOUL.md's level-two `## Reminder` section, through the next level-two
 heading or the end of the file, is left out of the system prompt. Its
@@ -269,7 +274,7 @@ When WORLD.md exists, both modes insert this fixed line as its own
 section immediately before the file, which uses the same trust check
 and untrusted wrapping as MEMORY.md:
 
-> Your setting (WORLD.md, yours to edit): your home, job, places, the people around you, your routine, and the running jokes, nicknames and phrases that have stuck between you and the user, written in the first person. It changes only when your life does or something new sticks. When either happens, change or add the lines with file_edit.
+> Your setting (WORLD.md, yours to edit): your home, job, places, people, routine, and the running jokes, nicknames and phrases that have stuck between you and the user. Change it only when your life does or something new sticks.
 
 When WORLD.md is absent, neither the line nor the file section is added.
 
@@ -278,7 +283,7 @@ and content only when NOW.md exists. Its content uses the same trust
 check and untrusted wrapping as MEMORY.md. With at least one non-blank
 line after comment removal, the guidance is:
 
-> Your current state (NOW.md, yours to edit), last updated <when>: what is true now that should shape your next reply or action, one line each, in the first person, as `Label: value (since when)`. Keep each label as written, brackets included. When a line stops being true, or something new starts to matter, change, add or remove that line with file_edit.
+> Your current state (NOW.md, yours to edit), last updated <when>: what is true now that should shape your next reply or action, one `Label: value (since when)` line each. Keep each label as written, brackets included. Change a line when it stops being true or something new starts to matter.
 
 The content is not trimmed. `<when>` is the file's modified time in `config.timezone`:
 `today HH:MM` or `yesterday HH:MM` against the current local date,
@@ -286,7 +291,7 @@ otherwise `on YYYY-MM-DD HH:MM`.
 
 When NOW.md has no non-blank lines after comment removal, the guidance is:
 
-> Your current state (NOW.md, yours to edit): empty. It holds what is true now that should shape your next reply or action, one line each, in the first person, as `Label: value (since when)`; for example `Waiting on: the user's answer about Saturday (since 14:00)`. Change single lines with file_edit.
+> Your current state (NOW.md, yours to edit): what is true now that should shape your next reply or action, one `Label: value (since when)` line each. Keep each label as written, brackets included. Change a line when it stops being true or something new starts to matter.
 
 No content section is added. The user creates NOW.md; whoever writes it
 chooses the labels, with any label guidance in brackets in the label,
@@ -297,25 +302,14 @@ After the NOW.md section, if present, both modes add CORE.md's guidance
 and content only when CORE.md exists, through the same trust check and
 untrusted wrapping as MEMORY.md. No file's handling depends on another
 file existing. The user creates CORE.md.
-NOW.md and CORE.md share the same file read and non-blank-line count
-helper. Counts use the text sent to the model, after comment removal;
-a file holding only comments counts as empty. The two CORE.md forms use
-this description:
+CORE.md uses the same guidance whether or not non-blank lines remain
+after comment removal:
 
-> the moments you and the user would both still recognise in a year, one dated line each, in the first person, as `YYYY-MM-DD: what happened`; for example `2026-09-12: we brought Biscuit home from the shelter and named him in the car`.
+> Your core memories (CORE.md): the moments you and the user would both still recognise in a year, one `YYYY-MM-DD: what happened` line each. Add or retire a line only when the user agrees.
 
-With at least one non-blank line, the guidance is
-`Your core memories (CORE.md): `, then the description, then
-` Add or retire a line only when the user agrees: propose it, and write
-it with file_edit once they say yes.` The content is not trimmed or
-archived by bootstrap.
-
-When CORE.md has no non-blank lines after comment removal, the guidance is:
-
-> Your core memories (CORE.md): none yet. It holds the moments you and the user would both still recognise in a year, one dated line each, in the first person, as `YYYY-MM-DD: what happened`; for example `2026-09-12: we brought Biscuit home from the shelter and named him in the car`. Add a line only when the user agrees: propose it, and write it with file_edit once they say yes.
-
-No content section is added. When CORE.md is absent, neither its guidance
-nor its content is added.
+Bootstrap does not trim or archive the content. No content section is
+added when no non-blank lines remain after comment removal. When CORE.md
+is absent, neither its guidance nor its content is added.
 
 Per-turn guidance does not restate size limits. The agent's `file_write`
 and `file_edit` refuse changes that worsen excess over `memory.limits`;
@@ -1139,21 +1133,21 @@ saw them.
 
 ## Memory
 
-- **WORLD.md**: the character's setting, written in the first person by
-  the character and the operator. Optional; loaded every turn after
+- **WORLD.md**: the character's setting, written by the character and
+  the operator. Optional; loaded every turn after
   IDENTITY.md as data. Rollover never edits it or sends it to its model,
   and flags it over its configured line or character limit; see the
   [memory-limit defaults](configuration.md#memory).
-- **NOW.md**: the agent's current state, written in the first person
-  as labelled lines. The user creates it; whoever writes it chooses the
+- **NOW.md**: the agent's current state, one `Label: value (since when)`
+  line each. The user creates it; whoever writes it chooses the
   labels, with guidance in brackets in each label. Only when it exists,
   its guidance and content load every turn after the optional WORLD.md
-  section as data, with when it was last updated. Shown as "empty" when
-  no non-blank lines remain after comment removal. The runtime never
-  clears it. Rollover flags excess over its configured
+  section as data, with when it was last updated. When no non-blank lines
+  remain after comment removal, only guidance is shown, without a
+  timestamp. The runtime never clears it. Rollover flags excess over its configured
   limits; see the [memory-limit defaults](configuration.md#memory).
-- **CORE.md**: shared moments in dated first-person lines. The user
-  creates it; only when it exists, its guidance and content load every
+- **CORE.md**: shared moments, one `YYYY-MM-DD: what happened` line each.
+  The user creates it; only when it exists, its guidance and content load every
   turn after the optional NOW.md section as data. Lines are added or
   retired only when the user agrees; the guidance asks for agreement, but code cannot enforce
   it. Retired lines go to `memory/core-archive.md`, which is not loaded
