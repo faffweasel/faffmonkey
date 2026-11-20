@@ -21,7 +21,6 @@ from faffmonkey.config import apply_compose_env, data_root, load_config
 from faffmonkey.runtime.bootstrap import load_bootstrap
 from faffmonkey.runtime.scheduler import main_session_lock
 from faffmonkey.runtime.session import MAIN_SESSION_KEY
-from faffmonkey.runtime.trust import save_trust_store, trust_file
 from faffmonkey.types import ToolCall
 from faffmonkey.wiring import Runtime
 from tests.fakes import FakeChannel, FakeSearchProvider, FakeSynthesiser, FakeTranscriber
@@ -376,44 +375,3 @@ def test_run_bootstrap_uses_each_channels_own_live_registry(
                 for name, permission in tools.items():
                     assert f"{name}: {permission}" in result.text
                 assert result.reminder == "Be brief."
-
-
-@pytest.mark.parametrize("command", [cmd_chat, cmd_run])
-def test_conversation_bootstrap_reloads_trust_each_turn(
-    tmp_path: Path, conversation_runtime: Runtime, command,
-) -> None:
-    """Trust changes on disk apply to the next turn of every interactive loop."""
-    state = tmp_path / "state"
-    workspace = tmp_path / "workspace"
-    memory = "Preferred drink: tea."
-    (workspace / "MEMORY.md").write_text(memory)
-    args = argparse.Namespace(
-        state_dir=str(state), workspace_dir=str(workspace),
-        debug=False, allow_overflow=False,
-    )
-    channels = [("telegram", FakeChannel()), ("discord", FakeChannel())]
-    with (
-        patch("faffmonkey.wiring.wire", return_value=conversation_runtime),
-        patch("faffmonkey.cli.__main__._build_channels", return_value=channels),
-        patch("faffmonkey.runtime.loop.AgentLoop") as loops,
-        patch("faffmonkey.runtime.scheduler.Scheduler"),
-        patch("threading.Thread"), patch("signal.signal"),
-    ):
-        command(args)
-
-    assert loops.call_count == (1 if command is cmd_chat else 2)
-    for call in loops.call_args_list:
-        assert '<untrusted nonce="' in call.kwargs["system_prompt"]
-        assert memory in call.kwargs["system_prompt"]
-    store = {}
-    assert trust_file("MEMORY.md", workspace, store)
-    save_trust_store(state, store)
-    for call in loops.call_args_list:
-        result = call.kwargs["system_prompt_fn"]()
-        assert memory in result.text
-        assert '<untrusted nonce="' not in result.text
-    save_trust_store(state, {})
-    for call in loops.call_args_list:
-        result = call.kwargs["system_prompt_fn"]()
-        assert memory in result.text
-        assert '<untrusted nonce="' in result.text

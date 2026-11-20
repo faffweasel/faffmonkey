@@ -57,7 +57,7 @@ is a second checkout with its own .env and data root.
   General scratch files are not cleaned automatically. Runtime output
   dumps retain at most 10 files.
 - **state/** holds config.json, .env (secrets), commands.json, memory-rules.md,
-  sessions.db, main-session.lock, trusted.json, cron-state.json, logs/,
+  sessions.db, main-session.lock, cron-state.json, logs/,
   backups/ (memory backups). File tools cannot reach it; shell_exec
   and skill scripts can, because the container, not the path check,
   is the security perimeter.
@@ -275,16 +275,16 @@ rollover's `read_file`, including its initial daily-log read, keep comments
 so exact-match edits can use the text on disk.
 
 When WORLD.md exists, both modes insert this fixed line as its own
-section immediately before the file, which uses the same trust check
-and untrusted wrapping as MEMORY.md:
+section immediately before the file, which uses the same untrusted
+wrapping as MEMORY.md:
 
 > Your setting (WORLD.md, yours to edit): your home, job, places, people, routine, and the running jokes, nicknames and phrases that have stuck between you and the user. Change it only when your life does or something new sticks.
 
 When WORLD.md is absent, neither the line nor the file section is added.
 
 After the WORLD.md section, if present, both modes add NOW.md's guidance
-and content only when NOW.md exists. Its content uses the same trust
-check and untrusted wrapping as MEMORY.md. With at least one non-blank
+and content only when NOW.md exists. Its content uses the same untrusted
+wrapping as MEMORY.md. With at least one non-blank
 line after comment removal, the guidance is:
 
 > Your current state (NOW.md, yours to edit), last updated <when>: what is true now that should shape your next reply or action, one `Label: value (since when)` line each. Keep each label as written, brackets included. Change a line when it stops being true or something new starts to matter.
@@ -303,8 +303,8 @@ such as `Mood (how you feel right now): content (since 14:00)`.
 When NOW.md is absent, neither its guidance nor its content is added.
 
 After the NOW.md section, if present, both modes add CORE.md's guidance
-and content only when CORE.md exists, through the same trust check and
-untrusted wrapping as MEMORY.md. No file's handling depends on another
+and content only when CORE.md exists, through the same untrusted
+wrapping as MEMORY.md. No file's handling depends on another
 file existing. The user creates CORE.md.
 CORE.md uses the same guidance whether or not non-blank lines remain
 after comment removal:
@@ -326,9 +326,8 @@ context window (50% of the window at the default). Overflow refuses to
 start with a breakdown of bootstrap files, tool definitions and reminder
 (`--allow-overflow` overrides with a warning, as cron loops always do).
 Per-file counts exclude
-removed comments. Trust verification checks the original bytes, comments
-included, before filtering; untrusted text is filtered before injection
-scanning and wrapping, so a comment cannot split a pattern past the scanner.
+removed comments. Untrusted text is filtered before injection scanning
+and wrapping, so a comment cannot split a pattern past the scanner.
 
 Carry-over is a shared to-do list, not an outbox. Items are read at
 bootstrap into every session's prompt and stay pending until the
@@ -1301,21 +1300,15 @@ Defence in depth, from the outside in:
    file_edit overwriting it, but the runtime user owns the file, so
    file_delete then file_write, or any code the agent runs, still
    replaces it.
-6. **Trust system**: workspace files loaded into context are verified
-   against SHA-256 hashes in `state/trusted.json` (`faff trust`).
-   Hashes cover the on-disk bytes, including comments; comment removal
-   happens after verification. Identity files are always-trusted and loaded
-   with the prompt comment filtering above; everything else is untrusted
-   by default and wrapped
-   (item 7) until the operator trusts it, except the skill catalog
-   (each SKILL.md's name and description), the location line (the
-   city from config/location.json), and SKILL.md instructions loaded
-   through skill_invoke. The catalog and location enter the system
-   prompt; skill instructions arrive as a tool result. All three are
-   unwrapped and without a trust check. Trust covers what is loaded
-   into context, not what runs: skill scripts are never trust-checked.
-   The agent and operator can write identity files under AGENTS.md's
-   rules.
+6. **Context trust**: workspace files loaded into context are wrapped as
+   untrusted data (item 7), except SOUL.md, IDENTITY.md, USER.md, AGENTS.md
+   and HEARTBEAT.md, the skill catalog, the location line, and SKILL.md
+   instructions loaded through skill_invoke. The five identity files must
+   have exact-case names and must not be symlinks; failed checks skip them.
+   The catalog and location enter the system prompt; skill instructions
+   arrive as a tool result. These three sources are unwrapped without a
+   trust check. Skill scripts are never trust-checked. The agent and
+   operator can write identity files under AGENTS.md's rules.
 7. **Injection pipeline** (`runtime/ingest.py`): untrusted content is
    stripped of invisible characters, homoglyph-normalised, scanned for
    injection patterns (blocked with a reason on match), and wrapped in
@@ -1359,14 +1352,13 @@ runtime, so a clean environment would not keep keys from them:
 they can also read the runtime's environment through `/proc` and
 read `state/.env` itself and the snapshots in `backups/`, which hold
 copies of it. Any code the agent runs can therefore read every key.
-The same code can change runtime state in `state/` (config, trust
-store, sessions, cron state) and the snapshots in `backups/`. Use keys
-you can revoke. Redaction (item 9) keeps keys out of what the
-model and the channels see; it does not stop code that encodes a
-key or sends it out itself. Code the agent runs can reach the LAN,
-the Docker host and cloud metadata endpoints; the SSRF checks
-(item 8) apply to web_fetch only, and blocking the rest is a host
-firewall matter.
+The same code can change runtime state in `state/` (config,
+sessions, cron state) and the snapshots in `backups/`. Use keys you
+can revoke. Redaction (item 9) keeps keys out of what the model and
+the channels see; it does not stop code that encodes a key or sends
+it out itself. Code the agent runs can reach the LAN, the Docker
+host and cloud metadata endpoints; the SSRF checks (item 8) apply to
+web_fetch only, and blocking the rest is a host firewall matter.
 
 ## Tools
 

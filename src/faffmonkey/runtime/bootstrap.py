@@ -15,7 +15,7 @@ from faffmonkey.config import Config
 from faffmonkey.runtime.ingest import ingest as ingest_content
 from faffmonkey.runtime.skills import parse_frontmatter, scan_skills
 from faffmonkey.runtime.tokens import count_tokens
-from faffmonkey.runtime.trust import TrustEntry, read_and_check_trust
+from faffmonkey.runtime.trust import read_and_check_trust
 from faffmonkey.types import Message
 
 logger = logging.getLogger(__name__)
@@ -199,7 +199,7 @@ def _format_time(tz: ZoneInfo) -> str:
 
 
 def _count_nonblank_lines(workspace: Path, filename: str) -> int:
-    result = read_and_check_trust(filename, workspace, {})
+    result = read_and_check_trust(filename, workspace)
     if result is None:
         return 0
     return sum(bool(line.strip()) for line in strip_html_comments(result.content).splitlines())
@@ -460,11 +460,9 @@ def load_bootstrap(
     workspace: Path,
     config: Config,
     mode: str = "full",
-    trust_store: dict[str, TrustEntry] | None = None,
     *,
     tools: dict[str, str] | None = None,
 ) -> BootstrapResult:
-    _trust = trust_store or {}
     file_tokens: dict[str, int] = {}
     sections: list[str] = []
     reminder = ""
@@ -473,7 +471,7 @@ def load_bootstrap(
         nonlocal reminder
         name = path.name
         rel = str(path.relative_to(workspace))
-        result = read_and_check_trust(rel, workspace, _trust)
+        result = read_and_check_trust(rel, workspace)
         if result is None:
             if warn_missing:
                 logger.warning("bootstrap: %s not found", name)
@@ -492,17 +490,14 @@ def load_bootstrap(
 
     def _add_untrusted(path: Path) -> None:
         rel = str(path.relative_to(workspace))
-        result = read_and_check_trust(rel, workspace, _trust)
+        result = read_and_check_trust(rel, workspace)
         if result is None:
             return
         content = strip_html_comments(result.content).strip()
         if not content:
             return
         file_tokens[path.name] = count_tokens(content)
-        if result.trusted:
-            sections.append(content)
-        else:
-            sections.append(ingest_content(content, path=str(path)))
+        sections.append(ingest_content(content, path=str(path)))
 
     _add_file(workspace / "SOUL.md", warn_missing=True)
     _add_file(workspace / "IDENTITY.md")

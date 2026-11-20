@@ -55,8 +55,6 @@ and run `docker compose up -d`.
 | `faff cron list` | Jobs with next fire time |
 | `faff cron run <id>` | Run a job now and print its output. Never delivers to a channel |
 | `faff cron history <id>` | Last runs with status and duration; use `rollover` for nightly rollover; the log keeps 14 days |
-| `faff trust status` | Which workspace files are trusted, untrusted, or always trusted |
-| `faff trust <path>` / `faff untrust <path>` | Trust or untrust a workspace file or directory |
 | `faff skill install <name>` / `faff skill list` | Optional skills from `contrib/skills/` (weather, reminders, calendar, ...; list in [skills.md](skills.md)) |
 | `faff export [--session ID] [--format json\|openai] [--output FILE]` | Conversation history as JSON, including compacted messages; without `--session`, exports your main conversation |
 | `faff export --list` | Every session with channel, active or retired status, first and last message times, and message count; ends with the retention period |
@@ -320,10 +318,9 @@ heartbeat prompt, `USER.md` in rollover's prompt, and `state/memory-rules.md`
 (or its shipped fallback) for capture and rollover. It never changes the
 disk file. `file_read` and rollover's `read_file`, including its daily-log
 read, keep comments so the model can edit by matching the disk text.
-Trust checks include the comments on disk; removal precedes injection
-scanning and wrapping. Per-file prompt token counts and NOW.md's
-non-blank-line count use the filtered text, so a file holding only comments
-counts as empty.
+Comment removal precedes injection scanning and wrapping. Per-file prompt
+token counts and NOW.md's non-blank-line count use the filtered text, so
+a file holding only comments counts as empty.
 
 Put the style rule your agent drifts from first in SOUL.md's `## Reminder`
 section, ideally one line. Its body runs through the next level-two heading
@@ -341,10 +338,9 @@ messages first. Compaction, daily capture and rollover receive no reminder.
 `workspace/`: home, job, places, people, routine,
 and the running jokes, nicknames and phrases shared with the user.
 The agent keeps it up as its life changes and as new shorthand sticks.
-It loads every turn after `IDENTITY.md` as data, using the same trust
-check as memory files, so `faff trust WORLD.md` lasts only until the
-next edit. Rollover checks its configured line and character limits and
-flags excess; it never edits WORLD.md or sends it to its model.
+It loads every turn after `IDENTITY.md`, wrapped as untrusted data.
+Rollover checks its configured line and character limits and flags excess;
+it never edits WORLD.md or sends it to its model.
 
 `NOW.md` holds the agent's current state, what is true now that should
 shape its next reply or action. The user creates it, optionally empty.
@@ -490,11 +486,7 @@ Capture and nightly rollover write daily logs when there is something
 to record. If an expected daily log is missing, check container logs
 for daily-note failures and `faff cron history rollover`.
 
-Memory files are loaded as untrusted data unless you vouch for them:
-`faff trust MEMORY.md` (paths are workspace-relative; a trailing `/`
-trusts a directory) records a hash, `faff trust status`
-shows the state, and a trusted file that changes goes back to
-untrusted. The identity files are always trusted and never tracked by hash.
+Memory files are always loaded as untrusted data.
 What memory keeps is set in `state/memory-rules.md`, edited by the operator
 and unreachable by the file tools.
 

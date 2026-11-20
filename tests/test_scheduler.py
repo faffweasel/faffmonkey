@@ -111,8 +111,10 @@ def test_cron_system_prompt_states_no_tools(
     scheduler, primary, _ = cron_completion
     primary.complete.return_value = CompletionResponse(text="Done", model="test-model")
     job = CronJob(id="plain-text", prompt="Check the weather.", session=mode)
-    runner = _run_main if mode == "main" else _run_isolated
-    runner(job, scheduler.config, scheduler.resolve_provider, scheduler.workspace, scheduler.state_dir)
+    if mode == "main":
+        _run_main(job, scheduler.config, scheduler.resolve_provider, scheduler.workspace, scheduler.state_dir)
+    else:
+        _run_isolated(job, scheduler.config, scheduler.resolve_provider, scheduler.workspace)
 
     primary.complete.assert_called_once()
     request = primary.complete.call_args.args[0]
@@ -331,8 +333,10 @@ def test_cron_reminder_on_every_request(tmp_path: Path, mode: str, role: str, in
             store.append_message(session.id, "assistant", "Earlier answer")
         finally:
             store.close()
-    runner = _run_main if mode == "main" else _run_isolated
-    text, _ = runner(job, config, lambda m: provider, workspace, state_dir)
+    if mode == "main":
+        text, _ = _run_main(job, config, lambda m: provider, workspace, state_dir)
+    else:
+        text, _ = _run_isolated(job, config, lambda m: provider, workspace)
     assert text == "Done"
     provider.assert_exhausted()
     assert len(provider.calls) == (1 if initial == "Done" else 2)
@@ -2887,8 +2891,6 @@ class TestStaleAckConfigured:
         workspace.mkdir()
         (workspace / "config").mkdir()
         (workspace / "SOUL.md").write_text("You are a test agent.")
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
 
         provider = MagicMock()
         provider.complete.return_value = CompletionResponse(
@@ -2897,7 +2899,7 @@ class TestStaleAckConfigured:
 
         job = CronJob(id="test", schedule="* * * * *", prompt="Check AQI", session="isolated")
 
-        text, usage = _run_isolated(job, config, lambda m: provider, workspace, state_dir)
+        text, usage = _run_isolated(job, config, lambda m: provider, workspace)
 
         assert text == "On it, checking now!!"
         assert provider.complete.call_count == 1
@@ -2908,8 +2910,6 @@ class TestStaleAckConfigured:
         workspace.mkdir()
         (workspace / "config").mkdir()
         (workspace / "SOUL.md").write_text("You are a test agent.")
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
 
         provider = MagicMock()
         provider.complete.side_effect = [
@@ -2920,7 +2920,7 @@ class TestStaleAckConfigured:
         job = CronJob(id="test", schedule="* * * * *", prompt="Check AQI", session="isolated")
 
         from faffmonkey.runtime.scheduler import _run_isolated
-        text, usage = _run_isolated(job, config, lambda m: provider, workspace, state_dir)
+        text, usage = _run_isolated(job, config, lambda m: provider, workspace)
 
         assert text == "The AQI is 42."
         assert provider.complete.call_count == 2
@@ -4161,13 +4161,11 @@ class TestToolSyntaxGuard:
         workspace.mkdir()
         (workspace / "config").mkdir()
         (workspace / "SOUL.md").write_text("You are a test agent.")
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        return workspace, state_dir
+        return workspace
 
     def test_tool_xml_is_reprompted_to_plain_text(self, tmp_path):
         config = _make_config()
-        workspace, state_dir = self._setup(tmp_path)
+        workspace = self._setup(tmp_path)
         provider = MagicMock()
         provider.complete.side_effect = [
             CompletionResponse(
@@ -4181,19 +4179,19 @@ class TestToolSyntaxGuard:
             CompletionResponse(text="Reminder: set up the skills jobs today.", model="test"),
         ]
         job = CronJob(id="t", schedule="* * * * *", prompt="Remind me", session="isolated")
-        text, usage = _run_isolated(job, config, lambda m: provider, workspace, state_dir)
+        text, usage = _run_isolated(job, config, lambda m: provider, workspace)
         assert text == "Reminder: set up the skills jobs today."
         assert provider.complete.call_count == 2
 
     def test_persistent_tool_xml_raises_instead_of_delivering(self, tmp_path):
         config = _make_config()
-        workspace, state_dir = self._setup(tmp_path)
+        workspace = self._setup(tmp_path)
         xml = CompletionResponse(text="<tool_call>{}</tool_call>", model="test")
         provider = MagicMock()
         provider.complete.side_effect = [xml, xml]
         job = CronJob(id="t", schedule="* * * * *", prompt="Remind me", session="isolated")
         with pytest.raises(RuntimeError, match="tool-call syntax"):
-            _run_isolated(job, config, lambda m: provider, workspace, state_dir)
+            _run_isolated(job, config, lambda m: provider, workspace)
 
 
 class TestNightlyRollover:

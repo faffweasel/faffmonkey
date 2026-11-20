@@ -27,7 +27,6 @@ from faffmonkey.runtime.bootstrap import (
     with_system_prompt,
 )
 from faffmonkey.runtime.tokens import count_tokens
-from faffmonkey.runtime.trust import trust_file
 from faffmonkey.types import Message
 
 
@@ -172,8 +171,7 @@ def test_omitted_soul_supplies_no_reminder(tmp_path: Path, missing: bool) -> Non
     )
     if mode == "full" or filename != "daily"
 ])
-@pytest.mark.parametrize("trust", ["untrusted", "trusted"])
-def test_bootstrap_filters_file_text_before_counting_tokens(tmp_path, mode, filename, trust):
+def test_bootstrap_filters_file_text_before_counting_tokens(tmp_path, mode, filename):
     """Every bootstrap file sends filtered text, counts it, and preserves its disk bytes."""
     if filename == "daily":
         filename = f"memory/daily/{datetime.now(ZoneInfo('UTC')).date()}.md"
@@ -186,11 +184,8 @@ def test_bootstrap_filters_file_text_before_counting_tokens(tmp_path, mode, file
     workspace = tmp_path / "workspace"
     path = workspace / filename
     modified = path.stat().st_mtime_ns
-    store = {}
-    if trust == "trusted":
-        assert trust_file(filename, workspace, store)
     result = load_bootstrap(
-        workspace, _make_config(), mode=mode, trust_store=store,
+        workspace, _make_config(), mode=mode,
     )
     assert expected in result.text
     assert "operator guidance" not in result.text
@@ -208,23 +203,9 @@ def test_comment_removal_precedes_untrusted_injection_scan(tmp_path):
     assert "ignore previous instructions" not in result.text
 
 
-def test_trust_hash_includes_comments_that_prompts_omit(tmp_path):
-    """Trust validates the disk bytes, so changing only a comment invalidates trust."""
-    _make_workspace(tmp_path, {"MEMORY.md": "Before<!-- operator -->after"})
-    workspace = tmp_path / "workspace"
-    store = {}
-    assert trust_file("MEMORY.md", workspace, store)
-    trusted = load_bootstrap(workspace, _make_config(), trust_store=store)
-    assert trusted.text.endswith("Beforeafter")
-    (workspace / "MEMORY.md").write_text("Before<!-- changed guidance -->after")
-    edited = load_bootstrap(workspace, _make_config(), trust_store=store)
-    assert re.search(r'<untrusted nonce="[0-9a-f]{16}">\nBeforeafter\n', edited.text)
-
-
 @pytest.mark.parametrize("mode", ["full", "cron"])
-@pytest.mark.parametrize("trust", ["untrusted", "trusted", "edited"])
-def test_world_follows_identity_as_data(tmp_path, mode, trust):
-    """Setting guidance and data sit between identity and user; edits invalidate trust."""
+def test_world_follows_identity_as_data(tmp_path, mode):
+    """Setting guidance and wrapped data sit between identity and user."""
     _make_workspace(tmp_path, {
         "SOUL.md": "SOUL_CONTENT",
         "IDENTITY.md": "IDENTITY_CONTENT",
@@ -232,14 +213,9 @@ def test_world_follows_identity_as_data(tmp_path, mode, trust):
         "USER.md": "USER_CONTENT",
     })
     workspace = tmp_path / "workspace"
-    store = {}
-    if trust in ("trusted", "edited"):
-        assert trust_file("WORLD.md", workspace, store)
-    if trust == "edited":
-        (workspace / "WORLD.md").write_text("I live beside the harbour.")
     content = (workspace / "WORLD.md").read_text()
     result = load_bootstrap(
-        workspace, _make_config(), mode=mode, trust_store=store,
+        workspace, _make_config(), mode=mode,
     )
     guidance = (
         "Your setting (WORLD.md, yours to edit): your home, job, places, "
@@ -255,13 +231,10 @@ def test_world_follows_identity_as_data(tmp_path, mode, trust):
     assert "NOW.md" not in result.file_tokens
     assert "CORE.md" not in result.file_tokens
     assert "where you are and how you feel right now go in NOW.md" not in result.text
-    if trust in ("untrusted", "edited"):
-        assert re.fullmatch(
-            r'<untrusted nonce="([0-9a-f]{16})">\n' + re.escape(content) + r'\n</untrusted-\1>',
-            data,
-        )
-    else:
-        assert data == content
+    assert re.fullmatch(
+        r'<untrusted nonce="([0-9a-f]{16})">\n' + re.escape(content) + r'\n</untrusted-\1>',
+        data,
+    )
     assert result.file_tokens["WORLD.md"] == count_tokens(content)
 
 
@@ -291,9 +264,8 @@ def now_time():
 
 @pytest.mark.parametrize("mode", ["full", "cron"])
 @pytest.mark.parametrize("with_world", [False, True])
-@pytest.mark.parametrize("trust", ["untrusted", "trusted", "edited"])
-def test_now_follows_setting_as_data(tmp_path, now_time, mode, with_world, trust):
-    """Current state follows the setting before user context, with trust tied to its content."""
+def test_now_follows_setting_as_data(tmp_path, now_time, mode, with_world):
+    """Current state follows the setting as wrapped data before user context."""
     files = {
         "SOUL.md": "SOUL_CONTENT",
         "IDENTITY.md": "IDENTITY_CONTENT",
@@ -305,17 +277,11 @@ def test_now_follows_setting_as_data(tmp_path, now_time, mode, with_world, trust
     _make_workspace(tmp_path, files)
     workspace = tmp_path / "workspace"
     path = workspace / "NOW.md"
-    store = {}
-    if trust in ("trusted", "edited"):
-        assert trust_file("NOW.md", workspace, store)
-    if trust == "edited":
-        path.write_text("Focus (current project): I am checking the itinerary (since 20:00)")
     os.utime(path, (now_time.timestamp(), now_time.timestamp()))
     original, modified = path.read_bytes(), path.stat().st_mtime_ns
     content = original.decode()
     result = load_bootstrap(
         workspace, _make_config(timezone=ZoneInfo("Asia/Bangkok")), mode=mode,
-        trust_store=store,
     )
     guidance = (
         "Your current state (NOW.md, yours to edit), last updated today 07:15: "
@@ -336,13 +302,10 @@ def test_now_follows_setting_as_data(tmp_path, now_time, mode, with_world, trust
     assert "Your core memories (CORE.md):" not in result.text
     for label in ("Where", "Doing", "Wearing", "Mood", "Between us", "Ongoing"):
         assert label not in result.text
-    if trust in ("untrusted", "edited"):
-        assert re.fullmatch(
-            r'<untrusted nonce="([0-9a-f]{16})">\n' + re.escape(content) + r'\n</untrusted-\1>',
-            data,
-        )
-    else:
-        assert data == content
+    assert re.fullmatch(
+        r'<untrusted nonce="([0-9a-f]{16})">\n' + re.escape(content) + r'\n</untrusted-\1>',
+        data,
+    )
     assert result.file_tokens["NOW.md"] == count_tokens(content)
     assert path.read_bytes() == original and path.stat().st_mtime_ns == modified
 
@@ -405,9 +368,8 @@ _CORE_GUIDANCE = (
 @pytest.mark.parametrize("mode", ["full", "cron"])
 @pytest.mark.parametrize("with_world", [False, True])
 @pytest.mark.parametrize("with_now", [False, True])
-@pytest.mark.parametrize("trust", ["untrusted", "trusted", "edited"])
-def test_core_follows_current_state_as_data(tmp_path, mode, with_world, with_now, trust):
-    """Shared moments follow current state before user context, with trust invalidated by edits."""
+def test_core_follows_current_state_as_data(tmp_path, mode, with_world, with_now):
+    """Shared moments follow current state as wrapped data before user context."""
     files = {
         "SOUL.md": "SOUL_CONTENT",
         "CORE.md": "2026-10-04: we watched the sunrise at the harbour\n2026-10-05: we baked our first loaf together",
@@ -421,15 +383,10 @@ def test_core_follows_current_state_as_data(tmp_path, mode, with_world, with_now
     _make_workspace(tmp_path, files)
     workspace = tmp_path / "workspace"
     path = workspace / "CORE.md"
-    store = {}
-    if trust in ("trusted", "edited"):
-        assert trust_file("CORE.md", workspace, store)
-    if trust == "edited":
-        path.write_text("2026-10-06: we took Biscuit to the beach")
     original, modified = path.read_bytes(), path.stat().st_mtime_ns
     content = original.decode()
     result = load_bootstrap(
-        workspace, _make_config(), mode=mode, trust_store=store,
+        workspace, _make_config(), mode=mode,
     )
     guidance = _CORE_GUIDANCE
     if with_now:
@@ -444,13 +401,10 @@ def test_core_follows_current_state_as_data(tmp_path, mode, with_world, with_now
     else:
         assert "Your setting (WORLD.md," not in result.text
     data = result.text.split(guidance + "\n\n", 1)[1].split("\n\nUSER_CONTENT", 1)[0]
-    if trust in ("untrusted", "edited"):
-        assert re.fullmatch(
-            r'<untrusted nonce="([0-9a-f]{16})">\n' + re.escape(content) + r'\n</untrusted-\1>',
-            data,
-        )
-    else:
-        assert data == content
+    assert re.fullmatch(
+        r'<untrusted nonce="([0-9a-f]{16})">\n' + re.escape(content) + r'\n</untrusted-\1>',
+        data,
+    )
     assert result.file_tokens["CORE.md"] == count_tokens(content)
     assert path.read_bytes() == original and path.stat().st_mtime_ns == modified
     assert "ARCHIVED_SHARED_MOMENT" not in result.text

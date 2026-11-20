@@ -75,7 +75,7 @@ src/faffmonkey/
 │   ├── blocklist.py   ← hardline command blocklist
 │   ├── redaction.py   ← outbound secret stripping
 │   ├── ingest.py      ← nonce-wrapped untrusted content, injection scanning
-│   ├── trust.py       ← file trust store (sha256 verification)
+│   ├── trust.py       ← workspace reads with identity symlink and exact-case checks
 │   ├── lint.py        ← post-write lint (Python, JSON, TOML, YAML)
 │   └── retry.py       ← retry with exponential backoff and fallback chain
 ├── seams/
@@ -88,7 +88,7 @@ src/faffmonkey/
 │   ├── synthesiser.py ← Synthesiser Protocol + Noop
 │   └── search_provider.py ← SearchProvider Protocol + Noop
 └── cli/
-    ├── __main__.py    ← argparse entry point (faff init/chat/run/trust/...)
+    ├── __main__.py    ← argparse entry point (faff init/chat/run/...)
     ├── init.py        ← project initialisation (directories, templates, config)
     ├── setup_provider.py ← interactive LLM provider setup
     ├── setup_search.py   ← interactive search provider setup
@@ -99,7 +99,6 @@ src/faffmonkey/
     ├── status.py      ← runtime status and recent activity
     ├── doctor.py      ← diagnose misconfigurations
     ├── cron.py        ← cron job listing, manual run, history
-    ├── trust.py       ← manage file trust status
     ├── skill.py       ← contrib skill install/list with provenance
     ├── export.py      ← conversation history export (json/openai)
     ├── backup.py      ← safe SQLite backup + tar

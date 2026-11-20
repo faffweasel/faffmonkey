@@ -71,11 +71,9 @@ class Install:
         from faffmonkey.runtime.bootstrap import load_bootstrap
         from faffmonkey.runtime.loop import AgentLoop
         from faffmonkey.runtime.tools import ToolRegistry
-        from faffmonkey.runtime.trust import load_trust_store
         from faffmonkey.seams.channel_noop import NoopChannel
 
         runtime = self.runtime()
-        trust_store = load_trust_store(self.state)
         registry = ToolRegistry(
             workspace=self.workspace,
             permissions=runtime.config.tool_permissions,
@@ -87,7 +85,7 @@ class Install:
         )
         bootstrap = load_bootstrap(
             self.workspace, runtime.config, mode="full",
-            trust_store=trust_store, tools=registry.offered(),
+            tools=registry.offered(),
         )
         kwargs = dict(
             resolve_provider=runtime.resolve_provider,

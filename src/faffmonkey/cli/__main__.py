@@ -129,7 +129,6 @@ def _build_agent_loop(
     from faffmonkey.runtime.scheduler import main_session_lock
     from faffmonkey.runtime.session import MAIN_SESSION_KEY
     from faffmonkey.runtime.tools import ToolRegistry
-    from faffmonkey.runtime.trust import load_trust_store
 
     tool_registry = ToolRegistry(
         workspace=workspace_dir,
@@ -142,12 +141,12 @@ def _build_agent_loop(
         memory_limits=runtime.config.memory.limits,
     )
 
-    # Rebuilt per turn so trust decisions, the clock, daily logs and
+    # Rebuilt per turn so the clock, daily logs and
     # MEMORY.md keep advancing in a long-running process.
     def bootstrap_for_turn() -> BootstrapResult:
         return load_bootstrap(
             workspace_dir, runtime.config, mode="full",
-            trust_store=load_trust_store(state_dir), tools=tool_registry.offered(),
+            tools=tool_registry.offered(),
         )
 
     bootstrap = bootstrap_for_turn()
@@ -362,25 +361,6 @@ def cmd_cron(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
-def cmd_trust(args: argparse.Namespace) -> None:
-    state_dir = _state_dir_arg(args.state_dir)
-    workspace_dir = _workspace_dir_arg(args.workspace_dir)
-
-    if args.trust_command == "status":
-        from faffmonkey.cli.trust import run_trust_status
-        run_trust_status(state_dir, workspace_dir)
-    else:
-        from faffmonkey.cli.trust import run_trust
-        sys.exit(run_trust(state_dir, workspace_dir, args.trust_command))
-
-
-def cmd_untrust(args: argparse.Namespace) -> None:
-    state_dir = _state_dir_arg(args.state_dir)
-    workspace_dir = _workspace_dir_arg(args.workspace_dir)
-    from faffmonkey.cli.trust import run_untrust
-    sys.exit(run_untrust(state_dir, workspace_dir, args.path))
-
-
 def cmd_export(args: argparse.Namespace) -> None:
     state_dir = _state_dir_arg(args.state_dir)
     if args.list:
@@ -515,28 +495,6 @@ def build_parser() -> argparse.ArgumentParser:
     history = cron_sub.add_parser("history", help="show run history for a job")
     history.add_argument("job_id", help="job ID to show history for")
 
-    trust_parser = sub.add_parser("trust", help="manage file trust status")
-    trust_parser.add_argument(
-        "trust_command", help="'status' or path to trust"
-    )
-    trust_parser.add_argument(
-        "--state-dir", default=None, help="state directory (default: $FAFF_HOME/state)"
-    )
-    trust_parser.add_argument(
-        "--workspace-dir", default=None,
-        help="workspace directory (default: $FAFF_HOME/workspace)",
-    )
-
-    untrust_parser = sub.add_parser("untrust", help="revoke trust for a file")
-    untrust_parser.add_argument("path", help="workspace-relative path to untrust")
-    untrust_parser.add_argument(
-        "--state-dir", default=None, help="state directory (default: $FAFF_HOME/state)"
-    )
-    untrust_parser.add_argument(
-        "--workspace-dir", default=None,
-        help="workspace directory (default: $FAFF_HOME/workspace)",
-    )
-
     export_parser = sub.add_parser("export", help="export conversation history")
     export_selection = export_parser.add_mutually_exclusive_group()
     export_selection.add_argument("--list", action="store_true", help="list every session")
@@ -609,8 +567,6 @@ COMMANDS = {
     "status": cmd_status,
     "doctor": cmd_doctor,
     "cron": cmd_cron,
-    "trust": cmd_trust,
-    "untrust": cmd_untrust,
     "export": cmd_export,
     "skill": cmd_skill,
     "backup": cmd_backup,

@@ -226,13 +226,6 @@ MUTATIONS: list[Mutation] = [
         why="fallback_models is configured and never used.",
     ),
     Mutation(
-        name="trust-hash-always-matches",
-        path="src/faffmonkey/runtime/trust.py",
-        old="    return TrustedRead(content=content, trusted=file_hash == entry.hash)",
-        new="    return TrustedRead(content=content, trusted=True)",
-        why="An edited workspace file still loads as trusted.",
-    ),
-    Mutation(
         name="approval-not-bound-to-command",
         path="src/faffmonkey/runtime/tools.py",
         old='def _approval_key(command: str, cwd: str) -> str:\n    raw = f"{command}\\x00{cwd}"',

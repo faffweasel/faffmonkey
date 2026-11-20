@@ -23,7 +23,7 @@ from faffmonkey.runtime.bootstrap import strip_html_comments, with_style_reminde
 from faffmonkey.runtime.ingest import scan_patterns, strip_invisible
 from faffmonkey.runtime.retry import provider_complete_with_timeout, retry_with_fallback, run_with_timeout
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
-from faffmonkey.runtime.trust import load_trust_store, read_and_check_trust
+from faffmonkey.runtime.trust import read_and_check_trust
 from faffmonkey.seams.channel import Channel
 from faffmonkey.seams.search_provider import SearchProvider
 from faffmonkey.types import CompletionRequest, CompletionResponse, Message, OutboundMessage, TokenUsage
@@ -805,7 +805,6 @@ def _run_isolated(
     config: Config,
     resolve_provider: Callable[[ModelConfig], object],
     workspace: Path,
-    state_dir: Path,
 ) -> tuple[str, TokenUsage]:
     from faffmonkey.runtime.bootstrap import load_bootstrap
 
@@ -813,8 +812,7 @@ def _run_isolated(
     if prompt is None:
         raise RuntimeError(f"cron job {job.id!r} prompt blocked by injection scan")
 
-    trust_store = load_trust_store(state_dir)
-    bootstrap = load_bootstrap(workspace, config, mode="cron", trust_store=trust_store)
+    bootstrap = load_bootstrap(workspace, config, mode="cron")
     model_config = config.resolve_model("cron_default", override=job.model)
 
     system_prompt = f"{bootstrap.text}\n\n{_NO_TOOLS_NOTICE}".strip()
@@ -905,8 +903,7 @@ def _run_main(
             session = session_store.get_or_create_main_session(channel_id)
             history = session_store.get_history(session.id)
 
-            trust_store = load_trust_store(state_dir)
-            bootstrap = load_bootstrap(workspace, config, mode="full", trust_store=trust_store)
+            bootstrap = load_bootstrap(workspace, config, mode="full")
             system_prompt = f"{bootstrap.text}\n\n{_NO_TOOLS_NOTICE}".strip()
             messages = with_system_prompt(history, system_prompt)
             messages.append(Message(role="user", content=prompt))
@@ -1129,7 +1126,7 @@ def _run_heartbeat(
 
     # The same symlink and case check the bootstrap applies to every
     # always-trusted file.
-    heartbeat_read = read_and_check_trust("HEARTBEAT.md", workspace, {})
+    heartbeat_read = read_and_check_trust("HEARTBEAT.md", workspace)
     if heartbeat_read is None:
         heartbeat_content = ""
     elif not heartbeat_read.trusted:
@@ -1291,7 +1288,6 @@ def _run_agent(
     # it is passed in rather than routed for.
     slot = slot or job.model or config.routing.get("cron_default", "main")
 
-    trust_store = load_trust_store(state_dir)
     registry = ToolRegistry(
         workspace=workspace,
         permissions=config.tool_permissions,
@@ -1304,7 +1300,7 @@ def _run_agent(
     )
     bootstrap = load_bootstrap(
         workspace, config, mode="full",
-        trust_store=trust_store, tools=registry.offered(),
+        tools=registry.offered(),
     )
     loop = AgentLoop(
         resolve_provider=resolve_provider,
@@ -1776,7 +1772,7 @@ class Scheduler:
             elif job.session == "isolated":
                 text, usage = _run_isolated(
                     job, self.config, self.resolve_provider,
-                    self.workspace, self.state_dir,
+                    self.workspace,
                 )
             elif job.session == "main":
                 with main_session_lock(self.state_dir):
