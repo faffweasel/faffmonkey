@@ -40,6 +40,7 @@ from faffmonkey.runtime.redaction import contains_secret
 from faffmonkey.runtime.retry import run_with_timeout
 from faffmonkey.runtime.lint import lint_file
 from faffmonkey.runtime.skills import (
+    FRONTMATTER_RE,
     SKILL_TIMEOUT,
     invoke as skill_invoke,
     load_full as skill_load_full,
@@ -1137,7 +1138,8 @@ class ToolRegistry:
         if refused is not None:
             return refused
 
-        refused = self._check_disk_space(call_id, len(content.encode("utf-8")))
+        content_bytes = len(content.encode("utf-8"))
+        refused = self._check_disk_space(call_id, content_bytes)
         if refused is not None:
             return refused
 
@@ -1156,10 +1158,10 @@ class ToolRegistry:
             return ToolResult(
                 id=call_id,
                 content=self._wrap_output(
-                    f"{verb} {path_str} ({len(content)} bytes). lint warning: {lint_error}"
+                    f"{verb} {path_str} ({content_bytes} bytes). lint warning: {lint_error}"
                 ),
             )
-        return ToolResult(id=call_id, content=f"{verb} {self._wrap_output(path_str)} ({len(content)} bytes)")
+        return ToolResult(id=call_id, content=f"{verb} {self._wrap_output(path_str)} ({content_bytes} bytes)")
 
     def _check_memory_limits(
         self, call_id: str, resolved: Path, content: str, *,
@@ -1574,6 +1576,7 @@ class ToolRegistry:
         root = self._workspace.resolve()
         hits: list[str] = []
         scanned = 0
+        skipped = 0
         capped = False
         for dirpath, dirnames, filenames in os.walk(resolved, followlinks=False):
             dirnames.sort()
@@ -1583,17 +1586,20 @@ class ToolRegistry:
                 file_path = Path(dirpath) / name
                 if file_path.is_symlink():
                     continue
-                scanned += 1
-                if scanned > _MAX_SEARCH_FILES:
+                if scanned >= _MAX_SEARCH_FILES:
                     capped = True
                     break
+                scanned += 1
                 try:
                     if file_path.stat().st_size > _MAX_FILE_READ_BYTES:
+                        skipped += 1
                         continue
                     raw = file_path.read_bytes()
                 except OSError:
+                    skipped += 1
                     continue
                 if b"\0" in raw[:8192]:
+                    skipped += 1
                     continue
                 rel = str(file_path.relative_to(root))
                 for lineno, line in enumerate(raw.decode("utf-8", errors="replace").splitlines(), 1):
@@ -1607,7 +1613,13 @@ class ToolRegistry:
                 break
 
         if not hits:
-            return ToolResult(id=call_id, content=f"no matches ({scanned} files searched)")
+            content = (
+                f"no matches ({scanned - skipped} files searched, "
+                f"{skipped} skipped: binary, too large or unreadable)"
+            )
+            if capped:
+                content += f"\n[stopped after {_MAX_SEARCH_FILES} files; narrow the path or glob]"
+            return ToolResult(id=call_id, content=content)
         if len(hits) >= max_results:
             hits.append(f"[stopped at {max_results} matches; narrow the pattern, path or glob]")
         elif capped:
@@ -1928,10 +1940,12 @@ class ToolRegistry:
             existing.pop(0).unlink(missing_ok=True)
 
         dump_path = tmp_dir / f"cmd_output_{self._cmd_output_counter}.txt"
-        dump_bytes = output.encode("utf-8", errors="replace")[:MAX_DUMP_BYTES]
-        dump_path.write_bytes(dump_bytes)
+        dump_bytes = output.encode("utf-8", errors="replace")
+        dump_path.write_bytes(dump_bytes[:MAX_DUMP_BYTES])
 
         relative = f"tmp/{dump_path.name}"
+        if len(dump_bytes) > MAX_DUMP_BYTES:
+            return f"[Output truncated. First 1 MB saved: {relative}]\n{tail_text}"
         return f"[Output truncated. Full output: {relative}]\n{tail_text}"
 
     def _shell_env(self) -> dict[str, str]:
@@ -2086,9 +2100,10 @@ class ToolRegistry:
         action_args = parts[1:] if len(parts) > 1 else []
 
         if not action:
+            body = FRONTMATTER_RE.sub("", full_md, count=1)
             return ToolResult(
                 id=call_id,
-                content=self._wrap_output(self._tail_truncate(f"[SKILL.md for {name}]\n\n{full_md}")),
+                content=self._tail_truncate(f"[SKILL.md for {name}]\n\n{body}"),
             )
 
         output, attachments, is_error = skill_invoke(

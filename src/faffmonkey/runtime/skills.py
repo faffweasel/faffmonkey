@@ -19,6 +19,8 @@ logger = logging.getLogger(__name__)
 SKILL_TIMEOUT = 600
 _MAX_SKILL_TIMEOUT = 600
 
+FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---", re.DOTALL)
+
 _BANNED_CHARS = frozenset({"/", "\\", os.sep})
 
 _COMMAND_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
@@ -75,7 +77,7 @@ def _validate_name(name: str, parent: Path) -> Path | None:
 
 
 def parse_frontmatter(text: str) -> dict[str, str]:
-    match = re.match(r"^---\s*\n(.*?)\n---", text, re.DOTALL)
+    match = FRONTMATTER_RE.match(text)
     if not match:
         return {}
     result: dict[str, str] = {}

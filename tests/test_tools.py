@@ -2507,6 +2507,18 @@ class TestDumpFileSizeLimit:
         assert dump.exists()
         assert dump.stat().st_size <= MAX_DUMP_BYTES
 
+    @pytest.mark.parametrize("size", [MAX_DUMP_BYTES - 1, MAX_DUMP_BYTES, MAX_DUMP_BYTES + 1])
+    def test_notice_describes_whether_dump_contains_all_utf8_bytes(self, ws, size):
+        """Only output exceeding the dump's byte cap is described as partial."""
+        registry = _registry(ws)
+        output = "é" * (size // 2) + "x" * (size % 2)
+
+        result = registry._tail_truncate(output)
+
+        label = "First 1 MB saved" if size > MAX_DUMP_BYTES else "Full output"
+        assert result.splitlines()[0] == f"[Output truncated. {label}: tmp/cmd_output_1.txt]"
+        assert (ws / "tmp" / "cmd_output_1.txt").read_bytes() == output.encode("utf-8")[:MAX_DUMP_BYTES]
+
     def test_old_dump_files_cleaned_up(self, ws):
         registry = _registry(ws, {"shell_exec": "always"}, shell_preapproved=["*"])
         large_output = "x" * (MAX_LINES + 100) + "\n" + "y\n" * (MAX_LINES + 100)
@@ -3607,6 +3619,27 @@ class TestSkillInvokeTruncation:
         assert "[Output truncated" in result.content
 
 
+@pytest.mark.parametrize(("full_md", "body"), [
+    (
+        "---\nname: guide\ndescription: Instructions\n---\n\n# Guide\nFollow this.\n",
+        "\n\n# Guide\nFollow this.\n",
+    ),
+    ("# Guide\n\nFollow this.\n", "# Guide\n\nFollow this.\n"),
+])
+def test_skill_instructions_omit_only_the_frontmatter_block_and_are_unwrapped(ws, full_md, body):
+    """Skill instructions preserve all text outside the parser's opening block."""
+    skill_dir = ws / "skills" / "guide"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(full_md, encoding="utf-8")
+    registry = _registry(ws, {"skill_invoke": "always"})
+
+    result = registry.dispatch(ToolCall(id="t", name="skill_invoke", arguments={"name": "guide"}))
+
+    assert not result.is_error
+    assert result.content == f"[SKILL.md for guide]\n\n{body}"
+    assert "<untrusted" not in result.content
+
+
 class TestDispatchRejectsMalformedArguments:
     """Dispatch rejects non-dict arguments rather than letting `|` raise TypeError."""
 
@@ -4150,6 +4183,27 @@ def test_memory_limits_use_the_resolved_root_file(ws, path):
     assert (ws / "MEMORY.md").read_bytes() == b"a\r\n"
 
 
+@pytest.mark.parametrize("mode", ["overwrite", "append"])
+@pytest.mark.parametrize("lint_warning", [False, True], ids=["plain", "lint-warning"])
+def test_file_write_receipt_counts_utf8_bytes(ws, mode, lint_warning):
+    """Write receipts count the supplied UTF-8 bytes, including on lint warnings."""
+    path = "note.json" if lint_warning else "note.txt"
+    (ws / path).write_text("existing\n", encoding="utf-8")
+    registry = _registry(ws, {"file_write": "always"}, wrap=False)
+
+    result = _call(registry, "file_write", path=path, content="café 🐒\n", mode=mode)
+
+    assert not result.is_error
+    verb = "appended to" if mode == "append" else "wrote"
+    receipt = f"{verb} {path} (11 bytes)"
+    if lint_warning:
+        assert result.content.startswith(f"{receipt}. lint warning: json error:")
+    else:
+        assert result.content == receipt
+    prefix = b"existing\n" if mode == "append" else b""
+    assert (ws / path).read_bytes() == prefix + "café 🐒\n".encode("utf-8")
+
+
 class TestFileWriteAppend:
     def test_append_adds_to_the_end_and_creates_when_missing(self, ws):
         registry = _registry(ws, _FILE_TOOLS, wrap=False)
@@ -4224,7 +4278,53 @@ class TestFileSearch:
 
     def test_no_matches_reports_files_searched(self, ws):
         r = _call(self._populated(ws), "file_search", pattern="zzz")
-        assert not r.is_error and r.content.startswith("no matches (")
+        assert not r.is_error
+        assert r.content == "no matches (2 files searched, 1 skipped: binary, too large or unreadable)"
+
+    @pytest.mark.parametrize("failure", ["stat", "read_bytes"])
+    def test_no_matches_counts_skipped_files_separately_and_excludes_symlinks(self, ws, failure):
+        """Skipped candidates are reported separately; symlinks count toward neither total."""
+        registry = self._populated(ws)
+        unreadable = ws / "documents" / "unreadable.txt"
+        unreadable.write_text("zzz")
+        with (ws / "documents" / "large.txt").open("wb") as large:
+            large.truncate(_MAX_FILE_READ_BYTES + 1)
+        (ws / "documents" / "link.txt").symlink_to(unreadable)
+        original = getattr(Path, failure)
+
+        def fail_unreadable(path, *args, **kwargs):
+            if path == unreadable:
+                raise OSError("unreadable")
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, failure, autospec=True, side_effect=fail_unreadable):
+            result = _call(registry, "file_search", pattern="zzz")
+
+        assert not result.is_error
+        assert result.content == "no matches (2 files searched, 3 skipped: binary, too large or unreadable)"
+
+    @pytest.mark.parametrize("extra", [False, True], ids=["exhausted", "capped"])
+    @pytest.mark.parametrize("pattern", ["missing", "present"])
+    def test_file_cap_counts_candidates_and_announces_only_an_incomplete_search(self, ws, extra, pattern):
+        """The cap includes skipped candidates and warns when another eligible file remains."""
+        (ws / "0-link.txt").symlink_to(ws / "1-note.txt")
+        (ws / "1-note.txt").write_text("present\n")
+        (ws / "2-binary.bin").write_bytes(b"\0present")
+        if extra:
+            (ws / "3-unsearched.txt").write_text("missing\n")
+        registry = _registry(ws, _FILE_TOOLS, wrap=False)
+
+        with patch("faffmonkey.runtime.tools._MAX_SEARCH_FILES", 2):
+            result = _call(registry, "file_search", pattern=pattern)
+
+        assert not result.is_error
+        expected = (
+            "no matches (1 files searched, 1 skipped: binary, too large or unreadable)"
+            if pattern == "missing" else "1-note.txt:1: present"
+        )
+        if extra:
+            expected += "\n[stopped after 2 files; narrow the path or glob]"
+        assert result.content == expected
 
     def test_max_results_cap_is_announced(self, ws):
         registry = self._populated(ws)

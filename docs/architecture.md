@@ -1286,9 +1286,9 @@ Defence in depth, from the outside in:
    a note to the agent inside a comment is dropped. Unclosed comments and
    fenced examples stay. This filtering leaves disk files unchanged and
    does not apply to `file_read` or rollover's `read_file`, including the
-   daily log it rewrites. A full SKILL.md read
-   through skill_invoke is wrapped like any tool result. Injected
-   content the agent writes into an identity file or a skill description
+   daily log it rewrites. A SKILL.md loaded through skill_invoke omits
+   its frontmatter and is sent unwrapped as instructions. Injected
+   content the agent writes into an identity file or a SKILL.md
    is therefore read later as instruction; written into memory files
    or logs it comes back wrapped as data; written into a skill script
    it runs. `chmod 444` on an identity file stops file_write and
@@ -1302,8 +1302,10 @@ Defence in depth, from the outside in:
    with the prompt comment filtering above; everything else is untrusted
    by default and wrapped
    (item 7) until the operator trusts it, except the skill catalog
-   (each SKILL.md's name and description) and the location line (the
-   city from config/location.json), which enter the system prompt
+   (each SKILL.md's name and description), the location line (the
+   city from config/location.json), and SKILL.md instructions loaded
+   through skill_invoke. The catalog and location enter the system
+   prompt; skill instructions arrive as a tool result. All three are
    unwrapped and without a trust check. Trust covers what is loaded
    into context, not what runs: skill scripts are never trust-checked.
    The agent and operator can write identity files under AGENTS.md's
@@ -1371,6 +1373,12 @@ firewall matter.
 | web_fetch | always | refuses a URL containing a secret; text returned up to 50KB, binary not shown inline; save_to writes the raw response (100 MB cap) to a workspace path under file_write's guards; 30s timeout, SSRF-guarded, follows up to 5 redirects, each hop SSRF-checked |
 | shell_exec | ask | 600s timeout, cwd=workspace, blocklist first; at ask, approved with /approve or /decline (Security model item 4) |
 | skill_invoke | always | loads SKILL.md, optionally runs an action script; at always, no approval, on every channel; at ask, approved with /approve or /decline (Security model item 4); scripts inherit the full environment |
+
+file_write receipts count the supplied content's UTF-8 bytes. A no-match
+file_search receipt counts searched files separately from binary, oversized
+or unreadable files; symlinks count toward neither total. Search receipts
+announce when the file cap stops the search. Truncated output notices say
+whether the dump holds the full output or only its first 1 MB.
 
 file_write, file_edit, file_copy, web_fetch save_to and archive_extract refuse a write that would leave less than 1 GB free on the workspace's filesystem; file_move and file_delete are not limited, and code the agent runs (skills, shell_exec) writes directly and is not checked.
 

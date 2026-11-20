@@ -24,9 +24,11 @@ Skills can be used in three ways:
 - **You run it directly** with `/skill <name> [action] [args]` in Telegram, Discord or `faff chat`, without a model call. A run sends the files its script attaches with the reply.
 - **Cron** runs a skill's `run.py` on a schedule with `session: "none"`. `run.py` is the skill's unattended entry point: it takes no arguments, keeps its settings and state in `SKILL_DATA`, and prints either `NO_REPLY` or a message. With `deliver: announce` the message goes straight to the channel and `NO_REPLY` sends nothing, so a skill can watch something (a threshold, a change, a due reminder) at zero token cost. Empty output is recorded as a failed run, so print `NO_REPLY` rather than nothing. The contrib `reminders` skill is the worked example.
 
-For both `skill_invoke` and `/skill`, omitting the action returns the full
-`SKILL.md`. Supplying an action runs its matching script in `scripts/`
-and returns stdout and stderr.
+With `skill_invoke`, omitting the action returns `SKILL.md` without the
+opening frontmatter block recognised by `parse_frontmatter`, unwrapped as
+instructions. A file without that block is returned whole. `/skill <name>`
+shows the operator the whole file, including frontmatter. Supplying an
+action runs its matching script in `scripts/` and returns stdout and stderr.
 
 ## Built-in skills
 
