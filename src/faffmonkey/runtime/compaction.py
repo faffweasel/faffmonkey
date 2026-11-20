@@ -190,8 +190,8 @@ MAX_DAILY_NOTE_CHARS = 2000
 
 def _daily_note_prompt(date: str) -> str:
     return (
-        f"The current date is {date}. Below are the latest messages "
-        "between the user and the agent. Call daily_note with what is worth "
+        "Below are the latest messages between the user and the agent, "
+        f"from {date}. Call daily_note with what is worth "
         "keeping from them, following the memory rules below; the runtime "
         f"adds it to memory/daily/{date}.md. If nothing is worth keeping, reply with "
         f"exactly {_NOTHING_TO_SAVE}."
@@ -325,7 +325,7 @@ def daily_note(
                 "properties": {
                     "content": {
                         "type": "string",
-                        "description": "Short lines for today's log, following the memory rules.",
+                        "description": "Short lines for the log, following the memory rules.",
                     },
                 },
                 "required": ["content"],
@@ -615,14 +615,20 @@ def _summarise(
     provider_fn: Callable[[ModelConfig], Provider],
     config: Config,
 ) -> str | None:
-    serialised = _serialize_messages(messages)
     existing = _find_existing_summary(messages)
+    tier1_messages = messages
+    if existing is not None:
+        summary_index = next(
+            i for i, msg in enumerate(messages)
+            if msg.role == "system" and msg.content == existing
+        )
+        tier1_messages = messages[:summary_index] + messages[summary_index + 1:]
 
     tier1_mc: ModelConfig | None = None
     try:
         tier1_mc = config.resolve_model("compaction")
         summary = _summarise_with(
-            provider_fn(tier1_mc), tier1_mc, serialised, _SUMMARY_PROMPT,
+            provider_fn(tier1_mc), tier1_mc, _serialize_messages(tier1_messages), _SUMMARY_PROMPT,
             existing, max_tokens=1200, temperature=0.2,
         )
         if summary:
@@ -641,7 +647,7 @@ def _summarise(
             logger.info("compaction: cheap model same as tier-1, skipping")
         else:
             summary = _summarise_with(
-                provider_fn(cheap_mc), cheap_mc, serialised, _AGGRESSIVE_PROMPT,
+                provider_fn(cheap_mc), cheap_mc, _serialize_messages(messages), _AGGRESSIVE_PROMPT,
                 None, max_tokens=600, temperature=0.1,
             )
             if summary:
@@ -658,7 +664,7 @@ def _deterministic_truncate(messages: list[Message], context_window: int) -> str
     char_budget = max(int(context_window * 0.3), 4096)
     truncated = serialised[:char_budget]
     return (
-        "[WARNING: conversation heavily truncated due to repeated compaction failures]\n"
+        "[WARNING: conversation heavily truncated due to compaction failure]\n"
         f"{truncated}\n\n{_TRUNCATION_MARKER}"
     )
 

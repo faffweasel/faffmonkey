@@ -706,6 +706,34 @@ class TestCheapFallbackTier:
     def _messages(self):
         return [Message(role="user", content=f"msg {i}") for i in range(20)]
 
+    def test_stored_summary_is_sent_once_on_each_tier(self):
+        """Each tier receives the stored summary once and preserves the other messages."""
+        existing = "## Goal\nKeep the conversation context."
+        messages = [
+            Message(role="system", content="Other context."),
+            Message(role="system", content=existing),
+            Message(role="user", content="What is next?"),
+            Message(role="assistant", content="Review the plan."),
+        ]
+        normal = FauxProvider([faux_response(text="")])
+        cheap = FauxProvider([faux_response(text="Updated summary.")])
+
+        def provider_fn(mc):
+            return normal if mc.model == "faux-main" else cheap
+
+        assert _summarise(messages, provider_fn, _make_config()) == "Updated summary."
+        normal.assert_exhausted()
+        cheap.assert_exhausted()
+        assert len(normal.calls) == len(cheap.calls) == 1
+        normal_req, cheap_req = normal.calls[0], cheap.calls[0]
+        conversation = "[user]: What is next?\n[assistant]: Review the plan."
+        assert f"<previous-summary>\n{existing}\n</previous-summary>" in normal_req.messages[0].content
+        assert normal_req.messages[1].content == f"[system]: Other context.\n{conversation}"
+        assert cheap_req.messages[0].content == _AGGRESSIVE_PROMPT
+        assert cheap_req.messages[1].content == (
+            f"[system]: Other context.\n[system]: {existing}\n{conversation}"
+        )
+
     def test_tier1_succeeds_cheap_never_called(self):
         config = _make_config()
         calls: list[str] = []

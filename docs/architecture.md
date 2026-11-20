@@ -391,6 +391,8 @@ with no user message. A system-role style reminder still goes at the end.
 Summarisation tries the routed compaction model, then the `cheap` model
 slot if it differs, then deterministic truncation. Model failures
 therefore do not prevent context reduction.
+A stored summary is sent once: the routed model gets it as the previous
+summary, the cheap fallback in the conversation.
 
 A tool call that is still unanswered when its turn is compacted gets a
 stub error result. Its timestamp keeps it beside the assistant message
