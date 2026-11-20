@@ -103,6 +103,23 @@ def cron_completion(tmp_path: Path) -> tuple[Scheduler, MagicMock, MagicMock]:
     return scheduler, primary, fallback
 
 
+@pytest.mark.parametrize("mode", ["isolated", "main"])
+def test_cron_system_prompt_states_no_tools(
+    cron_completion: tuple[Scheduler, MagicMock, MagicMock], mode: str,
+) -> None:
+    """Completion-only cron requests explicitly require plain text without tools."""
+    scheduler, primary, _ = cron_completion
+    primary.complete.return_value = CompletionResponse(text="Done", model="test-model")
+    job = CronJob(id="plain-text", prompt="Check the weather.", session=mode)
+    runner = _run_main if mode == "main" else _run_isolated
+    runner(job, scheduler.config, scheduler.resolve_provider, scheduler.workspace, scheduler.state_dir)
+
+    primary.complete.assert_called_once()
+    request = primary.complete.call_args.args[0]
+    assert request.messages[0].role == "system"
+    assert "You have no tools in this run. Answer in plain text only." in request.messages[0].content.splitlines()
+
+
 @pytest.mark.parametrize("mode", ["isolated", "main", "agent"])
 @pytest.mark.parametrize("with_fallback", [False, True])
 def test_due_cron_preflight_depends_on_fallbacks(
@@ -575,6 +592,10 @@ class TestTimezone:
 # -- stale ack detection --
 
 class TestStaleAck:
+    def test_pattern_only_at_start(self) -> None:
+        """An acknowledgement pattern only counts at the start of a short reply."""
+        assert _is_stale_ack("The AQI is 45 today. Let me know if you need anything.") is False
+
     def test_detects_on_it(self):
         assert _is_stale_ack("On it!") is True
 
@@ -1260,7 +1281,10 @@ def test_main_job_compacted_summary_in_first_system_message(tmp_path: Path, case
         with patch("faffmonkey.runtime.bootstrap.load_bootstrap", return_value=BootstrapResult(prompt)):
             text, _ = _run_main(job, config, lambda m: provider, workspace, state_dir)
         assert text == "The itinerary is ready."
-        expected = f"## Earlier in this conversation (summarised)\n\n{summary}"
+        expected = (
+            "You have no tools in this run. Answer in plain text only.\n\n"
+            f"## Earlier in this conversation (summarised)\n\n{summary}"
+        )
         if prompt:
             expected = f"{prompt}\n\n{expected}"
         messages = provider.complete.call_args.args[0].messages
@@ -5001,6 +5025,27 @@ class TestJobHealth:
         restarted.config.memory.rollover_at = scheduler.config.memory.rollover_at
         restarted.load_state()
         assert restarted.tick(self._time(day=21, minute=32)) == []
+        assert not flag.exists()
+
+    def test_reenabled_job_does_not_alert_for_runs_missed_while_disabled(self, tmp_path: Path) -> None:
+        """A run that fell due while the job was disabled never raises a missed-run alert."""
+        job = self._job()
+        scheduler = self._make(tmp_path, [job])
+        jobs_path = scheduler.workspace / "config/jobs.json"
+        flag = self._tray(scheduler) / "job-daily.json"
+        assert scheduler.tick(self._time(minute=5))[0].status == "success"
+
+        job["enabled"] = False
+        jobs_path.write_text(json.dumps([job]))
+        assert scheduler.tick(self._time(minute=7)) == []
+        assert scheduler.tick(self._time(day=21)) == []
+
+        job["enabled"] = True
+        jobs_path.write_text(json.dumps([job]))
+        assert scheduler.tick(self._time(day=21, minute=31)) == []
+        scheduler = self._make(tmp_path, [job])
+        scheduler.load_state()
+        assert scheduler.tick(self._time(day=21, minute=32)) == []
         assert not flag.exists()
 
     @pytest.mark.parametrize("schedule, fire_minutes", [

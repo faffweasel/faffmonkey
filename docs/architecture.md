@@ -246,6 +246,8 @@ present, the same state guidance then file content as data),
 CORE.md (when present, the same core guidance then file content as data),
 USER.md, AGENTS.md, the time and MEMORY.md. Main and agent cron sessions use the full
 bootstrap; main jobs include conversation history but have no tools.
+Isolated and main jobs are told in the system prompt that they have no
+tools and must answer in plain text.
 The heartbeat runs the watchdog first. When triggered, it starts an
 agent turn with the full bootstrap and adds the triggers, readings,
 HEARTBEAT.md and recent announcements to the job prompt.

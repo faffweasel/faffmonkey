@@ -36,6 +36,7 @@ EMPTY_RESPONSE_RETRIES = 3
 PREFLIGHT_CACHE_SECONDS = 300
 PREFLIGHT_NEGATIVE_CACHE_SECONDS = 60
 STALE_ACK_PATTERNS = ["on it", "checking", "let me", "pulling"]
+_NO_TOOLS_NOTICE = "You have no tools in this run. Answer in plain text only."
 
 # A no-tools completion (isolated, main, heartbeat escalation) that tries to
 # call a tool writes the call as text; delivered verbatim it is raw XML in
@@ -150,7 +151,7 @@ class BackoffState:
 @dataclass
 class _ExpectedFire:
     schedule: str
-    last_fire: datetime
+    since: datetime
     at: datetime | None
 
 
@@ -714,7 +715,7 @@ def _is_stale_ack(text: str, ack_max_chars: int = 300) -> bool:
     if len(text) >= ack_max_chars:
         return False
     lower = text.lower()
-    return any(p in lower for p in STALE_ACK_PATTERNS)
+    return any(lower.startswith(p) for p in STALE_ACK_PATTERNS)
 
 
 # -- session execution --
@@ -783,11 +784,10 @@ def _ensure_plain_text(
         "job %s emitted tool-call syntax in a no-tools session, re-prompting",
         job_id,
     )
-    nudge = "You have no tools in this run. Answer in plain text only."
     retry_messages = [
         *messages,
         Message(role="assistant", content=text),
-        Message(role="user", content=nudge),
+        Message(role="user", content=_NO_TOOLS_NOTICE),
     ]
     response = _complete_cron(
         model_config, resolve_provider, retry_messages, reminder, fallback_models, job_id,
@@ -817,9 +817,8 @@ def _run_isolated(
     bootstrap = load_bootstrap(workspace, config, mode="cron", trust_store=trust_store)
     model_config = config.resolve_model("cron_default", override=job.model)
 
-    messages: list[Message] = []
-    if bootstrap.text:
-        messages.append(Message(role="system", content=bootstrap.text))
+    system_prompt = f"{bootstrap.text}\n\n{_NO_TOOLS_NOTICE}".strip()
+    messages = with_system_prompt([], system_prompt)
     messages.append(Message(role="user", content=prompt))
 
     response = _complete_cron(
@@ -908,7 +907,8 @@ def _run_main(
 
             trust_store = load_trust_store(state_dir)
             bootstrap = load_bootstrap(workspace, config, mode="full", trust_store=trust_store)
-            messages = with_system_prompt(history, bootstrap.text)
+            system_prompt = f"{bootstrap.text}\n\n{_NO_TOOLS_NOTICE}".strip()
+            messages = with_system_prompt(history, system_prompt)
             messages.append(Message(role="user", content=prompt))
 
             response = _complete_cron(
@@ -1456,6 +1456,8 @@ class Scheduler:
     _failure_streaks: dict[str, _FailureStreak] = field(default_factory=dict)
     _last_fire: dict[str, datetime] = field(default_factory=dict)
     _missed_fire: dict[str, datetime] = field(default_factory=dict)
+    # None suspends missed-fire tracking; a timestamp starts a new enabled period.
+    _missed_fire_since: dict[str, datetime | None] = field(default_factory=dict)
     _expected_fire: dict[str, _ExpectedFire] = field(default_factory=dict)
     _rejected_jobs: list[str] = field(default_factory=list)
     _rollover_pending: bool = False
@@ -1537,6 +1539,10 @@ class Scheduler:
             missed = parse_timestamp(str(entry.get("missed_fire", "")), timezone.utc)
             if missed is not None:
                 self._missed_fire[job_id] = missed
+            if "missed_fire_since" in entry:
+                since = parse_timestamp(str(entry["missed_fire_since"]), timezone.utc)
+                if entry["missed_fire_since"] is None or since is not None:
+                    self._missed_fire_since[job_id] = since
             recent = entry.get("recent")
             if isinstance(recent, list):
                 self._recent[job_id] = [
@@ -1568,6 +1574,11 @@ class Scheduler:
         for job_id, missed in self._missed_fire.items():
             jobs.setdefault(job_id, {})["missed_fire"] = (
                 missed.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+            )
+        for job_id, since in self._missed_fire_since.items():
+            jobs.setdefault(job_id, {})["missed_fire_since"] = (
+                since.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+                if since is not None else None
             )
         for job_id, state in self._backoff.items():
             if state.failure_count == 0:
@@ -1984,13 +1995,14 @@ class Scheduler:
         if last is None or self._get_backoff(job_id).failure_count != 0:
             return
         last = last.astimezone(timezone.utc)
+        since = max(last, self._missed_fire_since.get(job_id) or last)
         expected = self._expected_fire.get(job_id)
-        if expected is None or expected.schedule != schedule or expected.last_fire != last:
+        if expected is None or expected.schedule != schedule or expected.since != since:
             try:
-                at = next_fire_time(fields, last, self.config.timezone).astimezone(timezone.utc)
+                at = next_fire_time(fields, since, self.config.timezone).astimezone(timezone.utc)
             except ValueError:
                 at = None
-            expected = _ExpectedFire(schedule, last, at)
+            expected = _ExpectedFire(schedule, since, at)
             self._expected_fire[job_id] = expected
         cutoff = now.astimezone(timezone.utc) - CATCHUP_WINDOW
         if expected.at is None or expected.at >= cutoff or self._missed_fire.get(job_id) == expected.at:
@@ -2031,7 +2043,14 @@ class Scheduler:
                 break
 
             if not job.enabled:
+                if job.id not in self._missed_fire_since or self._missed_fire_since[job.id] is not None:
+                    self._missed_fire_since[job.id] = None
+                    self._save_state()
                 continue
+
+            if job.id in self._missed_fire_since and self._missed_fire_since[job.id] is None:
+                self._missed_fire_since[job.id] = now.astimezone(timezone.utc)
+                self._save_state()
 
             backoff = self._get_backoff(job.id)
             if backoff.is_backed_off():
