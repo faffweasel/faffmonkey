@@ -675,12 +675,14 @@ class AgentLoop:
         *, approved_file_hashes: dict[str, str] | None = None,
     ) -> ToolResult:
         try:
-            return run_with_timeout(
+            result = run_with_timeout(
                 lambda: (
                     self._tools.dispatch(tc) if approved_file_hashes is None
                     else self._tools.dispatch(tc, approved_file_hashes=approved_file_hashes)
                 ), timeout, "tool dispatch"
             )
+            self.usage_total = self.usage_total + result.usage
+            return result
         except TimeoutError:
             pass
         self._abandoned_threads += 1

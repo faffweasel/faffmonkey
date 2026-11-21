@@ -40,6 +40,7 @@ traceback. `faff doctor` validates the whole file.
   "embedding": { "endpoint": "http://host.docker.internal:11434/api/embed", "model": "nomic-embed-text", "format": "ollama" },
   "channels": { "telegram": { "enabled": true, "allowed_users": ["123456"] } },
   "tools": { "file_read": "always", "file_list": "always", "file_write": "always", "file_edit": "always",
+             "image_view": "always",
              "file_search": "always", "file_copy": "always", "file_move": "always", "file_delete": "always",
              "archive_extract": "always",
              "web_search": "always", "web_fetch": "always", "shell_exec": "ask",
@@ -301,6 +302,7 @@ and cannot be overridden.
 | Tool | Default |
 |---|---|
 | `file_read`, `file_list`, `file_write`, `file_edit` | `always` |
+| `image_view` | `always` |
 | `file_search`, `file_copy`, `file_move`, `file_delete`, `archive_extract` | `always` |
 | `web_search`, `web_fetch` | `always` |
 | `skill_invoke` | `always` |

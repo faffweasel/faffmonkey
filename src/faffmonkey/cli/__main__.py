@@ -137,6 +137,8 @@ def _build_agent_loop(
         search_provider=runtime.search_provider,
         state_dir=state_dir,
         memory_limits=runtime.config.memory.limits,
+        resolve_provider=runtime.resolve_provider,
+        config=runtime.config,
     )
 
     # Rebuilt per turn so the clock, daily logs and

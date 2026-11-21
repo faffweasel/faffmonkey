@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from faffmonkey.config import Config, CompactionConfig, HeartbeatConfig, MemoryConfig, ModelConfig, OnFailureConfig
+from faffmonkey.config import Config, CompactionConfig, HeartbeatConfig, MemoryConfig, ModelConfig, OnFailureConfig, load_config
 from faffmonkey.runtime.retry import provider_complete_with_timeout
 from faffmonkey.runtime.session import MAIN_SESSION_KEY
 from faffmonkey.runtime.scheduler import (
@@ -3046,6 +3046,97 @@ class TestShutdownWaitsForJob:
 
 
 class TestAgentSession:
+    @pytest.mark.parametrize("heartbeat", [False, True])
+    def test_workspace_vision_is_offered_by_default(self, tmp_path, heartbeat):
+        """Cron agents and heartbeat can inspect images without sending pixels to their text model."""
+        conversation = FauxProvider([
+            CompletionResponse("", model="text-only", usage=TokenUsage(10, 2, 12), tool_calls=[
+                ToolCall("view", "image_view", {"path": "receipt.png", "question": "What is the total?"}),
+            ]),
+            CompletionResponse("The total is 42.50.", model="text-only", usage=TokenUsage(30, 4, 34)),
+        ])
+        vision = FauxProvider([
+            CompletionResponse("The total is 42.50.", model="receipt-reader", usage=TokenUsage(100, 20, 120)),
+        ])
+        scheduler, workspace, state = self._setup(tmp_path, conversation)
+        config_path = state / "config.json"
+        config_path.write_text(json.dumps({"timezone": "Asia/Bangkok", "routing": {"heartbeat": "main"}, "models": {
+            "main": {"provider": "test", "model": "text-only", "base_url": "http://localhost/v1"},
+            "vision": {"provider": "test", "model": "receipt-reader", "base_url": "http://localhost/v1"},
+        }}))
+        scheduler.config = load_config(config_path)
+        scheduler.resolve_provider = lambda model: vision if model.model == "receipt-reader" else conversation
+        (workspace / "receipt.png").write_bytes(b"receipt image")
+        job = CronJob(id="inspect-image", session="agent", prompt="Read receipt.png.", deliver_mode="none")
+        if heartbeat:
+            triggers = workspace / "skills-data" / "heartbeat"
+            triggers.mkdir(parents=True)
+            (triggers / "triggers.json").write_text(json.dumps({
+                "status": "attention", "triggers": ["receipt is ready"],
+            }))
+            with patch("faffmonkey.runtime.scheduler._refresh_triggers"):
+                text, usage, skipped = _run_heartbeat(
+                    job, scheduler.config, scheduler.resolve_provider, workspace, state, now=DAYTIME,
+                )
+            assert skipped is None
+            assert text == "The total is 42.50."
+            assert usage == TokenUsage(140, 26, 166)
+        else:
+            with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
+                result = scheduler.run_job(job)
+            assert result.status == "success"
+            assert result.output == "The total is 42.50."
+            assert result.tokens == {"prompt_tokens": 140, "completion_tokens": 26, "total_tokens": 166}
+            logged, = recent_cron_runs(state)
+            assert logged.tokens == result.tokens
+        conversation.assert_exhausted()
+        vision.assert_exhausted()
+        request = conversation.calls[0]
+        assert "image_view" in {schema["function"]["name"] for schema in request.tools}
+        assert "image_view: always" in request.messages[0].content
+        assert all(request.model == "text-only" for request in conversation.calls)
+        assert all(not message.images for request in conversation.calls for message in request.messages)
+        assert vision.calls[0].model == "receipt-reader"
+        assert vision.calls[0].messages == [Message(
+            role="user", content="What is the total?", images=[str((workspace / "receipt.png").resolve())],
+        )]
+        assert vision.calls[0].tools is None
+        answer = next(message for message in conversation.calls[1].messages if message.tool_call_id == "view")
+        assert "<untrusted nonce=" in answer.content
+        assert "The total is 42.50." in answer.content
+
+    @pytest.mark.parametrize("failure", ["missing", "provider"])
+    def test_failed_image_view_adds_no_tokens_to_run_log(self, tmp_path, failure):
+        """Cron logs count conversation tokens without adding usage for failed image tools."""
+        first = faux_response(tool_calls=[{"id": "view", "name": "image_view", "arguments": {
+            "path": "receipt.png", "question": "What is the total?",
+        }}])
+        first.usage = TokenUsage(10, 2, 12)
+        last = faux_response(text="The image could not be read.")
+        last.usage = TokenUsage(30, 4, 34)
+        conversation = FauxProvider([first, last])
+        config = _make_config(tool_permissions={"image_view": "always"})
+        config.models["vision"] = ModelConfig("test", "vision-model", "http://unused", "", retries=0)
+        config.routing["image_understanding"] = "vision"
+        scheduler, workspace, state = self._setup(tmp_path, conversation, config)
+        vision = MagicMock()
+        vision.complete.side_effect = RetryableError("vision service unavailable")
+        scheduler.resolve_provider = lambda model: vision if model.model == "vision-model" else conversation
+        if failure == "provider":
+            (workspace / "receipt.png").write_bytes(b"receipt image")
+        job = CronJob(id="failed-image", session="agent", prompt="Read receipt.png.", deliver_mode="none")
+        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
+            result = scheduler.run_job(job)
+        assert result.status == "success"
+        conversation.assert_exhausted()
+        if failure == "missing":
+            vision.complete.assert_not_called()
+        else:
+            vision.complete.assert_called_once()
+        assert result.tokens == {"prompt_tokens": 40, "completion_tokens": 6, "total_tokens": 46}
+        logged, = recent_cron_runs(state)
+        assert logged.tokens == result.tokens
+
     def _setup(self, tmp_path, provider, config=None):
         config = config or _make_config(
             tool_permissions={"file_write": "always", "shell_exec": "ask",

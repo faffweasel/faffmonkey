@@ -32,12 +32,17 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from faffmonkey import __version__
-from faffmonkey.config import MemoryFileLimit
+from faffmonkey.config import Config, ConfigError, MemoryFileLimit, ModelConfig
 from faffmonkey.runtime.blocklist import check_blocklist
 from faffmonkey.runtime.bootstrap import strip_html_comments
 from faffmonkey.runtime.ingest import ingest as ingest_content
 from faffmonkey.runtime.redaction import contains_secret
-from faffmonkey.runtime.retry import run_with_timeout
+from faffmonkey.runtime.retry import (
+    MAX_DELAY,
+    provider_complete_with_timeout,
+    retry_with_fallback,
+    run_with_timeout,
+)
 from faffmonkey.runtime.lint import lint_file
 from faffmonkey.runtime.skills import (
     FRONTMATTER_RE,
@@ -47,7 +52,16 @@ from faffmonkey.runtime.skills import (
     skill_timeout,
 )
 from faffmonkey.seams.search_provider import SearchProvider
-from faffmonkey.types import ToolCall, ToolResult
+from faffmonkey.seams.provider import Provider
+from faffmonkey.types import (
+    MAX_IMAGE_BYTES,
+    CompletionRequest,
+    CompletionResponse,
+    Message,
+    ToolCall,
+    ToolResult,
+    image_data_uri,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -323,6 +337,21 @@ class _ArchiveMember:
 
 
 TOOL_SCHEMAS: list[dict] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "image_view",
+            "description": "Answer a question about an image within workspace/ using the configured image understanding model. Returns text.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Image path relative to the workspace root."},
+                    "question": {"type": "string", "description": "Question to answer about the image."},
+                },
+                "required": ["path", "question"],
+            },
+        },
+    },
     {
         "type": "function",
         "function": {
@@ -741,10 +770,14 @@ class ToolRegistry:
         shell_timeout: int = SHELL_TIMEOUT,
         state_dir: Path | None = None,
         memory_limits: dict[str, MemoryFileLimit] | None = None,
+        resolve_provider: Callable[[ModelConfig], Provider] | None = None,
+        config: Config | None = None,
     ) -> None:
         self._workspace = workspace
         self._state_dir = state_dir
         self._memory_limits = memory_limits or {}
+        self._resolve_provider = resolve_provider
+        self._config = config
         self._permissions = dict(permissions)
         self._shell_preapproved = list(shell_preapproved)
         self._shell_preapproved_text = ", ".join(f"`{pattern}`" for pattern in self._shell_preapproved)
@@ -764,6 +797,7 @@ class ToolRegistry:
                 except (ValueError, IndexError):
                     pass
         self._handlers: dict[str, Callable[[dict], ToolResult]] = {
+            "image_view": self._handle_image_view,
             "file_read": self._handle_file_read,
             "file_list": self._handle_file_list,
             "file_write": self._handle_file_write,
@@ -793,6 +827,16 @@ class ToolRegistry:
             return SKILL_TIMEOUT + margin
         if call.name == "shell_exec":
             return self._shell_timeout + margin
+        if call.name == "image_view" and self._config is not None:
+            try:
+                model = self._config.resolve_model("image_understanding")
+            except ConfigError:
+                return 120.0
+            return margin + sum(
+                (1 + entry.retries) * entry.timeout
+                + entry.retries * max(entry.max_retry_wait, MAX_DELAY)
+                for entry in [model, *self._config.fallback_models]
+            )
         return 120.0
 
     def dispatch(
@@ -1048,6 +1092,59 @@ class ToolRegistry:
         if not lines:
             return ToolResult(id=call_id, content="(no entries)" if recursive or glob else "(empty directory)")
         return ToolResult(id=call_id, content=self._wrap_output("\n".join(lines)))
+
+    def _handle_image_view(self, args: dict) -> ToolResult:
+        call_id = args["_call_id"]
+        path_str = args.get("path")
+        if not isinstance(path_str, str) or not path_str:
+            return ToolResult(id=call_id, content="missing or invalid 'path' argument", is_error=True)
+        question = args.get("question")
+        if not isinstance(question, str) or not question.strip():
+            return ToolResult(id=call_id, content="missing or invalid 'question' argument", is_error=True)
+        resolved = validate_workspace_path(self._workspace, path_str)
+        if resolved is None:
+            return ToolResult(id=call_id, content=f"path rejected: {self._wrap_output(path_str)}", is_error=True)
+        if (self._workspace / path_str).is_symlink():
+            return ToolResult(id=call_id, content=f"path rejected: {self._wrap_output(path_str)} is a symlink", is_error=True)
+        if not resolved.exists():
+            return ToolResult(id=call_id, content=f"file not found: {self._wrap_output(path_str)}", is_error=True)
+        try:
+            if not resolved.is_file():
+                return ToolResult(id=call_id, content="image path is not a regular file", is_error=True)
+            if resolved.stat().st_size > MAX_IMAGE_BYTES:
+                return ToolResult(id=call_id, content=f"image too large: exceeds {MAX_IMAGE_BYTES} byte limit", is_error=True)
+        except OSError as e:
+            return ToolResult(id=call_id, content=f"image read error: {self._wrap_output(str(e))}", is_error=True)
+        if image_data_uri(str(resolved)) is None:
+            return ToolResult(id=call_id, content=f"unsupported image type or unreadable image: {self._wrap_output(path_str)}", is_error=True)
+        if self._config is None or self._resolve_provider is None:
+            return ToolResult(id=call_id, content="image understanding provider is not configured", is_error=True)
+        try:
+            model = self._config.resolve_model("image_understanding")
+        except ConfigError as e:
+            return ToolResult(id=call_id, content=f"image_understanding: {self._wrap_output(str(e))}", is_error=True)
+        messages = [Message(role="user", content=question, images=[str(resolved)])]
+        try:
+            provider = self._resolve_provider(model)
+            request = CompletionRequest(messages=messages, model=model.model)
+            fallbacks: list[tuple[Callable[[], CompletionResponse], int, int]] = []
+            for fallback in self._config.fallback_models:
+                fallback_provider = self._resolve_provider(fallback)
+                fallback_request = CompletionRequest(messages=messages, model=fallback.model)
+                fallbacks.append((
+                    lambda p=fallback_provider, r=fallback_request, t=float(fallback.timeout): provider_complete_with_timeout(p, r, t),
+                    fallback.retries,
+                    fallback.max_retry_wait,
+                ))
+            response = retry_with_fallback(
+                lambda: provider_complete_with_timeout(provider, request, float(model.timeout)),
+                fallbacks,
+                primary_retries=model.retries,
+                primary_max_retry_wait=model.max_retry_wait,
+            )
+        except Exception as e:
+            return ToolResult(id=call_id, content=f"image understanding error: {self._wrap_output(str(e))}", is_error=True)
+        return ToolResult(id=call_id, content=self._wrap_output(response.text), usage=response.usage)
 
     def _handle_file_read(self, args: dict) -> ToolResult:
         call_id = args["_call_id"]

@@ -1293,6 +1293,8 @@ def _run_agent(
         search_provider=search_provider,
         state_dir=state_dir,
         memory_limits=config.memory.limits,
+        resolve_provider=resolve_provider,
+        config=config,
     )
     bootstrap = load_bootstrap(
         workspace, config, mode="full",

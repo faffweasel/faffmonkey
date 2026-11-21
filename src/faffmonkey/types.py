@@ -121,6 +121,7 @@ class ToolResult:
     # Files a skill produced, so the loop can attach
     # them to the outbound message.
     attachments: list[Path] = field(default_factory=list)
+    usage: TokenUsage = field(default_factory=TokenUsage)
 
 
 @dataclass
