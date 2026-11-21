@@ -9,7 +9,6 @@ count says a function ran, not that it did anything.
 from __future__ import annotations
 
 from tests.e2e.scripted_provider import message, tool_call
-from faffmonkey.runtime.session import MAIN_SESSION_KEY
 from tests.fakes import FakeChannel, inbound
 
 
@@ -83,9 +82,9 @@ class TestCronDeliveryEntersTheConversation:
 
             # And so did the conversation they are about to reply into: the
             # one main session every channel loop under faff run shares.
-            assert "visa appointment" in install.history_text(MAIN_SESSION_KEY)
+            assert "visa appointment" in install.history_text()
 
-            reply = install.loop(session_key=MAIN_SESSION_KEY).handle_message(
+            reply = install.loop().handle_message(
                 "what did you tell me this morning?",
             )
             assert reply == "I told you about the visa appointment."

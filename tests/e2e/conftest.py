@@ -18,7 +18,7 @@ import pytest
 
 from faffmonkey.cli.init import run_init
 from faffmonkey.config import Config, load_config
-from faffmonkey.runtime.session import SessionStore
+from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 
 from tests.e2e.scripted_provider import Script, ScriptedProvider
 
@@ -66,41 +66,17 @@ class Install:
         from faffmonkey.wiring import wire
         return wire(self.state, workspace=self.base)
 
-    def loop(self, channel=None, **overrides):
+    def loop(self, channel=None):
         """An AgentLoop built the way `faff chat` builds it."""
-        from faffmonkey.runtime.bootstrap import load_bootstrap
-        from faffmonkey.runtime.loop import AgentLoop
-        from faffmonkey.runtime.tools import ToolRegistry
+        from faffmonkey.cli.__main__ import _build_agent_loop
         from faffmonkey.seams.channel_noop import NoopChannel
 
         runtime = self.runtime()
-        registry = ToolRegistry(
-            workspace=self.workspace,
-            permissions=runtime.config.tool_permissions,
-            shell_preapproved=runtime.config.shell_preapproved,
-            can_request_approval=True,
-            tz=str(runtime.config.timezone),
-            search_provider=runtime.search_provider,
-            state_dir=self.state,
-        )
-        bootstrap = load_bootstrap(
-            self.workspace, runtime.config, mode="full",
-            tools=registry.offered(),
-        )
-        kwargs = dict(
-            resolve_provider=runtime.resolve_provider,
-            config=runtime.config,
-            channel=channel or NoopChannel(),
-            system_prompt=bootstrap.text,
-            db_path=self.state / "sessions.db",
-            state_dir=self.state,
-            tool_registry=registry,
-            workspace=self.workspace,
+        return _build_agent_loop(
+            runtime, self.state, self.workspace,
+            channel if channel is not None else NoopChannel(),
             allow_overflow=True,
-            bootstrap_file_tokens=bootstrap.file_tokens,
         )
-        kwargs.update(overrides)
-        return AgentLoop(**kwargs)
 
     def scheduler(self, channels: dict | None = None, **overrides):
         """A Scheduler built the way `faff run` builds it."""
@@ -118,18 +94,18 @@ class Install:
         kwargs.update(overrides)
         return Scheduler(**kwargs)
 
-    def history(self, channel_id: str = "cli") -> list:
+    def history(self) -> list:
         """The persisted conversation, read the way the runtime reads it."""
         store = SessionStore(self.state / "sessions.db")
         try:
-            session = store.get_or_create_main_session(channel_id)
+            session = store.get_or_create_main_session(MAIN_SESSION_KEY)
             return store.get_history(session.id)
         finally:
             store.close()
 
-    def history_text(self, channel_id: str = "cli") -> str:
+    def history_text(self) -> str:
         return "\n".join(
-            m.content or "" for m in self.history(channel_id)
+            m.content or "" for m in self.history()
         )
 
 
