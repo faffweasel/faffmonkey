@@ -142,6 +142,82 @@ def _approve(registry: ToolRegistry, call: ToolCall) -> ToolResult:
     return registry.dispatch(call, approved_file_hashes=request.value.file_hashes)
 
 
+class TestFileSend:
+    @pytest.mark.parametrize("limit", [1, 20, 25])
+    @pytest.mark.parametrize("size", [0, 1, "cap"])
+    def test_files_up_to_the_cap_attach_unchanged(self, ws, limit, size):
+        """Empty, binary and exact-cap files attach without content inspection."""
+        path = ws / "file.bin"
+        data = b"\x00sk-" + b"a" * 48
+        path.write_bytes(data if size == 1 else b"")
+        if size == "cap":
+            with path.open("r+b") as stream:
+                stream.truncate(limit * 1024 * 1024)
+        config = None if limit == 20 else _make_config(max_attachment_mib=limit)
+        registry = _registry(ws, {"file_send": "always"}, config=config)
+        with patch.object(Path, "read_bytes", side_effect=AssertionError("content scan")), \
+             patch.object(Path, "read_text", side_effect=AssertionError("content scan")):
+            result = registry.dispatch(ToolCall("send", "file_send", {"path": path.name}))
+        assert not result.is_error
+        assert result.id == "send"
+        assert result.attachments == [path.resolve()]
+        assert "will be attached to the reply" in result.content
+        if size == 1:
+            assert path.read_bytes() == data
+
+    @pytest.mark.parametrize("arguments", [{}, {"path": ""}, {"path": None}, {"path": 3}, {"path": []}])
+    def test_invalid_arguments_attach_nothing(self, ws, arguments):
+        """Invalid path arguments produce tool errors without attachments."""
+        result = _registry(ws, {"file_send": "always"}).dispatch(ToolCall("send", "file_send", arguments))
+        assert result.is_error
+        assert "missing or invalid 'path'" in result.content
+        assert result.attachments == []
+
+    @pytest.mark.parametrize("failure,reason", [
+        ("outside", "path rejected"), ("outside-symlink", "path rejected"),
+        ("symlink", "is a symlink"), ("dangling-symlink", "is a symlink"),
+        ("missing", "file does not exist"), ("directory", "not a regular file"),
+        ("fifo", "not a regular file"), ("oversize", "exceeds 1 MiB limit"),
+        ("inaccessible", "cannot access file"), ("invalid", "path rejected"),
+    ])
+    def test_failed_checks_attach_nothing(self, ws, failure, reason):
+        """Every rejected path names its failure and leaves no attachment."""
+        path = ws / "candidate"
+        path_str = path.name
+        if failure in ("symlink", "outside-symlink"):
+            target = (ws.parent if failure == "outside-symlink" else ws) / "target"
+            target.write_bytes(b"file")
+            path.symlink_to(target)
+        elif failure == "dangling-symlink":
+            path.symlink_to(ws / "absent")
+        elif failure == "outside":
+            path_str = "../outside"
+        elif failure == "directory":
+            path.mkdir()
+        elif failure == "fifo":
+            os.mkfifo(path)
+        elif failure == "oversize":
+            with path.open("wb") as stream:
+                stream.truncate(1024 * 1024 + 1)
+        elif failure == "inaccessible":
+            path.write_bytes(b"file")
+        elif failure == "invalid":
+            path_str = "bad\x00path"
+        registry = _registry(ws, {"file_send": "always"}, config=_make_config(max_attachment_mib=1))
+        original_stat = Path.stat
+
+        def checked_stat(candidate, *args, **kwargs):
+            if failure == "inaccessible" and candidate == path and kwargs.get("follow_symlinks", True):
+                raise PermissionError("not readable")
+            return original_stat(candidate, *args, **kwargs)
+
+        with patch.object(Path, "stat", checked_stat):
+            result = registry.dispatch(ToolCall("send", "file_send", {"path": path_str}))
+        assert result.is_error
+        assert reason in result.content
+        assert result.attachments == []
+
+
 @pytest.fixture
 def image_view(ws):
     config = _make_config()

@@ -50,6 +50,7 @@ from faffmonkey.runtime.skills import (
     invoke as skill_invoke,
     load_full as skill_load_full,
     skill_timeout,
+    validate_attachment,
 )
 from faffmonkey.seams.search_provider import SearchProvider
 from faffmonkey.seams.provider import Provider
@@ -363,6 +364,20 @@ TOOL_SCHEMAS: list[dict] = [
                     "path": {"type": "string", "description": "Relative path within workspace."},
                     "offset": {"type": "integer", "description": "Line offset to start reading from (0-based). A negative value counts back from the end.", "default": 0},
                     "limit": {"type": "integer", "description": "Maximum number of lines to return.", "default": MAX_LINES},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "file_send",
+            "description": "Send an existing workspace file to the user as an attachment with the reply. Files are sent as they are, within max_attachment_mib.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "File path relative to the workspace root."},
                 },
                 "required": ["path"],
             },
@@ -799,6 +814,7 @@ class ToolRegistry:
         self._handlers: dict[str, Callable[[dict], ToolResult]] = {
             "image_view": self._handle_image_view,
             "file_read": self._handle_file_read,
+            "file_send": self._handle_file_send,
             "file_list": self._handle_file_list,
             "file_write": self._handle_file_write,
             "file_edit": self._handle_file_edit,
@@ -1146,6 +1162,28 @@ class ToolRegistry:
         except Exception as e:
             return ToolResult(id=call_id, content=f"image understanding error: {self._wrap_output(str(e))}", is_error=True)
         return ToolResult(id=call_id, content=self._wrap_output(response.text), usage=response.usage)
+
+    def _handle_file_send(self, args: dict) -> ToolResult:
+        call_id = args["_call_id"]
+        path_str = args.get("path")
+        if not isinstance(path_str, str) or not path_str:
+            return ToolResult(id=call_id, content="missing or invalid 'path' argument", is_error=True)
+        resolved = validate_workspace_path(self._workspace, path_str)
+        if resolved is None:
+            return ToolResult(id=call_id, content=f"path rejected: {self._wrap_output(path_str)}", is_error=True)
+        if (self._workspace / path_str).is_symlink():
+            return ToolResult(id=call_id, content=f"path rejected: {self._wrap_output(path_str)} is a symlink", is_error=True)
+        try:
+            attachment = validate_attachment(
+                resolved, self._workspace,
+                self._config.max_attachment_mib if self._config is not None else DEFAULT_MAX_ATTACHMENT_MIB,
+            )
+        except ValueError as e:
+            return ToolResult(id=call_id, content=f"attachment not sent: {self._wrap_output(path_str)} ({e})", is_error=True)
+        return ToolResult(
+            id=call_id, content=f"File will be attached to the reply: {self._wrap_output(path_str)}",
+            attachments=[attachment],
+        )
 
     def _handle_file_read(self, args: dict) -> ToolResult:
         call_id = args["_call_id"]

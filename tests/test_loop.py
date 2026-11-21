@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from faffmonkey.config import Config, CompactionConfig, ConfigError, DailyNoteConfig, HeartbeatConfig, ModelConfig
+from faffmonkey.config import Config, CompactionConfig, ConfigError, DailyNoteConfig, HeartbeatConfig, ModelConfig, load_config
 from faffmonkey.runtime.bootstrap import BootstrapResult, load_bootstrap
 from faffmonkey.runtime.loop import (
     AgentLoop,
@@ -3429,6 +3429,39 @@ class TestVisionRouting:
 
 class TestMediaAttachmentsReachTheChannel:
     """Media on an OutboundMessage has to reach the channel's send path."""
+
+    def test_file_send_is_offered_by_default_and_reaches_the_reply(self, tmp_path):
+        """Chat can send an existing workspace file with its reply using default permissions."""
+        config_path = tmp_path / "config.json"
+        config_path.write_text(json.dumps({"timezone": "UTC", "models": {"main": {
+            "provider": "test", "model": "test", "base_url": "http://localhost/v1",
+        }}}))
+        config = load_config(config_path)
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        path = workspace / "dream.png"
+        path.write_bytes(b"existing image")
+        provider = FauxProvider([
+            CompletionResponse("", model="test", tool_calls=[ToolCall("send", "file_send", {"path": path.name})]),
+            CompletionResponse("Here is your dream.", model="test"),
+        ])
+        channel = FakeChannel(allow_all=True, inbound_queue=[
+            InboundMessage(sender_id="u1", text="Send my dream.", channel_id="fake", timestamp=None),
+        ])
+        registry = ToolRegistry(workspace, config.tool_permissions, [], config=config)
+        bootstrap = load_bootstrap(workspace, config, tools=registry.offered())
+        AgentLoop(
+            resolve_provider=lambda m: provider, config=config, channel=channel,
+            workspace=workspace, tool_registry=registry, system_prompt=bootstrap.text,
+        ).run()
+        provider.assert_exhausted()
+        assert config.tool_permissions["file_send"] == "always"
+        assert "file_send" in {schema["function"]["name"] for schema in provider.calls[0].tools}
+        assert "file_send: always" in provider.calls[0].messages[0].content
+        assert channel.sent[0].text == "Here is your dream."
+        assert channel.sent[0].attachments == [path.resolve()]
+        receipt = next(message for message in provider.calls[1].messages if message.tool_call_id == "send")
+        assert "will be attached to the reply" in receipt.content
 
     @pytest.fixture
     def media_skill(self, tmp_path: Path) -> None:

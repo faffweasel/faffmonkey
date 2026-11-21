@@ -192,13 +192,37 @@ def load_full(workspace: Path, skill_name: str) -> str | None:
     return skill_md.read_text()
 
 
+def validate_attachment(
+    path: Path, workspace: Path,
+    max_attachment_mib: int = DEFAULT_MAX_ATTACHMENT_MIB,
+) -> Path:
+    """Resolve an attachment or raise ValueError with its rejection reason."""
+    try:
+        path = path.resolve()
+        workspace = workspace.resolve()
+    except (OSError, ValueError):
+        raise ValueError("cannot access file") from None
+    if not path.is_relative_to(workspace):
+        raise ValueError("outside workspace")
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        raise ValueError("file does not exist") from None
+    except (OSError, ValueError):
+        raise ValueError("cannot access file") from None
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("not a regular file")
+    if info.st_size > max_attachment_mib * 1024 * 1024:
+        raise ValueError(f"exceeds {max_attachment_mib} MiB limit")
+    return path
+
+
 def parse_media_lines(
     output: str, workspace: Path, media_prefix: str,
     max_attachment_mib: int = DEFAULT_MAX_ATTACHMENT_MIB,
 ) -> tuple[list[Path], list[str]]:
     attachments: list[Path] = []
     notices: list[str] = []
-    workspace_resolved = workspace.resolve()
     for line in output.splitlines():
         stripped = line.strip()
         if not stripped.startswith(media_prefix):
@@ -210,22 +234,10 @@ def parse_media_lines(
         if not path.is_absolute():
             path = workspace / path
         try:
-            path = path.resolve()
-            if not path.is_relative_to(workspace_resolved):
-                reason = "outside workspace"
-            else:
-                info = path.stat()
-                if not stat.S_ISREG(info.st_mode):
-                    reason = "not a regular file"
-                elif info.st_size > max_attachment_mib * 1024 * 1024:
-                    reason = f"exceeds {max_attachment_mib} MiB limit"
-                else:
-                    attachments.append(path)
-                    continue
-        except FileNotFoundError:
-            reason = "file does not exist"
-        except (OSError, ValueError):
-            reason = "cannot access file"
+            attachments.append(validate_attachment(path, workspace, max_attachment_mib))
+            continue
+        except ValueError as e:
+            reason = str(e)
         notices.append(f"[attachment not sent: {path_str} ({reason})]")
         logger.warning("MEDIA path rejected (%s): %s", reason, path_str)
     return attachments, notices

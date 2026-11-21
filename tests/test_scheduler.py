@@ -54,6 +54,7 @@ from faffmonkey.runtime.scheduler import (
     MAX_RECORDED_PROMPT_CHARS,
 )
 from faffmonkey.types import AuthError, CompletionResponse, Message, ProviderUnavailableError, RetryableError, TokenUsage, ToolCall
+from tests.fakes import FakeChannel
 from tests.faux_provider import FauxProvider, faux_response
 
 
@@ -3111,6 +3112,46 @@ class TestShutdownWaitsForJob:
 
 
 class TestAgentSession:
+    @pytest.mark.parametrize("heartbeat", [False, True])
+    def test_file_send_is_offered_by_default_and_delivered(self, tmp_path, heartbeat):
+        """Cron agents and heartbeat deliver existing workspace files with their replies."""
+        provider = FauxProvider([
+            CompletionResponse("", model="test", tool_calls=[ToolCall("send", "file_send", {"path": "dream.png"})]),
+            CompletionResponse("Here is your dream.", model="test"),
+        ])
+        scheduler, workspace, state = self._setup(tmp_path, provider)
+        config_path = state / "config.json"
+        config_path.write_text(json.dumps({"timezone": "Asia/Bangkok", "routing": {"heartbeat": "main"}, "models": {"main": {
+            "provider": "test", "model": "test", "base_url": "http://localhost/v1",
+        }}}))
+        scheduler.config = load_config(config_path)
+        path = workspace / "dream.png"
+        path.write_bytes(b"existing image")
+        channel = FakeChannel(allow_all=True)
+        scheduler.channels = {"fake": channel}
+        job = CronJob(
+            id="send-file", session="agent", prompt="Send dream.png.",
+            deliver_mode="announce", deliver_channel="fake",
+            context="heartbeat" if heartbeat else None,
+        )
+        if heartbeat:
+            triggers = workspace / "skills-data" / "heartbeat"
+            triggers.mkdir(parents=True)
+            (triggers / "triggers.json").write_text(json.dumps({
+                "status": "attention", "triggers": ["dream is ready"],
+            }))
+        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True), \
+             patch("faffmonkey.runtime.scheduler._refresh_triggers"), \
+             patch("faffmonkey.runtime.scheduler.datetime", wraps=datetime) as clock:
+            clock.now.return_value = DAYTIME
+            result = scheduler.run_job(job)
+        assert result.status == "success"
+        provider.assert_exhausted()
+        assert channel.sent[0].text == "Here is your dream."
+        assert channel.sent[0].attachments == [path.resolve()]
+        assert "file_send" in {schema["function"]["name"] for schema in provider.calls[0].tools}
+        assert "file_send: always" in provider.calls[0].messages[0].content
+
     @pytest.mark.parametrize("heartbeat", [False, True])
     def test_workspace_vision_is_offered_by_default(self, tmp_path, heartbeat):
         """Cron agents and heartbeat can inspect images without sending pixels to their text model."""

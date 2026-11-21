@@ -172,6 +172,7 @@ DEFAULT_TOOL_PERMISSIONS: dict[str, str] = {
     "web_search": "always",
     "web_fetch": "always",
     "file_read": "always",
+    "file_send": "always",
     "image_view": "always",
     "file_list": "always",
     "file_write": "always",

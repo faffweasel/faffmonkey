@@ -42,7 +42,7 @@ traceback. `faff doctor` validates the whole file.
   "embedding": { "endpoint": "http://host.docker.internal:11434/api/embed", "model": "nomic-embed-text", "format": "ollama" },
   "channels": { "telegram": { "enabled": true, "allowed_users": ["123456"] } },
   "tools": { "file_read": "always", "file_list": "always", "file_write": "always", "file_edit": "always",
-             "image_view": "always",
+             "image_view": "always", "file_send": "always",
              "file_search": "always", "file_copy": "always", "file_move": "always", "file_delete": "always",
              "archive_extract": "always",
              "web_search": "always", "web_fetch": "always", "shell_exec": "ask",
@@ -100,15 +100,21 @@ configured limit without calling a provider.
 
 ### max_attachment_mib
 
-Maximum size per skill attachment, in MiB (1 MiB = 1,048,576 bytes).
+Maximum size per attachment from skills or `file_send`, in MiB
+(1 MiB = 1,048,576 bytes).
 Defaults to `20` when missing. The value must be a positive integer;
 zero, negative numbers, booleans, floats and strings are config errors.
 Operators can raise it to suit their channel's upload limit.
 
 Files must exist, be regular files and resolve inside the workspace.
-A rejected file is dropped and the skill output gains
-`[attachment not sent: <path> (<reason>)]`. If an upload still fails in
-chat, a short `Couldn't send: <names>` notice names the files left unsent.
+`file_send` takes a workspace-relative `path`, applies `file_read`'s path
+validation and symlink refusal, and attaches the file to the reply in
+chat, cron agent jobs and the heartbeat. A rejected `file_send` returns
+a tool error naming the reason and attaches nothing. A rejected skill
+attachment is dropped and the skill output gains
+`[attachment not sent: <path> (<reason>)]`. Files are sent as they are,
+without a content scan. If an upload still fails in chat, a short
+`Couldn't send: <names>` notice names the files left unsent.
 
 ### on_failure
 
@@ -329,6 +335,7 @@ and cannot be overridden.
 |---|---|
 | `file_read`, `file_list`, `file_write`, `file_edit` | `always` |
 | `image_view` | `always` |
+| `file_send` | `always` |
 | `file_search`, `file_copy`, `file_move`, `file_delete`, `archive_extract` | `always` |
 | `web_search`, `web_fetch` | `always` |
 | `skill_invoke` | `always` |
