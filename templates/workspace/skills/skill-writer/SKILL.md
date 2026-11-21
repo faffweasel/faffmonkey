@@ -1,7 +1,7 @@
 ---
 name: skill-writer
 description: Create a new skill when the user asks for one or approves a proposed skill. When you identify a repeated task worth automating, propose it with a one-line description before creating anything. Also use when the user says 'save this as a skill' or 'make a skill for this'. Creates the full directory structure and a SKILL.md template. Always tell the user to review the generated files.
-actions: init_skill, quick_validate, package_skill
+actions: init_skill, quick_validate
 ---
 
 ## Core principles
@@ -95,17 +95,6 @@ quick_validate my-new-skill
 ```
 
 Checks: name is kebab-case without consecutive hyphens (max 64 chars), description under 1024 chars with no angle brackets, no unexpected frontmatter keys, and warns if description lacks trigger language ("Use when..." or "Use for...").
-
-### 3. package_skill.py: distribute (optional)
-
-Packages a skill into a `.skill` zip file for sharing. Validates first, then bundles all files while skipping symlinks, `.git`, `__pycache__`, and `node_modules`. Rejects files that resolve outside the skill root (path traversal prevention).
-
-By default, saves to `workspace/shared/<name>.skill`, creating `shared/` if missing. Give an output directory as the second argument to save elsewhere.
-
-```
-package_skill my-new-skill
-package_skill my-new-skill /path/to/output
-```
 
 ## Skill extraction from issues
 

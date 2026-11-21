@@ -1,7 +1,6 @@
 # skill-writer: setup and notes
 
-Lets the agent scaffold, validate, and package new skills. No setup
-required.
+Scaffolds and validates skills. No setup required.
 
 ## Use
 
@@ -21,16 +20,3 @@ generated files before relying on them; the agent is told to remind you.
 - Skill data (caches, indexes, queues) lives in
   `workspace/skills-data/<name>/`, kept out of the skill directory so
   skills stay copyable.
-
-## Packaging
-
-`package_skill` produces a `.skill` zip for sharing a skill with someone
-else. By default, it saves to `workspace/shared/<name>.skill`, creating
-`shared/` if missing. Give an output directory as the second argument
-to save elsewhere:
-`package_skill my-skill /path/to/output`.
-
-It validates first and skips symlinks, `.git`, `__pycache__`, and
-`node_modules`. To install a received `.skill` file, unzip it into
-`workspace/skills/` and review its contents before the next session
-picks it up.

@@ -44,7 +44,7 @@ for installation and update rules.
 | **memory-search** | index, search | Search `memory/`, including `memory/issues.md`, and `MEMORY.md` by default. FTS5 keyword search, optional vector semantic search, or hybrid (RRF merge). Index is incremental (SHA-256 content hashing), refreshed before every search and by the runtime after daily notes and rollover writes. |
 | **morning-routine** | prepare, stamp | Daily startup: read carry-over, check preconscious buffer, gather overnight cron data, compose a greeting. Triggered by cron, not invoked directly. |
 | **preconscious** | add, read, run, drop_lowest | Track what should be top-of-mind for the next few days. Scored buffer of max 5 items with Currency (freshness) and Importance scores. Items decay daily and fade naturally. |
-| **skill-writer** | init_skill, quick_validate, package_skill | Create new skills from templates. Scaffolds directory structure, validates frontmatter, and packages skills for distribution. Issues in `memory/issues.md` seen at least three times can seed automation proposals, using the issue and its conversations. |
+| **skill-writer** | init_skill, quick_validate | Create new skills from templates. Scaffolds directory structure and validates frontmatter. Issues in `memory/issues.md` seen at least three times can seed automation proposals, using the issue and its conversations. |
 
 ## Installation
 
@@ -252,20 +252,6 @@ print(f"{os.environ.get('MEDIA_PREFIX', 'MEDIA:')} {path}")
 ```
 
 `MEDIA_PREFIX` is new for every run, so text your script prints from a file or the web cannot attach anything: a line without this run's value, a plain `MEDIA:` one included, is ordinary text. Attaching works for `skill_invoke` and `/skill`, even when the script exits non-zero, and the line is left out of the reply text.
-
-### Packaging for distribution
-
-```
-/skill skill-writer package_skill my-skill
-```
-
-Creates a `.skill` zip file. Validates the skill first, then bundles all files while skipping symlinks, `.git`, `__pycache__`, and `node_modules`. Rejects files that resolve outside the skill root.
-
-By default, saves to `workspace/shared/<name>.skill`, creating `shared/` if missing. Give an output directory after the skill name to save elsewhere:
-
-```
-/skill skill-writer package_skill my-skill /path/to/output
-```
 
 ## Removing a skill
 
