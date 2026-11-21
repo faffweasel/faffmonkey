@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from faffmonkey.config import Config, ModelConfig
 from faffmonkey.runtime.bootstrap import strip_html_comments
-from faffmonkey.runtime.compaction import load_memory_rules, refresh_memory_index
+from faffmonkey.runtime.compaction import load_rules, refresh_memory_index
 from faffmonkey.runtime.ingest import flag_response
 from faffmonkey.runtime.redaction import redact
 from faffmonkey.runtime.retry import provider_complete_with_timeout, retry_with_fallback
@@ -598,7 +598,7 @@ def settle_chunk(
     }})
     system = (
         _system_prompt(chunk.date, config.memory.daily_log_kb)
-        + "\n\nMemory rules:\n" + load_memory_rules(state_dir)
+        + "\n\nMemory rules:\n" + load_rules(state_dir, "memory-rules.md")
     )
     log_path = f"memory/daily/{chunk.date}.md"
     log, _ = _run_tool(

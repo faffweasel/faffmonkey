@@ -56,7 +56,7 @@ is a second checkout with its own .env and data root.
   tmp/ (scratch; the runtime saves long shell output there).
   General scratch files are not cleaned automatically. Runtime output
   dumps retain at most 10 files.
-- **state/** holds config.json, .env (secrets), commands.json, memory-rules.md,
+- **state/** holds config.json, .env (secrets), commands.json, memory-rules.md, summary-rules.md,
   sessions.db, main-session.lock, cron-state.json, logs/,
   backups/ (memory backups). File tools cannot reach it; shell_exec
   and skill scripts can, because the container, not the path check,
@@ -371,15 +371,20 @@ running summary with the re-summary
 prompt. The compaction slot is normally `cheap`, whose window can be a
 fraction of the conversation model's; a single request holding the whole
 head is refused by exactly the pairings that need summarising most.
-Pipeline: summarise via the compaction-routed model into structured sections,
-then mark the summarised rows compacted and add the summary, so the prompt
+Pipeline: summarise via the compaction-routed model following
+`state/summary-rules.md`, which sets what a conversation summary keeps
+and its sections. If absent, the shipped template supplies the rules;
+HTML comments are stripped before the rules reach the model. Initial,
+re-summary and cheap fallback requests all use these rules. The runtime
+then marks the summarised rows compacted and adds the summary, so the prompt
 holds the summary plus a protected tail
 (`protect_last_n`, default 20, minimum 1; tool-call/result pairs never
 split).
 Compacted rows stay in sessions.db, out of the prompt; daily capture still
 reads them. An orphaned tool result in the tail is marked compacted.
 
-The summary stays a `system` row in sessions.db. A model-written summary
+The summary stays a `system` row in sessions.db and is recognised by its
+role, whatever its headings. A model-written summary
 passes through `flag_response` before storage; the truncation fallback does not.
 Chat and cron main
 requests include it inside the first system message, after the system prompt
@@ -1287,8 +1292,9 @@ Defence in depth, from the outside in:
    every turn unwrapped (bootstrap.py, `load_bootstrap`; skills.py,
    `scan_skills`). HEARTBEAT.md enters the heartbeat's wake prompt
    unwrapped (scheduler.py, `_run_heartbeat`). Runtime-loaded bootstrap
-   file text, heartbeat HEARTBEAT.md, rollover USER.md and capture/rollover
-   `state/memory-rules.md` omit complete HTML comments outside fenced code;
+   file text, heartbeat HEARTBEAT.md, rollover USER.md, capture/rollover
+   `state/memory-rules.md`, and summary requests' `state/summary-rules.md`
+   omit complete HTML comments outside fenced code;
    a note to the agent inside a comment is dropped. Unclosed comments and
    fenced examples stay. This filtering leaves disk files unchanged and
    does not apply to `file_read` or rollover's `read_file`, including the

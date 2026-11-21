@@ -24,19 +24,8 @@ MAX_TOOL_RESULT_CHARS = 2000
 _NOTHING_TO_SAVE = "NOTHING_TO_SAVE"
 
 _SUMMARY_PROMPT = (
-    "Summarise this conversation for context continuity.\n"
-    'Use these sections (write "(none)" if empty):\n\n'
-    "## Goal\n"
-    "## Constraints and Preferences\n"
-    "## Progress\n"
-    "### Done\n"
-    "### In Progress\n"
-    "### Blocked\n"
-    "## Key Decisions\n"
-    "## Next Steps\n"
-    "## Critical Context\n\n"
-    "Keep each section concise. Preserve exact file paths, function "
-    "names, error messages, and technical specifics."
+    "Summarise this conversation so it can continue without the earlier messages. "
+    'Write "(none)" under a section with nothing in it. Keep each section short.'
 )
 
 _RESUMARY_TEMPLATE = (
@@ -46,30 +35,29 @@ _RESUMARY_TEMPLATE = (
     "Update the summary:\n"
     "- PRESERVE existing information still relevant\n"
     "- ADD new progress, decisions, context\n"
-    "- UPDATE Progress and Next Steps\n"
-    "- REMOVE items no longer relevant\n"
-    "- Use the same section structure"
+    "- UPDATE what has changed\n"
+    "- REMOVE items no longer relevant"
 )
 
 _AGGRESSIVE_PROMPT = (
-    "Summarise this conversation very briefly.\n"
-    'Sections (write "(none)" if empty): Goal, Progress, Key Decisions, Next Steps.\n'
-    "One sentence per section maximum. Preserve file paths and function names."
+    "Summarise this conversation very briefly: one sentence per section at most. "
+    'Write "(none)" under a section with nothing in it.'
 )
 
 _TRUNCATION_MARKER = "[Earlier conversation truncated for context management]"
 
 
-def load_memory_rules(state_dir: Path) -> str:
-    """Use the operator's memory rules, falling back to the shipped template."""
-    path = state_dir / "memory-rules.md"
-    if path.exists():
-        return strip_html_comments(path.read_text(encoding="utf-8"))
+def load_rules(state_dir: Path | None, name: str) -> str:
+    """Use the operator's rules, falling back to the named shipped template."""
+    if state_dir is not None:
+        path = state_dir / name
+        if path.exists():
+            return strip_html_comments(path.read_text(encoding="utf-8"))
     template_dir = _find_template_dir()
     if template_dir is None:
-        raise FileNotFoundError("memory-rules.md template directory not found")
+        raise FileNotFoundError(f"{name} template directory not found")
     return strip_html_comments(
-        (template_dir / "state" / "memory-rules.md").read_text(encoding="utf-8")
+        (template_dir / "state" / name).read_text(encoding="utf-8")
     )
 
 
@@ -101,7 +89,7 @@ def _serialize_messages(
 
 def _find_existing_summary(messages: list[Message]) -> str | None:
     for msg in messages:
-        if msg.role == "system" and msg.content and "## Goal" in msg.content:
+        if msg.role == "system" and msg.content:
             return msg.content
     return None
 
@@ -313,7 +301,7 @@ def daily_note(
     date = now.date().isoformat()
     system = Message(
         role="system",
-        content=_daily_note_prompt(date) + "\n\nMemory rules:\n" + load_memory_rules(state_dir),
+        content=_daily_note_prompt(date) + "\n\nMemory rules:\n" + load_rules(state_dir, "memory-rules.md"),
     )
     conversation = [Message(role=m.role, content=redact(m.content)) for m in pending]
     tool_schema = {
@@ -584,6 +572,7 @@ def _summarise_with(
     existing: str | None,
     max_tokens: int,
     temperature: float,
+    summary_rules: str,
 ) -> str | None:
     """One request per chunk, each folding its chunk into the summary so
     far. The compaction slot is usually the cheap model, whose window may
@@ -598,7 +587,7 @@ def _summarise_with(
         )
         resp = provider.complete(CompletionRequest(
             messages=[
-                Message(role="system", content=prompt),
+                Message(role="system", content=prompt + "\n\nSummary rules:\n" + summary_rules),
                 Message(role="user", content=chunk),
             ],
             model=mc.model,
@@ -615,7 +604,9 @@ def _summarise(
     messages: list[Message],
     provider_fn: Callable[[ModelConfig], Provider],
     config: Config,
+    state_dir: Path | None = None,
 ) -> str | None:
+    summary_rules = load_rules(state_dir, "summary-rules.md")
     existing = _find_existing_summary(messages)
     tier1_messages = messages
     if existing is not None:
@@ -630,7 +621,7 @@ def _summarise(
         tier1_mc = config.resolve_model("compaction")
         summary = _summarise_with(
             provider_fn(tier1_mc), tier1_mc, _serialize_messages(tier1_messages), _SUMMARY_PROMPT,
-            existing, max_tokens=1200, temperature=0.2,
+            existing, max_tokens=1200, temperature=0.2, summary_rules=summary_rules,
         )
         if summary:
             logger.info("compaction: summarised with %s", tier1_mc.model)
@@ -649,7 +640,7 @@ def _summarise(
         else:
             summary = _summarise_with(
                 provider_fn(cheap_mc), cheap_mc, _serialize_messages(messages), _AGGRESSIVE_PROMPT,
-                None, max_tokens=600, temperature=0.1,
+                None, max_tokens=600, temperature=0.1, summary_rules=summary_rules,
             )
             if summary:
                 logger.info("compaction: summarised with cheap fallback")
@@ -676,6 +667,7 @@ def compact(
     config: Config,
     provider_fn: Callable[[ModelConfig], Provider],
     context_window: int,
+    state_dir: Path | None = None,
 ) -> dict:
     history = session_store.get_history(session_id)
     before_count = len(history)
@@ -704,7 +696,7 @@ def compact(
     orphaned = [msg for msg in original_tail if msg.id not in protected_ids]
 
     # Summarise OUTSIDE any transaction -- this makes a network call.
-    summary_text = _summarise(head, provider_fn, config)
+    summary_text = _summarise(head, provider_fn, config, state_dir)
     if summary_text is None:
         summary_text = _deterministic_truncate(head, context_window)
         logger.info("compaction: fell back to deterministic truncation")

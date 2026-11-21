@@ -493,6 +493,7 @@ for daily-note failures and `faff cron history rollover`.
 Memory files are always loaded as untrusted data.
 What memory keeps is set in `state/memory-rules.md`, edited by the operator
 and unreachable by the file tools.
+What a conversation summary keeps is set in `state/summary-rules.md`.
 
 ## Configuration recovery
 

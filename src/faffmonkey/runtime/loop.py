@@ -696,6 +696,7 @@ class AgentLoop:
             self._store, self._session_id, self.config,
             self.resolve_provider,
             self._turn_window(),
+            state_dir=self._state_dir or (self._workspace.parent / "state" if self._workspace else None),
         )
         if not stats.get("aborted"):
             self.history = self._store.get_history(self._session_id)

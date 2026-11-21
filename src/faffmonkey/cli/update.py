@@ -105,8 +105,9 @@ def _sync_templates(workspace: Path) -> None:
 
     root = workspace.parent
     count = 0
-    rules = template_dir / "state" / "memory-rules.md"
-    count += _copy_if_missing(rules, root / "state" / rules.name, root=root)
+    for name in ("memory-rules.md", "summary-rules.md"):
+        rules = template_dir / "state" / name
+        count += _copy_if_missing(rules, root / "state" / name, root=root)
     for src in sorted(template_workspace.iterdir()):
         if src.is_file():
             if src.name.startswith("."):

@@ -28,7 +28,7 @@ from faffmonkey.runtime.compaction import (
     _strip_orphaned_tool_messages,
     _summarise,
     compact,
-    load_memory_rules,
+    load_rules,
     should_compact,
 )
 from faffmonkey.runtime.session import SessionStore
@@ -44,32 +44,34 @@ from tests.faux_provider import FauxProvider, faux_response
 
 
 @pytest.mark.parametrize("custom", [None, "", "Keep the mood and quoted lines.\n"])
-def test_memory_rules_use_operator_file_or_shipped_template(tmp_path, custom):
+@pytest.mark.parametrize("name", ["memory-rules.md", "summary-rules.md"])
+def test_rules_use_operator_file_or_shipped_template(tmp_path, custom, name):
     """Even an empty operator file takes precedence over the shipped rules."""
     state_dir = tmp_path / "state"
     state_dir.mkdir()
-    template = Path(__file__).resolve().parents[1] / "templates/state/memory-rules.md"
+    template = Path(__file__).resolve().parents[1] / "templates/state" / name
     if custom is not None:
-        (state_dir / "memory-rules.md").write_text(custom)
+        (state_dir / name).write_text(custom)
     expected = template.read_text() if custom is None else custom
-    assert load_memory_rules(state_dir) == expected
+    assert load_rules(state_dir, name) == expected
 
 
 @pytest.mark.parametrize("fallback", [False, True])
-def test_memory_rules_filter_comments_in_operator_file_and_template(tmp_path, fallback):
+@pytest.mark.parametrize("name", ["memory-rules.md", "summary-rules.md"])
+def test_rules_filter_comments_in_operator_file_and_template(tmp_path, fallback, name):
     """Both rule sources omit complete notes while preserving examples and unclosed text."""
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     template_dir = tmp_path / "templates"
     (template_dir / "state").mkdir(parents=True)
-    path = (template_dir if fallback else tmp_path) / "state" / "memory-rules.md"
+    path = (template_dir if fallback else tmp_path) / "state" / name
     original = (
         "Before<!-- operator -->between<!-- multi\nline -->after.\n"
         "```html\n<!-- example -->\n```\n<!-- unfinished\nrest"
     )
     path.write_text(original)
     with patch("faffmonkey.runtime.compaction._find_template_dir", return_value=template_dir):
-        assert load_memory_rules(state_dir) == (
+        assert load_rules(state_dir, name) == (
             "Beforebetweenafter.\n```html\n<!-- example -->\n```\n<!-- unfinished\nrest"
         )
     assert path.read_text() == original
@@ -107,6 +109,56 @@ def _populate_session(store: SessionStore, session_id: str, count: int) -> None:
     for i in range(count):
         role = "user" if i % 2 == 0 else "assistant"
         store.append_message(session_id, role, f"message {i}")
+
+
+@pytest.mark.parametrize("custom", [None, "", "Keep the mood and quoted lines.\n"])
+@pytest.mark.parametrize("explicit_state", [False, True])
+def test_summary_requests_use_selected_rules_through_loop(tmp_path, custom, explicit_state):
+    """Initial, chunk re-summary and cheap requests all use the operator's chosen rules."""
+    from faffmonkey.runtime.loop import AgentLoop
+    from faffmonkey.seams.channel_noop import NoopChannel
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    state_dir = tmp_path / ("operator-state" if explicit_state else "state")
+    state_dir.mkdir()
+    template = Path(__file__).resolve().parents[1] / "templates/state/summary-rules.md"
+    shipped = template.read_text()
+    expected = shipped if custom is None else custom
+    if custom is not None:
+        (state_dir / "summary-rules.md").write_text(custom + "<!-- private operator note -->")
+    normal = FauxProvider([faux_response(text="Running summary."), faux_response(text="")])
+    cheap = FauxProvider([faux_response(text="Final summary.")])
+    config = _make_config(compaction=CompactionConfig(protect_last_n=1))
+    config.models["main"].context_window = 4096
+    loop = AgentLoop(
+        resolve_provider=lambda mc: normal if mc.model == "faux-main" else cheap,
+        config=config, channel=NoopChannel(), workspace=workspace,
+        db_path=state_dir / "sessions.db", state_dir=state_dir if explicit_state else None,
+    )
+    loop._ensure_db()
+    try:
+        for i in range(40):
+            loop._store.append_message(loop._session_id, "user", f"turn {i}: " + "words " * 40)
+        loop._do_compact()
+
+        normal.assert_exhausted()
+        cheap.assert_exhausted()
+        assert len(normal.calls) == 2
+        assert len(cheap.calls) == 1
+        prompts = [req.messages[0].content for req in normal.calls + cheap.calls]
+        assert prompts[0] == _SUMMARY_PROMPT + "\n\nSummary rules:\n" + expected
+        assert prompts[1].startswith("<previous-summary>\nRunning summary.\n</previous-summary>")
+        assert "- UPDATE what has changed\n" in prompts[1]
+        assert prompts[2] == _AGGRESSIVE_PROMPT + "\n\nSummary rules:\n" + expected
+        for prompt in prompts:
+            assert prompt.endswith("\n\nSummary rules:\n" + expected)
+            assert "private operator note" not in prompt
+            if custom is not None:
+                assert shipped not in prompt
+        assert loop.history[0].content == "Final summary."
+    finally:
+        loop._store.close()
 
 
 class TestShouldCompact:
@@ -653,10 +705,16 @@ class TestCompact:
             (session.id,),
         ).fetchone()[0] == 0
 
-    def test_resummarisation_uses_previous_summary(self, tmp_path):
+    @pytest.mark.parametrize("existing", [
+        "## Goal\nold summary content",
+        "## What was talked about\nold summary content",
+        "old summary content without headings",
+    ])
+    def test_resummarisation_uses_previous_summary(self, tmp_path, existing):
+        """A stored summary appears once as previous context, whatever its headings."""
         store = SessionStore(tmp_path / "sessions.db")
         session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "system", "## Goal\nold summary content")
+        store.append_message(session.id, "system", existing)
         for i in range(30):
             role = "user" if i % 2 == 0 else "assistant"
             store.append_message(session.id, role, f"msg {i}")
@@ -687,6 +745,9 @@ class TestCompact:
         system_content = summary_req.messages[0].content
         assert "<previous-summary>" in system_content
         assert "old summary content" in system_content
+        assert system_content.count(existing) == 1
+        assert f"<previous-summary>\n{existing}\n</previous-summary>" in system_content
+        assert existing not in summary_req.messages[1].content
 
 
 class TestSessionStoreExtensions:
@@ -715,7 +776,7 @@ class TestConcurrentWriteDuringSummarisation:
         summarise_entered = threading.Event()
         write_completed = threading.Event()
 
-        def slow_summarise(messages, pf, cfg):
+        def slow_summarise(messages, pf, cfg, state_dir):
             summarise_entered.set()
             assert write_completed.wait(timeout=2.0), (
                 "concurrent write was blocked by summarisation"
@@ -770,11 +831,14 @@ class TestCheapFallbackTier:
     def _messages(self):
         return [Message(role="user", content=f"msg {i}") for i in range(20)]
 
-    def test_stored_summary_is_sent_once_on_each_tier(self):
+    @pytest.mark.parametrize("existing", [
+        "## Goal\nKeep the conversation context.",
+        "## What was talked about\nKeep the conversation context.",
+    ])
+    def test_stored_summary_is_sent_once_on_each_tier(self, existing):
         """Each tier receives the stored summary once and preserves the other messages."""
-        existing = "## Goal\nKeep the conversation context."
         messages = [
-            Message(role="system", content="Other context."),
+            Message(role="assistant", content="Other context."),
             Message(role="system", content=existing),
             Message(role="user", content="What is next?"),
             Message(role="assistant", content="Review the plan."),
@@ -792,10 +856,12 @@ class TestCheapFallbackTier:
         normal_req, cheap_req = normal.calls[0], cheap.calls[0]
         conversation = "[user]: What is next?\n[assistant]: Review the plan."
         assert f"<previous-summary>\n{existing}\n</previous-summary>" in normal_req.messages[0].content
-        assert normal_req.messages[1].content == f"[system]: Other context.\n{conversation}"
-        assert cheap_req.messages[0].content == _AGGRESSIVE_PROMPT
+        assert normal_req.messages[1].content == f"[assistant]: Other context.\n{conversation}"
+        assert cheap_req.messages[0].content == (
+            _AGGRESSIVE_PROMPT + "\n\nSummary rules:\n" + load_rules(None, "summary-rules.md")
+        )
         assert cheap_req.messages[1].content == (
-            f"[system]: Other context.\n[system]: {existing}\n{conversation}"
+            f"[assistant]: Other context.\n[system]: {existing}\n{conversation}"
         )
 
     def test_tier1_succeeds_cheap_never_called(self):
@@ -891,7 +957,9 @@ class TestSummaryFitsTheCompactionModel:
             assert req.messages[0].content.startswith(
                 f"<previous-summary>\nsummary {i}\n"
             )
-        assert provider.calls[0].messages[0].content == _SUMMARY_PROMPT
+        assert provider.calls[0].messages[0].content == (
+            _SUMMARY_PROMPT + "\n\nSummary rules:\n" + load_rules(None, "summary-rules.md")
+        )
         assert result == f"summary {len(provider.calls)}"
 
     def test_the_cheap_tier_is_chunked_to_its_own_window(self):
@@ -909,7 +977,9 @@ class TestSummaryFitsTheCompactionModel:
         for req in cheap.calls:
             assert count_tokens(req.messages[1].content) <= cheap_window // 2
         assert "".join(req.messages[1].content for req in cheap.calls) == _serialize_messages(messages)
-        assert cheap.calls[0].messages[0].content == _AGGRESSIVE_PROMPT
+        assert cheap.calls[0].messages[0].content == (
+            _AGGRESSIVE_PROMPT + "\n\nSummary rules:\n" + load_rules(None, "summary-rules.md")
+        )
         assert result == f"cheap {len(cheap.calls)}"
 
     def test_an_empty_reply_mid_way_fails_the_tier(self):

@@ -625,12 +625,13 @@ class TestInitLocation:
 
 
 class TestInitCommandsFile:
-    def test_memory_rules_are_created_once(self, project_dir):
-        """Initialisation supplies memory rules without replacing operator edits."""
+    @pytest.mark.parametrize("name", ["memory-rules.md", "summary-rules.md"])
+    def test_rules_are_created_once(self, project_dir, name):
+        """Initialisation supplies rules without replacing operator edits."""
         project_dir.mkdir()
         _run_init_noninteractive(project_dir)
-        template = _find_project_root() / "templates/state/memory-rules.md"
-        rules = project_dir / "state/memory-rules.md"
+        template = _find_project_root() / "templates/state" / name
+        rules = project_dir / "state" / name
         assert rules.read_bytes() == template.read_bytes()
         rules.write_text("Keep the mood.\n")
         _run_init_noninteractive(project_dir)

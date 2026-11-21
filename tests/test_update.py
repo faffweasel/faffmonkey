@@ -310,13 +310,15 @@ class TestSyncTemplates:
         template_state = tmp_path / "templates" / "state"
         template_state.mkdir(parents=True)
         (template_state / "memory-rules.md").write_text("Memory rules\n")
+        (template_state / "summary-rules.md").write_text("Summary rules\n")
 
-    def test_memory_rules_are_copied_once(self, tmp_path):
-        """Template sync supplies memory rules without replacing operator edits."""
+    @pytest.mark.parametrize("name", ["memory-rules.md", "summary-rules.md"])
+    def test_rules_are_copied_once(self, tmp_path, name):
+        """Template sync supplies rules without replacing operator edits."""
         workspace = tmp_path / "workspace"
         workspace.mkdir()
-        template = Path(__file__).resolve().parents[1] / "templates/state/memory-rules.md"
-        rules = tmp_path / "state/memory-rules.md"
+        template = Path(__file__).resolve().parents[1] / "templates/state" / name
+        rules = tmp_path / "state" / name
 
         _sync_templates(workspace)
         assert rules.read_bytes() == template.read_bytes()
@@ -401,6 +403,7 @@ class TestSyncBuiltinSkills:
         template_state = tmp_path / "templates" / "state"
         template_state.mkdir(parents=True, exist_ok=True)
         (template_state / "memory-rules.md").write_text("Memory rules\n")
+        (template_state / "summary-rules.md").write_text("Summary rules\n")
         skill_dir = tmp_path / "templates" / "workspace" / "skills" / "sk"
         skill_dir.mkdir(parents=True, exist_ok=True)
         (skill_dir / "SKILL.md").write_text(template_content)
@@ -757,6 +760,7 @@ class TestRunUpdate:
         template_state = tmp_path / "templates" / "state"
         template_state.mkdir()
         (template_state / "memory-rules.md").write_text("Memory rules\n")
+        (template_state / "summary-rules.md").write_text("Summary rules\n")
 
     def test_idempotent(self, tmp_path, capsys):
         state_dir = tmp_path / "state"

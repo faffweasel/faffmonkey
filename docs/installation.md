@@ -279,5 +279,6 @@ backups/                Snapshots from faff backup, faff update and restore
 | `state/.env` | generated | API key template |
 | `state/commands.json` | generated | `{}`; commands skills run, such as `IMAGE_GEN_CMD`, passed to skill scripts as environment variables; not for secrets, keys go in `state/.env` |
 | `state/memory-rules.md` | template | What memory keeps, for rollover and capture |
+| `state/summary-rules.md` | template | What a conversation summary keeps, and its sections |
 | `extensions/.origin.json` | generated | `{}` |
 | `requirements.extra.txt` | generated | Empty; extension pip dependencies, which the wizards copy into the checkout for `docker compose build` |
