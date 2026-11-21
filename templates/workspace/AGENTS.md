@@ -29,6 +29,11 @@
 - Report a setup step as done only when the tool result confirmed the write.
 - A scheduled job or heartbeat message failed or never arrived: run cron-manager `status` before guessing why.
 
+## Current information
+
+- Anything that may have changed since you learned it (weather and seasons, prices, opening times, timetables, travel rules, news, and any product, software, API, config or platform detail): search before you state it, and work from what you find, not from what you assume is still true.
+- No search available, or nothing found: say the answer is from memory and may be out of date.
+
 ## Tools
 
 - Running a shell command: say what and why.
