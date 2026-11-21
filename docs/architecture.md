@@ -379,7 +379,9 @@ split).
 Compacted rows stay in sessions.db, out of the prompt; daily capture still
 reads them. An orphaned tool result in the tail is marked compacted.
 
-The summary stays a `system` row in sessions.db. Chat and cron main
+The summary stays a `system` row in sessions.db. A model-written summary
+passes through `flag_response` before storage; the truncation fallback does not.
+Chat and cron main
 requests include it inside the first system message, after the system prompt
 under `## Earlier in this conversation (summarised)`, separated by blank
 lines. Without a system prompt, that heading and summary form the first

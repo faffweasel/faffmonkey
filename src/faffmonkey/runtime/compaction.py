@@ -707,6 +707,8 @@ def compact(
     if summary_text is None:
         summary_text = _deterministic_truncate(head, context_window)
         logger.info("compaction: fell back to deterministic truncation")
+    else:
+        summary_text, _ = flag_response(summary_text, "<compaction>", "compaction summary")
 
     # Acquire write lock ONLY for the atomic swap.
     session_store.begin()
