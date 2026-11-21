@@ -862,7 +862,15 @@ environment plus `WORKSPACE`, `SKILL_DATA`, `TZ`, a `MEDIA_PREFIX` made
 fresh for each run, and any command-seam entries. stdout is the tool result.
 A stdout line starting with that run's `MEDIA_PREFIX` names a file to attach
 and is left out of the text; any other line, a plain `MEDIA:` one included,
-is text. Frontmatter can gate a skill on required env vars
+is text. Each named file must resolve inside the workspace, exist, be a
+regular file and fit `max_attachment_mib` (default 20 MiB). A rejected
+file is dropped and the output gains
+`[attachment not sent: <path> (<reason>)]`. These checks apply to
+`skill_invoke`, `/skill` and cron `none` jobs. If a chat upload still
+fails, the loop logs it and sends one `Couldn't send: <names>` text
+notice naming the remaining files; a failed notice is logged too.
+Cron delivery retains its retry behaviour.
+Frontmatter can gate a skill on required env vars
 or binaries; unmet requirements exclude it from the catalog. Skills are
 live on creation: no enable/disable, delete the directory to remove.
 

@@ -7,9 +7,12 @@ import re
 import secrets
 import shutil
 import signal
+import stat
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+
+from faffmonkey.config import DEFAULT_MAX_ATTACHMENT_MIB
 
 logger = logging.getLogger(__name__)
 
@@ -189,23 +192,43 @@ def load_full(workspace: Path, skill_name: str) -> str | None:
     return skill_md.read_text()
 
 
-def parse_media_lines(output: str, workspace: Path, media_prefix: str) -> list[Path]:
+def parse_media_lines(
+    output: str, workspace: Path, media_prefix: str,
+    max_attachment_mib: int = DEFAULT_MAX_ATTACHMENT_MIB,
+) -> tuple[list[Path], list[str]]:
     attachments: list[Path] = []
+    notices: list[str] = []
     workspace_resolved = workspace.resolve()
     for line in output.splitlines():
         stripped = line.strip()
-        if stripped.startswith(media_prefix):
-            path_str = stripped[len(media_prefix):].strip()
-            if path_str:
-                path = Path(path_str)
-                if not path.is_absolute():
-                    path = workspace / path
-                path = path.resolve()
-                if not path.is_relative_to(workspace_resolved):
-                    logger.warning("MEDIA path rejected (outside workspace): %s", path_str)
+        if not stripped.startswith(media_prefix):
+            continue
+        path_str = stripped[len(media_prefix):].strip()
+        if not path_str:
+            continue
+        path = Path(path_str)
+        if not path.is_absolute():
+            path = workspace / path
+        try:
+            path = path.resolve()
+            if not path.is_relative_to(workspace_resolved):
+                reason = "outside workspace"
+            else:
+                info = path.stat()
+                if not stat.S_ISREG(info.st_mode):
+                    reason = "not a regular file"
+                elif info.st_size > max_attachment_mib * 1024 * 1024:
+                    reason = f"exceeds {max_attachment_mib} MiB limit"
+                else:
+                    attachments.append(path)
                     continue
-                attachments.append(path)
-    return attachments
+        except FileNotFoundError:
+            reason = "file does not exist"
+        except (OSError, ValueError):
+            reason = "cannot access file"
+        notices.append(f"[attachment not sent: {path_str} ({reason})]")
+        logger.warning("MEDIA path rejected (%s): %s", reason, path_str)
+    return attachments, notices
 
 
 def skill_timeout(skill_dir: Path) -> int:
@@ -234,6 +257,7 @@ def invoke(
     args: list[str] | None = None,
     tz: str = "UTC",
     state_dir: Path | None = None,
+    max_attachment_mib: int = DEFAULT_MAX_ATTACHMENT_MIB,
 ) -> tuple[str, list[Path], bool]:
     skills_dir = workspace / "skills"
     if _validate_name(skill_name, skills_dir) is None:
@@ -310,7 +334,9 @@ def invoke(
     except OSError as e:
         return f"skill {skill_name}/{action} error: {e}", [], True
 
-    attachments = parse_media_lines(stdout, workspace, media_prefix)
+    attachments, notices = parse_media_lines(
+        stdout, workspace, media_prefix, max_attachment_mib,
+    )
     # Consume the run's attachment directives before returning text to any
     # caller. Other prefixes can come from documents and remain plain text.
     output = "".join(
@@ -319,6 +345,8 @@ def invoke(
     )
     if stderr:
         output += ("\n" if output else "") + stderr
+    if notices:
+        output += ("\n" if output and not output.endswith("\n") else "") + "\n".join(notices)
 
     is_error = proc.returncode != 0
     if is_error:

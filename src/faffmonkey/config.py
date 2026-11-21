@@ -157,6 +157,7 @@ def validate_base_url(base_url: str, allow_insecure: bool = False) -> str | None
 
 
 DEFAULT_CONTEXT_WINDOW = 128000
+DEFAULT_MAX_ATTACHMENT_MIB = 20
 
 DEFAULT_ROUTING: dict[str, str] = {
     "conversation": "main",
@@ -326,6 +327,7 @@ class Config:
     voice: VoiceConfig = field(default_factory=VoiceConfig)
     gap_marker_minutes: int = 30
     max_image_mib: int = DEFAULT_MAX_IMAGE_MIB
+    max_attachment_mib: int = DEFAULT_MAX_ATTACHMENT_MIB
     on_failure: OnFailureConfig = field(default_factory=OnFailureConfig)
     log_level: str = "INFO"
 
@@ -596,7 +598,7 @@ _KNOWN_CONFIG_KEYS = frozenset({
     "models", "routing", "fallback_models", "timezone",
     "heartbeat", "compaction", "channels", "tools", "search", "voice",
     "daily_note", "memory", "gap_marker_minutes", "max_image_mib",
-    "embedding", "on_failure", "log_level",
+    "embedding", "on_failure", "log_level", "max_attachment_mib",
 })
 
 _HARD_ERROR_UNKNOWN_KEYS = frozenset({
@@ -749,6 +751,14 @@ def load_config(path: Path) -> Config:
     ):
         raise ConfigError("max_image_mib must be a positive integer")
 
+    max_attachment_mib = raw.get("max_attachment_mib", DEFAULT_MAX_ATTACHMENT_MIB)
+    if (
+        not isinstance(max_attachment_mib, int)
+        or isinstance(max_attachment_mib, bool)
+        or max_attachment_mib <= 0
+    ):
+        raise ConfigError("max_attachment_mib must be a positive integer")
+
     return Config(
         models=models,
         routing=routing,
@@ -768,6 +778,7 @@ def load_config(path: Path) -> Config:
         memory=_parse_memory(raw.get("memory")),
         gap_marker_minutes=gap_marker_minutes,
         max_image_mib=max_image_mib,
+        max_attachment_mib=max_attachment_mib,
         on_failure=parse_on_failure(raw.get("on_failure", {})),
         log_level=log_level,
     )

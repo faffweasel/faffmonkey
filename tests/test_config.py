@@ -1402,6 +1402,28 @@ class TestMaxImageConfig:
             load_config(_write_config(tmp_path, max_image_mib=value))
 
 
+class TestMaxAttachmentConfig:
+    def test_missing_key_defaults_to_twenty_mib(self, tmp_path: Path) -> None:
+        """Configurations without an attachment cap allow twenty MiB per file."""
+        assert load_config(_write_config(tmp_path)).max_attachment_mib == 20
+
+    @pytest.mark.parametrize("limit", [1, 20, 50])
+    def test_positive_integers_are_known_settings(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, limit: int,
+    ) -> None:
+        """Operators can lower or raise the attachment cap without schema warnings."""
+        config = load_config(_write_config(tmp_path, max_attachment_mib=limit))
+        assert config.max_attachment_mib == limit
+        assert validate_config_schema({"max_attachment_mib": limit}) == []
+        assert "unknown config key" not in caplog.text
+
+    @pytest.mark.parametrize("value", [0, -1, True, False, 20.0, 1.5, "20", None, [], {}])
+    def test_invalid_limit_is_a_config_error(self, tmp_path: Path, value: object) -> None:
+        """Attachment caps accept only positive JSON integers."""
+        with pytest.raises(ConfigError, match="max_attachment_mib must be a positive integer"):
+            load_config(_write_config(tmp_path, max_attachment_mib=value))
+
+
 class TestDailyNoteConfig:
     def test_defaults_when_absent(self, tmp_path):
         from faffmonkey.config import load_config

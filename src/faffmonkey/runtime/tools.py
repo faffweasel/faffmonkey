@@ -32,7 +32,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from faffmonkey import __version__
-from faffmonkey.config import Config, ConfigError, MemoryFileLimit, ModelConfig
+from faffmonkey.config import DEFAULT_MAX_ATTACHMENT_MIB, Config, ConfigError, MemoryFileLimit, ModelConfig
 from faffmonkey.runtime.blocklist import check_blocklist
 from faffmonkey.runtime.bootstrap import strip_html_comments
 from faffmonkey.runtime.ingest import ingest as ingest_content
@@ -2208,6 +2208,10 @@ class ToolRegistry:
         output, attachments, is_error = skill_invoke(
             self._workspace, name, action, action_args, tz=self._tz,
             state_dir=self._state_dir,
+            max_attachment_mib=(
+                self._config.max_attachment_mib
+                if self._config is not None else DEFAULT_MAX_ATTACHMENT_MIB
+            ),
         )
 
         result_parts = [output]

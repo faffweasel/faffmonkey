@@ -16,6 +16,7 @@ traceback. `faff doctor` validates the whole file.
   "timezone": "Asia/Ho_Chi_Minh",
   "gap_marker_minutes": 30,
   "max_image_mib": 10,
+  "max_attachment_mib": 20,
   "log_level": "INFO",
   "models": { "main": {...}, "cheap": {...}, "vision": {...} },
   "routing": { "conversation": "main", "compaction": "cheap", "heartbeat": "cheap",
@@ -96,6 +97,18 @@ Set this to suit the provider: Anthropic models take 5 MB per image;
 other providers allow more. Over-limit chat images become
 `[image unavailable: <path>]`; `image_view` returns an error naming the
 configured limit without calling a provider.
+
+### max_attachment_mib
+
+Maximum size per skill attachment, in MiB (1 MiB = 1,048,576 bytes).
+Defaults to `20` when missing. The value must be a positive integer;
+zero, negative numbers, booleans, floats and strings are config errors.
+Operators can raise it to suit their channel's upload limit.
+
+Files must exist, be regular files and resolve inside the workspace.
+A rejected file is dropped and the skill output gains
+`[attachment not sent: <path> (<reason>)]`. If an upload still fails in
+chat, a short `Couldn't send: <names>` notice names the files left unsent.
 
 ### on_failure
 

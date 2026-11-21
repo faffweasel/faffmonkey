@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 from faffmonkey.config import (
     DEFAULT_CONTEXT_WINDOW,
+    DEFAULT_MAX_ATTACHMENT_MIB,
     Config,
     ConfigError,
     ModelConfig,
@@ -358,6 +359,7 @@ def _handle_skill(
     workspace: Path | None = None,
     tz: str = "UTC",
     state_dir: Path | None = None,
+    max_attachment_mib: int = DEFAULT_MAX_ATTACHMENT_MIB,
 ) -> OutboundMessage:
     # shlex, not str.split: the same quoting rule the skill_invoke tool
     # follows, so /skill and the tool behave identically.
@@ -389,6 +391,7 @@ def _handle_skill(
 
     output, attachments, _ = skill_invoke(
         workspace, name, action, action_args, tz=tz, state_dir=state_dir,
+        max_attachment_mib=max_attachment_mib,
     )
     return OutboundMessage(text=output, attachments=attachments)
 
@@ -476,6 +479,7 @@ def handle_slash_command(
     if cmd == "/skill":
         return _handle_skill(
             args, workspace=workspace, tz=str(config.timezone), state_dir=state_dir,
+            max_attachment_mib=config.max_attachment_mib,
         )
     if cmd == "/cron":
         return _handle_cron(args, workspace=workspace, state_dir=state_dir)
@@ -1424,10 +1428,20 @@ class AgentLoop:
         except Exception as e:
             logger.exception("turn failed on channel %s", self._channel_id)
             response_text = f"Sorry, that turn failed: {e}"
+        outbound: OutboundMessage | None = None
         try:
-            self.channel.send(self._make_outbound(response_text, was_voice, msg.group_id))
+            outbound = self._make_outbound(response_text, was_voice, msg.group_id)
+            self.channel.send(outbound)
         except Exception:
             logger.exception("failed to send reply on channel %s", self._channel_id)
+            if outbound is not None and outbound.attachments:
+                names = ", ".join(path.name for path in outbound.attachments)
+                try:
+                    self.channel.send(OutboundMessage(
+                        text=redact(f"Couldn't send: {names}"), group_id=msg.group_id,
+                    ))
+                except Exception:
+                    logger.exception("failed to send attachment notice on channel %s", self._channel_id)
 
     def run(self) -> None:
         try:

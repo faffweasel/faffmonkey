@@ -146,8 +146,15 @@ class TestParseMediaLines:
     def test_paths_stay_inside_workspace(self, tmp_path, path):
         """Authenticated attachments still obey workspace containment."""
         prefix = "MEDIA-" + "a" * 32 + ":"
-        result = parse_media_lines(f"  {prefix} {path}  ", tmp_path, prefix)
-        assert result == ([tmp_path / path] if path.startswith("shared/") else [])
+        if path.startswith("shared/"):
+            (tmp_path / "shared").mkdir()
+            (tmp_path / path).write_bytes(b"image")
+        files, notices = parse_media_lines(f"  {prefix} {path}  ", tmp_path, prefix)
+        assert files == ([tmp_path / path] if path.startswith("shared/") else [])
+        assert notices == (
+            [f"[attachment not sent: {path} (outside workspace)]"]
+            if path in ("../outside.png", "/etc/passwd") else []
+        )
 
 
 class TestInvoke:
@@ -175,6 +182,8 @@ class TestInvoke:
 
     def test_media_lines_in_output(self, tmp_path):
         media_path = tmp_path / "shared" / "out.png"
+        media_path.parent.mkdir()
+        media_path.write_bytes(b"image")
         script = f"import os; print('result data'); print(os.environ['MEDIA_PREFIX'], {str(media_path)!r})"
         _setup_skill(tmp_path, "media-skill", "---\nname: media-skill\n---\n", "run.py", script)
         output, attachments, is_error = invoke(tmp_path, "media-skill", "run")
@@ -286,6 +295,8 @@ class TestToolRegistrySkillInvoke:
     @pytest.mark.parametrize("exit_code", [0, 1])
     def test_skill_invoke_with_attachments(self, tmp_path, exit_code):
         media_path = tmp_path / "shared" / "out.csv"
+        media_path.parent.mkdir()
+        media_path.write_text("a,b\n")
         script = f"import os, sys; print('data'); print(os.environ['MEDIA_PREFIX'], {str(media_path)!r}); sys.exit({exit_code})"
         _setup_skill(tmp_path, "media", "---\nname: media\n---\n", "export.py", script)
         reg = ToolRegistry(
@@ -308,6 +319,8 @@ class TestSlashSkillCommand:
     ) -> None:
         """Consuming authenticated directives preserves other lines and their whitespace."""
         output = " before  \n{prefix} first.png\n\n\t{prefix} second.png\nnote MEDIA: stays\nend without newline"
+        (tmp_path / "first.png").write_bytes(b"first")
+        (tmp_path / "second.png").write_bytes(b"second")
         script = (
             "import os, sys\n"
             f"sys.stdout.write({output!r}.replace('{{prefix}}', os.environ['MEDIA_PREFIX']))"
@@ -354,6 +367,52 @@ class TestSlashSkillCommand:
         config = _make_config()
         result = _slash_command("/skill", config, lambda: None)
         assert "usage" in result.text.lower()
+
+
+@pytest.mark.parametrize("caller", ["tool", "slash"])
+@pytest.mark.parametrize("limit", [1, 20, 25])
+def test_skill_callers_check_each_attachment(tmp_path: Path, caller: str, limit: int) -> None:
+    """Every rejected directive gets a reason while an exact-cap file still attaches."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "folder").mkdir()
+    (tmp_path / "outside.png").write_bytes(b"outside")
+    for name, size in (("large.png", limit * 1024 * 1024 + 1), ("valid.png", limit * 1024 * 1024)):
+        with (workspace / name).open("wb") as stream:
+            stream.truncate(size)
+    _setup_skill(
+        workspace, "media", "---\nname: media\n---\n", "run.py",
+        "import os\n"
+        "print('result data')\n"
+        "for path in ('missing.png', 'folder', 'large.png', '../outside.png', 'valid.png'):\n"
+        "    print(os.environ['MEDIA_PREFIX'], path)\n",
+    )
+    config = _make_config() if limit == 20 else _make_config(max_attachment_mib=limit)
+    if caller == "tool":
+        registry = ToolRegistry(
+            workspace=workspace, permissions={"skill_invoke": "always"},
+            shell_preapproved=[], config=config,
+        )
+        result = registry.dispatch(ToolCall(
+            id="media", name="skill_invoke", arguments={"name": "media", "input": "run"},
+        ))
+        assert not result.is_error
+        text, files = result.content, result.attachments
+    else:
+        result = _slash_command("/skill media run", config, lambda: None, workspace=workspace)
+        assert isinstance(result, OutboundMessage)
+        text, files = result.text, result.attachments
+    assert files == [workspace / "valid.png"]
+    assert "result data" in text
+    assert "MEDIA-" not in text
+    for path, reason in (
+        ("missing.png", "file does not exist"),
+        ("folder", "not a regular file"),
+        ("large.png", f"exceeds {limit} MiB limit"),
+        ("../outside.png", "outside workspace"),
+    ):
+        assert text.count(f"[attachment not sent: {path} ({reason})]") == 1
+    assert text.count("[attachment not sent:") == 4
 
 
 class TestCronManagerTemplate:

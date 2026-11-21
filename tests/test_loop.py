@@ -3146,6 +3146,47 @@ class TestChannelSurvivesFailure:
         assert channel.send.call_count == 2
         channel.stop.assert_called_once()
 
+    @pytest.mark.parametrize("sent_files", [0, 1, 3])
+    @pytest.mark.parametrize("notice_fails", [False, True])
+    def test_partial_send_names_only_unsent_attachments(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture,
+        sent_files: int, notice_fails: bool,
+    ) -> None:
+        """A failed chat delivery reports its remaining files once and contains notice failures."""
+        channel = MagicMock()
+        loop = self._loop(_make_provider(), channel)
+        files = [tmp_path / name for name in ("sent.png", "dream.png", "report.csv")]
+        attempts: list[tuple[str, list[Path], str | None]] = []
+
+        def reply(*args, **kwargs) -> str:
+            loop._turn_attachments.extend(files)
+            return "Here are the files."
+
+        def send(message: OutboundMessage) -> None:
+            attempts.append((message.text, list(message.attachments), message.group_id))
+            if len(attempts) == 1:
+                message.text = ""
+                del message.attachments[:sent_files]
+                raise RuntimeError("upload failed")
+            if notice_fails:
+                raise RuntimeError("notice failed")
+
+        channel.send.side_effect = send
+        with patch.object(loop, "handle_message", side_effect=reply):
+            loop._turn(InboundMessage(
+                sender_id="u1", text="send the files", channel_id="t",
+                timestamp=None, group_id="group-42",
+            ))
+
+        assert attempts[0] == ("Here are the files.", files, "group-42")
+        if sent_files < len(files):
+            names = ", ".join(path.name for path in files[sent_files:])
+            assert attempts[1:] == [(f"Couldn't send: {names}", [], "group-42")]
+            assert ("failed to send attachment notice" in caplog.text) == notice_fails
+        else:
+            assert len(attempts) == 1
+        assert "failed to send reply" in caplog.text
+
 
 class TestTwoTurnTimers:
     """Two clocks: one from turn start, one reset by activity."""

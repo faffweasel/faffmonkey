@@ -1029,6 +1029,71 @@ class TestSessionModes:
         )
         return scheduler, provider, channel
 
+    @pytest.mark.parametrize("limit", [1, 20, 25])
+    def test_none_job_checks_each_attachment(self, tmp_path: Path, limit: int) -> None:
+        """A no-model job delivers valid files and a reason for each rejected file."""
+        scheduler, provider, channel = self._make_scheduler(tmp_path)
+        if limit != 20:
+            scheduler.config.max_attachment_mib = limit
+        workspace = scheduler.workspace
+        (workspace / "folder").mkdir()
+        (tmp_path / "outside.png").write_bytes(b"outside")
+        for name, size in (("large.png", limit * 1024 * 1024 + 1), ("valid.png", limit * 1024 * 1024)):
+            with (workspace / name).open("wb") as stream:
+                stream.truncate(size)
+        scripts = workspace / "skills" / "media" / "scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "run.py").write_text(
+            "import os\n"
+            "print('result data')\n"
+            "for path in ('missing.png', 'folder', 'large.png', '../outside.png', 'valid.png'):\n"
+            "    print(os.environ['MEDIA_PREFIX'], path)\n",
+        )
+        job = CronJob(
+            id="media", skill="media", session="none",
+            deliver_mode="announce", deliver_channel="telegram",
+        )
+
+        result = scheduler.run_job(job)
+
+        assert result.status == "success"
+        provider.complete.assert_not_called()
+        channel.send.assert_called_once()
+        sent = channel.send.call_args.args[0]
+        assert sent.attachments == [workspace / "valid.png"]
+        assert "result data" in sent.text
+        assert "MEDIA-" not in sent.text
+        for path, reason in (
+            ("missing.png", "file does not exist"),
+            ("folder", "not a regular file"),
+            ("large.png", f"exceeds {limit} MiB limit"),
+            ("../outside.png", "outside workspace"),
+        ):
+            assert sent.text.count(f"[attachment not sent: {path} ({reason})]") == 1
+        assert sent.text.count("[attachment not sent:") == 4
+
+    def test_none_job_with_only_rejected_media_delivers_notice(self, tmp_path: Path) -> None:
+        """A rejected attachment supplies deliverable text even with no other stdout."""
+        scheduler, provider, channel = self._make_scheduler(tmp_path)
+        scripts = scheduler.workspace / "skills" / "media" / "scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "run.py").write_text(
+            "import os\nprint(os.environ['MEDIA_PREFIX'], 'missing.png')\n",
+        )
+        job = CronJob(
+            id="media", skill="media", session="none",
+            deliver_mode="announce", deliver_channel="telegram",
+        )
+
+        result = scheduler.run_job(job)
+
+        assert result.status == "success"
+        provider.complete.assert_not_called()
+        channel.send.assert_called_once()
+        sent = channel.send.call_args.args[0]
+        assert sent.text == "[attachment not sent: missing.png (file does not exist)]"
+        assert sent.attachments == []
+
     def test_isolated_session(self, tmp_path):
         scheduler, provider, channel = self._make_scheduler(tmp_path)
         job = CronJob(

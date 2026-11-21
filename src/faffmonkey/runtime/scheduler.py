@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-from faffmonkey.config import Config, ConfigError, ModelConfig, OnFailureConfig, parse_on_failure
+from faffmonkey.config import DEFAULT_MAX_ATTACHMENT_MIB, Config, ConfigError, ModelConfig, OnFailureConfig, parse_on_failure
 from faffmonkey.runtime.bootstrap import strip_html_comments, with_style_reminder, with_system_prompt
 from faffmonkey.runtime.ingest import scan_patterns, strip_invisible
 from faffmonkey.runtime.retry import provider_complete_with_timeout, retry_with_fallback, run_with_timeout
@@ -1340,6 +1340,7 @@ def _run_none(
     workspace: Path,
     state_dir: Path | None = None,
     attachments: list[Path] | None = None,
+    max_attachment_mib: int = DEFAULT_MAX_ATTACHMENT_MIB,
 ) -> tuple[str, TokenUsage]:
     """Run a skill with no LLM. Raises on skill failure, so a watchdog that
     exits 1 is logged as a failure and its stderr is not delivered as the
@@ -1347,7 +1348,10 @@ def _run_none(
     """
     from faffmonkey.runtime.skills import invoke as skill_invoke, _MAX_SKILL_TIMEOUT
     output, files, is_error = run_with_timeout(
-        lambda: skill_invoke(workspace, job.skill, "run", state_dir=state_dir),
+        lambda: skill_invoke(
+            workspace, job.skill, "run", state_dir=state_dir,
+            max_attachment_mib=max_attachment_mib,
+        ),
         _MAX_SKILL_TIMEOUT,
         f"skill {job.skill}",
     )
@@ -1781,6 +1785,7 @@ class Scheduler:
             elif job.session == "none":
                 text, usage = _run_none(
                     job, self.workspace, state_dir=self.state_dir, attachments=attachments,
+                    max_attachment_mib=self.config.max_attachment_mib,
                 )
             elif job.session == "agent":
                 text, usage = _run_agent(

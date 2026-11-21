@@ -253,6 +253,15 @@ print(f"{os.environ.get('MEDIA_PREFIX', 'MEDIA:')} {path}")
 
 `MEDIA_PREFIX` is new for every run, so text your script prints from a file or the web cannot attach anything: a line without this run's value, a plain `MEDIA:` one included, is ordinary text. Attaching works for `skill_invoke` and `/skill`, even when the script exits non-zero, and the line is left out of the reply text.
 
+Each named file must resolve inside the workspace, exist, be a regular
+file and fit `max_attachment_mib` (default 20 MiB, configurable in
+`state/config.json`). A rejected file is dropped and the skill output
+gains `[attachment not sent: <path> (<reason>)]`. This also applies to
+cron `none` jobs, including output consisting only of a rejected media
+line. Valid files still attach. If a chat upload fails after these
+checks, a short `Couldn't send: <names>` notice names the files left
+unsent.
+
 ## Removing a skill
 
 Delete the skill directory from `workspace/skills/`:
