@@ -1195,10 +1195,6 @@ class TestCheapTierResolvesTheSlot:
 
 
 class TestDailyNote:
-    """The loop owns daily-log recording. An agent asked by AGENTS.md to
-    append as it goes does not; an evening job can fail on a provider
-    error; a direct request can land in yesterday's file."""
-
     def _session(self, tmp_path):
         from faffmonkey.config import DailyNoteConfig
         workspace = tmp_path / "workspace"

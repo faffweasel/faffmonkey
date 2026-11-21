@@ -221,9 +221,9 @@ def daily_note_due(
 ) -> bool:
     """Whether the loop should ask for a daily note this turn.
 
-    Fires on whichever comes first, a run of user turns or an hour of
-    them, and never when nobody has said anything since the last note:
-    an idle session costs no calls.
+    Fires when daily_note.every_turns user turns or daily_note.every_minutes
+    minutes have passed since the last note, whichever comes first, and
+    never when no user message is pending: an idle session costs no calls.
     """
     pending = _pending_since_note(session_store, session_id)
     user_turns = [m for m in pending if m.role == "user"]
@@ -295,7 +295,8 @@ def daily_note(
     provider_fn: Callable[[ModelConfig], Provider],
     config: Config,
 ) -> bool:
-    """Ask the cheap model whether the conversation since the last note
+    """Ask the model named by the compaction route, then the conversation
+    model, whether the conversation since the last note
     holds anything for the daily log of its latest message's local date,
     and append it if so.
 
@@ -332,7 +333,7 @@ def daily_note(
             },
         },
     }
-    # The cheap slot first, then the conversation model.
+    # The compaction route's model is tried first, then the conversation model.
     calls = None
     answered_wrongly: set[tuple[str, str]] = set()
     for task in ("compaction", "conversation"):

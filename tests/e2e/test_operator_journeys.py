@@ -2,8 +2,7 @@
 
 Every test here drives a real install through the real code path and then
 asks what is true afterwards: what is in sessions.db, what is on disk, what
-went out to the channel. None of them assert on call counts, because a call
-count says a function ran, not that it did anything.
+went out to the channel.
 """
 
 from __future__ import annotations
@@ -13,8 +12,6 @@ from tests.fakes import FakeChannel, inbound
 
 
 class TestATurnWorksAtAll:
-    """The harness itself: init, config parse, wiring, provider, persistence."""
-
     def test_a_reply_reaches_the_user_and_the_history(self, install_factory):
         with install_factory([message("Lisbon is 21 degrees.")]) as install:
             loop = install.loop()
@@ -37,12 +34,10 @@ class TestATurnWorksAtAll:
             assert system["role"] == "system"
             prompt = system["content"]
 
-            # The identity templates init wrote.
             assert "You are a personal AI agent" in prompt
             # The tool summary, without which the model does not know its tools.
             assert "Tools:" in prompt
             assert "file_read" in prompt
-            # The injection defence: the policy and the wrapper explainer.
             assert "## Instruction sources" in prompt
             assert "<untrusted nonce=" in prompt
 
@@ -77,7 +72,6 @@ class TestCronDeliveryEntersTheConversation:
             result = scheduler.run_job(job)
             assert result.status == "success"
 
-            # The operator saw it.
             assert any("visa appointment" in m.text for m in channel.sent)
 
             # And so did the conversation they are about to reply into: the
@@ -120,8 +114,6 @@ class TestCompactionIsWiredToTheLoop:
                 loop.handle_message(f"question {i}")
 
             history = install.history()
-            # Compaction ran: the history is bounded well below the turns
-            # that went into it, and a summary is present.
             assert len(history) < turns, (
                 f"history grew to {len(history)} messages, compaction never ran"
             )
@@ -166,11 +158,7 @@ class TestToolsActuallyRun:
             )
 
     def test_a_skill_runs_as_a_real_subprocess(self, install_factory):
-        """Exercises skill discovery, the subprocess env, and stdout capture.
-
-        The skills are installed by init, so this also proves the template
-        sync put runnable scripts on disk.
-        """
+        """A skill installed by init can be invoked, and its result reaches the history."""
         with install_factory([
             tool_call("skill_invoke", {"skill_name": "carry-over", "action": "get"}),
             message("Nothing queued."),
