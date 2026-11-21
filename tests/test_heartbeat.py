@@ -1,17 +1,19 @@
 import json
 import logging
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from faffmonkey.config import CompactionConfig, Config, HeartbeatConfig, ModelConfig
+from faffmonkey.config import HeartbeatConfig, ModelConfig
 from faffmonkey.runtime.scheduler import CronJob, Scheduler, _load_triggers, _run_heartbeat, recent_cron_runs
 from faffmonkey.runtime.rollover import Chunk, settle_chunk
 from faffmonkey.types import CompletionResponse, ProviderUnavailableError, ToolCall
 from tests.faux_provider import FauxProvider, faux_response
+from tests.helpers import make_config
 
 import importlib
 
@@ -30,24 +32,11 @@ def _load_script(name: str):
 watchdog = _load_script("run.py")
 
 
-def _make_config(**overrides) -> Config:
-    defaults = {
-        "models": {
-            "main": ModelConfig(
-                provider="test", model="test-model",
-                base_url="http://localhost:11434/v1", api_key="",
-            ),
-        },
-        "routing": {"conversation": "main", "cron_default": "main"},
-        "fallback_models": [],
-        "timezone": ZoneInfo("UTC"),
-        "heartbeat": HeartbeatConfig(active_hours=(0, 24)),
-        "compaction": CompactionConfig(),
-        "channels": {},
-        "tool_permissions": {},
-    }
-    defaults.update(overrides)
-    return Config(**defaults)
+_make_config = partial(make_config, defaults={
+    "models": {"main": ModelConfig("test", "test-model", "http://localhost:11434/v1", "")},
+    "routing": {"conversation": "main", "cron_default": "main"},
+    "heartbeat": HeartbeatConfig(active_hours=(0, 24)),
+})
 
 
 # -- watchdog checks --

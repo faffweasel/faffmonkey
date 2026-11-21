@@ -6,13 +6,14 @@ import threading
 import time
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from faffmonkey.config import Config, CompactionConfig, HeartbeatConfig, MemoryConfig, ModelConfig, OnFailureConfig, load_config
+from faffmonkey.config import CompactionConfig, HeartbeatConfig, MemoryConfig, ModelConfig, OnFailureConfig, load_config
 from faffmonkey.runtime.retry import provider_complete_with_timeout
 from faffmonkey.runtime.session import MAIN_SESSION_KEY
 from faffmonkey.runtime.scheduler import (
@@ -56,6 +57,7 @@ from faffmonkey.runtime.scheduler import (
 from faffmonkey.types import AuthError, CompletionResponse, Message, ProviderUnavailableError, RetryableError, TokenUsage, ToolCall
 from tests.fakes import FakeChannel
 from tests.faux_provider import FauxProvider, faux_response
+from tests.helpers import make_config
 
 
 # Inside the heartbeat's default active hours (9 to 22, Asia/Bangkok).
@@ -64,24 +66,11 @@ from tests.faux_provider import FauxProvider, faux_response
 DAYTIME = datetime(2026, 5, 14, 10, 0, tzinfo=ZoneInfo("Asia/Bangkok"))
 
 
-def _make_config(**overrides) -> Config:
-    defaults = {
-        "models": {
-            "main": ModelConfig(
-                provider="test", model="test-model",
-                base_url="http://localhost:11434/v1", api_key="",
-            ),
-        },
-        "routing": {"conversation": "main", "cron_default": "main"},
-        "fallback_models": [],
-        "timezone": ZoneInfo("Asia/Bangkok"),
-        "heartbeat": HeartbeatConfig(),
-        "compaction": CompactionConfig(),
-        "channels": {},
-        "tool_permissions": {},
-    }
-    defaults.update(overrides)
-    return Config(**defaults)
+_make_config = partial(make_config, defaults={
+    "models": {"main": ModelConfig("test", "test-model", "http://localhost:11434/v1", "")},
+    "routing": {"conversation": "main", "cron_default": "main"},
+    "timezone": ZoneInfo("Asia/Bangkok"),
+})
 
 
 @pytest.fixture
@@ -593,27 +582,18 @@ class TestTimezone:
 
 
 class TestStaleAck:
-    def test_pattern_only_at_start(self) -> None:
+    @pytest.mark.parametrize(("text", "expected"), [
+        pytest.param("The AQI is 45 today. Let me know if you need anything.", False, id="pattern-after-start"),
+        pytest.param("On it!", True, id="on-it"),
+        pytest.param("Checking now", True, id="checking"),
+        pytest.param("Let me look into that", True, id="let-me"),
+        pytest.param("Pulling that together", True, id="pulling"),
+        pytest.param("On it! " + "x" * 300, False, id="long-response"),
+        pytest.param("The AQI in Lisbon is 45 today.", False, id="substantive-response"),
+    ])
+    def test_only_short_opening_acknowledgements_are_stale(self, text: str, expected: bool) -> None:
         """An acknowledgement pattern only counts at the start of a short reply."""
-        assert _is_stale_ack("The AQI is 45 today. Let me know if you need anything.") is False
-
-    def test_detects_on_it(self):
-        assert _is_stale_ack("On it!") is True
-
-    def test_detects_checking(self):
-        assert _is_stale_ack("Checking now") is True
-
-    def test_detects_let_me(self):
-        assert _is_stale_ack("Let me look into that") is True
-
-    def test_detects_pulling(self):
-        assert _is_stale_ack("Pulling that together") is True
-
-    def test_rejects_long_response(self):
-        assert _is_stale_ack("On it! " + "x" * 300) is False
-
-    def test_rejects_substantive(self):
-        assert _is_stale_ack("The AQI in Lisbon is 45 today.") is False
+        assert _is_stale_ack(text) is expected
 
     def test_case_insensitive(self):
         assert _is_stale_ack("ON IT!") is True
@@ -2219,29 +2199,21 @@ class TestProviderTimeout:
 
 
 class TestCronFieldRange:
-    def test_minute_99_rejected(self):
+    @pytest.mark.parametrize("expression", [
+        pytest.param("99 * * * *", id="minute-99"),
+        pytest.param("0 25 * * *", id="hour-25"),
+        pytest.param("0 0 0 * *", id="day-of-month-zero"),
+        pytest.param("0 0 1 13 *", id="month-13"),
+        pytest.param("0 0 * * 8", id="day-of-week-8"),
+    ])
+    def test_out_of_range_fields_rejected(self, expression: str) -> None:
+        """Every cron field rejects values outside its allowed range."""
         with pytest.raises(ValueError, match="out of range"):
-            parse_cron("99 * * * *")
-
-    def test_hour_25_rejected(self):
-        with pytest.raises(ValueError, match="out of range"):
-            parse_cron("0 25 * * *")
-
-    def test_day_of_month_0_rejected(self):
-        with pytest.raises(ValueError, match="out of range"):
-            parse_cron("0 0 0 * *")
-
-    def test_month_13_rejected(self):
-        with pytest.raises(ValueError, match="out of range"):
-            parse_cron("0 0 1 13 *")
+            parse_cron(expression)
 
     def test_dow_7_is_sunday(self):
         fields = parse_cron("0 0 * * 7")
         assert fields["day_of_week"] == {0}
-
-    def test_dow_8_rejected(self):
-        with pytest.raises(ValueError, match="out of range"):
-            parse_cron("0 0 * * 8")
 
     def test_range_lo_out_of_bounds(self):
         with pytest.raises(ValueError, match="out of range"):

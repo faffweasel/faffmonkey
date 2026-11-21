@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from faffmonkey.config import Config, CompactionConfig, ConfigError, DailyNoteConfig, HeartbeatConfig, ModelConfig, load_config
+from faffmonkey.config import Config, CompactionConfig, ConfigError, DailyNoteConfig, ModelConfig, load_config
 from faffmonkey.runtime.bootstrap import BootstrapResult, load_bootstrap
 from faffmonkey.runtime.loop import (
     AgentLoop,
@@ -46,26 +46,7 @@ from faffmonkey.types import (
 
 from tests.fakes import FakeChannel
 from tests.faux_provider import FauxProvider, faux_response
-
-
-def _make_config(**overrides) -> Config:
-    defaults = {
-        "models": {
-            "main": ModelConfig(
-                provider="ollama-local", model="llama3",
-                base_url="http://localhost:11434/v1", api_key="",
-            ),
-        },
-        "routing": {"conversation": "main"},
-        "fallback_models": [],
-        "timezone": ZoneInfo("UTC"),
-        "heartbeat": HeartbeatConfig(),
-        "compaction": CompactionConfig(),
-        "channels": {},
-        "tool_permissions": {},
-    }
-    defaults.update(overrides)
-    return Config(**defaults)
+from tests.helpers import make_config as _make_config
 
 
 def _make_provider(response_text: str = "hello") -> MagicMock:

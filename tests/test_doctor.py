@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from functools import partial
 from unittest.mock import patch
 
 import pytest
@@ -21,29 +22,16 @@ from faffmonkey.cli.doctor import (
     _safe_url,
     run_doctor,
 )
-from faffmonkey.config import Config, CompactionConfig, HeartbeatConfig, ModelConfig
+from faffmonkey.config import Config, HeartbeatConfig, ModelConfig
 from faffmonkey.runtime.session import SCHEMA_VERSION
-from zoneinfo import ZoneInfo
+
+from tests.helpers import make_config
 
 
-def _make_config(**overrides) -> Config:
-    defaults = {
-        "models": {
-            "main": ModelConfig(
-                provider="test", model="test-model",
-                base_url="http://localhost:11434/v1", api_key="",
-            ),
-        },
-        "routing": {"conversation": "main", "cron_default": "main"},
-        "fallback_models": [],
-        "timezone": ZoneInfo("UTC"),
-        "heartbeat": HeartbeatConfig(),
-        "compaction": CompactionConfig(),
-        "channels": {},
-        "tool_permissions": {},
-    }
-    defaults.update(overrides)
-    return Config(**defaults)
+_make_config = partial(make_config, defaults={
+    "models": {"main": ModelConfig("test", "test-model", "http://localhost:11434/v1", "")},
+    "routing": {"conversation": "main", "cron_default": "main"},
+})
 
 
 class TestSafeUrl:

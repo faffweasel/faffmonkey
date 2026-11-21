@@ -4,6 +4,7 @@ import os
 import re
 import threading
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -11,7 +12,6 @@ from zoneinfo import ZoneInfo
 import pytest
 
 
-from faffmonkey.config import CompactionConfig, Config, HeartbeatConfig, ModelConfig
 from faffmonkey.runtime.bootstrap import (
     _format_skills,
     _format_time,
@@ -29,6 +29,9 @@ from faffmonkey.runtime.bootstrap import (
 from faffmonkey.runtime.tokens import count_tokens
 from faffmonkey.types import Message
 
+from tests.helpers import make_config
+from tests.helpers import make_workspace as _make_workspace
+
 
 def test_summary_merge_preserves_trailing_system_reminder() -> None:
     """The summary joins the initial prompt while a system style reminder remains last."""
@@ -43,42 +46,9 @@ def test_summary_merge_preserves_trailing_system_reminder() -> None:
     assert history == original
 
 
-def _make_config(**overrides) -> Config:
-    defaults = {
-        "models": {
-            "main": ModelConfig(
-                provider="ollama-local",
-                model="llama3",
-                base_url="http://localhost:11434/v1",
-                api_key="",
-            ),
-        },
-        "routing": {"conversation": "main"},
-        "fallback_models": [],
-        "timezone": ZoneInfo("UTC"),
-        "heartbeat": HeartbeatConfig(),
-        "compaction": CompactionConfig(),
-        "channels": {},
-        "tool_permissions": {
-            "file_read": "always",
-            "shell_exec": "ask",
-        },
-    }
-    defaults.update(overrides)
-    return Config(**defaults)
-
-
-def _make_workspace(tmp_path, files: dict[str, str] | None = None) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir(exist_ok=True)
-    (workspace / "memory" / "daily").mkdir(parents=True, exist_ok=True)
-    (workspace / "skills").mkdir(exist_ok=True)
-    (workspace / "config").mkdir(exist_ok=True)
-    if files:
-        for name, content in files.items():
-            path = workspace / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content)
+_make_config = partial(make_config, defaults={
+    "tool_permissions": {"file_read": "always", "shell_exec": "ask"},
+})
 
 
 @pytest.mark.parametrize("content,expected", [

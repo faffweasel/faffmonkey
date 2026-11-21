@@ -4,6 +4,7 @@ import re
 import shutil
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
@@ -14,7 +15,6 @@ from faffmonkey.config import (
     DEFAULT_CONTEXT_WINDOW,
     CompactionConfig,
     Config,
-    HeartbeatConfig,
     ModelConfig,
 )
 from faffmonkey.runtime.compaction import (
@@ -41,6 +41,7 @@ from faffmonkey.types import (
 )
 
 from tests.faux_provider import FauxProvider, faux_response
+from tests.helpers import make_config
 
 
 @pytest.mark.parametrize("custom", [None, "", "Keep the mood and quoted lines.\n"])
@@ -77,28 +78,13 @@ def test_rules_filter_comments_in_operator_file_and_template(tmp_path, fallback,
     assert path.read_text() == original
 
 
-def _make_config(**overrides) -> Config:
-    defaults = {
-        "models": {
-            "main": ModelConfig(
-                provider="faux", model="faux-main",
-                base_url="http://localhost", api_key="",
-            ),
-            "cheap": ModelConfig(
-                provider="faux", model="faux-cheap",
-                base_url="http://localhost", api_key="",
-            ),
-        },
-        "routing": {"conversation": "main", "compaction": "main"},
-        "fallback_models": [],
-        "timezone": ZoneInfo("UTC"),
-        "heartbeat": HeartbeatConfig(),
-        "compaction": CompactionConfig(),
-        "channels": {},
-        "tool_permissions": {},
-    }
-    defaults.update(overrides)
-    return Config(**defaults)
+_make_config = partial(make_config, defaults={
+    "models": {
+        "main": ModelConfig("faux", "faux-main", "http://localhost", ""),
+        "cheap": ModelConfig("faux", "faux-cheap", "http://localhost", ""),
+    },
+    "routing": {"conversation": "main", "compaction": "main"},
+})
 
 
 def _make_store(tmp_path: Path) -> SessionStore:

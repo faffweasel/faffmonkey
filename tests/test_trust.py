@@ -1,48 +1,19 @@
 from datetime import datetime
-
+from functools import partial
 from zoneinfo import ZoneInfo
 
-from faffmonkey.config import CompactionConfig, Config, HeartbeatConfig, ModelConfig
 from faffmonkey.runtime.trust import read_and_check_trust
 from faffmonkey.runtime.bootstrap import load_bootstrap
 
-
-def _make_config(**overrides) -> Config:
-    defaults = {
-        "models": {
-            "main": ModelConfig(
-                provider="ollama-local",
-                model="llama3",
-                base_url="http://localhost:11434/v1",
-                api_key="",
-            ),
-        },
-        "routing": {"conversation": "main"},
-        "fallback_models": [],
-        "timezone": ZoneInfo("UTC"),
-        "heartbeat": HeartbeatConfig(),
-        "compaction": CompactionConfig(),
-        "channels": {},
-        "tool_permissions": {
-            "file_read": "always",
-            "shell_exec": "ask",
-        },
-    }
-    defaults.update(overrides)
-    return Config(**defaults)
+from tests.helpers import make_config, make_workspace
 
 
-def _make_workspace(tmp_path, files: dict[str, str] | None = None) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir(exist_ok=True)
-    (workspace / "memory").mkdir(exist_ok=True)
-    (workspace / "skills").mkdir(exist_ok=True)
-    (workspace / "config").mkdir(exist_ok=True)
-    if files:
-        for name, content in files.items():
-            path = workspace / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content)
+_make_config = partial(make_config, defaults={
+    "tool_permissions": {"file_read": "always", "shell_exec": "ask"},
+})
+
+
+_make_workspace = partial(make_workspace, memory_daily=False)
 
 
 class TestBootstrapUntrustedData:

@@ -148,11 +148,23 @@ def test_model_retries_defaults_and_overrides(tmp_path: Path, settings: dict, ex
     assert ModelConfig(**MAIN_MODEL, api_key="").retries == 2
 
 
-@pytest.mark.parametrize("slot", ["main", "fallback[1]"])
-@pytest.mark.parametrize("value", [-1, 0.0, True, False])
-def test_invalid_retries_names_model(tmp_path: Path, slot: str, value: object) -> None:
-    """Invalid retry counts fail at config loading and identify the offending model."""
-    model = {**MAIN_MODEL, "retries": value}
+@pytest.mark.parametrize("slot", ["main", "fallback[1]"], ids=["main", "fallback"])
+@pytest.mark.parametrize(("field", "value", "error"), [
+    pytest.param("retries", -1, "retries must be a non-negative integer", id="negative-retries"),
+    pytest.param("retries", 0.0, "retries must be a non-negative integer", id="float-retries"),
+    pytest.param("retries", True, "retries must be a non-negative integer", id="true-retries"),
+    pytest.param("retries", False, "retries must be a non-negative integer", id="false-retries"),
+    pytest.param("max_retry_wait", 0, "max_retry_wait must be a positive integer", id="zero-wait"),
+    pytest.param("max_retry_wait", 120.0, "max_retry_wait must be a positive integer", id="float-wait"),
+    pytest.param("max_retry_wait", True, "max_retry_wait must be a positive integer", id="true-wait"),
+    pytest.param("max_retry_wait", False, "max_retry_wait must be a positive integer", id="false-wait"),
+    pytest.param("reminder_role", "assistant", "reminder_role", id="assistant-reminder-role"),
+])
+def test_invalid_model_field_names_slot(
+    tmp_path: Path, slot: str, field: str, value: object, error: str,
+) -> None:
+    """Invalid model settings fail at config loading and identify the offending slot."""
+    model = {**MAIN_MODEL, field: value}
     settings = (
         {"fallback_models": [MAIN_MODEL, model]}
         if slot == "fallback[1]"
@@ -160,7 +172,7 @@ def test_invalid_retries_names_model(tmp_path: Path, slot: str, value: object) -
     )
     with pytest.raises(ConfigError) as exc:
         load_config(_write_config(tmp_path, **settings))
-    assert f"model {slot!r}: retries must be a non-negative integer" in str(exc.value)
+    assert f"model {slot!r}: {error}" in str(exc.value)
 
 
 @pytest.mark.parametrize("settings,expected", [({}, 120), ({"max_retry_wait": 1}, 1), ({"max_retry_wait": 600}, 600)])
@@ -175,21 +187,6 @@ def test_model_max_retry_wait_defaults_and_overrides(tmp_path: Path, settings: d
     assert ModelConfig(**MAIN_MODEL, api_key="").max_retry_wait == 120
 
 
-@pytest.mark.parametrize("slot", ["main", "fallback[1]"])
-@pytest.mark.parametrize("value", [0, 120.0, True, False])
-def test_invalid_max_retry_wait_names_model(tmp_path: Path, slot: str, value: object) -> None:
-    """Wait caps must be positive integers; invalid values identify their model."""
-    model = {**MAIN_MODEL, "max_retry_wait": value}
-    settings = (
-        {"fallback_models": [MAIN_MODEL, model]}
-        if slot == "fallback[1]"
-        else {"models": {"main": MAIN_MODEL, slot: model}}
-    )
-    with pytest.raises(ConfigError) as exc:
-        load_config(_write_config(tmp_path, **settings))
-    assert f"model {slot!r}: max_retry_wait must be a positive integer" in str(exc.value)
-
-
 @pytest.mark.parametrize("settings,expected", [({}, "user"), ({"reminder_role": "user"}, "user"), ({"reminder_role": "system"}, "system")])
 def test_model_reminder_role_defaults_and_overrides(tmp_path: Path, settings: dict, expected: str) -> None:
     """Slots and fallback entries independently accept the same reminder roles."""
@@ -200,21 +197,6 @@ def test_model_reminder_role_defaults_and_overrides(tmp_path: Path, settings: di
     assert config.models["main"].reminder_role == "user"
     assert config.models["other"].reminder_role == expected
     assert config.fallback_models[0].reminder_role == expected
-
-
-@pytest.mark.parametrize("slot", ["main", "fallback[1]"])
-@pytest.mark.parametrize("value", ["assistant"])
-def test_invalid_reminder_role_names_slot(tmp_path: Path, slot: str, value: object) -> None:
-    """Every invalid reminder role is a ConfigError identifying its slot."""
-    model = {**MAIN_MODEL, "reminder_role": value}
-    settings = (
-        {"fallback_models": [MAIN_MODEL, model]}
-        if slot == "fallback[1]"
-        else {"models": {"main": MAIN_MODEL, slot: model}}
-    )
-    with pytest.raises(ConfigError) as exc:
-        load_config(_write_config(tmp_path, **settings))
-    assert f"model {slot!r}: reminder_role" in str(exc.value)
 
 
 @pytest.mark.parametrize("settings, expected", [
@@ -991,16 +973,22 @@ class TestNonStringTimezone:
             load_config(path)
 
 
-class TestNonDictSearch:
-    def test_string_search_raises(self, tmp_path):
-        path = _write_config(tmp_path, search="brave")
-        with pytest.raises(ConfigError, match="'search' must be a dict"):
-            load_config(path)
-
-    def test_list_search_raises(self, tmp_path):
-        path = _write_config(tmp_path, search=["brave"])
-        with pytest.raises(ConfigError, match="'search' must be a dict"):
-            load_config(path)
+@pytest.mark.parametrize(("settings", "error"), [
+    pytest.param({"search": "brave"}, "'search' must be a dict", id="search-string"),
+    pytest.param({"search": ["brave"]}, "'search' must be a dict", id="search-list"),
+    pytest.param({"routing": ["conversation", "main"]}, "'routing' must be a JSON object", id="routing-list"),
+    pytest.param({"routing": "default"}, "'routing' must be a JSON object", id="routing-string"),
+    pytest.param({"models": {"main": 123}}, "model 'main'.*must be a JSON object", id="model-integer"),
+    pytest.param({"models": {"main": "llama3"}}, "model 'main'.*must be a JSON object", id="model-string"),
+    pytest.param({"models": {"main": ["provider", "model"]}}, "model 'main'.*must be a JSON object", id="model-list"),
+    pytest.param({"tools": ["shell_exec", "always"]}, "'tools' must be a JSON object", id="tools-list"),
+    pytest.param({"tools": "shell_exec=always"}, "'tools' must be a JSON object", id="tools-string"),
+])
+def test_non_object_config_sections_rejected(tmp_path: Path, settings: dict[str, object], error: str) -> None:
+    """Object-valued config sections reject other JSON types with an identifying error."""
+    path = _write_config(tmp_path, **settings)
+    with pytest.raises(ConfigError, match=error):
+        load_config(path)
 
 
 class TestAllowedUsersTypeCheck:
@@ -1137,71 +1125,18 @@ class TestApiKeyEnvSuffixValidation:
             load_config(path)
 
 
-class TestRoutingNonDict:
-    def test_list_routing_raises(self, tmp_path):
-        path = _write_config(tmp_path, routing=["conversation", "main"])
-        with pytest.raises(ConfigError, match="'routing' must be a JSON object"):
-            load_config(path)
-
-    def test_string_routing_raises(self, tmp_path):
-        path = _write_config(tmp_path, routing="default")
-        with pytest.raises(ConfigError, match="'routing' must be a JSON object"):
-            load_config(path)
-
-
-class TestParseModelNonDict:
-    def test_integer_model_slot_raises(self, tmp_path):
-        path = _write_config(tmp_path, models={"main": 123})
-        with pytest.raises(ConfigError, match="model 'main'.*must be a JSON object"):
-            load_config(path)
-
-    def test_string_model_slot_raises(self, tmp_path):
-        path = _write_config(tmp_path, models={"main": "llama3"})
-        with pytest.raises(ConfigError, match="model 'main'.*must be a JSON object"):
-            load_config(path)
-
-    def test_list_model_slot_raises(self, tmp_path):
-        path = _write_config(tmp_path, models={"main": ["provider", "model"]})
-        with pytest.raises(ConfigError, match="model 'main'.*must be a JSON object"):
-            load_config(path)
-
-
-class TestToolsNonDict:
-    def test_list_tools_raises(self, tmp_path):
-        path = _write_config(tmp_path, tools=["shell_exec", "always"])
-        with pytest.raises(ConfigError, match="'tools' must be a JSON object"):
-            load_config(path)
-
-    def test_string_tools_raises(self, tmp_path):
-        path = _write_config(tmp_path, tools="shell_exec=always")
-        with pytest.raises(ConfigError, match="'tools' must be a JSON object"):
-            load_config(path)
-
-
 class TestHeartbeatTypeValidation:
-    def test_string_ack_max_chars_rejected(self, tmp_path):
-        path = _write_config(tmp_path, heartbeat={"ack_max_chars": "300"})
-        with pytest.raises(ConfigError, match="ack_max_chars must be an integer"):
-            load_config(path)
-
-    def test_float_ack_max_chars_rejected(self, tmp_path):
-        path = _write_config(tmp_path, heartbeat={"ack_max_chars": 300.5})
-        with pytest.raises(ConfigError, match="ack_max_chars must be an integer"):
-            load_config(path)
-
-    def test_bool_ack_max_chars_rejected(self, tmp_path):
-        path = _write_config(tmp_path, heartbeat={"ack_max_chars": True})
-        with pytest.raises(ConfigError, match="ack_max_chars must be an integer"):
-            load_config(path)
-
-    def test_string_enabled_rejected(self, tmp_path):
-        path = _write_config(tmp_path, heartbeat={"enabled": "true"})
-        with pytest.raises(ConfigError, match="enabled must be a boolean"):
-            load_config(path)
-
-    def test_int_enabled_rejected(self, tmp_path):
-        path = _write_config(tmp_path, heartbeat={"enabled": 1})
-        with pytest.raises(ConfigError, match="enabled must be a boolean"):
+    @pytest.mark.parametrize(("field", "value", "error"), [
+        pytest.param("ack_max_chars", "300", "ack_max_chars must be an integer", id="ack-limit-string"),
+        pytest.param("ack_max_chars", 300.5, "ack_max_chars must be an integer", id="ack-limit-float"),
+        pytest.param("ack_max_chars", True, "ack_max_chars must be an integer", id="ack-limit-boolean"),
+        pytest.param("enabled", "true", "enabled must be a boolean", id="enabled-string"),
+        pytest.param("enabled", 1, "enabled must be a boolean", id="enabled-integer"),
+    ])
+    def test_wrong_field_types_rejected(self, tmp_path: Path, field: str, value: object, error: str) -> None:
+        """Heartbeat settings reject wrong JSON types instead of coercing them."""
+        path = _write_config(tmp_path, heartbeat={field: value})
+        with pytest.raises(ConfigError, match=error):
             load_config(path)
 
 

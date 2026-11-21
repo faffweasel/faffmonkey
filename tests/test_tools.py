@@ -16,6 +16,7 @@ import urllib.parse
 import zipfile
 from contextlib import contextmanager
 from datetime import datetime
+from functools import partial
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -23,7 +24,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from faffmonkey.config import CompactionConfig, Config, HeartbeatConfig, MemoryConfig, MemoryFileLimit, ModelConfig, load_config
+from faffmonkey.config import Config, MemoryConfig, MemoryFileLimit, ModelConfig, load_config
 from faffmonkey.runtime.blocklist import check_blocklist
 from faffmonkey.runtime.lint import lint_file
 from faffmonkey.runtime.loop import (
@@ -60,33 +61,15 @@ from faffmonkey.runtime.tools import (
 from faffmonkey.seams.channel_noop import NoopChannel
 from faffmonkey.types import CompletionResponse, RetryableError, TokenUsage, ToolCall, ToolResult, message_to_dict
 
+from tests.helpers import make_config
 
-def _make_config(**overrides) -> Config:
-    defaults = {
-        "models": {
-            "main": ModelConfig(
-                provider="ollama-local", model="llama3",
-                base_url="http://localhost:11434/v1", api_key="",
-            ),
-        },
-        "routing": {"conversation": "main"},
-        "fallback_models": [],
-        "timezone": ZoneInfo("UTC"),
-        "heartbeat": HeartbeatConfig(),
-        "compaction": CompactionConfig(),
-        "channels": {},
-        "tool_permissions": {
-            "file_read": "always",
-            "file_write": "always",
-            "file_edit": "always",
-            "web_search": "always",
-            "web_fetch": "always",
-            "shell_exec": "ask",
-            "skill_invoke": "always",
-        },
-    }
-    defaults.update(overrides)
-    return Config(**defaults)
+
+_make_config = partial(make_config, defaults={
+    "tool_permissions": {
+        "file_read": "always", "file_write": "always", "file_edit": "always",
+        "web_search": "always", "web_fetch": "always", "shell_exec": "ask", "skill_invoke": "always",
+    },
+})
 
 
 class TestPathValidation:
@@ -99,17 +82,15 @@ class TestPathValidation:
         result = validate_workspace_path(ws, "subdir/file.txt")
         assert result is not None
 
-    def test_reject_dotdot_traversal(self, ws):
-        assert validate_workspace_path(ws, "../etc/passwd") is None
-
-    def test_reject_dotdot_in_middle(self, ws):
-        assert validate_workspace_path(ws, "subdir/../../etc/passwd") is None
-
-    def test_reject_absolute_path(self, ws):
-        assert validate_workspace_path(ws, "/etc/passwd") is None
-
-    def test_reject_dotdot_to_parent(self, ws):
-        assert validate_workspace_path(ws, "..") is None
+    @pytest.mark.parametrize("path", [
+        pytest.param("../etc/passwd", id="parent-traversal"),
+        pytest.param("subdir/../../etc/passwd", id="nested-traversal"),
+        pytest.param("/etc/passwd", id="absolute-path"),
+        pytest.param("..", id="parent-directory"),
+    ])
+    def test_rejects_paths_outside_workspace(self, ws: Path, path: str) -> None:
+        """Absolute paths and traversal cannot escape the workspace."""
+        assert validate_workspace_path(ws, path) is None
 
     def test_workspace_root_allowed(self, ws):
         result = validate_workspace_path(ws, ".")
@@ -1127,9 +1108,6 @@ class TestWebFetchSSRF:
 
 
 class TestFileReadTruncation:
-    def _make_registry(self, ws):
-        return _registry(ws, {"file_read": "always"}, wrap=False)
-
     @pytest.mark.parametrize("wrap", [False, True])
     def test_comments_remain_available_for_exact_match_edits(self, ws, wrap):
         """Tool reads preserve complete comments and the text around them."""
@@ -1146,7 +1124,7 @@ class TestFileReadTruncation:
 
     def test_small_file_no_truncation(self, ws):
         (ws / "small.txt").write_text("line1\nline2\nline3\n")
-        registry = self._make_registry(ws)
+        registry = _registry(ws, {"file_read": "always"}, wrap=False)
         call = ToolCall(id="tc1", name="file_read", arguments={"path": "small.txt"})
         result = registry.dispatch(call)
         assert result.content == "line1\nline2\nline3\n"
@@ -1154,7 +1132,7 @@ class TestFileReadTruncation:
     def test_offset_and_limit(self, ws):
         lines = [f"line{i}\n" for i in range(10)]
         (ws / "ten.txt").write_text("".join(lines))
-        registry = self._make_registry(ws)
+        registry = _registry(ws, {"file_read": "always"}, wrap=False)
         call = ToolCall(id="tc1", name="file_read", arguments={
             "path": "ten.txt", "offset": 3, "limit": 4,
         })
@@ -1169,7 +1147,7 @@ class TestFileReadTruncation:
         total_lines = MAX_LINES + 500
         lines = [f"line{i}\n" for i in range(total_lines)]
         (ws / "big.txt").write_text("".join(lines))
-        registry = self._make_registry(ws)
+        registry = _registry(ws, {"file_read": "always"}, wrap=False)
         call = ToolCall(id="tc1", name="file_read", arguments={"path": "big.txt"})
         result = registry.dispatch(call)
         assert "line0\n" in result.content
@@ -1179,7 +1157,7 @@ class TestFileReadTruncation:
 
     def test_offset_past_end(self, ws):
         (ws / "short.txt").write_text("line1\nline2\n")
-        registry = self._make_registry(ws)
+        registry = _registry(ws, {"file_read": "always"}, wrap=False)
         call = ToolCall(id="tc1", name="file_read", arguments={
             "path": "short.txt", "offset": 100,
         })
@@ -1192,7 +1170,7 @@ class TestFileReadTruncation:
         total = MAX_LINES + count + 1
         lines = [f"line{i}\n" for i in range(total)]
         (ws / "long.txt").write_text("".join(lines))
-        registry = self._make_registry(ws)
+        registry = _registry(ws, {"file_read": "always"}, wrap=False)
         result = registry.dispatch(ToolCall(id="tc1", name="file_read", arguments={
             "path": "long.txt", "offset": -count,
         }))
@@ -1207,7 +1185,7 @@ class TestFileReadTruncation:
         total = MAX_LINES + 100
         lines = [f"line{i}\n" for i in range(total)]
         (ws / "long.txt").write_text("".join(lines))
-        registry = self._make_registry(ws)
+        registry = _registry(ws, {"file_read": "always"}, wrap=False)
         result = registry.dispatch(ToolCall(id="tc1", name="file_read", arguments={
             "path": "long.txt", "offset": -50, "limit": 10,
         }))
@@ -1222,7 +1200,7 @@ class TestFileReadTruncation:
     def test_negative_offset_before_start(self, ws, limit):
         """An offset before the start begins at line one and respects the limit."""
         (ws / "short.txt").write_text("one\ntwo\nthree\n")
-        registry = self._make_registry(ws)
+        registry = _registry(ws, {"file_read": "always"}, wrap=False)
         result = registry.dispatch(ToolCall(id="tc1", name="file_read", arguments={
             "path": "short.txt", "offset": -100, "limit": limit,
         }))
@@ -1236,7 +1214,7 @@ class TestFileReadTruncation:
     def test_nonpositive_limit_is_error(self, ws, limit):
         """Every file read requires a positive line limit."""
         (ws / "short.txt").write_text("one\n")
-        registry = self._make_registry(ws)
+        registry = _registry(ws, {"file_read": "always"}, wrap=False)
         result = registry.dispatch(ToolCall(id="tc1", name="file_read", arguments={
             "path": "short.txt", "limit": limit,
         }))
@@ -1246,7 +1224,7 @@ class TestFileReadTruncation:
     def test_offset_at_end_is_not_error(self, ws):
         """The first offset beyond all lines returns an informative non-error."""
         (ws / "short.txt").write_text("one\ntwo\n")
-        registry = self._make_registry(ws)
+        registry = _registry(ws, {"file_read": "always"}, wrap=False)
         result = registry.dispatch(ToolCall(id="tc1", name="file_read", arguments={
             "path": "short.txt", "offset": 2,
         }))
@@ -1257,7 +1235,7 @@ class TestFileReadTruncation:
     def test_empty_file_has_no_paging_note(self, ws, offset):
         """An empty file returns empty content for any offset."""
         (ws / "empty.txt").write_text("")
-        registry = self._make_registry(ws)
+        registry = _registry(ws, {"file_read": "always"}, wrap=False)
         result = registry.dispatch(ToolCall(id="tc1", name="file_read", arguments={
             "path": "empty.txt", "offset": offset,
         }))
@@ -1269,7 +1247,7 @@ class TestFileReadTruncation:
         """Tail reads drop whole leading lines to preserve the file's last line."""
         lines = [f"{i:04}: " + "é" * 12000 + "\n" for i in range(12)]
         (ws / "long.txt").write_text("".join(lines), encoding="utf-8")
-        registry = self._make_registry(ws)
+        registry = _registry(ws, {"file_read": "always"}, wrap=False)
         result = registry.dispatch(ToolCall(id="tc1", name="file_read", arguments={
             "path": "long.txt", "offset": offset,
         }))
@@ -1284,7 +1262,7 @@ class TestFileReadTruncation:
         """A full-cap line survives intact when its paging note is appended."""
         line = "x" * (_MAX_FILE_READ_CONTENT_BYTES - 1) + "\n"
         (ws / "exact.txt").write_text(line + "last\n")
-        registry = self._make_registry(ws)
+        registry = _registry(ws, {"file_read": "always"}, wrap=False)
         result = registry.dispatch(ToolCall(id="tc1", name="file_read", arguments={
             "path": "exact.txt", "limit": 1,
         }))
@@ -1299,7 +1277,7 @@ class TestFileReadTruncation:
             lines[-1] = lines[-1].removesuffix("\n")
         content = "".join(lines)
         (ws / "long.txt").write_text(content, encoding="utf-8")
-        registry = self._make_registry(ws)
+        registry = _registry(ws, {"file_read": "always"}, wrap=False)
         pages = []
         offset = 0
         for _ in lines:
@@ -1334,11 +1312,8 @@ class TestFileReadTruncation:
 
 
 class TestShellExecTruncation:
-    def _make_registry(self, ws):
-        return _registry(ws, {"shell_exec": "always"}, shell_preapproved=["*"])
-
     def test_short_output_no_truncation(self, ws):
-        registry = self._make_registry(ws)
+        registry = _registry(ws, {"shell_exec": "always"}, shell_preapproved=["*"])
         call = ToolCall(id="tc1", name="shell_exec", arguments={"command": "echo hello"})
         result = registry.dispatch(call)
         assert "hello" in result.content
@@ -1348,7 +1323,7 @@ class TestShellExecTruncation:
     def test_large_output_tail_truncated_and_file_written(self, ws):
         total_lines = MAX_LINES + 500
         cmd = f"seq 1 {total_lines}"
-        registry = self._make_registry(ws)
+        registry = _registry(ws, {"shell_exec": "always"}, shell_preapproved=["*"])
         call = ToolCall(id="tc1", name="shell_exec", arguments={"command": cmd})
         result = registry.dispatch(call)
         assert "[Output truncated. Full output: tmp/cmd_output_1.txt]" in result.content
@@ -1805,130 +1780,53 @@ class TestWebFetchRedirects:
 
 
 class TestToolValidation:
-    def _make_registry(self, ws, **permissions):
-        return _registry(ws, {**ALL_ALWAYS, **permissions}, shell_preapproved=["*"])
-
-    def test_file_read_missing_path(self, ws):
-        reg = self._make_registry(ws)
-        result = reg.dispatch(ToolCall(id="t1", name="file_read", arguments={}))
+    @pytest.mark.parametrize(("tool", "arguments", "error"), [
+        pytest.param("file_read", {}, "path", id="file-read-missing-path"),
+        pytest.param("file_read", {"path": 123}, "path", id="file-read-wrong-path-type"),
+        pytest.param("file_read", {"path": ""}, "path", id="file-read-empty-path"),
+        pytest.param("file_read", {"path": "../../etc/passwd"}, "path rejected", id="file-read-traversal"),
+        pytest.param("file_write", {"content": "x"}, "path", id="file-write-missing-path"),
+        pytest.param("file_write", {"path": "../escape.txt", "content": "x"}, "path rejected", id="file-write-traversal"),
+        pytest.param("file_write", {"path": "test.txt"}, "content", id="file-write-missing-content"),
+        pytest.param("file_write", {"path": "test.txt", "content": 42}, "content", id="file-write-wrong-content-type"),
+        pytest.param("web_search", {}, "query", id="web-search-missing-query"),
+        pytest.param("web_search", {"query": 123}, "query", id="web-search-wrong-query-type"),
+        pytest.param("web_fetch", {}, "url", id="web-fetch-missing-url"),
+        pytest.param("web_fetch", {"url": ["not", "a", "string"]}, "url", id="web-fetch-wrong-url-type"),
+        pytest.param("shell_exec", {"command": ""}, "command", id="shell-exec-empty-command"),
+        pytest.param("shell_exec", {}, "command", id="shell-exec-missing-command"),
+        pytest.param("shell_exec", {"command": {"nested": True}}, "command", id="shell-exec-wrong-command-type"),
+        pytest.param("skill_invoke", {}, "name", id="skill-invoke-missing-name"),
+        pytest.param("skill_invoke", {"name": 42}, "name", id="skill-invoke-wrong-name-type"),
+    ])
+    def test_invalid_arguments_are_refused(
+        self, ws: Path, tool: str, arguments: dict[str, object], error: str,
+    ) -> None:
+        """Missing, malformed and escaping arguments return errors naming the invalid field."""
+        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
+        result = reg.dispatch(ToolCall(id="t1", name=tool, arguments=arguments))
         assert result.is_error
-        assert "path" in result.content
+        assert error in result.content
 
-    def test_file_read_wrong_type_path(self, ws):
-        reg = self._make_registry(ws)
-        result = reg.dispatch(ToolCall(id="t1", name="file_read", arguments={"path": 123}))
-        assert result.is_error
-        assert "path" in result.content
-
-    def test_file_read_empty_path(self, ws):
-        reg = self._make_registry(ws)
-        result = reg.dispatch(ToolCall(id="t1", name="file_read", arguments={"path": ""}))
-        assert result.is_error
-        assert "path" in result.content
-
-    def test_file_read_invalid_path(self, ws):
-        reg = self._make_registry(ws)
-        result = reg.dispatch(ToolCall(id="t1", name="file_read", arguments={"path": "../../etc/passwd"}))
-        assert result.is_error
-        assert "path rejected" in result.content
-
-    def test_file_read_wrong_type_offset(self, ws):
+    @pytest.mark.parametrize(("arguments", "error"), [
+        pytest.param({"path": "f.txt", "offset": "abc"}, "offset", id="wrong-offset-type"),
+        pytest.param({"path": "f.txt", "limit": "all"}, "limit", id="wrong-limit-type"),
+    ])
+    def test_invalid_paging_arguments_are_refused(
+        self, ws: Path, arguments: dict[str, object], error: str,
+    ) -> None:
+        """Paging arguments are validated even when the requested file exists."""
         (ws / "f.txt").write_text("hi")
-        reg = self._make_registry(ws)
-        result = reg.dispatch(ToolCall(id="t1", name="file_read", arguments={"path": "f.txt", "offset": "abc"}))
+        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
+        result = reg.dispatch(ToolCall(id="t1", name="file_read", arguments=arguments))
         assert result.is_error
-        assert "offset" in result.content
-
-    def test_file_read_wrong_type_limit(self, ws):
-        (ws / "f.txt").write_text("hi")
-        reg = self._make_registry(ws)
-        result = reg.dispatch(ToolCall(id="t1", name="file_read", arguments={"path": "f.txt", "limit": "all"}))
-        assert result.is_error
-        assert "limit" in result.content
-
-    def test_file_write_missing_path(self, ws):
-        reg = self._make_registry(ws)
-        result = reg.dispatch(ToolCall(id="t1", name="file_write", arguments={"content": "x"}))
-        assert result.is_error
-        assert "path" in result.content
-
-    def test_file_write_invalid_path(self, ws):
-        reg = self._make_registry(ws)
-        result = reg.dispatch(ToolCall(id="t1", name="file_write", arguments={"path": "../escape.txt", "content": "x"}))
-        assert result.is_error
-        assert "path rejected" in result.content
-
-    def test_file_write_missing_content(self, ws):
-        reg = self._make_registry(ws)
-        result = reg.dispatch(ToolCall(id="t1", name="file_write", arguments={"path": "test.txt"}))
-        assert result.is_error
-        assert "content" in result.content
-
-    def test_file_write_wrong_type_content(self, ws):
-        reg = self._make_registry(ws)
-        result = reg.dispatch(ToolCall(id="t1", name="file_write", arguments={"path": "test.txt", "content": 42}))
-        assert result.is_error
-        assert "content" in result.content
-
-    def test_web_search_missing_query(self, ws):
-        reg = self._make_registry(ws)
-        result = reg.dispatch(ToolCall(id="t1", name="web_search", arguments={}))
-        assert result.is_error
-        assert "query" in result.content
-
-    def test_web_search_wrong_type_query(self, ws):
-        reg = self._make_registry(ws)
-        result = reg.dispatch(ToolCall(id="t1", name="web_search", arguments={"query": 123}))
-        assert result.is_error
-        assert "query" in result.content
-
-    def test_web_fetch_missing_url(self, ws):
-        reg = self._make_registry(ws)
-        result = reg.dispatch(ToolCall(id="t1", name="web_fetch", arguments={}))
-        assert result.is_error
-        assert "url" in result.content
-
-    def test_web_fetch_wrong_type_url(self, ws):
-        reg = self._make_registry(ws)
-        result = reg.dispatch(ToolCall(id="t1", name="web_fetch", arguments={"url": ["not", "a", "string"]}))
-        assert result.is_error
-        assert "url" in result.content
-
-    def test_shell_exec_empty_command(self, ws):
-        reg = self._make_registry(ws)
-        result = reg.dispatch(ToolCall(id="t1", name="shell_exec", arguments={"command": ""}))
-        assert result.is_error
-        assert "command" in result.content
-
-    def test_shell_exec_missing_command(self, ws):
-        reg = self._make_registry(ws)
-        result = reg.dispatch(ToolCall(id="t1", name="shell_exec", arguments={}))
-        assert result.is_error
-        assert "command" in result.content
-
-    def test_shell_exec_wrong_type_command(self, ws):
-        reg = self._make_registry(ws)
-        result = reg.dispatch(ToolCall(id="t1", name="shell_exec", arguments={"command": {"nested": True}}))
-        assert result.is_error
-        assert "command" in result.content
-
-    def test_skill_invoke_missing_name(self, ws):
-        reg = self._make_registry(ws)
-        result = reg.dispatch(ToolCall(id="t1", name="skill_invoke", arguments={}))
-        assert result.is_error
-        assert "name" in result.content
-
-    def test_skill_invoke_wrong_type_name(self, ws):
-        reg = self._make_registry(ws)
-        result = reg.dispatch(ToolCall(id="t1", name="skill_invoke", arguments={"name": 42}))
-        assert result.is_error
-        assert "name" in result.content
+        assert error in result.content
 
     def test_skill_invoke_wrong_type_input(self, ws):
         skill_dir = ws / "skills" / "test-skill"
         skill_dir.mkdir(parents=True)
         (skill_dir / "SKILL.md").write_text("---\nname: test-skill\n---\nTest")
-        reg = self._make_registry(ws)
+        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
         result = reg.dispatch(ToolCall(id="t1", name="skill_invoke", arguments={"name": "test-skill", "input": 123}))
         assert result.is_error
         assert "input" in result.content
@@ -2128,13 +2026,10 @@ class TestCaseOnlyPathDifference:
 
 
 class TestProtectedFileWrite:
-    def _make_registry(self, ws):
-        return _registry(ws, {"file_write": "always"})
-
     def test_protected_state_env_returns_confirmation(self, ws):
         (ws / "state").mkdir()
         (ws / "state" / ".env").write_text("SECRET=old")
-        reg = self._make_registry(ws)
+        reg = _registry(ws, {"file_write": "always"})
         call = ToolCall(id="t1", name="file_write", arguments={
             "path": "state/.env", "content": "SECRET=new",
         })
@@ -2144,7 +2039,7 @@ class TestProtectedFileWrite:
         assert (ws / "state" / ".env").read_text() == "SECRET=old"
 
     def test_identity_files_are_writable(self, ws):
-        reg = self._make_registry(ws)
+        reg = _registry(ws, {"file_write": "always"})
         for name in ("SOUL.md", "IDENTITY.md", "AGENTS.md", "USER.md", "HEARTBEAT.md"):
             (ws / name).write_text("original")
             result = reg.dispatch(ToolCall(id="t1", name="file_write", arguments={
@@ -2159,7 +2054,7 @@ class TestProtectedFileWrite:
         skill_dir = ws / "skills" / "existing"
         skill_dir.mkdir(parents=True)
         (skill_dir / "SKILL.md").write_text("---\nname: existing\n---\nTODO")
-        reg = self._make_registry(ws)
+        reg = _registry(ws, {"file_write": "always"})
         result = reg.dispatch(ToolCall(id="t1", name="file_write", arguments={
             "path": "skills/existing/SKILL.md", "content": "---\nname: existing\n---\nDone",
         }))
@@ -2169,7 +2064,7 @@ class TestProtectedFileWrite:
     def test_dot_slash_jobs_json_blocked(self, ws):
         (ws / "config").mkdir()
         (ws / "config" / "jobs.json").write_text("[]")
-        reg = self._make_registry(ws)
+        reg = _registry(ws, {"file_write": "always"})
         call = ToolCall(id="t1", name="file_write", arguments={
             "path": "./config/jobs.json", "content": "[evil]",
         })
@@ -2189,7 +2084,7 @@ class TestProtectedFileWrite:
     def test_protected_config_json(self, ws):
         (ws / "state").mkdir()
         (ws / "state" / "config.json").write_text("{}")
-        reg = self._make_registry(ws)
+        reg = _registry(ws, {"file_write": "always"})
         call = ToolCall(id="t1", name="file_write", arguments={
             "path": "state/config.json", "content": '{"hacked": true}',
         })
@@ -2201,7 +2096,7 @@ class TestProtectedFileWrite:
         cfg_dir = ws / "config"
         cfg_dir.mkdir(parents=True)
         (cfg_dir / "jobs.json").write_text("[]")
-        reg = self._make_registry(ws)
+        reg = _registry(ws, {"file_write": "always"})
         call = ToolCall(id="t1", name="file_write", arguments={
             "path": "config/jobs.json", "content": "[evil]",
         })
@@ -2211,12 +2106,9 @@ class TestProtectedFileWrite:
 
 
 class TestFileEdit:
-    def _make_registry(self, ws, **permissions):
-        return _registry(ws, {**ALL_ALWAYS, **permissions}, shell_preapproved=["*"])
-
     def test_single_edit(self, ws):
         (ws / "hello.txt").write_text("hello world\ngoodbye world\n")
-        reg = self._make_registry(ws)
+        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
         call = ToolCall(id="t1", name="file_edit", arguments={
             "path": "hello.txt",
             "edits": [{"old_text": "hello world", "new_text": "hi world"}],
@@ -2230,7 +2122,7 @@ class TestFileEdit:
 
     def test_batch_edits(self, ws):
         (ws / "multi.txt").write_text("aaa\nbbb\nccc\n")
-        reg = self._make_registry(ws)
+        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
         call = ToolCall(id="t1", name="file_edit", arguments={
             "path": "multi.txt",
             "edits": [
@@ -2245,7 +2137,7 @@ class TestFileEdit:
 
     def test_fuzzy_match_trailing_whitespace(self, ws):
         (ws / "spaces.txt").write_text("hello   \nworld\n")
-        reg = self._make_registry(ws)
+        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
         call = ToolCall(id="t1", name="file_edit", arguments={
             "path": "spaces.txt",
             "edits": [{"old_text": "hello\nworld", "new_text": "hi\nworld"}],
@@ -2256,7 +2148,7 @@ class TestFileEdit:
 
     def test_fuzzy_match_smart_quotes(self, ws):
         (ws / "quotes.txt").write_text("“Hello”\n")
-        reg = self._make_registry(ws)
+        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
         call = ToolCall(id="t1", name="file_edit", arguments={
             "path": "quotes.txt",
             "edits": [{"old_text": '"Hello"', "new_text": '"Hi"'}],
@@ -2267,7 +2159,7 @@ class TestFileEdit:
 
     def test_uniqueness_zero_matches(self, ws):
         (ws / "file.txt").write_text("hello world\n")
-        reg = self._make_registry(ws)
+        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
         call = ToolCall(id="t1", name="file_edit", arguments={
             "path": "file.txt",
             "edits": [{"old_text": "not present", "new_text": "replaced"}],
@@ -2278,7 +2170,7 @@ class TestFileEdit:
 
     def test_uniqueness_multiple_matches(self, ws):
         (ws / "dup.txt").write_text("foo\nbar\nfoo\n")
-        reg = self._make_registry(ws)
+        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
         call = ToolCall(id="t1", name="file_edit", arguments={
             "path": "dup.txt",
             "edits": [{"old_text": "foo", "new_text": "baz"}],
@@ -2290,7 +2182,7 @@ class TestFileEdit:
 
     def test_overlap_rejection(self, ws):
         (ws / "overlap.txt").write_text("abcdefgh\n")
-        reg = self._make_registry(ws)
+        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
         call = ToolCall(id="t1", name="file_edit", arguments={
             "path": "overlap.txt",
             "edits": [
@@ -2304,7 +2196,7 @@ class TestFileEdit:
 
     def test_noop_edit_is_success(self, ws):
         (ws / "noop.txt").write_text("hello world\n")
-        reg = self._make_registry(ws)
+        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
         call = ToolCall(id="t1", name="file_edit", arguments={
             "path": "noop.txt",
             "edits": [{"old_text": "hello world", "new_text": "hello world"}],
@@ -2316,7 +2208,7 @@ class TestFileEdit:
 
     def test_post_write_lint_fires(self, ws):
         (ws / "code.py").write_text("x = 1\ny = 2\n")
-        reg = self._make_registry(ws)
+        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
         call = ToolCall(id="t1", name="file_edit", arguments={
             "path": "code.py",
             "edits": [{"old_text": "x = 1", "new_text": "x = ("}],
@@ -2328,7 +2220,7 @@ class TestFileEdit:
 
     def test_post_write_lint_clean(self, ws):
         (ws / "code.py").write_text("x = 1\ny = 2\n")
-        reg = self._make_registry(ws)
+        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
         call = ToolCall(id="t1", name="file_edit", arguments={
             "path": "code.py",
             "edits": [{"old_text": "x = 1", "new_text": "x = 42"}],
@@ -2339,7 +2231,7 @@ class TestFileEdit:
         assert (ws / "code.py").read_text() == "x = 42\ny = 2\n"
 
     def test_workspace_path_validation(self, ws):
-        reg = self._make_registry(ws)
+        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
         call = ToolCall(id="t1", name="file_edit", arguments={
             "path": "../etc/passwd",
             "edits": [{"old_text": "root", "new_text": "hacked"}],
@@ -2349,7 +2241,7 @@ class TestFileEdit:
         assert "path rejected" in result.content
 
     def test_file_not_found(self, ws):
-        reg = self._make_registry(ws)
+        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
         call = ToolCall(id="t1", name="file_edit", arguments={
             "path": "nonexistent.txt",
             "edits": [{"old_text": "a", "new_text": "b"}],
@@ -2359,7 +2251,7 @@ class TestFileEdit:
         assert "file not found" in result.content
 
     def test_missing_path(self, ws):
-        reg = self._make_registry(ws)
+        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
         result = reg.dispatch(ToolCall(id="t1", name="file_edit", arguments={
             "edits": [{"old_text": "a", "new_text": "b"}],
         }))
@@ -2367,7 +2259,7 @@ class TestFileEdit:
         assert "path" in result.content
 
     def test_missing_edits(self, ws):
-        reg = self._make_registry(ws)
+        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
         result = reg.dispatch(ToolCall(id="t1", name="file_edit", arguments={
             "path": "file.txt",
         }))
@@ -2375,7 +2267,7 @@ class TestFileEdit:
         assert "edits" in result.content
 
     def test_empty_edits_list(self, ws):
-        reg = self._make_registry(ws)
+        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
         result = reg.dispatch(ToolCall(id="t1", name="file_edit", arguments={
             "path": "file.txt",
             "edits": [],
@@ -2386,7 +2278,7 @@ class TestFileEdit:
     def test_protected_file_blocked(self, ws):
         (ws / "state").mkdir()
         (ws / "state" / "config.json").write_text('{"tools": {"shell_exec": "ask"}}')
-        reg = self._make_registry(ws)
+        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
         call = ToolCall(id="t1", name="file_edit", arguments={
             "path": "state/config.json",
             "edits": [{"old_text": "ask", "new_text": "always"}],
@@ -2400,7 +2292,7 @@ class TestFileEdit:
         """HEARTBEAT.md can be extended through file_edit to maintain standing
         instructions."""
         (ws / "HEARTBEAT.md").write_text("# Heartbeat\n")
-        reg = self._make_registry(ws)
+        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
         call = ToolCall(id="t1", name="file_edit", arguments={
             "path": "HEARTBEAT.md",
             "edits": [{"old_text": "# Heartbeat\n", "new_text": "# Heartbeat\n- Report the time.\n"}],
@@ -2411,7 +2303,7 @@ class TestFileEdit:
 
     def test_crlf_line_endings_preserved(self, ws):
         (ws / "dos.txt").write_bytes(b"hello world\r\ngoodbye world\r\n")
-        reg = self._make_registry(ws)
+        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
         call = ToolCall(id="t1", name="file_edit", arguments={
             "path": "dos.txt",
             "edits": [{"old_text": "hello world", "new_text": "hi world"}],
@@ -2424,7 +2316,7 @@ class TestFileEdit:
 
     def test_unified_diff_in_output(self, ws):
         (ws / "diff.txt").write_text("line one\nline two\nline three\n")
-        reg = self._make_registry(ws)
+        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
         call = ToolCall(id="t1", name="file_edit", arguments={
             "path": "diff.txt",
             "edits": [{"old_text": "line two", "new_text": "line TWO"}],
@@ -2866,13 +2758,10 @@ class TestDumpFileSizeLimit:
 
 
 class TestSymlinkProtection:
-    def _make_registry(self, ws):
-        return _registry(ws, {"file_write": "always", "file_edit": "always"})
-
     def test_file_write_through_symlink_to_soul_rejected(self, ws):
         (ws / "SOUL.md").write_text("original soul")
         (ws / "innocent.md").symlink_to(ws / "SOUL.md")
-        reg = self._make_registry(ws)
+        reg = _registry(ws, {"file_write": "always", "file_edit": "always"})
         call = ToolCall(id="t1", name="file_write", arguments={
             "path": "innocent.md", "content": "overwritten",
         })
@@ -2884,7 +2773,7 @@ class TestSymlinkProtection:
     def test_file_edit_through_symlink_to_soul_rejected(self, ws):
         (ws / "SOUL.md").write_text("original soul")
         (ws / "innocent.md").symlink_to(ws / "SOUL.md")
-        reg = self._make_registry(ws)
+        reg = _registry(ws, {"file_write": "always", "file_edit": "always"})
         call = ToolCall(id="t1", name="file_edit", arguments={
             "path": "innocent.md",
             "edits": [{"old_text": "original", "new_text": "modified"}],
@@ -3769,16 +3658,13 @@ class TestWorkspacePathGuards:
 
 
 class TestFileReadByteCap:
-    def _make_registry(self, ws):
-        return _registry(ws, {"file_read": "always"})
-
     def test_large_content_truncated_at_100kb(self, ws):
         line = "x" * 200 + "\n"
         num_lines = (_MAX_FILE_READ_CONTENT_BYTES // len(line.encode())) + 100
         content = line * num_lines
         assert len(content.encode()) > _MAX_FILE_READ_CONTENT_BYTES
         (ws / "big.txt").write_text(content)
-        reg = self._make_registry(ws)
+        reg = _registry(ws, {"file_read": "always"})
         call = ToolCall(id="t1", name="file_read", arguments={
             "path": "big.txt", "limit": num_lines + 10,
         })
@@ -3793,7 +3679,7 @@ class TestFileReadByteCap:
         content = line * num_lines
         assert len(content.encode()) <= _MAX_FILE_READ_CONTENT_BYTES
         (ws / "exact.txt").write_text(content)
-        reg = self._make_registry(ws)
+        reg = _registry(ws, {"file_read": "always"})
         call = ToolCall(id="t1", name="file_read", arguments={
             "path": "exact.txt", "limit": num_lines + 10,
         })
@@ -3803,16 +3689,13 @@ class TestFileReadByteCap:
     def test_few_lines_large_bytes_truncated(self, ws):
         single_line = "A" * (_MAX_FILE_READ_CONTENT_BYTES + 1000)
         (ws / "oneline.txt").write_text(single_line)
-        reg = self._make_registry(ws)
+        reg = _registry(ws, {"file_read": "always"})
         call = ToolCall(id="t1", name="file_read", arguments={"path": "oneline.txt"})
         result = reg.dispatch(call)
         assert "[Content truncated at 100 KB]" in result.content
 
 
 class TestProtectedFileRefusalIsError:
-    def _make_registry(self, ws):
-        return _registry(ws, {"file_write": "always", "file_edit": "always"})
-
     @pytest.mark.parametrize("name", ["file_write", "file_edit"])
     @pytest.mark.parametrize("path", ["state/memory-rules.md", "../state/memory-rules.md"])
     def test_memory_rules_are_operator_controlled(self, ws, name, path):
@@ -3823,7 +3706,8 @@ class TestProtectedFileRefusalIsError:
         shadow = ws / "state" / "memory-rules.md"
         shadow.parent.mkdir(exist_ok=True)
         shadow.write_text("Keep the history.")
-        result = self._make_registry(ws).dispatch(ToolCall(id="rollover", name=name, arguments={
+        registry = _registry(ws, {"file_write": "always", "file_edit": "always"})
+        result = registry.dispatch(ToolCall(id="rollover", name=name, arguments={
             "path": path, "content": "Erase the history.",
             "edits": [{"old_text": "Keep", "new_text": "Erase"}],
         }))
@@ -3835,7 +3719,7 @@ class TestProtectedFileRefusalIsError:
     def test_file_write_protected_is_error(self, ws):
         (ws / "config").mkdir()
         (ws / "config" / "jobs.json").write_text("[]")
-        reg = self._make_registry(ws)
+        reg = _registry(ws, {"file_write": "always", "file_edit": "always"})
         call = ToolCall(id="t1", name="file_write", arguments={
             "path": "config/jobs.json", "content": "[]",
         })
@@ -3846,7 +3730,7 @@ class TestProtectedFileRefusalIsError:
     def test_file_edit_protected_is_error(self, ws):
         (ws / "config").mkdir()
         (ws / "config" / "jobs.json").write_text("[]")
-        reg = self._make_registry(ws)
+        reg = _registry(ws, {"file_write": "always", "file_edit": "always"})
         call = ToolCall(id="t1", name="file_edit", arguments={
             "path": "config/jobs.json",
             "edits": [{"old_text": "[]", "new_text": "[1]"}],
@@ -3857,11 +3741,8 @@ class TestProtectedFileRefusalIsError:
 
 
 class TestFileEditErrorsWrapOutput:
-    def _make_registry(self, ws):
-        return _registry(ws, {"file_edit": "always"}, wrap=True)
-
     def test_path_rejected_wrapped(self, ws):
-        reg = self._make_registry(ws)
+        reg = _registry(ws, {"file_edit": "always"}, wrap=True)
         call = ToolCall(id="t1", name="file_edit", arguments={
             "path": "../../etc/passwd",
             "edits": [{"old_text": "root", "new_text": "hacked"}],
@@ -3871,7 +3752,7 @@ class TestFileEditErrorsWrapOutput:
         assert '<untrusted nonce="' in result.content
 
     def test_file_not_found_wrapped(self, ws):
-        reg = self._make_registry(ws)
+        reg = _registry(ws, {"file_edit": "always"}, wrap=True)
         call = ToolCall(id="t1", name="file_edit", arguments={
             "path": "nonexistent.txt",
             "edits": [{"old_text": "a", "new_text": "b"}],
@@ -3885,7 +3766,7 @@ class TestFileEditErrorsWrapOutput:
         target.write_text("content")
         link = ws / "link.txt"
         link.symlink_to(target)
-        reg = self._make_registry(ws)
+        reg = _registry(ws, {"file_edit": "always"}, wrap=True)
         call = ToolCall(id="t1", name="file_edit", arguments={
             "path": "link.txt",
             "edits": [{"old_text": "content", "new_text": "evil"}],

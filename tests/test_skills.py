@@ -4,13 +4,13 @@ import os
 import subprocess
 import sys
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from unittest.mock import MagicMock, patch
-from zoneinfo import ZoneInfo
 
 import pytest
 
-from faffmonkey.config import CompactionConfig, Config, HeartbeatConfig, ModelConfig
+from faffmonkey.config import Config
 from faffmonkey.runtime.loop import handle_slash_command
 from faffmonkey.runtime.skills import (
     invoke,
@@ -23,32 +23,15 @@ from faffmonkey.runtime.skills import (
 from faffmonkey.runtime.tools import ToolRegistry
 from faffmonkey.types import OutboundMessage, ToolCall
 
+from tests.helpers import make_config
 
-def _make_config(**overrides) -> Config:
-    defaults = {
-        "models": {
-            "main": ModelConfig(
-                provider="ollama-local", model="llama3",
-                base_url="http://localhost:11434/v1", api_key="",
-            ),
-        },
-        "routing": {"conversation": "main"},
-        "fallback_models": [],
-        "timezone": ZoneInfo("UTC"),
-        "heartbeat": HeartbeatConfig(),
-        "compaction": CompactionConfig(),
-        "channels": {},
-        "tool_permissions": {
-            "file_read": "always",
-            "file_write": "always",
-            "web_search": "always",
-            "web_fetch": "always",
-            "shell_exec": "ask",
-            "skill_invoke": "always",
-        },
-    }
-    defaults.update(overrides)
-    return Config(**defaults)
+
+_make_config = partial(make_config, defaults={
+    "tool_permissions": {
+        "file_read": "always", "file_write": "always", "web_search": "always",
+        "web_fetch": "always", "shell_exec": "ask", "skill_invoke": "always",
+    },
+})
 
 
 def _slash_command(
