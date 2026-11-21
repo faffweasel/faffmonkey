@@ -2,8 +2,9 @@
 
 Supports FTS5 keyword search, vector cosine similarity search (when
 embeddings exist), and hybrid mode via Reciprocal Rank Fusion. Scores
-are recency-weighted so fresh notes outrank stale ones; configure via
-recency_half_life_days (0 disables) or the --no-recency flag.
+are multiplied by a recency weight, so of two equally relevant notes the
+fresher ranks first; configure via recency_half_life_days (0 disables) or
+the --no-recency flag.
 """
 from __future__ import annotations
 

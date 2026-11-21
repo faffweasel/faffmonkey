@@ -1,6 +1,3 @@
-"""Drop the item with the lowest effective score (C + I).
-Usage: drop_lowest.py
-"""
 from __future__ import annotations
 
 import os

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Quick validation for skill directories."""
 
 import os
 import re

@@ -24,8 +24,10 @@ def extract_text(
     path: Path, *, max_file_mb: float, page_counts: PdfPageCounts | None = None,
     reasons: list[str] | None = None,
 ) -> list[tuple[str, str]]:
-    """Extract text segments from a supported document. Raises ValueError on
-    unsupported or unreadable files."""
+    """Extract text segments from a supported document.
+
+    Raises ValueError for an unsupported extension.
+    """
     ext = path.suffix.lower()
     if ext in (".md", ".txt"):
         return [("", path.read_text(encoding="utf-8", errors="replace"))]

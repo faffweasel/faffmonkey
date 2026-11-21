@@ -13,6 +13,9 @@ when the previous character has no known width. Existing spaces are kept
 without doubling. Tagged PDFs keep only their own space characters.
 Raises ValueError("encrypted PDF") or ValueError("no pages found"), and
 ValueError for unsupported filters (naming the filter) or malformed data.
+Except for resource-limit errors, a ValueError from a font's ToUnicode map
+or encoding Differences is caught and that font falls back to other decoding.
+An unsupported filter in a ToUnicode map is recorded as a reason.
 """
 from __future__ import annotations
 

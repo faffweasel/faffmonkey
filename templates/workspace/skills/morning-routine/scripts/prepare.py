@@ -1,7 +1,7 @@
 """Prepare morning context without creating memory files.
 Check skills-data/morning-routine/stamp.json for today's greeting.
-Print ALREADY_RUN if sent; otherwise print pending carry-over items,
-the preconscious buffer, and READY.
+Print ALREADY_RUN when today's stamp is already in stamp.json;
+otherwise print pending carry-over items, the preconscious buffer, and READY.
 """
 from __future__ import annotations
 

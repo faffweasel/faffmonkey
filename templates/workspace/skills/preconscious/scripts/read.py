@@ -1,7 +1,3 @@
-"""Output current preconscious buffer for session loading.
-Sorted by effective score (C + I) descending.
-Usage: read.py
-"""
 from __future__ import annotations
 
 import os

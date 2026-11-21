@@ -1,5 +1,3 @@
-"""Shared enable/disable logic for cron-manager."""
-
 import json
 import os
 import sys
