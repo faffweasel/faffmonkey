@@ -1,5 +1,3 @@
-"""Tests for faff update and faff update-extension."""
-
 import hashlib
 import json
 import os
@@ -973,8 +971,6 @@ class TestUpdateExtension:
 
 
 class TestUpdateSurvivesDamage:
-    """Three ways update can fail after taking the snapshot; each leaves the install usable."""
-
     def test_database_without_schema_table_does_not_traceback(self, tmp_path, capsys):
         from faffmonkey.cli.update import _run_migrations
 

@@ -1,4 +1,3 @@
-"""Tests for the preconscious skill scripts."""
 from __future__ import annotations
 
 import json
@@ -26,8 +25,6 @@ def write_buffer(buffer_file: Path, items: list[dict]) -> None:
     buffer_file.parent.mkdir(parents=True, exist_ok=True)
     buffer_file.write_text(json.dumps({"items": items}, indent=2) + "\n")
 
-
-# --- Add ---
 
 
 class TestAdd:
@@ -77,8 +74,6 @@ class TestAdd:
         assert bf.exists()
 
 
-# --- Decay ---
-
 
 class TestDecay:
     def test_decay_decrements_currency(self, tmp_path):
@@ -125,8 +120,6 @@ class TestDecay:
         assert len(data["items"]) == 0
 
 
-# --- Read ---
-
 
 class TestRead:
     def test_read_empty_buffer(self, tmp_path):
@@ -155,8 +148,6 @@ class TestRead:
         result = read_buffer(bf)
         assert "[C:4, I:3]" in result
 
-
-# --- Drop Lowest ---
 
 
 class TestDropLowest:
@@ -187,8 +178,6 @@ class TestDropLowest:
         data = json.loads(bf.read_text())
         assert len(data["items"]) == 0
 
-
-# --- Buffer cap integration ---
 
 
 class TestBufferCap:

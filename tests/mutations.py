@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Run source mutations and report which changes the behavioural tests detect.
 
 Run:  .venv/bin/python tests/mutations.py            # every mutation

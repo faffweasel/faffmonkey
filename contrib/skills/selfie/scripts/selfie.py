@@ -135,7 +135,6 @@ def build_prompt(
     style_override: str | None,
     current_clothing: str = "",
 ) -> str:
-    """Assemble character anchors, clothing, scene, expression, framing and style."""
     appearance = config.get("appearance", {})
 
     face_anchor = appearance.get(

@@ -1,4 +1,3 @@
-"""Tests for the morning-routine skill scripts."""
 import importlib.util
 import json
 import subprocess

@@ -1,5 +1,3 @@
-"""Tests for the document-search built-in skill scripts."""
-
 import base64
 import hashlib
 import importlib.util

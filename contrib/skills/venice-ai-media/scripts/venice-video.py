@@ -46,7 +46,6 @@ def get_video_quote(
     aspect_ratio: str | None,
     audio: bool | None,
 ) -> dict:
-    """Get a price quote for video generation."""
     payload: dict = {
         "model": model,
         "duration": duration,
@@ -73,7 +72,6 @@ def queue_video(
     audio: bool | None,
     audio_url: str | None,
 ) -> dict:
-    """Queue a video generation request."""
     payload: dict = {
         "model": model,
         "prompt": prompt,

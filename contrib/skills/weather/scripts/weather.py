@@ -6,7 +6,7 @@ Usage:
   weather.py now [city]        — current conditions
   weather.py forecast [city]   — 5-day forecast grouped by day
   weather.py tomorrow [city]   — tomorrow only
-  weather.py advice [city]     — current + today, structured for agent advice
+  weather.py advice [city]     — current conditions and a two-day forecast, structured for agent advice
 
 Default city comes from workspace/config/location.json. run.py is the
 sensor entry point for cron; it appends readings to workspace/readings/.

@@ -55,7 +55,6 @@ def resolve_model(model: str) -> str:
 
 
 def check_account() -> None:
-    """Query available image models and verify account access."""
     api_key = get_api_key()
     req = urllib.request.Request(
         MODELS_URL,

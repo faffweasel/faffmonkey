@@ -1596,8 +1596,8 @@ class TestVeniceMedia:
         assert list(out_path.parent.iterdir()) == []
 
     def test_sizing_params_sent_only_when_requested(self, monkeypatch, tmp_path):
-        """Unconditional width/height defaults break every aspect-ratio
-        model, including the skill's own default."""
+        """Width, height and aspect ratio are sent only when given; a
+        default width and height breaks every aspect-ratio model."""
         mod = self._load_venice_script(monkeypatch, tmp_path)
         captured = {}
         monkeypatch.setattr(

@@ -1,5 +1,3 @@
-"""faff cron — cron job management CLI."""
-
 import json
 from datetime import datetime
 from pathlib import Path

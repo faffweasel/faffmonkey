@@ -1,5 +1,3 @@
-"""Tests for faff backup."""
-
 import os
 import sqlite3
 import stat

@@ -147,7 +147,6 @@ def generate_image(
     # Derive output date from the dream filename so the image matches the
     # dream file even when the cron runs after midnight UTC.
     date_str = Path(dream_file).stem
-    # Strip any -a, -b suffixes if the filename uses them
     if len(date_str) > 10 and date_str[10] == "-":
         date_str = date_str[:10]
 

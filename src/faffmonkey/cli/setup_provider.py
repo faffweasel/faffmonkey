@@ -380,10 +380,11 @@ def _has_job(jobs: list, default: dict) -> dict | None:
 def ensure_default_jobs(workspace: Path) -> None:
     """Add the daily skeleton (heartbeat, morning, preconscious decay) where missing.
 
-    init cannot create these: they deliver to a channel and the first
-    channel wizard is the first time one exists. They deliver to "last",
-    the channel the user most recently spoke on, so a second wizard run or
-    a second channel changes nothing and never adds a duplicate. A job the
+    init cannot create the heartbeat and morning jobs: they deliver to a
+    channel and the first channel wizard is the first time one exists.
+    Both deliver to "last", the channel the user most recently spoke on,
+    so a second wizard run or a second channel changes nothing and never
+    adds a duplicate. A job the
     operator has written with the same id, or any heartbeat job, is left
     exactly as it is.
     """
@@ -665,8 +666,7 @@ def run_setup_provider(state_dir: Path, provider_dir: Path | None = None) -> Non
     print()
     preset_cheap = provider.get("cheap_model", "")
     if preset_cheap:
-        # The preset pairs a distinct cheap-slot model with the main one
-        # (Ollama Cloud suggests kimi-k3 for main, kimi-k2.6 for cheap).
+        # The preset supplies its own cheap-slot model.
         cheap_model = _read_input("Cheap model name", preset_cheap)
         vision_model = _read_input("Vision model name", model)
     else:

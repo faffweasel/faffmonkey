@@ -1,5 +1,3 @@
-"""Shared utilities for openrouter-image-simple scripts."""
-
 import base64
 import datetime
 import json

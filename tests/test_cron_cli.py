@@ -1,5 +1,3 @@
-"""Tests for faff cron list/history CLI commands."""
-
 import json
 from datetime import datetime, timezone
 from pathlib import Path

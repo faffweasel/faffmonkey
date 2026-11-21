@@ -3337,10 +3337,7 @@ class TestVisionRouting:
         assert stored[0].content == "what is this?"
 
     def test_a_follow_up_turn_returns_to_the_conversation_model(self, tmp_path):
-        """Staying on the vision slot after a photo would make every later
-        turn pay its base64 cost. A follow-up like "what breed?" is
-        answered from the model's own prior description in history; real
-        re-inspection means resending the photo."""
+        """The turn after a photo goes back to the conversation model."""
         provider = _make_provider("a cat")
         loop = AgentLoop(
             resolve_provider=lambda m: provider,
@@ -3368,10 +3365,8 @@ class TestVisionRouting:
         assert provider.complete.call_args[0][0].model == "llama3"
 
     def test_images_live_only_for_their_own_turn(self, tmp_path):
-        """Images that ride every request as base64 keep routing every turn
-        to the vision slot and cost their token weight for the rest of the
-        session. An image's durable
-        value is the model's own reading of it, which persists as text."""
+        """A request carries only its own turn's images; earlier ones are
+        named as not resent."""
         provider = _make_provider("ok")
         loop = AgentLoop(
             resolve_provider=lambda m: provider,
@@ -3853,8 +3848,7 @@ class TestModelProviderSwitch:
 
 
 class TestDailyNoteFromTheLoop:
-    """The loop asks for a daily note itself once enough turns have passed,
-    so a day of chat cannot leave the daily log empty."""
+    """The loop asks for a daily note itself once enough turns have passed."""
 
     def test_new_during_outage_is_caught_up_on_next_ordinary_turn(self, tmp_path):
         """A retired conversation reaches today's log before the new session is due."""

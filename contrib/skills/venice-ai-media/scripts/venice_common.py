@@ -1,5 +1,3 @@
-"""Shared utilities for Venice AI scripts."""
-
 import base64
 import datetime as dt
 import json
@@ -36,7 +34,6 @@ def make_request(
     headers: dict | None = None,
     timeout: int = 120,
 ) -> bytes:
-    """Make HTTP request to Venice API with proper headers."""
     url = f"{API_BASE}/{endpoint.lstrip('/')}"
 
     req_headers = {
@@ -91,7 +88,6 @@ def list_models(api_key: str, model_type: str = "image") -> list[dict]:
 
 
 def print_models(models: list[dict]) -> None:
-    """Print models in a formatted table with detailed info."""
     if not models:
         print("No models found.")
         return
@@ -146,7 +142,10 @@ def print_models(models: list[dict]) -> None:
 
 
 def validate_model(api_key: str, model: str, model_type: str = "image") -> tuple[bool, list[str]]:
-    """Check if model exists and is available. Returns (exists, list_of_available_models)."""
+    """Return whether the model is available, and the available model ids.
+
+    When the list cannot be fetched, return (True, []).
+    """
     try:
         models = list_models(api_key, model_type)
         available = [
@@ -164,7 +163,6 @@ def print_media_line(filepath: Path) -> None:
 
 
 def get_mime_type(filename: str) -> str:
-    """Get MIME type from filename."""
     suffix = Path(filename).suffix.lower()
     return {
         ".jpg": "image/jpeg",
@@ -221,7 +219,6 @@ def append_prompt_log(out_path: Path, prompt: str, model: str) -> None:
 
 
 def file_to_data_url(filepath: Path) -> str:
-    """Convert local file to data URL."""
     suffix = filepath.suffix.lower()
     mime_types = {
         ".jpg": "image/jpeg",
@@ -285,7 +282,6 @@ def load_config() -> dict:
 
 
 def load_safe_mode(section: str) -> bool:
-    """Read a boolean safe-mode default from this skill's configuration."""
     settings = load_config().get(section, {})
     if not isinstance(settings, dict):
         raise ValueError(f"{_config_file()}: {section} must be an object")

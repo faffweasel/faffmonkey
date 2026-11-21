@@ -529,10 +529,7 @@ class TestWireVoice:
     @pytest.mark.parametrize("seam", ["transcriber", "synthesiser"])
     @pytest.mark.parametrize("key_value", [None, ""])
     def test_missing_env_var_is_a_hard_error(self, tmp_path, monkeypatch, seam, key_value):
-        """A named voice key with no value is a startup error.
-
-        No name means no key is sent.
-        """
+        """A named voice key with no value is a startup error."""
         monkeypatch.delenv("VOICE_TEST_API_KEY", raising=False)
         if key_value is not None:
             monkeypatch.setenv("VOICE_TEST_API_KEY", key_value)

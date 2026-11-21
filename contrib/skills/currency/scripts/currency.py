@@ -40,7 +40,6 @@ ALIASES = {
 
 
 def resolve_currency(name):
-    """Resolve a currency name/alias to ISO code."""
     upper = name.strip().upper()
     lower = name.strip().lower()
     if lower in ALIASES:
@@ -66,7 +65,6 @@ def _fetch_rates(base_cur):
 
 
 def convert(amount, from_cur, to_cur):
-    """Convert amount between currencies. Returns result dict."""
     from_code = resolve_currency(from_cur)
     to_code = resolve_currency(to_cur)
 
@@ -96,7 +94,6 @@ def convert(amount, from_cur, to_cur):
 
 
 def get_rates(base_cur, targets=None):
-    """Get rates from base currency to specified targets."""
     base_code = resolve_currency(base_cur)
     if targets is None:
         targets = DEFAULT_TARGETS
@@ -156,7 +153,7 @@ if __name__ == "__main__":
         print(f"Rates from {result['base']} ({result['date']}):")
         for cur, rate in sorted(result["rates"].items()):
             reverse = 1 / rate if rate else 0
-            # Format: show more decimals for large rates (VND), fewer for small
+            # Larger rates get fewer decimals: 2 from 100, 4 from 1, 6 below 1.
             if rate >= 100:
                 print(f"  {cur}: {rate:>12,.2f}  (1 {cur} = {reverse:.6f} {result['base']})")
             elif rate >= 1:

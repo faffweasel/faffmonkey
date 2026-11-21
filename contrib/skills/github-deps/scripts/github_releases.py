@@ -44,7 +44,6 @@ USER_AGENT = "faffmonkey"
 
 
 def load_repos():
-    """Load repos config. Returns list of repo dicts."""
     if not REPOS_FILE.is_file():
         print(f"Config not found: {REPOS_FILE}", file=sys.stderr)
         return []
@@ -100,7 +99,6 @@ def parse_atom_entries(xml_bytes):
         ns = tag[1:tag.index("}")]
 
     def find(element, name):
-        """Find child element with or without namespace."""
         if ns:
             child = element.find(f"{{{ns}}}{name}")
         else:
@@ -242,7 +240,6 @@ def check_all(repos, days=7):
 
 
 def format_results(results, quiet=False):
-    """Format results for display."""
     if not results:
         print("No new releases in the configured timeframe.")
         return

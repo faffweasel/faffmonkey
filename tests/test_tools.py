@@ -127,7 +127,6 @@ ALL_ALWAYS = {
 
 
 def _registry(workspace, permissions=None, *, wrap=True, **kw):
-    """ToolRegistry with the defaults most tests want."""
     kw.setdefault("shell_preapproved", [])
     registry = ToolRegistry(workspace=workspace, permissions=permissions or {}, **kw)
     if not wrap:
@@ -137,7 +136,6 @@ def _registry(workspace, permissions=None, *, wrap=True, **kw):
 
 
 def _approve(registry: ToolRegistry, call: ToolCall) -> ToolResult:
-    """Exercise the request and explicit approval phases against the registry."""
     with pytest.raises(ApprovalRequired) as request:
         registry.dispatch(call)
     return registry.dispatch(call, approved_file_hashes=request.value.file_hashes)
@@ -498,8 +496,6 @@ class TestToolDispatchLoop:
         answered = {m.tool_call_id for m in results}
 
         assert requested, "no tool calls were made"
-        # Nothing may be left hanging: strict providers reject the whole
-        # conversation on every later turn if they are.
         assert requested == answered, (
             f"{len(requested - answered)} tool calls left unanswered"
         )
@@ -655,7 +651,6 @@ class TestPostWriteLint:
 
 
 def _fake_addrinfo(ip: str):
-    """Build a fake getaddrinfo result for the given IP."""
     if ":" in ip:
         return [(socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (ip, 80, 0, 0))]
     return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (ip, 80))]
@@ -1282,7 +1277,8 @@ class TestWebFetchSave:
     ], ids=["png", "html", "rss", "json", "xml", "javascript", "json-suffix", "mixed-case",
             "untyped-binary", "untyped-text", "nul-in-prefix", "nul-after-prefix"])
     def test_inline_content_classification(self, ws, fetch_server, content_type, body, text):
-        """Only text media types or NUL-free untyped content are returned inline."""
+        """Text, JSON, XML and JavaScript media types, and untyped content
+        with no NUL in its first 8192 bytes, are returned inline."""
         registry = _registry(ws, {"web_fetch": "always"}, wrap=False)
         with fetch_server(body, content_type) as (url, _):
             result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={"url": url}))
@@ -1818,8 +1814,8 @@ class TestProtectedFileWrite:
             assert (ws / name).read_text() == "modified"
 
     def test_an_installed_skill_can_be_edited_by_a_later_session(self, ws):
-        """A scaffolded or installed SKILL.md exists before the agent's
-        process started, which is exactly the file it is told to fill in."""
+        """A SKILL.md that existed before the agent's process started can be
+        written: it is the file the agent is told to fill in."""
         skill_dir = ws / "skills" / "existing"
         skill_dir.mkdir(parents=True)
         (skill_dir / "SKILL.md").write_text("---\nname: existing\n---\nTODO")

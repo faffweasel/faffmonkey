@@ -198,8 +198,7 @@ class Runtime:
 
 # Ordered fallbacks for a config that names a provider but no module. The
 # wizard writes the extensions path, so a hand-edited config that drops the
-# module field has to resolve there first; contrib is only importable when
-# the repo is on sys.path, which an installed agent's is not.
+# module field has to resolve there first.
 _SEARCH_PROVIDER_LOOKUP: dict[str, tuple[str, ...]] = {
     "brave": (
         "extensions.search_provider_brave.BraveSearchProvider",

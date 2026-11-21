@@ -1,5 +1,3 @@
-"""Telegram channel via python-telegram-bot. Contrib extension."""
-
 import asyncio
 import io
 import json
@@ -232,8 +230,8 @@ class TelegramChannel:
         chat_id = int(message.group_id) if message.group_id else self._last_chat_id
         if chat_id is None:
             raise RuntimeError("telegram has no known private chat")
-        # Leave only unconfirmed parts in the message, so a retained cron
-        # delivery can resume after a partial send.
+        # Leave only unconfirmed text and attachments in the message, so a
+        # retained cron delivery can resume after a partial send.
         chunks = _split_message(message.text)
         for index, chunk in enumerate(chunks):
             self._submit(

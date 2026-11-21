@@ -1481,7 +1481,7 @@ class TestMemoryConfig:
     @pytest.mark.parametrize("key", ["max_lines"])
     @pytest.mark.parametrize("bad", [0, True, False, "10"])
     def test_rejects_invalid_file_limits(self, tmp_path, filename, key, bad):
-        """Every file limit rejects zero, negative values and non-integer JSON types."""
+        """MEMORY.md's max_lines rejects zero, booleans and a string."""
         with pytest.raises(ConfigError, match=f"memory limits[.]{filename}[.]{key}"):
             load_config(_write_config(tmp_path, memory={"limits": {filename: {key: bad}}}))
 

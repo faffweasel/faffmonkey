@@ -38,10 +38,9 @@ PREFLIGHT_NEGATIVE_CACHE_SECONDS = 60
 STALE_ACK_PATTERNS = ["on it", "checking", "let me", "pulling"]
 _NO_TOOLS_NOTICE = "You have no tools in this run. Answer in plain text only."
 
-# A no-tools completion (isolated, main, heartbeat escalation) that tries to
-# call a tool writes the call as text; delivered verbatim it is raw XML in
-# the operator's channel. Conservative markers only: prose does not contain
-# these.
+# A no-tools completion (isolated, main) that tries to call a tool writes
+# the call as text; delivered verbatim it is raw XML in the operator's
+# channel. Conservative markers only: prose does not contain these.
 _TOOL_SYNTAX_MARKERS = ("<function_calls>", "<invoke name=", "<tool_call>", "<|tool_call")
 
 _VALID_SESSIONS = frozenset({"isolated", "main", "none", "agent"})
@@ -721,10 +720,6 @@ def _is_stale_ack(text: str, ack_max_chars: int = 300) -> bool:
 # -- session execution --
 
 def _clean_cron_prompt(prompt: str, job_id: str) -> str | None:
-    """Strip invisible characters and scan for injection patterns.
-
-    Returns the cleaned prompt, or None if an injection pattern was detected.
-    """
     cleaned = strip_invisible(prompt)
     hit = scan_patterns(cleaned, path=f"<cron:{job_id}>")
     if hit is not None:
@@ -955,7 +950,6 @@ def _run_main(
 
 
 def _condense_prompt(prompt: str | None, limit: int = MAX_RECORDED_PROMPT_CHARS) -> str:
-    """The job's instruction, short enough to sit in a conversation."""
     if not prompt:
         return ""
     collapsed = " ".join(prompt.split())

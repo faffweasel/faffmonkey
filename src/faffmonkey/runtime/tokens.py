@@ -29,7 +29,10 @@ def count_tokens(text: str) -> int:
 
 
 def cut_to_budget(text: str, max_tokens: int) -> str:
-    """Keep both ends around a character-count marker within the token budget."""
+    """Keep both ends around a character-count marker within the token budget.
+
+    When even the marker exceeds the budget, the marker alone is returned.
+    """
     if count_tokens(text) <= max_tokens:
         return text
     low, high = 0, len(text) - 1

@@ -55,7 +55,6 @@ SEEN_DIR = SKILL_DATA / "seen"
 
 USER_AGENT = "faffmonkey"
 
-# Auto-prune seen entries older than this
 SEEN_MAX_AGE_DAYS = 90
 
 # Freshness window for a digest that does not set its own "days". The
@@ -67,7 +66,6 @@ DEFAULT_DAYS = 7
 # --- Seen item tracking ---
 
 def _seen_path(digest_name):
-    """Path to the seen-items file for a digest."""
     safe_name = re.sub(r'[^a-zA-Z0-9_-]', '_', digest_name.lower())
     return SEEN_DIR / f"{safe_name}.json"
 
@@ -106,7 +104,6 @@ def save_seen(digest_name, seen):
 
 
 def reset_seen(digest_name):
-    """Clear seen history for a digest."""
     path = _seen_path(digest_name)
     if path.is_file():
         path.unlink()
@@ -181,7 +178,6 @@ def filter_unseen(items, seen):
 # --- Feed fetching and parsing ---
 
 def load_digests():
-    """Load digests config."""
     if not DIGESTS_FILE.is_file():
         print(f"Config not found: {DIGESTS_FILE}", file=sys.stderr)
         return []
@@ -217,7 +213,6 @@ def fetch_feed(url):
 
 
 def _get_text(element, tag, ns=""):
-    """Get text content of a child element, with optional namespace."""
     if ns:
         child = element.find(f"{{{ns}}}{tag}")
     else:
@@ -244,7 +239,6 @@ def _get_link(element, ns=""):
 
 
 def _parse_date(date_str):
-    """Parse various date formats found in feeds."""
     if not date_str:
         return None
 
@@ -263,7 +257,6 @@ def _parse_date(date_str):
 
 
 def _clean_html(text):
-    """Strip HTML tags for plain text preview."""
     if not text:
         return ""
     clean = re.sub(r'<[^>]+>', ' ', text)
@@ -296,7 +289,6 @@ def parse_feed(xml_bytes, source_url=""):
 
 
 def _parse_rss(root, source_url):
-    """Parse RSS feed."""
     items = []
     channel = root.find("channel")
     if channel is None:
@@ -328,7 +320,6 @@ def _parse_rss(root, source_url):
 
 
 def _parse_atom(root, source_url):
-    """Parse Atom feed."""
     items = []
     tag = root.tag
     ns = ""
@@ -412,7 +403,6 @@ def fetch_digest_feeds(digest, days=None):
 
 
 def format_items(items, max_items=None):
-    """Format items for display."""
     if not items:
         print("  No items found.")
         return

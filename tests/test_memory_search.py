@@ -1,4 +1,3 @@
-"""Tests for the memory-search skill scripts."""
 from __future__ import annotations
 
 import json
@@ -26,8 +25,6 @@ from search import (
     main as search_main, recency_weight, rrf_merge, snippet,
 )
 
-
-# --- Markdown chunking ---
 
 
 class TestChunkMarkdown:
@@ -156,8 +153,6 @@ class TestChunkMarkdown:
         assert all(len(c["content"]) <= 40 for c in chunks)
 
 
-# --- FTS5 indexing and search ---
-
 
 class TestFTS5:
     @pytest.fixture()
@@ -246,8 +241,6 @@ class TestFTS5:
         assert {r["content"] for r in results} == expected
 
 
-# --- Recency weighting ---
-
 
 class TestRecencyWeighting:
     @pytest.fixture()
@@ -305,8 +298,6 @@ class TestRecencyWeighting:
         assert load_half_life(tmp_path) == 0.0
 
 
-# --- Incremental indexing ---
-
 
 class TestIncrementalIndexing:
     @pytest.fixture()
@@ -356,8 +347,6 @@ class TestIncrementalIndexing:
         count = index_file(conn, ws, f, 1600, force=True)
         assert count == 1
 
-
-# --- RRF merge ---
 
 
 class TestRRFMerge:
@@ -413,8 +402,6 @@ class TestRRFMerge:
             assert merged[i]["score"] >= merged[i + 1]["score"]
 
 
-# --- Vector serialisation ---
-
 
 class TestVectorSerialisation:
     def test_round_trip(self):
@@ -425,8 +412,6 @@ class TestVectorSerialisation:
         for a, b in zip(vec, restored):
             assert abs(a - b) < 1e-6
 
-
-# --- Cosine similarity ---
 
 
 class TestCosineSimilarity:
@@ -454,8 +439,6 @@ class TestCosineSimilarity:
         b = [1.0, 2.0, 3.0]
         assert cosine_similarity(a, b) == 0.0
 
-
-# --- Config loading ---
 
 
 class TestConfigLoading:
@@ -539,8 +522,6 @@ class TestConfigLoading:
         assert cfg == existing
 
 
-# --- Collect files ---
-
 
 class TestCollectFiles:
     def test_collects_memory_md_and_dir(self, ws):
@@ -570,8 +551,6 @@ class TestCollectFiles:
         assert files == []
 
 
-# --- Snippet ---
-
 
 class TestSnippet:
     def test_short_content_unchanged(self):
@@ -581,8 +560,6 @@ class TestSnippet:
         text = "a" * 700
         assert snippet(text, max_len=700) == text
 
-
-# --- FTS query sanitisation ---
 
 
 class TestSanitiseFTSQuery:
@@ -599,8 +576,6 @@ class TestSanitiseFTSQuery:
     def test_only_special_chars(self):
         assert _sanitise_fts_query("!@#$%") == ""
 
-
-# --- detect_mode ---
 
 
 class TestDetectMode:

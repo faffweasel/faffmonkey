@@ -52,7 +52,6 @@ class CLIChannel:
             self._closed = True
             return None
         if not text.strip():
-            # A blank line returns None and leaves the channel open.
             return None
         return InboundMessage(
             sender_id="cli-user",

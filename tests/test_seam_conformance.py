@@ -47,7 +47,6 @@ _VAR_KINDS = (
 
 
 def protocol_methods(protocol: type) -> list[str]:
-    """The method names a Protocol requires."""
     return sorted(
         name for name in dir(protocol)
         if not name.startswith("_")
@@ -149,7 +148,7 @@ def test_contrib_implementation_matches_its_protocol(protocol, path, label):
 
 
 class TestTheCheckActuallyCatchesThings:
-    """Guards the guard. Each of these passes isinstance and must not pass here."""
+    """Guards the guard. Each of these must be caught by signature_problems."""
 
     def test_missing_method_is_caught(self):
         class NoPoll:

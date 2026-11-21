@@ -1,5 +1,3 @@
-"""faff CLI entry point."""
-
 import argparse
 import inspect
 import json

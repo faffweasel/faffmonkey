@@ -1,5 +1,3 @@
-"""Tests for CLI data-root resolution (FAFF_HOME) and chat wiring."""
-
 import argparse
 import json
 import logging
@@ -44,8 +42,8 @@ def restore_logging(monkeypatch):
 
 
 class TestDataRoot:
-    """The default data root lives outside the checkout, so a deploy rsync
-    of the checkout cannot delete it."""
+    """The default data root lives outside the checkout, so replacing or
+    deleting the checkout cannot delete it."""
 
     def test_env_override_wins(self, tmp_path, monkeypatch):
         monkeypatch.setenv("FAFF_HOME", str(tmp_path / "custom"))

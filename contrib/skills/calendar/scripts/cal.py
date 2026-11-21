@@ -28,9 +28,9 @@ monthly BY forms. Ordinal BYDAY and BYMONTHDAY apply in each listed month,
 and BYSETPOS selects from the matching days of the whole year. All forms
 support INTERVAL, COUNT and UNTIL; WKST is accepted and has no effect. Any
 other rule part or combination skips the event with a warning on stderr.
-MONTHLY and YEARLY rules with COUNT that need more than 1000 months or years
-of counting from DTSTART's period before the requested dates are skipped
-with a warning.
+MONTHLY and YEARLY rules with COUNT that need more than 1000 periods of
+counting, each INTERVAL months or years long, from DTSTART's period before
+the requested dates are skipped with a warning.
 """
 from __future__ import annotations
 
@@ -286,8 +286,10 @@ def _advance(start: date | datetime, rule_freq: str, interval: int) -> date | da
 
 
 def expand_event(event: dict, window_start, window_end, default_tz: ZoneInfo) -> list[dict]:
-    """Expand an event (with or without RRULE) into occurrences inside the
-    window. window_start/window_end are timezone-aware datetimes."""
+    """Expand an event (with or without RRULE) into every occurrence that
+    overlaps the window, including one that started before window_start
+    and is still running. window_start/window_end are timezone-aware
+    datetimes."""
     start, all_day = event["DTSTART"]
     dtend = event.get("DTEND")
     if dtend:

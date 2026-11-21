@@ -1,5 +1,3 @@
-"""Tests for faff doctor."""
-
 import json
 import sqlite3
 from unittest.mock import patch
@@ -587,8 +585,6 @@ class TestCheckDatabase:
 
 
 class TestCheckHeartbeat:
-    """Doctor reports on the heartbeat job, not a config interval nothing reads."""
-
     def _workspace(self, tmp_path, jobs):
         workspace = tmp_path / "workspace"
         (workspace / "config").mkdir(parents=True)
@@ -906,8 +902,8 @@ class TestCommandPathsAreWorkspaceRelative:
 
 
 class TestCheckHeartbeatSession:
-    """A heartbeat wake is an agent turn; a job left in the pre-0.2.0 shape
-    still runs, as a tool-less completion that can act on nothing."""
+    """A heartbeat job not on session "agent" is flagged, because it runs
+    as a completion with no tools."""
 
     def test_isolated_heartbeat_job_is_flagged(self, tmp_path, capsys):
         config = _make_config(heartbeat=HeartbeatConfig(enabled=True))

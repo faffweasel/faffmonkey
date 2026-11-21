@@ -29,7 +29,6 @@ def _workspace() -> Path:
 
 # Default aliases — overridden by skills-data/timezone/aliases.json if present
 DEFAULT_ALIASES = {
-    # Common abbreviations → IANA names (DST-aware)
     "uk": "Europe/London",
     "london": "Europe/London",
     "cambridge": "Europe/London",
@@ -76,7 +75,7 @@ DEFAULT_ALIASES = {
     "pdt": "America/Los_Angeles",
     "sf": "America/Los_Angeles",
     "chicago": "America/Chicago",
-    "cst": "America/Chicago",     # US Central
+    "cst": "America/Chicago",
     "sydney": "Australia/Sydney",
     "aest": "Australia/Sydney",
     "melbourne": "Australia/Sydney",
@@ -125,7 +124,6 @@ def local_tz_name():
 
 
 def resolve_tz(name, aliases):
-    """Resolve a timezone name/alias to a ZoneInfo object."""
     lookup = name.lower().strip()
 
     if lookup in aliases:
@@ -212,7 +210,6 @@ def format_time(dt, reference_date=None):
 
 
 def convert_time(time_str, from_tz_name, to_tz_names, aliases):
-    """Convert a specific time from one timezone to others."""
     from_tz = resolve_tz(from_tz_name, aliases)
     if not from_tz:
         return f"Unknown timezone: {from_tz_name}"
@@ -239,7 +236,6 @@ def convert_time(time_str, from_tz_name, to_tz_names, aliases):
 
 
 def now_in(tz_names, aliases):
-    """Show current time in multiple timezones."""
     results = []
     for tz_name in tz_names:
         tz = resolve_tz(tz_name, aliases)
@@ -252,7 +248,6 @@ def now_in(tz_names, aliases):
 
 
 def time_diff(tz1_name, tz2_name, aliases):
-    """Show the current time difference between two timezones."""
     tz1 = resolve_tz(tz1_name, aliases)
     tz2 = resolve_tz(tz2_name, aliases)
     if not tz1:

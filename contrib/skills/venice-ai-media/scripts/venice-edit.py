@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Edit images via Venice AI Image Edit API."""
-
 import argparse
 import datetime as dt
 import io
@@ -34,10 +32,6 @@ def edit_image_from_file(
     aspect_ratio: str | None = None,
     safe_mode: bool = True,
 ) -> bytes:
-    """
-    Edit an image via Venice API using multipart file upload.
-    Returns raw image bytes.
-    """
     boundary = "----VeniceEditBoundary"
     
     image_data = image_path.read_bytes()
@@ -94,10 +88,6 @@ def edit_image_from_url(
     aspect_ratio: str | None = None,
     safe_mode: bool = True,
 ) -> bytes:
-    """
-    Edit an image via Venice API using a URL.
-    Returns raw image bytes.
-    """
     payload = {
         "image": image_url,
         "prompt": prompt,

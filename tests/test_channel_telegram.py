@@ -1,5 +1,3 @@
-"""Tests for contrib/channel_telegram.py outbound sends."""
-
 import logging
 import sys
 from pathlib import Path

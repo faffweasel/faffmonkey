@@ -18,7 +18,6 @@ Usage:
 import sys
 
 # --- Ingredient density table ---
-# Standard unit conversion factors are public-domain facts.
 # Ingredient weights are approximate grams per US cup (236.588 ml);
 # product type, preparation and packing affect the result.
 INGREDIENT_CATEGORIES = {
@@ -129,7 +128,6 @@ INGREDIENTS = {
     for name, grams in items.items()
 }
 
-# Ingredient aliases — normalise common names
 INGREDIENT_ALIASES = {
     "plain flour": "flour", "plain-flour": "flour", "ap flour": "ap-flour",
     "self-raising flour": "flour", "self-rising flour": "flour",
@@ -160,7 +158,6 @@ INGREDIENT_ALIASES = {
 
 
 def normalise_ingredient(name):
-    """Normalise ingredient name to table key."""
     n = name.lower().strip().replace("_", " ")
     if n in INGREDIENT_ALIASES:
         return INGREDIENT_ALIASES[n]
@@ -173,6 +170,7 @@ def normalise_ingredient(name):
 
 
 # --- Standard unit conversions ---
+# Standard unit conversion factors are public-domain facts.
 
 CONVERSIONS = {
     # Distance
@@ -240,7 +238,6 @@ CONVERSIONS = {
     ("kmh", "knots"): lambda x: x / 1.852,
 }
 
-# Unit aliases
 ALIASES = {
     "celsius": "c", "fahrenheit": "f", "kelvin": "k",
     "kilometers": "km", "kilometres": "km", "miles": "mi",
@@ -351,7 +348,6 @@ def convert(value, from_unit, to_unit):
 
 
 def list_ingredients() -> None:
-    """Print all known ingredients grouped by category."""
     for cat, items in INGREDIENT_CATEGORIES.items():
         print(f"\n{cat}:")
         for item, grams in items.items():
@@ -412,7 +408,6 @@ if __name__ == "__main__":
             f = normalise(from_unit)
             t = normalise(to_unit)
 
-            # Hint: maybe they meant an ingredient conversion?
             if (f in VOLUME_UNITS and t in WEIGHT_UNITS) or (f in WEIGHT_UNITS and t in VOLUME_UNITS):
                 print(f"No direct {f} → {t} conversion (need ingredient density).")
                 print(f"Try: convert.py {value} {from_unit} {to_unit} flour")

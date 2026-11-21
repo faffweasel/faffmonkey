@@ -139,7 +139,6 @@ def main() -> int:
     last_state = state.get("last_state", "dry")
     new_state = "wet" if wet else "dry"
     if new_state != last_state:
-        # State first, then the trigger.
         skill_data.mkdir(parents=True, exist_ok=True)
         state_path.write_text(json.dumps({**state, "last_state": new_state}, indent=2) + "\n")
     if wet and last_state == "dry":

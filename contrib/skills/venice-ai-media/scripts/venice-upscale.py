@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Upscale images via Venice AI Image Upscale API."""
-
 import argparse
 import base64
 import datetime as dt
@@ -31,10 +29,6 @@ def upscale_image_from_file(
     enhance_creativity: float | None = None,
     replication: float | None = None,
 ) -> bytes:
-    """
-    Upscale an image via Venice API using multipart file upload.
-    Returns raw image bytes.
-    """
     boundary = "----VeniceUpscaleBoundary"
     
     parts = []

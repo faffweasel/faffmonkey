@@ -239,10 +239,10 @@ class OpenAICompatProvider:
         if raw_tool_calls:
             tool_calls = []
             for tc in raw_tool_calls:
-                # Nothing here may raise. dispatch does `call.arguments |
-                # {...}`, and the assistant message carrying the tool call is
-                # persisted before dispatch, so a malformed call that raised
-                # would leave an orphaned call that breaks every later request.
+                # Nothing here may raise. A call that is not an object or has
+                # no function object is dropped, and non-object arguments
+                # become {}, each with a warning, so the rest of the response
+                # is kept.
                 if not isinstance(tc, dict):
                     logger.warning("dropping non-object tool call: %r", tc)
                     continue

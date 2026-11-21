@@ -461,7 +461,9 @@ class TestSchemeAllowlist:
 
 
 class TestMalformedToolCalls:
-    """Tool-call arguments that are not a dict are rejected, not merged with `|`."""
+    """Tool-call arguments that are not a dict become {} and the call is
+    kept; a call that is not an object or has no function object is
+    dropped."""
 
     def _parse(self, tool_calls):
         provider = OpenAICompatProvider("http://localhost:11434/v1")

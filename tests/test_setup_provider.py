@@ -143,7 +143,8 @@ class TestAppendEnvVar:
 
         _append_env_var(env, "KEY", value)
 
-        # Single quotes are literal; double quotes escape backslash, quote and dollar.
+        # Inside single quotes only \' is an escape; double quotes escape
+        # backslash, quote and dollar.
         assert env.read_text() == existing + expected_line
         assert read_compose_env(env, "KEY") == value
 

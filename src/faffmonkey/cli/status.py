@@ -1,5 +1,3 @@
-"""faff status — runtime state at a glance."""
-
 import json
 import os
 from pathlib import Path

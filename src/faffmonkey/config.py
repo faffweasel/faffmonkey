@@ -221,7 +221,7 @@ class CompactionConfig:
 
 @dataclass
 class DailyNoteConfig:
-    """How often the loop asks the cheap model for a daily-log note.
+    """How often the loop asks for a daily-log note.
 
     Whichever comes first: this many user turns since the last note, or
     this many minutes since it. Nothing fires while nobody is talking.
@@ -494,8 +494,8 @@ def _parse_compaction(raw: dict | None) -> CompactionConfig:
     if not isinstance(threshold, (int, float)) or not (0 < threshold < 1):
         raise ConfigError("compaction threshold must be between 0 and 1 (exclusive)")
     protect_last_n = raw.get("protect_last_n", defaults.protect_last_n)
-    # 0 would index one past the end of the message list on every
-    # compaction, so require at least 1.
+    # 0 would protect no messages, so compaction would summarise the whole
+    # history. At least 1 is required.
     if not isinstance(protect_last_n, int) or isinstance(protect_last_n, bool) or protect_last_n < 1:
         raise ConfigError("compaction protect_last_n must be a positive integer")
     hard_message_limit = raw.get("hard_message_limit", defaults.hard_message_limit)

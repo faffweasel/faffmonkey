@@ -321,8 +321,6 @@ class TestPoke:
         assert item["text"]
 
 
-# -- triggers loading --
-
 class TestLoadTriggers:
     def test_returns_none_when_missing(self, tmp_path):
         assert _load_triggers(tmp_path) is None

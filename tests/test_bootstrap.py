@@ -1161,7 +1161,8 @@ class TestConcurrentQueueWrites:
         assert all(item["priority"] == "normal" for item in result)
 
     def test_concurrent_load_and_mutate_no_corruption(self, tmp_path):
-        """What the skill's done action does, against readers."""
+        """Bootstrap loads running alongside the skill's done action lose
+        neither items nor done marks."""
         queue_path = self._pending(tmp_path, 10, priority="normal")
         errors: list[Exception] = []
 

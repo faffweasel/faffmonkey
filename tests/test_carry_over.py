@@ -264,7 +264,7 @@ class TestClear:
 
 
 class TestDone:
-    """Nothing resolves an item except done.
+    """Only done and clear resolve an item.
 
     Clearing items after the agent's first successful reply would empty
     the list whether or not anything had been done about them.

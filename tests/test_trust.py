@@ -129,12 +129,12 @@ class TestCaseSensitiveAlwaysTrusted:
         (workspace / "soul.md").write_text("fake soul via case trick")
 
         # Both filesystem outcomes are pinned, so a regression returning
-        # trusted=True fails on Linux (the deploy platform) as well as macOS.
+        # trusted=True fails on Linux as well as macOS.
         case_insensitive = (workspace / "SOUL.md").exists()
         result = read_and_check_trust("SOUL.md", workspace)
         if case_insensitive:
-            # macOS resolves the path to the lowercase file, so the read
-            # succeeds and must not carry trust.
+            # A case-insensitive filesystem resolves the path to the
+            # lowercase file, so the read succeeds and must not carry trust.
             assert result is not None
             assert result.trusted is False
         else:

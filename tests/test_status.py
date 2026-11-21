@@ -1,5 +1,3 @@
-"""Tests for faff status."""
-
 import json
 from pathlib import Path
 

@@ -143,12 +143,6 @@ _OLD_HEARTBEAT_PROMPTS = frozenset({
 
 
 def _migrate_heartbeat_job(workspace: Path) -> None:
-    """Set non-agent heartbeat jobs to agent sessions.
-
-    Change the exact hourly schedule to every five minutes and replace
-    recognised default prompts. Preserve other schedules and prompts;
-    leave existing agent-session jobs unchanged.
-    """
     from faffmonkey.runtime.scheduler import HEARTBEAT_PROMPT
 
     jobs_path = workspace / "config" / "jobs.json"
@@ -209,9 +203,6 @@ def _remove_rotate_session_jobs(workspace: Path) -> None:
 
 
 def _migrate_heartbeat_file(workspace: Path) -> None:
-    """Replace HEARTBEAT.md checklists containing both recognised default
-    markers. Leave other matching checklists unchanged and print guidance.
-    """
     path = workspace / "HEARTBEAT.md"
     if path.is_symlink():
         return

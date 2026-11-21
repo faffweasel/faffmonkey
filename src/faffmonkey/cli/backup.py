@@ -132,8 +132,8 @@ def run_backup(base: Path) -> int:
 def run_restore(base: Path, name: str, force: bool = False) -> int:
     """Restore a snapshot over the data root.
 
-    The existing data is snapshotted first, so a restore of the wrong
-    tarball is itself recoverable.
+    The existing data is snapshotted first unless force is given, so a
+    restore of the wrong tarball is itself recoverable.
     """
     state_dir = base / "state"
     backups_dir = base / "backups"

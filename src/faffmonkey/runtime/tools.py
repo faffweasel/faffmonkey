@@ -805,7 +805,8 @@ class ToolRegistry:
         # Belt and braces for the provider's own coercion: a tool call
         # rehydrated from history could still carry a non-object, and
         # `call.arguments | {...}` below raises TypeError on one. An error
-        # result lets the model correct itself; an exception kills the turn.
+        # result lets the model correct itself; an exception reaches the
+        # model only as its raw message.
         if not isinstance(call.arguments, dict):
             return ToolResult(
                 id=call.id,
@@ -968,9 +969,8 @@ class ToolRegistry:
                 break
 
     def _handle_file_list(self, args: dict) -> ToolResult:
-        """Directory listing without a shell: shell_exec is denied under
-        faff run, where no one can answer an ask, so this is how the agent
-        over a channel finds the names file_read can open."""
+        """Directory listing without a shell, so the agent can find the
+        names file_read opens without asking to run shell_exec."""
         call_id = args["_call_id"]
         path_str = args.get("path", ".")
         if not isinstance(path_str, str) or not path_str:
@@ -1224,7 +1224,8 @@ class ToolRegistry:
 
     def _writable(self, call_id: str, path_str: str, resolved: Path) -> ToolResult | None:
         """The refusals shared by every tool that creates, changes or
-        removes a workspace path. None means go ahead."""
+        removes a workspace path, except shell_exec and skill_invoke. None
+        means go ahead."""
         if (self._workspace / path_str).is_symlink():
             return ToolResult(id=call_id, content=f"path rejected: {self._wrap_output(path_str)} is a symlink", is_error=True)
 

@@ -164,7 +164,7 @@ def _redact_url_credentials(text: str) -> str:
 
 
 def redact(text: str) -> str:
-    """Remove secrets, and change nothing else.
+    """Remove secrets and invisible characters, and change nothing else.
 
     No whitespace collapsing and no reflow: this runs on every outbound
     message and every stored tool result, and code, logs and tables must

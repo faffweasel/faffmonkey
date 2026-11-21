@@ -1,5 +1,3 @@
-"""Discord channel via discord.py. Contrib extension."""
-
 import asyncio
 import io
 import json
@@ -317,8 +315,8 @@ class DiscordChannel:
         if self._client is None or self._loop is None:
             raise RuntimeError("discord is not connected")
         target = self._target(message.group_id)
-        # Leave only unconfirmed parts in the message, so a retained cron
-        # delivery can resume after a partial send.
+        # Leave only unconfirmed text and attachments in the message, so a
+        # retained cron delivery can resume after a partial send.
         chunks = _split_message(message.text)
         for index, chunk in enumerate(chunks):
             asyncio.run_coroutine_threadsafe(

@@ -1,5 +1,3 @@
-"""Tests for contrib/channel_discord.py."""
-
 import logging
 import sys
 from unittest.mock import MagicMock

@@ -46,7 +46,6 @@ def _fetch(url):
 
 
 def _parse_feed(data):
-    """Extract structured info from a /feed/ response."""
     d = data.get("data", {})
     if isinstance(d, str):
         return {"error": d}
@@ -95,7 +94,6 @@ def search_stations(keyword):
 
 
 def get_aqi(city_or_id):
-    """Get current AQI for a city name. Returns structured dict."""
     data = _fetch(f"{BASE}/feed/{urllib.request.quote(city_or_id)}/")
     if "error" in data:
         return data
@@ -103,7 +101,6 @@ def get_aqi(city_or_id):
 
 
 def get_aqi_by_id(station_uid):
-    """Get current AQI for a specific station by its numeric UID."""
     data = _fetch(f"{BASE}/feed/@{station_uid}/")
     if "error" in data:
         return data
@@ -184,7 +181,6 @@ def _load_location():
 
 
 def _pin_path():
-    """Where the pinned station lives: the skill's data directory."""
     data_dir = os.environ.get("SKILL_DATA", "")
     if not data_dir:
         workspace = os.environ.get("WORKSPACE", "")
@@ -315,7 +311,6 @@ def get_forecast(city_or_id):
 
 
 def aqi_description(value):
-    """Human-readable AQI level."""
     if value is None:
         return "unknown"
     try:
@@ -368,7 +363,6 @@ def _print_multi(result):
 
 
 def _format_pollutants(pollutants):
-    """Format pollutant dict for display."""
     if not pollutants:
         return ""
     labels = {"pm25": "PM2.5", "pm10": "PM10", "o3": "O₃", "no2": "NO₂", "co": "CO", "so2": "SO₂"}

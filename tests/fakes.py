@@ -32,7 +32,6 @@ def inbound(
     attachments: list[Path] | None = None,
     group_id: str | None = None,
 ) -> InboundMessage:
-    """An InboundMessage with the boilerplate filled in."""
     return InboundMessage(
         sender_id=sender_id,
         text=text,

@@ -10,7 +10,6 @@ logger = logging.getLogger(__name__)
 
 
 def _exact_name_exists(directory: Path, name: str) -> bool:
-    """Check that a file with exactly this name (case-sensitive) exists."""
     try:
         return name in os.listdir(directory)
     except OSError:

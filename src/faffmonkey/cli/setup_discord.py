@@ -17,7 +17,6 @@ from faffmonkey.cli.setup_provider import (
 
 
 def _validate_token(token: str) -> bool:
-    """Check the bot token against Discord before writing it."""
     req = urllib.request.Request(
         "https://discord.com/api/v10/users/@me",
         headers={

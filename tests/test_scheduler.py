@@ -522,8 +522,6 @@ class TestCronMatching:
         assert not _matches_cron(dt_15, fields)
 
 
-# -- timezone & DST --
-
 class TestTimezone:
     def test_next_fire_in_user_timezone(self):
         fields = parse_cron("0 7 * * *")
@@ -593,8 +591,6 @@ class TestTimezone:
         assert result.tzinfo == tz
 
 
-# -- stale ack detection --
-
 class TestStaleAck:
     def test_pattern_only_at_start(self) -> None:
         """An acknowledgement pattern only counts at the start of a short reply."""
@@ -622,8 +618,6 @@ class TestStaleAck:
         assert _is_stale_ack("ON IT!") is True
         assert _is_stale_ack("CHECKING") is True
 
-
-# -- NO_REPLY suppression --
 
 class TestNoReply:
     def test_no_reply_suppresses_delivery(self, tmp_path):
@@ -708,8 +702,6 @@ class TestNoReply:
         channel.send.assert_not_called()
 
 
-# -- backoff state machine --
-
 class TestBackoff:
     def test_initial_state(self):
         bs = BackoffState()
@@ -748,8 +740,6 @@ class TestBackoff:
         bs.record_failure()
         assert bs.next_retry_after <= before + BACKOFF_STEPS[-1] + 1
 
-
-# -- one-shot delete --
 
 class TestOneShotDelete:
     def test_noop_if_missing(self, tmp_path):
@@ -893,8 +883,6 @@ class TestRecentCronRuns:
         assert recent_cron_runs(tmp_path)[0].tokens == {}
 
 
-# -- load_jobs --
-
 class TestLoadJobs:
     def test_loads_valid_jobs(self, tmp_path):
         workspace = tmp_path / "workspace"
@@ -1018,8 +1006,6 @@ class TestLoadJobs:
         assert "invalid skill name" in caplog.text
 
 
-# -- session modes --
-
 class TestSessionModes:
     def _make_scheduler(self, tmp_path, provider_response="test output"):
         config = _make_config()
@@ -1067,8 +1053,6 @@ class TestSessionModes:
         provider.complete.assert_called_once()
 
 
-# -- session=none timeout --
-
 class TestRunNoneTimeout:
     def test_hung_skill_does_not_block_indefinitely(self, tmp_path):
         workspace = tmp_path / "workspace"
@@ -1087,8 +1071,6 @@ class TestRunNoneTimeout:
             with pytest.raises(RuntimeError, match="boom"):
                 _run_none(job, workspace)
 
-
-# -- stale ack re-prompt --
 
 class TestStaleAckReprompt:
     def test_reprompts_on_stale_ack(self, tmp_path):
@@ -1123,8 +1105,6 @@ class TestStaleAckReprompt:
         assert result.status == "success"
         assert provider.complete.call_count == 2
 
-
-# -- scheduler tick --
 
 class TestSchedulerTick:
     def test_skips_disabled_job(self, tmp_path):
@@ -1187,8 +1167,6 @@ class TestSchedulerTick:
         assert len(remaining) == 0
 
 
-# -- preflight --
-
 class TestPreflight:
     def test_preflight_caches(self):
         clear_preflight_cache()
@@ -1206,8 +1184,6 @@ class TestPreflight:
         with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("refused")):
             assert provider_preflight("http://localhost:99999/v1") is False
 
-
-# -- empty response retry --
 
 class TestRetireMainSession:
     def test_failed_replacement_keeps_original_session_active(self, tmp_path):
@@ -1663,8 +1639,6 @@ class TestCronJobIdValidation:
         assert "Invalid job ID" in out
 
 
-# -- cron injection scanning --
-
 class TestCronInjectionScanning:
     def test_injection_pattern_caught_before_send(self, tmp_path):
         config = _make_config()
@@ -1702,8 +1676,6 @@ class TestCronInjectionScanning:
         assert "[WARNING: cron response flagged:" in sent_text
         assert "[REDACTED:" in sent_text
 
-
-# -- delivered cron output enters the conversation --
 
 class TestCronDeliveryEntersTheConversation:
     def _scheduler(self, tmp_path, text):
@@ -1812,9 +1784,9 @@ class TestCronDeliveryEntersTheConversation:
 
 
 class TestDeliverToLastChannel:
-    """A job can say "last" and follow the conversation, rather than
-    delivering to whichever channel's wizard ran first while the user
-    talks on the other."""
+    """A job delivering to "last" goes to the channel the user last spoke
+    on, remembered across a restart; with none recorded, or one not
+    running, it falls back to a running channel."""
 
     def _scheduler(self, tmp_path, channels):
         workspace = tmp_path / "workspace"
@@ -2015,8 +1987,6 @@ class TestMainSessionLock:
         assert _try_main_session_lock_from_thread(state_dir) is True
 
 
-# -- session lock prevents split messages --
-
 class TestSessionLockPreventsRace:
     def test_session_writes_hold_the_lock(self, tmp_path):
         """Assistant and tool messages reach the store while the lock is held."""
@@ -2074,8 +2044,6 @@ class TestSessionLockPreventsRace:
             store.close()
 
 
-# -- provider timeout --
-
 class TestProviderTimeout:
     def test_timeout_fires_and_logs_error(self, tmp_path):
         config = _make_config()
@@ -2132,8 +2100,6 @@ class TestProviderTimeout:
             release.set()
 
 
-# -- cron field range validation --
-
 class TestCronFieldRange:
     def test_minute_99_rejected(self):
         with pytest.raises(ValueError, match="out of range"):
@@ -2173,8 +2139,6 @@ class TestCronFieldRange:
         result = _parse_field("59", 0, 59)
         assert result == {59}
 
-
-# -- missing id skipped, others still load --
 
 class TestMissingJobId:
     def test_entry_without_id_skipped(self, tmp_path):
@@ -2216,8 +2180,6 @@ class TestMissingJobId:
         assert len(jobs) == 1
         assert jobs[0].id == "good-job"
 
-
-# -- stop() wakes scheduler immediately --
 
 class TestShutdownDrain:
     def test_stop_wakes_immediately(self):
@@ -2687,8 +2649,6 @@ class TestJobsChangeDetection:
         channel.send.assert_not_called()
 
 
-# -- strict job_id validation --
-
 class TestStrictJobIdValidation:
     def test_control_characters_rejected(self, tmp_path):
         workspace = tmp_path / "workspace"
@@ -2736,8 +2696,6 @@ class TestStrictJobIdValidation:
         jobs = load_jobs(workspace)
         assert len(jobs) == 0
 
-
-# -- cron step upper bound --
 
 class TestCronStepUpperBound:
     def test_step_larger_than_field_range_rejected(self):
@@ -2835,8 +2793,6 @@ class TestHeartbeatWakePrompt:
         assert path.read_text() == original
 
 
-# -- SessionStore constructed inside try block --
-
 class TestSessionStoreConstructionGuard:
     def test_constructor_error_does_not_leak(self, tmp_path):
         config = _make_config()
@@ -2873,8 +2829,6 @@ class TestSessionStoreConstructionGuard:
 
         mock_store.close.assert_called_once()
 
-
-# -- _is_stale_ack respects configured ack_max_chars --
 
 class TestStaleAckConfigured:
     def test_custom_ack_max_chars(self):
@@ -2926,8 +2880,6 @@ class TestStaleAckConfigured:
         assert provider.complete.call_count == 2
 
 
-# -- log rotation --
-
 class TestLogRotation:
     """Cron log retention limits both entry age and entry count."""
 
@@ -2975,8 +2927,6 @@ class TestLogRotation:
         lines = log_path.read_text().strip().split("\n")
         assert len(lines) == 5
 
-
-# -- shutdown waits for in-flight job --
 
 class TestShutdownWaitsForJob:
     def test_stop_and_wait_blocks_until_job_finishes(self):
@@ -3309,8 +3259,6 @@ class TestAgentSession:
         assert "uncensored-model" in seen_models
         assert "regular-model" not in seen_models
 
-
-# -- the fire decision --
 
 class TestFireDecision:
     """A scheduled fire runs on the first eligible tick, once."""

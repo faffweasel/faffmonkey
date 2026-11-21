@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Generate images via Venice AI Image API."""
-
 import argparse
 import base64
 import datetime as dt
@@ -35,7 +33,6 @@ def slugify(text: str) -> str:
 
 
 def pick_prompts(count: int) -> list[str]:
-    """Generate random creative prompts."""
     subjects = [
         "a Venetian canal at golden hour",
         "a cyberpunk market street",
@@ -69,7 +66,6 @@ def pick_prompts(count: int) -> list[str]:
 
 
 def list_styles(api_key: str) -> list[str]:
-    """Fetch available image styles from Venice API."""
     data = api_json("/image/styles", api_key=api_key, timeout=30)
     return data.get("data", [])
 
