@@ -113,6 +113,10 @@ class TestRedactionPatterns:
         text = "Hello, this is a normal message with no secrets."
         assert redact(text) == text
 
+    def test_preserves_narrow_no_break_space(self) -> None:
+        text = "10\u202f000"
+        assert redact(text) == text
+
     def test_multiple_secrets_in_one_string(self):
         text = "key1=sk-aaaabbbbccccddddeeeefffff key2=ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijkl"
         result = redact(text)

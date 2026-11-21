@@ -31,6 +31,13 @@ class TestStripInvisible:
         ("a⁥b", "ab"),
         ("a​‌‍b", "ab"),
         ("a؜b", "ab"),
+        ("a\u2028b", "ab"),
+        ("a\u2029b", "ab"),
+        ("a\u202ab", "ab"),
+        ("a\u202bb", "ab"),
+        ("a\u202cb", "ab"),
+        ("a\u202db", "ab"),
+        ("a\u202eb", "ab"),
     ])
     def test_strips(self, raw, expected):
         assert strip_invisible(raw) == expected
@@ -41,6 +48,10 @@ class TestStripInvisible:
 
     def test_preserves_common_unicode(self):
         text = "café naïve üöä"
+        assert strip_invisible(text) == text
+
+    def test_preserves_narrow_no_break_space(self) -> None:
+        text = "10\u202f000"
         assert strip_invisible(text) == text
 
 

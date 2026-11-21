@@ -12,7 +12,7 @@ _INVISIBLE = re.compile(
     '\u2060-\u2064'  # word joiner, invisible times/separator/plus
     '\u2065'         # reserved
     '\u00ad'         # soft hyphen
-    '\u2028-\u202f'  # line/paragraph separators, embedding controls
+    '\u2028-\u202e'  # line/paragraph separators, bidi embedding/override controls
     '\u2066-\u2069'  # bidi isolates
     '\u034f'         # combining grapheme joiner
     '\u180e'         # Mongolian Vowel Separator
