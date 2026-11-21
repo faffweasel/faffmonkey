@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+import pytest
 
 from faffmonkey.cli.status import run_status
 
@@ -31,28 +32,29 @@ class TestStatus:
         assert "openrouter" in out
         assert "gemini-2.5-flash" in out
 
-    def test_no_goal(self, tmp_path, capsys):
+    @pytest.mark.parametrize("leftover", [None, '{"goal": "Build the thing"}', '{broken'])
+    def test_status_ignores_goal_leftovers(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], leftover: str | None,
+    ) -> None:
+        """Status has no goal output whether leftover state is absent, valid or malformed."""
         state_dir = tmp_path / "state"
         state_dir.mkdir()
         workspace = tmp_path / "workspace"
         workspace.mkdir()
+        goal_file = workspace / "skills-data" / "goal" / "current.json"
+        if leftover is not None:
+            goal_file.parent.mkdir(parents=True)
+            goal_file.write_text(leftover)
         _make_config(state_dir)
 
         run_status(state_dir, workspace)
-        assert "Active goal: none" in capsys.readouterr().out
-
-    def test_with_goal(self, tmp_path, capsys):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        goal_dir = workspace / "skills-data" / "goal"
-        goal_dir.mkdir(parents=True)
-        (goal_dir / "current.json").write_text(json.dumps({"goal": "Build the thing"}))
-        _make_config(state_dir)
-
-        run_status(state_dir, workspace)
-        assert "Build the thing" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "goal" not in out.lower()
+        assert "Build the thing" not in out
+        assert "Model config:" in out
+        assert "Last heartbeat tick:" in out
+        if leftover is not None:
+            assert goal_file.read_text() == leftover
 
     def test_cron_runs(self, tmp_path, capsys):
         state_dir = tmp_path / "state"

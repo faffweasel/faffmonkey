@@ -50,7 +50,7 @@ and run `docker compose up -d`.
 | `./bin/faff setup telegram\|discord\|search\|voice` | Install a contrib extension and write its config (host only) |
 | `faff chat` | Interactive terminal session |
 | `faff run` | Channels plus scheduler; what the container runs |
-| `faff status` | Model slots, active goal, last heartbeat, last ten cron runs |
+| `faff status` | Model slots, last heartbeat, last ten cron runs |
 | `faff doctor` | Check everything; exits non-zero on a red |
 | `faff cron list` | Jobs with next fire time |
 | `faff cron run <id>` | Run a job now and print its output. Never delivers to a channel |
@@ -105,9 +105,8 @@ serialised by the same lock.
 ### Slash commands
 
 Handled directly by the runtime on every channel and in `faff chat`.
-`/new` may call a model to note the conversation in today's log,
-`/compact` may call models to save and summarise context, and `/goal`
-starts model-driven execution.
+`/new` may call a model to note the conversation in today's log, and
+`/compact` may call models to save and summarise context.
 Telegram registers them as the bot's command menu at startup.
 In `faff chat`, `/new` and `/clear` start a new main session, so Telegram
 and Discord move to it too.
@@ -125,7 +124,6 @@ and Discord move to it too.
 | `/compact` | Compact the context now |
 | `/skill <name> [action] [args]` | Read a SKILL.md, or run an action directly |
 | `/cron` | List cron jobs with status and next fire time; `/cron history <job-id>` shows recent runs. No model call, so it works even when the model is what you are debugging |
-| `/goal <text>` | Start an autonomous goal; `/goal status` checks, `/goal stop` ends it |
 
 `/retry` removes the final reply from the stored conversation and asks
 for a new answer; the old reply stays visible in the chat. The turn's

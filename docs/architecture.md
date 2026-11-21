@@ -784,17 +784,6 @@ Tarballs in `$FAFF_HOME/backups/` hold `sessions.db` as it was when taken.
 and prunes only these prefixed tarballs. Other tarballs stay until the
 operator deletes them.
 
-### Goal loop
-
-`/goal <text>` starts lightweight autonomous execution: each turn
-re-injects the goal, a `GOAL_DONE` token stops the loop, a turn budget
-(default 20) bounds it, and user input preempts.
-A waiting approval request in the goal's conversation pauses goal turns
-without spending the turn budget. Channel messages are still handled,
-including `/approve`, `/decline` and `/goal stop`. The goal resumes when
-the request is answered on any channel or process sharing the conversation,
-or ended by rollover, `/new` or `/clear`.
-
 ## Seams and wiring
 
 A seam is a typed `Protocol` in `src/faffmonkey/seams/` that abstracts
@@ -1330,9 +1319,9 @@ Defence in depth, from the outside in:
    and pinned, cloud metadata hostnames blocked.
 9. **Redaction** (`runtime/redaction.py`): every tool result is
    redacted before it is stored or sent to the model, and every
-   message before it reaches a channel (replies, goal updates, cron
-   deliveries). Redaction covers text; a file a skill attaches to a
-   reply is sent as it is. Everything capture and
+   message before it reaches a channel (replies, cron deliveries).
+   Redaction covers text; a file a skill attaches to a reply is sent as it
+   is. Everything capture and
    rollover send to the memory model, including the conversation and
    the logs and files they read,
    is redacted, so a key pasted into chat does not reach memory files.
@@ -1431,7 +1420,7 @@ See Operating for the [CLI reference](operating.md#command-reference)
 and [slash commands](operating.md#slash-commands).
 
 Slash commands are dispatched directly by the runtime. Their handlers
-may call models for memory capture, compaction or goal execution.
+may call models for memory capture or compaction.
 Telegram registers them as the bot's command menu and strips the
 `@botname` suffix used in groups.
 

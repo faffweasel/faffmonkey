@@ -1,26 +1,9 @@
 import json
-import os
 from pathlib import Path
 
 from faffmonkey.config import load_config
 from faffmonkey.runtime.redaction import redact
 from faffmonkey.runtime.scheduler import recent_cron_runs, render_timestamp
-
-
-def _process_alive(pid: int) -> bool:
-    """Whether pid is still running. Signal 0 checks without delivering."""
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        # Exists, owned by someone else. Still alive.
-        return True
-    except OSError:
-        return False
-    return True
 
 
 def run_status(state_dir: Path, workspace_dir: Path) -> None:
@@ -36,29 +19,6 @@ def run_status(state_dir: Path, workspace_dir: Path) -> None:
     print("Model config:")
     for slot, mc in config.models.items():
         print(f"  {slot}: {mc.provider} ({mc.model})")
-    print()
-
-    goal_path = workspace_dir / "skills-data" / "goal" / "current.json"
-    if goal_path.exists():
-        try:
-            goal = json.loads(goal_path.read_text())
-            goal_text = goal.get("goal", "(no text)")
-            # A goal file outlives the process that wrote it, so check the
-            # pid before reporting the goal as active.
-            pid = goal.get("pid")
-            if isinstance(pid, int) and not _process_alive(pid):
-                print(f"Interrupted goal: {redact(goal_text)}")
-                print(
-                    f"  The process running it (pid {pid}) is gone. It was "
-                    f"not resumed. Restart it with /goal, or clear it by "
-                    f"deleting {goal_path}."
-                )
-            else:
-                print(f"Active goal: {redact(goal_text)}")
-        except (json.JSONDecodeError, OSError):
-            print("Active goal: (error reading goal file)")
-    else:
-        print("Active goal: none")
     print()
 
     # Clean heartbeat ticks are not logged, so the log's last row is the

@@ -62,7 +62,7 @@ src/faffmonkey/
 ├── config.py          ← load config.json, model routing, resolve_model()
 ├── wiring.py          ← single point: reads config, exports live seam instances
 ├── runtime/
-│   ├── loop.py        ← main agent loop, tool dispatch, goal check
+│   ├── loop.py        ← main agent loop, tool dispatch
 │   ├── session.py     ← SQLite session store (WAL mode)
 │   ├── bootstrap.py   ← system prompt assembly from workspace files
 │   ├── tokens.py      ← token counting heuristic and budget checking
@@ -70,7 +70,6 @@ src/faffmonkey/
 │   ├── skills.py      ← skill scanning, loading, invocation
 │   ├── scheduler.py   ← in-process cron (TZ-aware)
 │   ├── compaction.py  ← context summarisation pipeline
-│   ├── goal.py        ← goal loop (GOAL_DONE token, turn budget)
 │   ├── rollover.py    ← nightly rollover: chunks, memory edits, retirement
 │   ├── blocklist.py   ← hardline command blocklist
 │   ├── redaction.py   ← outbound secret stripping

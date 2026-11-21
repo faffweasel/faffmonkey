@@ -26,12 +26,6 @@ from faffmonkey.config import (
 )
 from faffmonkey.runtime.bootstrap import BootstrapResult, with_style_reminder, with_system_prompt
 from faffmonkey.runtime.compaction import PromptUsage
-from faffmonkey.runtime.goal import (
-    GoalState,
-    check_goal_done,
-    handle_goal_command,
-    make_continuation_prompt,
-)
 from faffmonkey.runtime.ingest import flag_response, scan_patterns, strip_invisible
 from faffmonkey.runtime.redaction import redact
 from faffmonkey.runtime.retry import provider_complete_with_timeout, retry_with_fallback, run_with_timeout
@@ -84,7 +78,6 @@ SLASH_COMMANDS = {
     "/compact": "force compaction now",
     "/skill": "invoke a skill: /skill <name>",
     "/cron": "list cron jobs, or /cron history <job-id>",
-    "/goal": "start, check, or stop an autonomous goal",
 }
 
 
@@ -537,7 +530,6 @@ class AgentLoop:
         self._turn_start: float = time.monotonic()
         self._last_activity: float = self._turn_start
         self._turn_attachments: list[Path] = []
-        self._goal: GoalState | None = None
         self._session_lock = session_lock
         self._on_activity = on_activity
         self._abandoned_threads: int = 0
@@ -730,8 +722,7 @@ class AgentLoop:
 
         This runs after the model has already produced a reply. A session
         that is too large is a problem for the next turn; a reply thrown
-        away is a problem now, and on the goal path it would also cancel
-        the active goal.
+        away is a problem now.
         """
         if not (self._store and self._session_id):
             return
@@ -1172,87 +1163,6 @@ class AgentLoop:
             self.resolve_provider, self.config,
         )
 
-    def _goal_state_path(self) -> Path | None:
-        if self._workspace is None:
-            return None
-        return self._workspace / "skills-data" / "goal" / "current.json"
-
-    def _persist_goal(self) -> None:
-        """Mirror goal state to workspace so `faff status` can see it.
-
-        Without the file, an operator checking on a running goal is told
-        there is none and may start a second overlapping one.
-        """
-        path = self._goal_state_path()
-        if path is None:
-            return
-        try:
-            if self._goal is None or not self._goal.active:
-                path.unlink(missing_ok=True)
-                return
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps({
-                "goal": self._goal.text,
-                "channel": self._channel_id,
-                "turns": self._goal.turn_count,
-                "max_turns": self._goal.max_turns,
-                # Whoever is running it: without a pid, a goal file left
-                # behind by a dead process is indistinguishable from a live
-                # one.
-                "pid": os.getpid(),
-            }, indent=2) + "\n")
-        except OSError as e:
-            logger.warning("could not record goal state: %s", e)
-
-    def _handle_goal(self, args: str) -> str:
-        response, new_goal = handle_goal_command(args, self._goal)
-        if new_goal is not None:
-            self._goal = new_goal
-        self._persist_goal()
-        return response
-
-    def _goal_turn(self) -> str | None:
-        if self._goal is None or not self._goal.active:
-            return None
-
-        self._refresh_history()
-        if (self._store is not None and self._session_id is not None
-                and self._store.get_approval(self._session_id) is not None):
-            return None
-
-        if self._goal.turn_count >= self._goal.max_turns:
-            self._goal.active = False
-            self._persist_goal()
-            return (
-                f"Goal budget exhausted ({self._goal.max_turns} turns).\n"
-                f"Goal was: {self._goal.text}"
-            )
-
-        self._turn_arrived_at = datetime.now(timezone.utc)
-        prompt = make_continuation_prompt(self._goal.text)
-        self.history.append(Message(role="user", content=prompt))
-        self._persist_message("user", prompt)
-
-        try:
-            model_config = self._resolve_turn_model("conversation")
-        except ConfigError as e:
-            self._goal.active = False
-            self._persist_goal()
-            return f"Goal aborted: config error: {e}"
-
-        result = self._complete(model_config)
-        self._goal.turn_count += 1
-
-        self._maybe_compact()
-
-        if check_goal_done(result):
-            self._goal.active = False
-            self._persist_goal()
-            return f"{result}\n\nGoal completed in {self._goal.turn_count} turns."
-
-        self._persist_goal()
-        return result
-
     def _refresh_system_prompt(self) -> None:
         """Rebuild the prompt so the agent's clock and memory keep moving.
 
@@ -1364,9 +1274,6 @@ class AgentLoop:
         self._refresh_system_prompt()
         self._refresh_history()
         parts = text.strip().split(None, 1)
-        if parts and parts[0].lower() == "/goal":
-            return self._handle_goal(parts[1] if len(parts) > 1 else "")
-
         if parts and parts[0].lower() in ("/approve", "/decline"):
             answer = self._answer_approval(parts[0].lower() == "/approve")
             if answer is not None:
@@ -1519,27 +1426,6 @@ class AgentLoop:
             self._ensure_db()
             self.channel.start()
             while True:
-                if self._goal is not None and self._goal.active:
-                    msg = self.channel.poll()
-                    if msg is not None and self.channel.is_allowed(msg.sender_id):
-                        self._turn(msg)
-                        continue
-                    try:
-                        with (self._session_lock or nullcontext()):
-                            result = self._goal_turn()
-                    except Exception as e:
-                        logger.exception("goal turn failed on channel %s", self._channel_id)
-                        self._goal.active = False
-                        self._persist_goal()
-                        result = f"Goal stopped: {e}"
-                    if result is not None:
-                        try:
-                            self.channel.send(OutboundMessage(text=redact(result)))
-                        except Exception:
-                            logger.exception("failed to send goal update")
-                            continue
-                        continue
-
                 msg = self.channel.receive()
                 if msg is None:
                     # None means "nothing yet"; only is_closed() ends the

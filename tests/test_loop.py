@@ -18,6 +18,7 @@ from faffmonkey.runtime.bootstrap import BootstrapResult, load_bootstrap
 from faffmonkey.runtime.loop import (
     AgentLoop,
     INACTIVITY_TIMEOUT,
+    SLASH_COMMANDS,
     _cron_health_line,
     _format_status,
     _handle_model,
@@ -99,6 +100,36 @@ class TestSlashCommands:
         assert "/skill" in result
         assert "/approve" in result
         assert "/decline" in result
+        assert "/goal" not in result
+        assert "/goal" not in SLASH_COMMANDS
+
+    @pytest.mark.parametrize("channel_id", ["cli", "telegram", "discord"])
+    @pytest.mark.parametrize("command", ["/goal finish the task", "/goal status", "/goal stop", "/help"])
+    def test_removed_command_and_help_need_no_model(self, channel_id: str, command: str) -> None:
+        """Command replies need no model, and idle channels wait for user input."""
+        provider = _make_provider()
+        channel = FakeChannel(allow_all=True, inbound_queue=[
+            None,
+            InboundMessage(sender_id="u1", text=command, channel_id=channel_id, timestamp=None),
+            None,
+        ])
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider, config=_make_config(),
+            channel=channel, channel_id=channel_id,
+        )
+
+        with patch.object(channel, "poll", side_effect=AssertionError("Use receive()")) as poll:
+            loop.run()
+
+        assert len(channel.sent) == 1
+        if command == "/help":
+            assert "Available commands:" in channel.sent[0].text
+            assert "/goal" not in channel.sent[0].text
+        else:
+            assert channel.sent[0].text == "Unknown command: /goal. Type /help for available commands."
+        provider.complete.assert_not_called()
+        poll.assert_not_called()
+        assert channel.stopped
 
     @pytest.mark.parametrize("outcome", [True, False, RuntimeError("models down")])
     def test_new_captures_once_before_transition(self, outcome):
@@ -3252,51 +3283,6 @@ class TestUsageResetsWithTheSession:
         assert loop.usage_total.total_tokens == 0
 
 
-class TestGoalStateIsVisible:
-    """The goal file faff status reads must actually be written."""
-
-    def _loop(self, tmp_path, provider):
-        return AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=_make_config(),
-            channel=NoopChannel(),
-            workspace=tmp_path,
-            channel_id="telegram",
-        )
-
-    def _goal_file(self, tmp_path):
-        return tmp_path / "skills-data" / "goal" / "current.json"
-
-    def test_starting_a_goal_writes_the_file(self, tmp_path):
-        loop = self._loop(tmp_path, _make_provider("ok"))
-        loop.handle_message("/goal ship the release")
-
-        recorded = json.loads(self._goal_file(tmp_path).read_text())
-        assert recorded["goal"] == "ship the release"
-        assert recorded["channel"] == "telegram"
-
-    def test_stopping_a_goal_removes_the_file(self, tmp_path):
-        loop = self._loop(tmp_path, _make_provider("ok"))
-        loop.handle_message("/goal ship the release")
-        loop.handle_message("/goal stop")
-
-        assert not self._goal_file(tmp_path).exists()
-
-    def test_turn_count_is_kept_current(self, tmp_path):
-        loop = self._loop(tmp_path, _make_provider("still working"))
-        loop.handle_message("/goal ship the release")
-        loop._goal_turn()
-
-        assert json.loads(self._goal_file(tmp_path).read_text())["turns"] == 1
-
-    def test_completed_goal_removes_the_file(self, tmp_path):
-        loop = self._loop(tmp_path, _make_provider("done GOAL_DONE"))
-        loop.handle_message("/goal ship the release")
-        loop._goal_turn()
-
-        assert not self._goal_file(tmp_path).exists()
-
-
 class TestVisionRouting:
     """Images route to the vision slot and persist as paths."""
 
@@ -3687,7 +3673,7 @@ class TestRoomNotice:
     LINE = "This message is from a group chat; everyone in it reads your reply."
 
     def test_only_room_requests_carry_the_notice_and_nothing_stores_it(self, tmp_path):
-        """Each request of a room turn carries the notice once; goal and direct requests and stored history never do."""
+        """Each request of a room turn carries the notice once; direct requests and stored history never do."""
         from tests.fakes import inbound
 
         provider = MagicMock()
@@ -3696,7 +3682,6 @@ class TestRoomNotice:
                 ToolCall(id="read", name="file_read", arguments={}),
             ]),
             CompletionResponse(text="room reply", model="llama3"),
-            CompletionResponse(text="goal reply", model="llama3"),
             CompletionResponse(text="direct reply", model="llama3"),
         ]
         registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
@@ -3709,14 +3694,12 @@ class TestRoomNotice:
         )
 
         loop._turn(inbound("question", channel_id="telegram", group_id="room"))
-        loop._handle_goal("finish the task")
-        loop._goal_turn()
         for history in [loop.history, loop._store.get_history(loop._session_id, include_compacted=True)]:
             assert all(self.LINE not in m.content for m in history)
         loop._turn(inbound("direct question", channel_id="telegram"))
 
         requests = [call.args[0].messages for call in provider.complete.call_args_list]
-        assert [sum(m.content.count(self.LINE) for m in r) for r in requests] == [1, 1, 0, 0]
+        assert [sum(m.content.count(self.LINE) for m in r) for r in requests] == [1, 1, 0]
 
 
 class TestCronCommand:
@@ -4259,158 +4242,6 @@ def _assert_answered_calls(messages: list[Message]) -> None:
             if message.tool_calls:
                 waiting.update(call.id for call in message.tool_calls)
     assert not waiting
-
-
-class TestGoalApprovals:
-    @pytest.fixture
-    def goal_loop(self, tmp_path: Path) -> tuple[AgentLoop, MagicMock]:
-        provider = _make_provider()
-        loop = _approval_loop(tmp_path, provider)
-        loop.handle_message("/goal finish the task")
-        provider.complete.return_value = CompletionResponse(model="llama3", text="", tool_calls=[
-            ToolCall(id="ask", name="shell_exec", arguments={"command": "echo approved"}),
-        ])
-        provider.complete.side_effect = [
-            provider.complete.return_value,
-            CompletionResponse(model="llama3", text="done GOAL_DONE"),
-        ]
-        return loop, provider
-
-    @pytest.mark.parametrize("max_turns", [1, 20])
-    def test_waiting_goal_answers_messages_without_spending_turns(
-        self, goal_loop: tuple[AgentLoop, MagicMock], max_turns: int,
-    ) -> None:
-        """Idle passes spend no goal turns, while messages and stopping still work."""
-        from tests.fakes import inbound
-
-        loop, provider = goal_loop
-        loop._goal.max_turns = max_turns
-        provider.complete.side_effect = [
-            provider.complete.return_value,
-            CompletionResponse(model="llama3", text="Your message was answered."),
-        ]
-        for message in [None, None, None, inbound("Are you there?"), None, None, None, inbound("/goal stop"), None]:
-            loop.channel.queue(message)
-        receive = loop.channel.receive
-        observed = []
-
-        def waiting_receive() -> InboundMessage | None:
-            observed.append((provider.complete.call_count, loop._goal.turn_count, loop._goal.active))
-            return receive()
-
-        with patch.object(loop.channel, "poll", return_value=None), patch.object(
-            loop.channel, "receive", side_effect=waiting_receive,
-        ):
-            loop.run()
-
-        assert observed[:4] == [(1, 1, True)] * 4
-        assert observed[4:8] == [(2, 1, True)] * 4
-        assert loop._goal.turn_count == 1
-        assert not loop._goal.active
-        assert loop.channel.sent_text == [
-            "Approval needed: echo approved. Reply /approve or /decline.",
-            "Your message was answered.",
-            "Goal stopped after 1 turns.",
-        ]
-
-    @pytest.mark.parametrize("answer", ["/approve", "/decline"])
-    @pytest.mark.parametrize("other_store", [False, True])
-    def test_answer_resumes_goal(
-        self, goal_loop: tuple[AgentLoop, MagicMock], tmp_path: Path,
-        answer: str, other_store: bool,
-    ) -> None:
-        """Either answer releases the goal, including through another channel's store."""
-        from tests.fakes import inbound
-
-        loop, provider = goal_loop
-        answerer = _approval_loop(tmp_path, _make_provider("Approval handled."), "cli") if other_store else loop
-        if answer == "/approve" and not other_store:
-            provider.complete.side_effect = [
-                provider.complete.return_value,
-                CompletionResponse(model="llama3", text="Approval handled."),
-                CompletionResponse(model="llama3", text="done GOAL_DONE"),
-            ]
-        for message in [None, None, None, inbound(answer), None]:
-            loop.channel.queue(message)
-        receive = loop.channel.receive
-        observed = []
-
-        def waiting_receive() -> InboundMessage | None:
-            message = receive()
-            if loop._goal.active:
-                observed.append((provider.complete.call_count, loop._goal.turn_count))
-            if other_store and message is not None:
-                answerer.handle_message(message.text)
-                assert answerer._store is not loop._store
-                assert answerer._session_id == loop._session_id
-                return None
-            return message
-
-        handler = MagicMock(return_value=ToolResult(id="unused", content="approved output"))
-        try:
-            with patch.object(loop.channel, "poll", return_value=None), patch.object(
-                loop.channel, "receive", side_effect=waiting_receive,
-            ), patch.dict(answerer._tools._handlers, {"shell_exec": handler}):
-                loop.run()
-        finally:
-            if other_store and answerer._store is not None:
-                answerer._store.close()
-
-        assert observed == [(1, 1)] * 4
-        assert loop._goal.turn_count == 2
-        assert not loop._goal.active
-        assert "Goal completed in 2 turns." in loop.channel.sent_text[-1]
-        assert provider.complete.call_count == (3 if answer == "/approve" and not other_store else 2)
-        assert handler.call_count == (1 if answer == "/approve" else 0)
-        messages = provider.complete.call_args.args[0].messages
-        assert f"{'Approved' if answer == '/approve' else 'Declined'}: echo approved" in [
-            message.content for message in messages
-        ]
-        _assert_answered_calls(messages)
-
-    @pytest.mark.parametrize("transition", ["rollover", "/new", "/clear"])
-    def test_session_transition_resumes_goal(
-        self, goal_loop: tuple[AgentLoop, MagicMock], transition: str,
-    ) -> None:
-        """Ending the request's session releases the goal into the new conversation."""
-        from faffmonkey.runtime.scheduler import _retire_main_session
-        from tests.fakes import inbound
-
-        loop, provider = goal_loop
-        for _ in range(5):
-            loop.channel.queue(None)
-        receive = loop.channel.receive
-        observed = []
-        old_session = loop._session_id
-
-        def waiting_receive() -> InboundMessage | None:
-            message = receive()
-            if loop._goal.active:
-                observed.append((provider.complete.call_count, loop._goal.turn_count))
-            if len(observed) == 4 and loop._goal.active:
-                if transition == "rollover":
-                    store = SessionStore(loop._db_path)
-                    try:
-                        assert _retire_main_session(store, MAIN_SESSION_KEY, old_session) == "rotated"
-                    finally:
-                        store.close()
-                else:
-                    return inbound(transition)
-            return message
-
-        with patch.object(loop.channel, "poll", return_value=None), patch.object(
-            loop.channel, "receive", side_effect=waiting_receive,
-        ), patch.object(loop, "_do_daily_note", return_value=True):
-            loop.run()
-
-        assert observed == [(1, 1)] * 4
-        assert provider.complete.call_count == 2
-        assert loop._goal.turn_count == 2
-        assert loop._session_id != old_session
-        assert "Goal completed in 2 turns." in loop.channel.sent_text[-1]
-        assert [message.content for message in provider.complete.call_args.args[0].messages[1:]] == [
-            "[Continuing toward goal: finish the task]",
-        ]
 
 
 class TestConversationApprovals:
