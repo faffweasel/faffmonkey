@@ -332,12 +332,6 @@ class TestChannelId:
         assert ch.channel_id == "discord"
 
 
-class TestPoll:
-    def test_poll_returns_none(self):
-        ch = _make_channel(allowed_users=["123"])
-        assert ch.poll() is None
-
-
 class TestReplyChannelSurvivesRestart:
     """Persist the reply target's ID because its discord.py object cannot
     be persisted. Resolve the ID through the client after a restart."""

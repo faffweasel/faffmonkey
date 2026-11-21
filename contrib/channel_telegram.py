@@ -186,13 +186,6 @@ class TelegramChannel:
         except queue.Empty:
             return None
 
-    def poll(self) -> InboundMessage | None:
-        """Non-blocking variant of receive, used while a goal is active."""
-        try:
-            return self._queue.get_nowait()
-        except queue.Empty:
-            return None
-
     def _submit(self, make_coro: Callable[[], object], label: str) -> None:
         """Run one bot call on the polling loop, retrying a failed attempt.
 

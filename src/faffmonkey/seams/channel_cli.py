@@ -60,9 +60,6 @@ class CLIChannel:
             timestamp=datetime.now(timezone.utc),
         )
 
-    def poll(self) -> InboundMessage | None:
-        return None
-
     def send(self, message: OutboundMessage) -> None:
         sys.stdout.write(f"agent> {message.text}\n")
         for path in message.attachments:

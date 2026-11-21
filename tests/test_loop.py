@@ -118,8 +118,7 @@ class TestSlashCommands:
             channel=channel, channel_id=channel_id,
         )
 
-        with patch.object(channel, "poll", side_effect=AssertionError("Use receive()")) as poll:
-            loop.run()
+        loop.run()
 
         assert len(channel.sent) == 1
         if command == "/help":
@@ -128,7 +127,6 @@ class TestSlashCommands:
         else:
             assert channel.sent[0].text == "Unknown command: /goal. Type /help for available commands."
         provider.complete.assert_not_called()
-        poll.assert_not_called()
         assert channel.stopped
 
     @pytest.mark.parametrize("outcome", [True, False, RuntimeError("models down")])

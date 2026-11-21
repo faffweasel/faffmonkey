@@ -94,9 +94,6 @@ class FakeChannel:
             return True
         return sender_id in self.allowed_users
 
-    def poll(self) -> InboundMessage | None:
-        return self.receive()
-
     def is_closed(self) -> bool:
         return not self._queue
 

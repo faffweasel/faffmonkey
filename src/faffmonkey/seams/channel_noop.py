@@ -23,6 +23,3 @@ class NoopChannel:
 
     def send(self, message: OutboundMessage) -> None:
         pass
-
-    def poll(self) -> InboundMessage | None:
-        return None

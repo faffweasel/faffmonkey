@@ -51,11 +51,11 @@ MUTATIONS: list[Mutation] = [
     ),
     # -- seam contracts --
     Mutation(
-        name="channel-missing-poll",
+        name="channel-missing-receive",
         path="contrib/channel_telegram.py",
-        old="    def poll(self)",
-        new="    def _poll_disabled(self)",
-        why="TelegramChannel lacks poll(); faff run skips Telegram with a warning and never reads its messages.",
+        old="    def receive(self)",
+        new="    def _receive_disabled(self)",
+        why="TelegramChannel lacks receive(); faff run skips Telegram with a warning and never reads its messages.",
     ),
     # -- security boundaries --
     Mutation(

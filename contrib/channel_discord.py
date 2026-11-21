@@ -339,12 +339,3 @@ class DiscordChannel:
                 target.send(file=discord.File(str(path))), self._loop,
             ).result(timeout=30)
             del message.attachments[0]
-
-    def poll(self) -> InboundMessage | None:
-        """Non-blocking variant of receive, so the user can interrupt an
-        active goal.
-        """
-        try:
-            return self._queue.get_nowait()
-        except queue.Empty:
-            return None

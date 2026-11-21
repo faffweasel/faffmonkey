@@ -197,7 +197,7 @@ rebuild the image and run `docker compose up -d`.
 
 | Protocol | File | Methods |
 |---|---|---|
-| `Channel` | `channel.py` | `start`, `stop`, `receive`, `poll`, `send`, `is_allowed`, `is_closed` |
+| `Channel` | `channel.py` | `start`, `stop`, `receive`, `send`, `is_allowed`, `is_closed` |
 | `Provider` | `provider.py` | `complete` |
 | `SearchProvider` | `search_provider.py` | `search` |
 | `Transcriber` | `transcriber.py` | `transcribe` |

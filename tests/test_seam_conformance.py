@@ -30,7 +30,8 @@ from faffmonkey.seams.provider_openai_compat import OpenAICompatProvider
 from faffmonkey.seams.search_provider import NoopSearchProvider, SearchProvider
 from faffmonkey.seams.synthesiser import NoopSynthesiser, Synthesiser
 from faffmonkey.seams.transcriber import NoopTranscriber, Transcriber
-from faffmonkey.wiring import _import_class
+from faffmonkey.types import InboundMessage, OutboundMessage
+from faffmonkey.wiring import _import_class, _validate_protocol
 
 from tests.fakes import (
     FakeChannel,
@@ -147,19 +148,41 @@ def test_contrib_implementation_matches_its_protocol(protocol, path, label):
     assert not problems, f"{label} does not satisfy {protocol.__name__}: {problems}"
 
 
+class TestChannelCompatibility:
+    def test_channel_without_poll_is_accepted(self) -> None:
+        """A channel needs only the current Protocol methods."""
+        channel = FakeChannel()
+        assert not hasattr(channel, "poll")
+        _validate_protocol(channel, Channel, "channel(custom)")
+        assert not signature_problems(Channel, type(channel))
+
+    def test_channel_with_legacy_poll_is_accepted(self) -> None:
+        """An extension may keep methods outside the current Protocol."""
+        class LegacyChannel:
+            def start(self) -> None: ...
+            def stop(self) -> None: ...
+            def receive(self) -> InboundMessage | None: ...
+            def send(self, message: OutboundMessage) -> None: ...
+            def is_allowed(self, sender_id: str) -> bool: ...
+            def is_closed(self) -> bool: ...
+            def poll(self) -> InboundMessage | None: ...
+
+        _validate_protocol(LegacyChannel(), Channel, "channel(legacy)")
+        assert not signature_problems(Channel, LegacyChannel)
+
+
 class TestTheCheckActuallyCatchesThings:
     """Guards the guard. Each of these must be caught by signature_problems."""
 
     def test_missing_method_is_caught(self):
-        class NoPoll:
+        class NoReceive:
             def start(self) -> None: ...
             def stop(self) -> None: ...
-            def receive(self): ...
             def send(self, message) -> None: ...
             def is_allowed(self, sender_id: str) -> bool: ...
             def is_closed(self) -> bool: ...
 
-        assert any("poll" in p for p in signature_problems(Channel, NoPoll))
+        assert any("receive" in p for p in signature_problems(Channel, NoReceive))
 
     def test_wrong_arity_is_caught(self):
         class SendTakesNothing:
@@ -168,7 +191,6 @@ class TestTheCheckActuallyCatchesThings:
             def receive(self): ...
             def send(self) -> None: ...
             def is_allowed(self, sender_id: str) -> bool: ...
-            def poll(self): ...
             def is_closed(self) -> bool: ...
 
         assert isinstance(SendTakesNothing(), Channel), (
