@@ -14,7 +14,7 @@ import time
 import urllib.error
 import urllib.parse
 import zipfile
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -304,7 +304,7 @@ class TestImageView:
         ("traversal", "path rejected"), ("missing", "file not found"),
         ("symlink", "symlink"), ("unsupported", "unsupported image type"),
         ("oversize", "image too large"), ("directory", "not a regular file"),
-        ("serializer", "unreadable image"), ("route", "no routing"),
+        ("route", "no routing"),
         ("slot", "no model configured"),
     ])
     def test_invalid_images_and_missing_routes_never_call_a_provider(self, ws, image_view, failure, reason):
@@ -331,11 +331,9 @@ class TestImageView:
             del config.routing["image_understanding"]
         elif failure == "slot":
             del config.models["eyes"]
-        serializer = patch("faffmonkey.runtime.tools.image_data_uri", return_value=None) if failure == "serializer" else nullcontext()
-        with serializer:
-            result = registry.dispatch(ToolCall("view", "image_view", {
-                "path": path, "question": "What is the total?",
-            }))
+        result = registry.dispatch(ToolCall("view", "image_view", {
+            "path": path, "question": "What is the total?",
+        }))
         assert result.id == "view"
         assert result.is_error
         assert reason in result.content

@@ -133,7 +133,7 @@ class SearchResult:
 
 DEFAULT_MAX_IMAGE_MIB = 10
 
-_IMAGE_MIME = {
+IMAGE_MIME = {
     ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
     ".gif": "image/gif", ".webp": "image/webp",
 }
@@ -146,7 +146,7 @@ def image_data_uri(path: str, max_image_mib: int = DEFAULT_MAX_IMAGE_MIB) -> str
     path rather than megabytes of base64 per photo.
     """
     p = Path(path)
-    mime = _IMAGE_MIME.get(p.suffix.lower())
+    mime = IMAGE_MIME.get(p.suffix.lower())
     if mime is None:
         logger.warning("not a supported image type, skipping: %s", path)
         return None

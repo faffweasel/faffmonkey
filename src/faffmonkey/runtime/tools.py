@@ -56,12 +56,12 @@ from faffmonkey.seams.search_provider import SearchProvider
 from faffmonkey.seams.provider import Provider
 from faffmonkey.types import (
     DEFAULT_MAX_IMAGE_MIB,
+    IMAGE_MIME,
     CompletionRequest,
     CompletionResponse,
     Message,
     ToolCall,
     ToolResult,
-    image_data_uri,
 )
 
 logger = logging.getLogger(__name__)
@@ -1132,8 +1132,8 @@ class ToolRegistry:
                 return ToolResult(id=call_id, content=f"image too large: exceeds {max_image_mib} MiB limit", is_error=True)
         except OSError as e:
             return ToolResult(id=call_id, content=f"image read error: {self._wrap_output(str(e))}", is_error=True)
-        if image_data_uri(str(resolved), max_image_mib) is None:
-            return ToolResult(id=call_id, content=f"unsupported image type or unreadable image: {self._wrap_output(path_str)}", is_error=True)
+        if resolved.suffix.lower() not in IMAGE_MIME:
+            return ToolResult(id=call_id, content=f"unsupported image type: {self._wrap_output(path_str)}", is_error=True)
         if self._config is None or self._resolve_provider is None:
             return ToolResult(id=call_id, content="image understanding provider is not configured", is_error=True)
         try:
