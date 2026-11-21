@@ -15,6 +15,7 @@ traceback. `faff doctor` validates the whole file.
 {
   "timezone": "Asia/Ho_Chi_Minh",
   "gap_marker_minutes": 30,
+  "max_image_mib": 10,
   "log_level": "INFO",
   "models": { "main": {...}, "cheap": {...}, "vision": {...} },
   "routing": { "conversation": "main", "compaction": "cheap", "heartbeat": "cheap",
@@ -83,6 +84,18 @@ across provider calls within the turn. No marker is added without a
 preceding timestamped message. Wording rounds down to whole minutes under
 an hour, whole hours under a day, then whole days, using singular for one:
 `[1 minute later]`, `[1 hour later]`, `[1 day later]`.
+
+### max_image_mib
+
+Maximum size per image sent to a model, in MiB (1 MiB = 1,048,576 bytes),
+for both chat images and `image_view`. Defaults to `10` when missing.
+The value must be a positive integer; zero, negative numbers, booleans,
+floats and strings are config errors.
+
+Set this to suit the provider: Anthropic models take 5 MB per image;
+other providers allow more. Over-limit chat images become
+`[image unavailable: <path>]`; `image_view` returns an error naming the
+configured limit without calling a provider.
 
 ### on_failure
 

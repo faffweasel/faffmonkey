@@ -54,7 +54,7 @@ from faffmonkey.runtime.skills import (
 from faffmonkey.seams.search_provider import SearchProvider
 from faffmonkey.seams.provider import Provider
 from faffmonkey.types import (
-    MAX_IMAGE_BYTES,
+    DEFAULT_MAX_IMAGE_MIB,
     CompletionRequest,
     CompletionResponse,
     Message,
@@ -1108,14 +1108,15 @@ class ToolRegistry:
             return ToolResult(id=call_id, content=f"path rejected: {self._wrap_output(path_str)} is a symlink", is_error=True)
         if not resolved.exists():
             return ToolResult(id=call_id, content=f"file not found: {self._wrap_output(path_str)}", is_error=True)
+        max_image_mib = self._config.max_image_mib if self._config is not None else DEFAULT_MAX_IMAGE_MIB
         try:
             if not resolved.is_file():
                 return ToolResult(id=call_id, content="image path is not a regular file", is_error=True)
-            if resolved.stat().st_size > MAX_IMAGE_BYTES:
-                return ToolResult(id=call_id, content=f"image too large: exceeds {MAX_IMAGE_BYTES} byte limit", is_error=True)
+            if resolved.stat().st_size > max_image_mib * 1024 * 1024:
+                return ToolResult(id=call_id, content=f"image too large: exceeds {max_image_mib} MiB limit", is_error=True)
         except OSError as e:
             return ToolResult(id=call_id, content=f"image read error: {self._wrap_output(str(e))}", is_error=True)
-        if image_data_uri(str(resolved)) is None:
+        if image_data_uri(str(resolved), max_image_mib) is None:
             return ToolResult(id=call_id, content=f"unsupported image type or unreadable image: {self._wrap_output(path_str)}", is_error=True)
         if self._config is None or self._resolve_provider is None:
             return ToolResult(id=call_id, content="image understanding provider is not configured", is_error=True)

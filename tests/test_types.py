@@ -1,6 +1,8 @@
+import base64
 import json
 from pathlib import Path
 
+import pytest
 
 from faffmonkey.types import (
     Message,
@@ -275,12 +277,37 @@ class TestImageMessages:
         assert "image unavailable" in d["content"][1]["text"]
 
     def test_oversized_image_is_skipped(self, tmp_path):
-        from faffmonkey.types import MAX_IMAGE_BYTES
-
         path = tmp_path / "huge.jpg"
-        path.write_bytes(b"x" * (MAX_IMAGE_BYTES + 1))
+        with path.open("wb") as image:
+            image.truncate(10 * 1024 * 1024 + 1)
         d = message_to_dict(Message(role="user", images=[str(path)]))
         assert "image unavailable" in d["content"][0]["text"]
+
+    @pytest.mark.parametrize("limit,size,accepted", [
+        (None, 7 * 1024 * 1024, True),
+        (5, 7 * 1024 * 1024, False),
+        (5, 5 * 1024 * 1024, True),
+        (5, 5 * 1024 * 1024 + 1, False),
+        (12, 11 * 1024 * 1024, True),
+    ])
+    def test_image_limit_controls_serialized_content(
+        self, tmp_path: Path, limit: int | None, size: int, accepted: bool,
+    ) -> None:
+        """Images within the selected cap are sent intact; larger images become path notes."""
+        path = tmp_path / "photo.jpg"
+        with path.open("wb") as image:
+            image.truncate(size)
+        message = Message(role="user", content="Describe this.", images=[str(path)])
+        wire = message_to_dict(message) if limit is None else message_to_dict(message, limit)
+        assert wire["content"][0] == {"type": "text", "text": "Describe this."}
+        part = wire["content"][1]
+        if accepted:
+            assert part["type"] == "image_url"
+            prefix, data = part["image_url"]["url"].split(",", 1)
+            assert prefix == "data:image/jpeg;base64"
+            assert base64.b64decode(data) == path.read_bytes()
+        else:
+            assert part == {"type": "text", "text": f"[image unavailable: {path}]"}
 
     def test_unsupported_extension_is_skipped(self, tmp_path):
         path = tmp_path / "notes.txt"

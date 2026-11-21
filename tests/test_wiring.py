@@ -1,8 +1,11 @@
+import base64
 import importlib
 import importlib.machinery
 import importlib.util
 import json
 import types
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -101,6 +104,62 @@ class TestWire:
 
 
 class TestResolveProvider:
+    @pytest.mark.parametrize("limit,size_mib,accepted", [
+        (None, 7, True), (5, 7, False), (12, 11, True),
+    ])
+    def test_chat_images_obey_config_in_the_provider_request(
+        self, tmp_path: Path, limit: int | None, size_mib: int, accepted: bool,
+    ) -> None:
+        """Chat serializes images using the runtime config, including the default cap."""
+        from faffmonkey.runtime.loop import AgentLoop
+        from faffmonkey.seams.channel_noop import NoopChannel
+
+        raw = {"models": {"main": {
+            "provider": "ollama-local", "model": "vision",
+            "base_url": "http://localhost:11434/v1",
+        }}, "routing": {"conversation": "main", "image_understanding": "main"}}
+        if limit is not None:
+            raw["max_image_mib"] = limit
+        (tmp_path / "config.json").write_text(json.dumps(raw))
+        runtime = wire(tmp_path)
+        path = tmp_path / "photo.jpg"
+        with path.open("wb") as image:
+            image.truncate(size_mib * 1024 * 1024)
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps({
+            "model": "vision", "choices": [{"message": {"content": "A photo."}}],
+        }).encode()
+        loop = AgentLoop(
+            resolve_provider=runtime.resolve_provider, config=runtime.config, channel=NoopChannel(),
+        )
+        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", return_value=response) as send:
+            assert loop.handle_message("Describe this.", images=[str(path)]) == "A photo."
+        send.assert_called_once()
+        body = json.loads(send.call_args.args[0].data)
+        parts = body["messages"][-1]["content"]
+        assert parts[0] == {"type": "text", "text": "Describe this."}
+        if accepted:
+            assert parts[1]["type"] == "image_url"
+            prefix, data = parts[1]["image_url"]["url"].split(",", 1)
+            assert prefix == "data:image/jpeg;base64"
+            assert base64.b64decode(data) == path.read_bytes()
+        else:
+            assert parts[1] == {"type": "text", "text": f"[image unavailable: {path}]"}
+
+    def test_extension_provider_need_not_accept_an_image_cap(self, tmp_path: Path) -> None:
+        """Provider extensions without the optional cap argument still resolve."""
+        raw = {"max_image_mib": 5, "models": {"main": {
+            "provider": "custom", "model": "vision", "base_url": "http://localhost/v1",
+            "module": "extensions.custom.Provider",
+        }}}
+        (tmp_path / "config.json").write_text(json.dumps(raw))
+        runtime = wire(tmp_path)
+        from tests.faux_provider import FauxProvider
+
+        provider = FauxProvider([])
+        with patch("faffmonkey.wiring._import_class", return_value=lambda base_url, api_key, timeout: provider):
+            assert runtime.resolve_provider(runtime.config.models["main"]) is provider
+
     def test_different_slots_get_different_providers(self, tmp_path, monkeypatch):
         monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test")
         config_path = tmp_path / "config.json"

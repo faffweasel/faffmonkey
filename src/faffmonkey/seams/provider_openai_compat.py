@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 from faffmonkey.config import ConfigError
 from faffmonkey.types import (
+    DEFAULT_MAX_IMAGE_MIB,
     AuthError,
     CompletionRequest,
     CompletionResponse,
@@ -72,10 +73,12 @@ class OpenAICompatProvider:
     def __init__(
         self, base_url: str, api_key: str = "", timeout: int = 120,
         allow_insecure: bool = False,
+        max_image_mib: int = DEFAULT_MAX_IMAGE_MIB,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.timeout = timeout
+        self.max_image_mib = max_image_mib
         # Must honour allow_insecure the same way validate_base_url does,
         # or a config that loads cleanly fails on every turn.
         self.allow_insecure = allow_insecure
@@ -113,7 +116,7 @@ class OpenAICompatProvider:
         url = f"{self.base_url}/chat/completions"
         body: dict = {
             "model": request.model,
-            "messages": [message_to_dict(m) for m in request.messages],
+            "messages": [message_to_dict(m, self.max_image_mib) for m in request.messages],
         }
         if request.tools is not None:
             body["tools"] = request.tools

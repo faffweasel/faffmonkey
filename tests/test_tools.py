@@ -58,7 +58,7 @@ from faffmonkey.runtime.tools import (
     validate_workspace_path,
 )
 from faffmonkey.seams.channel_noop import NoopChannel
-from faffmonkey.types import MAX_IMAGE_BYTES, CompletionResponse, RetryableError, TokenUsage, ToolCall, ToolResult, message_to_dict
+from faffmonkey.types import CompletionResponse, RetryableError, TokenUsage, ToolCall, ToolResult, message_to_dict
 
 
 def _make_config(**overrides) -> Config:
@@ -161,6 +161,36 @@ def image_view(ws):
 
 
 class TestImageView:
+    @pytest.mark.parametrize("limit,size_mib,accepted", [
+        (None, 7, True), (5, 7, False), (5, 5, True), (12, 11, True),
+    ])
+    def test_image_size_cap(
+        self, ws: Path, image_view: tuple[ToolRegistry, Config, MagicMock, MagicMock],
+        limit: int | None, size_mib: int, accepted: bool,
+    ) -> None:
+        """Images up to the cap reach the provider; larger images fail before provider resolution."""
+        registry, config, resolver, provider = image_view
+        if limit is not None:
+            config.max_image_mib = limit
+        path = ws / "photo.jpg"
+        with path.open("wb") as image:
+            image.truncate(size_mib * 1024 * 1024)
+        result = registry.dispatch(ToolCall("view", "image_view", {
+            "path": path.name, "question": "Describe this.",
+        }))
+        if accepted:
+            assert not result.is_error
+            resolver.assert_called_once_with(config.models["eyes"])
+            provider.complete.assert_called_once()
+            request = provider.complete.call_args.args[0]
+            assert request.messages[0].images == [str(path)]
+        else:
+            assert result.is_error
+            assert "image too large" in result.content
+            assert "5 MiB limit" in result.content
+            resolver.assert_not_called()
+            provider.complete.assert_not_called()
+
     @pytest.mark.parametrize("suffix,mime", [
         (".jpg", "image/jpeg"), (".jpeg", "image/jpeg"), (".png", "image/png"),
         (".gif", "image/gif"), (".webp", "image/webp"), (".JPG", "image/jpeg"),
@@ -217,7 +247,7 @@ class TestImageView:
             (ws / path).write_bytes(b"receipt image")
         elif failure == "oversize":
             with (ws / path).open("wb") as image:
-                image.truncate(MAX_IMAGE_BYTES + 1)
+                image.truncate(10 * 1024 * 1024 + 1)
         elif failure == "directory":
             path = "directory.png"
             (ws / path).mkdir()

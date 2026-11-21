@@ -1380,6 +1380,28 @@ class TestGapMarkerConfig:
             load_config(_write_config(tmp_path, gap_marker_minutes=value))
 
 
+class TestMaxImageConfig:
+    def test_missing_key_defaults_to_ten_mib(self, tmp_path: Path) -> None:
+        """Configurations without an image cap allow up to ten MiB per image."""
+        assert load_config(_write_config(tmp_path)).max_image_mib == 10
+
+    @pytest.mark.parametrize("limit", [1, 5, 12])
+    def test_positive_integers_are_known_settings(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, limit: int,
+    ) -> None:
+        """Positive integer image caps load without unknown-key warnings."""
+        config = load_config(_write_config(tmp_path, max_image_mib=limit))
+        assert config.max_image_mib == limit
+        assert validate_config_schema({"max_image_mib": limit}) == []
+        assert "unknown config key" not in caplog.text
+
+    @pytest.mark.parametrize("value", [0, -1, True, False, 5.0, 1.5, "5", None, [], {}])
+    def test_invalid_limit_is_a_config_error(self, tmp_path: Path, value: object) -> None:
+        """Only positive JSON integers are accepted as image caps."""
+        with pytest.raises(ConfigError, match="max_image_mib"):
+            load_config(_write_config(tmp_path, max_image_mib=value))
+
+
 class TestDailyNoteConfig:
     def test_defaults_when_absent(self, tmp_path):
         from faffmonkey.config import load_config

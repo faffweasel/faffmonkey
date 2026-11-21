@@ -131,7 +131,7 @@ class SearchResult:
     snippet: str
 
 
-MAX_IMAGE_BYTES = 5 * 1024 * 1024
+DEFAULT_MAX_IMAGE_MIB = 10
 
 _IMAGE_MIME = {
     ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
@@ -139,7 +139,7 @@ _IMAGE_MIME = {
 }
 
 
-def image_data_uri(path: str) -> str | None:
+def image_data_uri(path: str, max_image_mib: int = DEFAULT_MAX_IMAGE_MIB) -> str | None:
     """Read an image into a base64 data URI, or None if it cannot be sent.
 
     Images live on disk and are read at request time, so history holds a
@@ -151,7 +151,7 @@ def image_data_uri(path: str) -> str | None:
         logger.warning("not a supported image type, skipping: %s", path)
         return None
     try:
-        if p.stat().st_size > MAX_IMAGE_BYTES:
+        if p.stat().st_size > max_image_mib * 1024 * 1024:
             logger.warning("image too large to send (%d bytes): %s", p.stat().st_size, path)
             return None
         data = p.read_bytes()
@@ -161,14 +161,14 @@ def image_data_uri(path: str) -> str | None:
     return f"data:{mime};base64,{base64.b64encode(data).decode()}"
 
 
-def message_to_dict(msg: Message) -> dict:
+def message_to_dict(msg: Message, max_image_mib: int = DEFAULT_MAX_IMAGE_MIB) -> dict:
     d: dict = {"role": msg.role}
     if msg.images:
         parts: list[dict] = []
         if msg.content:
             parts.append({"type": "text", "text": msg.content})
         for path in msg.images:
-            uri = image_data_uri(path)
+            uri = image_data_uri(path, max_image_mib)
             if uri is None:
                 parts.append({"type": "text", "text": f"[image unavailable: {path}]"})
                 continue

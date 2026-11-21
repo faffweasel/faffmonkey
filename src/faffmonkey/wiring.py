@@ -187,6 +187,8 @@ class Runtime:
             # that do, the same way _build_channels handles group_policy.
             if "allow_insecure" in inspect.signature(cls).parameters:
                 kwargs["allow_insecure"] = model.allow_insecure
+            if "max_image_mib" in inspect.signature(cls).parameters:
+                kwargs["max_image_mib"] = self.config.max_image_mib
             instance = cls(**kwargs)
         except Exception as e:
             raise WiringError(
