@@ -1,6 +1,5 @@
 import getpass
 import json
-import os
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -83,7 +82,6 @@ def run_setup_discord(
 
     env_path = state_dir / ".env"
     _append_env_var(env_path, "DISCORD_BOT_TOKEN", token)
-    os.environ["DISCORD_BOT_TOKEN"] = token
     print(f"  Saved to {env_path}")
 
     print()

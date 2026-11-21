@@ -1,6 +1,5 @@
 import getpass
 import json
-import os
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -74,7 +73,6 @@ def run_setup_telegram(
 
     env_path = state_dir / ".env"
     _append_env_var(env_path, "TELEGRAM_BOT_TOKEN", token)
-    os.environ["TELEGRAM_BOT_TOKEN"] = token
     print(f"  Saved to {env_path}")
 
     print()
