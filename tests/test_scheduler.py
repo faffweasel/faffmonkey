@@ -1303,6 +1303,58 @@ class TestMainSessionJobs:
         )
         return scheduler, provider
 
+    @pytest.mark.parametrize("job_model", [None, "main"])
+    def test_history_images_are_referenced_without_resending(
+        self, tmp_path: Path, job_model: str | None,
+    ) -> None:
+        """Main cron sends image references while preserving stored images and model routing."""
+        from faffmonkey.runtime.session import SessionStore
+        from faffmonkey.types import message_to_dict
+
+        scheduler, provider = self._make_scheduler(tmp_path)
+        scheduler.config.models["cron"] = ModelConfig(
+            provider="test", model="cron-model", base_url="http://unused", api_key="",
+        )
+        scheduler.config.models["vision"] = ModelConfig(
+            provider="test", model="vision-model", base_url="http://unused", api_key="",
+        )
+        scheduler.config.routing.update(cron_default="cron", image_understanding="vision")
+        images = []
+        for name in ("a.png", "b.png"):
+            path = scheduler.workspace / name
+            path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 32)
+            images.append(str(path))
+
+        store = SessionStore(scheduler.state_dir / "sessions.db")
+        try:
+            session = store.get_or_create_main_session(MAIN_SESSION_KEY)
+            store.append_message(session.id, "user", "Describe these images.", images=images)
+            before = store.get_history(session.id)
+            job = CronJob(
+                id="review", prompt="Review the conversation.", session="main", model=job_model,
+                deliver_mode="none",
+            )
+
+            _run_main(
+                job, scheduler.config, scheduler.resolve_provider, scheduler.workspace,
+                scheduler.state_dir,
+            )
+
+            provider.complete.assert_called_once()
+            request = provider.complete.call_args.args[0]
+            assert request.model == ("test-model" if job_model else "cron-model")
+            assert not any(message.images for message in request.messages)
+            assert all(isinstance(message_to_dict(message)["content"], str) for message in request.messages)
+            assert request.messages[1].content == (
+                f"Describe these images.\n[earlier images, not resent: {images[0]}, {images[1]}]"
+            )
+            after = store.get_history(session.id)
+            assert after[:-2] == before
+            assert after[0].images == images
+            assert after[0].content == "Describe these images."
+        finally:
+            store.close()
+
     def test_main_job_exchange_reaches_running_loop(self, tmp_path):
         """The next conversation turn includes a main job's stored exchange."""
         from faffmonkey.runtime.loop import AgentLoop

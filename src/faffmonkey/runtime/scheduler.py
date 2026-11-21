@@ -880,6 +880,7 @@ def _run_main(
     state_dir: Path,
 ) -> tuple[str, TokenUsage]:
     from faffmonkey.runtime.bootstrap import load_bootstrap
+    from faffmonkey.runtime.loop import with_request_images
     from faffmonkey.runtime.session import SessionStore
 
     prompt = _clean_cron_prompt(job.prompt or "", job.id)
@@ -902,6 +903,7 @@ def _run_main(
             system_prompt = f"{bootstrap.text}\n\n{_NO_TOOLS_NOTICE}".strip()
             messages = with_system_prompt(history, system_prompt)
             messages.append(Message(role="user", content=prompt))
+            messages = with_request_images(messages, len(messages) - 1)
 
             response = _complete_cron(
                 model_config, resolve_provider, messages, bootstrap.reminder,

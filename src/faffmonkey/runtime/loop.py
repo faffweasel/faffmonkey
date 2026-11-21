@@ -81,6 +81,24 @@ SLASH_COMMANDS = {
 }
 
 
+def with_request_images(history: list[Message], cutoff: int) -> list[Message]:
+    """Keep at most four images from the current turn, leaving history intact."""
+    messages = list(history)
+    for i, m in enumerate(messages):
+        if not m.images:
+            continue
+        if i >= cutoff and len(m.images) <= MAX_REQUEST_IMAGES:
+            continue
+        keep = m.images[-MAX_REQUEST_IMAGES:] if i >= cutoff else []
+        refs = ", ".join(im for im in m.images if im not in keep)
+        messages[i] = dataclasses.replace(
+            m,
+            content=f"{m.content}\n[earlier images, not resent: {refs}]".strip(),
+            images=keep,
+        )
+    return messages
+
+
 def _handle_help() -> str:
     lines = ["Available commands:"]
     for cmd, desc in SLASH_COMMANDS.items():
@@ -806,20 +824,8 @@ class AgentLoop:
         return len(self.history)
 
     def _build_messages(self) -> list[Message]:
-        messages = list(self.history)
         cutoff = self._live_image_cutoff()
-        for i, m in enumerate(messages):
-            if not m.images:
-                continue
-            if i >= cutoff and len(m.images) <= MAX_REQUEST_IMAGES:
-                continue
-            keep = m.images[-MAX_REQUEST_IMAGES:] if i >= cutoff else []
-            refs = ", ".join(im for im in m.images if im not in keep)
-            messages[i] = dataclasses.replace(
-                m,
-                content=f"{m.content}\n[earlier images, not resent: {refs}]".strip(),
-                images=keep,
-            )
+        messages = with_request_images(self.history, cutoff)
         if (
             self.config.gap_marker_minutes > 0
             and 0 < cutoff < len(messages)

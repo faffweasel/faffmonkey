@@ -92,9 +92,11 @@ small, the file remains addressable by the agent's file tools, and the
 bytes are read and base64-encoded only when a request is built. A turn
 whose request carries any image resolves the `image_understanding`
 route; if none is configured it falls back to `conversation` with a
-warning. At most four images are expanded per request and older ones
-degrade to a text reference, so a long photo conversation cannot grow
-into a megabyte of base64 per turn.
+warning. Chat sends only the latest user message's images, at most four;
+older images become an `[earlier images, not resent: <paths>]` text
+reference. Main-session cron uses the same rule: its latest user message
+is the job's prompt, which carries no images, so it sends none from chat
+history. Stored messages retain their image paths.
 
 ### Agent loop
 
