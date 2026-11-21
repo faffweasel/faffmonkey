@@ -864,6 +864,23 @@ class TestCheapFallbackTier:
             f"[assistant]: Other context.\n[system]: {existing}\n{conversation}"
         )
 
+    def test_truncation_fallback_is_summarised_as_conversation(self):
+        """A stored truncation dump is chunked as conversation, never sent as the previous summary."""
+        dump = _deterministic_truncate([Message(role="user", content="raw transcript")], 1000)
+        messages = [
+            Message(role="system", content=dump),
+            Message(role="user", content="What is next?"),
+        ]
+        provider = FauxProvider([faux_response(text="Summary.")])
+
+        assert _summarise(messages, lambda mc: provider, _make_config()) == "Summary."
+        provider.assert_exhausted()
+        request = provider.calls[0]
+        assert request.messages[0].content == (
+            _SUMMARY_PROMPT + "\n\nSummary rules:\n" + load_rules(None, "summary-rules.md")
+        )
+        assert request.messages[1].content == f"[system]: {dump}\n[user]: What is next?"
+
     def test_tier1_succeeds_cheap_never_called(self):
         config = _make_config()
         calls: list[str] = []

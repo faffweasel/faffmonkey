@@ -44,6 +44,7 @@ _AGGRESSIVE_PROMPT = (
     'Write "(none)" under a section with nothing in it.'
 )
 
+_TRUNCATION_WARNING = "[WARNING: conversation heavily truncated due to compaction failure]"
 _TRUNCATION_MARKER = "[Earlier conversation truncated for context management]"
 
 
@@ -88,8 +89,10 @@ def _serialize_messages(
 
 
 def _find_existing_summary(messages: list[Message]) -> str | None:
+    """A truncation fallback is raw transcript, not a summary: it is left in
+    the conversation so it is chunked and summarised like the rest."""
     for msg in messages:
-        if msg.role == "system" and msg.content:
+        if msg.role == "system" and msg.content and not msg.content.startswith(_TRUNCATION_WARNING):
             return msg.content
     return None
 
@@ -655,10 +658,7 @@ def _deterministic_truncate(messages: list[Message], context_window: int) -> str
     serialised = _serialize_messages(messages)
     char_budget = max(int(context_window * 0.3), 4096)
     truncated = serialised[:char_budget]
-    return (
-        "[WARNING: conversation heavily truncated due to compaction failure]\n"
-        f"{truncated}\n\n{_TRUNCATION_MARKER}"
-    )
+    return f"{_TRUNCATION_WARNING}\n{truncated}\n\n{_TRUNCATION_MARKER}"
 
 
 def compact(

@@ -386,7 +386,8 @@ Compacted rows stay in sessions.db, out of the prompt; daily capture still
 reads them. An orphaned tool result in the tail is marked compacted.
 
 The summary stays a `system` row in sessions.db and is recognised by its
-role, whatever its headings. A model-written summary
+role, whatever its headings. A truncation fallback row is not a summary:
+the next compaction summarises it as conversation. A model-written summary
 passes through `flag_response` before storage; the truncation fallback does not.
 Chat and cron main
 requests include it inside the first system message, after the system prompt
