@@ -1,7 +1,8 @@
+import asyncio
 import logging
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -203,6 +204,46 @@ def _update(user_id: str, chat_id: int | None = 99) -> MagicMock:
         update.effective_chat = MagicMock()
         update.effective_chat.id = chat_id
     return update
+
+
+class TestDocuments:
+    @pytest.mark.parametrize("mime_type,file_name,is_image", [
+        ("image/png", "../../screenshot.png", True),
+        ("image/jpeg", "/outside/photo.bin", True),
+        ("application/pdf", "../../notes.pdf", False),
+        (None, "../../untyped.png", False),
+    ])
+    @pytest.mark.parametrize("caption", [None, "describe this"])
+    def test_document_mime_routes_saved_file(
+        self, mime_type: str | None, file_name: str, is_image: bool,
+        caption: str | None, tmp_path: Path,
+    ) -> None:
+        """MIME determines image routing; captions and safe inbox names survive."""
+        ch = _make_channel()
+        update = _update("1")
+        update.effective_message.caption = caption
+        doc = update.effective_message.document
+        doc.mime_type = mime_type
+        doc.file_name = file_name
+        data = b"downloaded document"
+
+        async def save_file(path: str) -> None:
+            Path(path).write_bytes(data)
+
+        file = MagicMock()
+        file.download_to_drive = AsyncMock(side_effect=save_file)
+        doc.get_file = AsyncMock(return_value=file)
+
+        asyncio.run(ch._on_document(update, None))
+
+        message = ch.receive()
+        assert message is not None
+        dest = tmp_path / "workspace" / "shared" / "inbox" / Path(file_name).name
+        assert dest.read_bytes() == data
+        assert message.images == ([dest] if is_image else [])
+        assert message.attachments == ([] if is_image else [dest])
+        placeholder = "(sent a photo)" if is_image else f"[document: {file_name}]"
+        assert message.text == (caption or placeholder)
 
 
 class TestAcceptRecordsChatOnlyForAllowedSenders:

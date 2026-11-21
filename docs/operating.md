@@ -93,6 +93,8 @@ guild channel are visible to everyone there.
 Voice notes are transcribed before the agent sees them and the reply
 comes back as audio as well as text (when voice is set up). Photos are
 saved to `workspace/shared/inbox/` and passed to the `vision` slot.
+Telegram images sent as files are treated as photos when their MIME type
+starts with `image/`.
 Long replies are split to fit the channel's message limit.
 
 Telegram and Discord are two doors into one conversation: ask on one,

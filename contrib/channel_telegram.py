@@ -376,7 +376,6 @@ class TelegramChannel:
         if doc is None:
             return
         file = await doc.get_file()
-        attachments: list[Path] = []
         self._inbox.mkdir(parents=True, exist_ok=True)
         # Path(...).name strips any directory part: doc.file_name is
         # remote-controlled.
@@ -388,12 +387,14 @@ class TelegramChannel:
         dest = self._inbox / (safe_name or f"doc_{file.file_unique_id}")
         await file.download_to_drive(str(dest))
         logger.info("saved document to %s", dest)
-        attachments.append(dest)
+        is_image = (doc.mime_type or "").startswith("image/")
+        placeholder = "(sent a photo)" if is_image else f"[document: {doc.file_name or 'unknown'}]"
         self._queue.put(InboundMessage(
             sender_id=sender_id,
-            text=update.effective_message.caption or f"[document: {doc.file_name or 'unknown'}]",
+            text=update.effective_message.caption or placeholder,
             channel_id=self.channel_id,
             timestamp=datetime.now(timezone.utc),
             group_id=_group_id(update),
-            attachments=attachments,
+            images=[dest] if is_image else [],
+            attachments=[] if is_image else [dest],
         ))
