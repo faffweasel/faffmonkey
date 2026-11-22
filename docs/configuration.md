@@ -189,7 +189,7 @@ Missing keys take their defaults.
     "retain_days": 7,
     "limits": {
       "MEMORY.md": { "max_lines": 50, "max_line_chars": 150 },
-      "WORLD.md": { "max_lines": 30, "max_line_chars": 120 },
+      "WORLD.md": { "max_lines": 50, "max_line_chars": 150 },
       "NOW.md": { "max_lines": 10, "max_line_chars": 160 },
       "CORE.md": { "max_lines": 30, "max_line_chars": 150 }
     },
@@ -386,7 +386,7 @@ conversation makes no calls.
 | File | `max_lines` | `max_line_chars` |
 |---|---|---|
 | `MEMORY.md` | `50` | `150` |
-| `WORLD.md` | `30` | `120` |
+| `WORLD.md` | `50` | `150` |
 | `NOW.md` | `10` | `160` |
 | `CORE.md` | `30` | `150` |
 
