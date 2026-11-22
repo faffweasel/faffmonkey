@@ -31,9 +31,9 @@ echo "FAFF_UID=$(id -u)" >> .env
 echo "FAFF_GID=$(id -g)" >> .env
 ```
 
-That file holds `FAFF_UID`, `FAFF_GID` and `FAFF_HOME`, is read by
-compose and by `./bin/faff`, and is separate from `state/.env`. Files
-you add to the data root as that user stay writable by the agent.
+Compose reads that file; `./bin/faff` reads only its `FAFF_HOME`. It
+is separate from `state/.env`. Files you add to the data root as that
+user stay writable by the agent.
 
 If an earlier run left root-owned files behind, repair them once with
 `sudo chown -R $(id -u):$(id -g) ~/.faffmonkey`, or your `FAFF_HOME`.
@@ -61,16 +61,9 @@ docker compose run --rm faffmonkey faff init
 docker compose run --rm faffmonkey faff setup provider
 ```
 
-`faff init` asks for the timezone (detected and confirmed; in the
-container detection fails, so type a city or zone name), the
-heartbeat's active hours (the window in which it may message you),
-your name, the agent's name, its role, one thing the agent should
-remember about you, and your city and country. Enter skips every other
-question. A skipped name or memory answer leaves a placeholder to edit
-later; a skipped role is written as "personal assistant". City and
-country are asked only when `workspace/config/location.json` is
-missing; skipping the city writes no location file, and skipping the
-country leaves it out.
+`faff init` asks for your timezone (in the container detection fails,
+so type a city or zone name), the heartbeat's active hours, names,
+role, one thing to remember and your city; Enter skips a question.
 
 Re-running init offers the configured values as defaults and asks only
 for identity files that are missing. It keeps every existing file,
@@ -127,12 +120,13 @@ Enables the `web_search` tool via Brave Search; needs a Brave API key
 ./bin/faff setup voice
 ```
 
-Voice notes on Telegram and Discord are transcribed before the agent
-sees them, and replies to voice notes are spoken back, up to their
-first 4,096 characters. Uses an OpenAI-compatible API (Whisper-style
-transcription, TTS-style synthesis). OpenAI needs an API key; servers
-that require no key can be used by leaving the key name blank. No rebuild;
-if the agent is already running, `docker compose up -d` applies it.
+The wizard asks for each half separately. Transcription turns Telegram
+and Discord voice notes into text before the agent sees them; synthesis
+speaks replies to voice notes, up to their first 4,096 characters.
+Uses an OpenAI-compatible API (Whisper-style transcription, TTS-style
+synthesis). OpenAI needs an API key; servers that require no key can
+be used by leaving the key name blank. No rebuild; if the agent is
+already running, `docker compose up -d` applies it.
 
 ### Embeddings (optional)
 
@@ -153,11 +147,8 @@ model, such as `nomic-embed-text`.
 
 The wizard offers local Ollama, another OpenAI-compatible embeddings
 server, or Off. It tests one embedding before saving anything, then
-embeds your existing memory. If that stops at a failed call, the
-vectors made so far stay, and memory-search fills in the rest each time
-it refreshes its index (after daily notes, rollover and every search).
-Changing the model replaces the old vectors. Off removes only the
-`embedding` block from `state/config.json`.
+embeds your existing memory. Changing the model replaces the old
+vectors.
 
 If setup saved a new key, run `docker compose up -d` so the running agent
 receives it. `docker compose restart` does not apply environment changes.
@@ -214,10 +205,8 @@ python3.14 -m venv .venv
 .venv/bin/pytest tests/ -v --tb=short
 ```
 
-The automated tests use their own temporary data. To try the agent
-manually, create a separate data directory and set `FAFF_HOME` to it.
-This example uses `~/faff-dev`; choose another name if that directory
-already contains data. Keep the checkout as your working directory:
+To try the agent manually, create a separate data directory and set
+`FAFF_HOME` to it. Keep the checkout as your working directory:
 
 ```bash
 mkdir ~/faff-dev
@@ -232,16 +221,15 @@ base URL `http://localhost:11434/v1` and a blank key name: the
 reaches the host.
 
 There is no container here, so shell_exec and skill scripts run on
-your machine as you. Host commands read API keys from their
-environment, not `state/.env`, so load it before starting chat:
+your machine as you. `faff chat` reads API keys from its environment,
+not `state/.env`, so load it first:
 
 ```bash
 set -a; . "$FAFF_HOME/state/.env"; set +a
 .venv/bin/python bin/faff chat
 ```
 
-Keep `FAFF_HOME` set throughout the test. Remove the disposable data
-directory when finished.
+Keep `FAFF_HOME` set throughout the test.
 
 ## What `faff init` creates
 
