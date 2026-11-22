@@ -98,4 +98,6 @@ def run_setup_telegram(
     print(f"  Config updated: {config_path}")
     ensure_default_jobs(base_dir / "workspace")
 
-    print('\nTelegram configured. Run "faff run" to start the agent.')
+    print("\nTelegram configured. Rebuild the image and start the agent:")
+    print("  docker compose build")
+    print("  docker compose up -d")

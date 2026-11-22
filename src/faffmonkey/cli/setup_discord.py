@@ -122,4 +122,6 @@ def run_setup_discord(
     print("not just allowed_users. Use group_policy 'mention' (default) to limit when")
     print("the bot responds.")
     print()
-    print('Discord configured. Run "faff run" to start the agent.')
+    print("Discord configured. Rebuild the image and start the agent:")
+    print("  docker compose build")
+    print("  docker compose up -d")

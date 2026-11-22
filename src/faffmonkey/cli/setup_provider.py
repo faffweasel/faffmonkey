@@ -529,9 +529,6 @@ def install_extension(
     }
     origin_path.write_text(json.dumps(origin, indent=2) + "\n")
 
-    if dep_line is not None:
-        print("  If running in Docker, rebuild the image: docker compose build")
-
 
 def _update_config_models(
     config_path: Path,
