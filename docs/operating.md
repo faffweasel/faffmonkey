@@ -347,7 +347,7 @@ hides nothing. The files on disk keep them.
 
 Put the style rule your agent drifts from first in SOUL.md's
 `## Reminder` section, ideally one line, up to the next level-two
-heading. It is sent near the end of every conversation request instead
+heading. It is sent near the end of every request instead
 of in the system prompt, so it stays fresh in a long conversation.
 How it is sent is each slot's
 [`reminder_role`](configuration.md#models).

@@ -157,7 +157,8 @@ The Protocol files in `src/faffmonkey/seams/` are the spec:
 and `synthesiser.py`. The message and result types they use are in
 `src/faffmonkey/types.py`. Every public method is required, including
 ones with a default body: wiring checks method names, and a missing one
-stops startup with `missing methods: [...]`. For an example, copy the
+fails the load with `missing methods: [...]` (step 4 says what a failed
+load does). For an example, copy the
 `contrib/` file for the same seam; for a provider, read
 `src/faffmonkey/seams/provider_openai_compat.py`.
 

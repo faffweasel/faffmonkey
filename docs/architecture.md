@@ -487,9 +487,11 @@ its own built-in classes directly; the rule is about config-driven
 implementation choice, not about every import in the tree. A provider
 or seam name maps to a module in `extensions.` or `contrib.`, or the
 config names one in its `module` field; with neither, the built-in is
-used. The loaded class is checked against its Protocol at startup, and
-a missing method or a failed import stops startup with a message that
-tells a missing file from a missing dependency. Users never edit
+used. The loaded class is checked against its Protocol. A search or
+voice module with a missing method or a failed import stops startup,
+with a message that tells a missing file from a missing dependency; a
+channel that fails is skipped with a warning, and a provider module
+loads at its first request and fails that request. Users never edit
 wiring.py. [Extensions](extensions.md#writing-your-own) covers writing
 one.
 

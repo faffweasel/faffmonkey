@@ -194,9 +194,9 @@ print(f"{os.environ['MEDIA_PREFIX']} {path}")
 
 `MEDIA_PREFIX` is new for every run, so text your script prints from a
 file or the web cannot attach anything: a line without this run's value
-is ordinary text. Attaching works for `skill_invoke`, `/skill` and cron
-`none` jobs, even when the script exits non-zero, and the line is left
-out of the reply text.
+is ordinary text. Attaching works for `skill_invoke` and `/skill` even
+when the script exits non-zero, and for cron `none` jobs only when it
+exits 0; the line is left out of the reply text.
 
 Each file must be inside the workspace, exist, be a regular file and fit
 [`max_attachment_mib`](configuration.md#max_attachment_mib) (default

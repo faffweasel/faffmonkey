@@ -321,7 +321,8 @@ model, change or remove the `model` on the heartbeat job in
 ### fallback_models
 
 Slot-shaped objects tried in order when a request's model fails, for
-every route.
+chat, cron, rollover and `image_view` requests. Daily-note capture and
+compaction do not use them.
 
 Each model gets `1 + retries` tries. Between tries the wait starts at 1
 second and doubles, up to 30. A rate limit (429) that says how long to
@@ -449,10 +450,12 @@ What each narrows:
   skill scripts do not.
 - `shell_exec` at `never` stops the agent's shell commands, but the
   agent can still write a script into a skill and run it with
-  `skill_invoke`. To stop the agent running code of its own, set
-  `skill_invoke` to `never` too, which turns off every skill.
-- The heartbeat's check script, `session: "none"` jobs and
-  memory-search's index refresh run whatever these say.
+  `skill_invoke`.
+- `skill_invoke` at `never` turns off every skill, but the heartbeat's
+  check script, `session: "none"` jobs, memory-search's index refresh
+  and `/skill` run whatever these say, and the agent can edit their
+  scripts. No setting stops the agent running code of its own; the
+  container is the boundary.
 
 `never` tools are not offered to the agent. In Telegram, Discord and
 `faff chat`, an `ask` tool sends an approval request and ends the turn;
