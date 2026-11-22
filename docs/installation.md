@@ -111,8 +111,9 @@ jobs (heartbeat, morning and preconscious-decay); see
 ```
 
 Enables the `web_search` tool via Brave Search; needs a Brave API key
-(brave.com/search/api). No rebuild; if the agent is already running,
-`docker compose up -d` applies it.
+(brave.com/search/api). No rebuild. If the agent is already running,
+`docker compose up -d` applies a new key; when setup saved none,
+`docker compose restart` applies the rest.
 
 ### Voice (optional)
 
@@ -125,8 +126,8 @@ and Discord voice notes into text before the agent sees them; synthesis
 speaks replies to voice notes, up to their first 4,096 characters.
 Uses an OpenAI-compatible API (Whisper-style transcription, TTS-style
 synthesis). OpenAI needs an API key; servers that require no key can
-be used by leaving the key name blank. No rebuild; if the agent is
-already running, `docker compose up -d` applies it.
+be used by leaving the key name blank. No rebuild; apply it as for
+search.
 
 ### Embeddings (optional)
 
