@@ -145,7 +145,7 @@ for every door; in a group they act on that room only.
 | `/new` | Note this conversation in today's log, then start a new session |
 | `/clear` | Delete this conversation and its notes in the daily log |
 | `/retry` | Replace the latest user message's final reply with a new answer |
-| `/approve` | Run the waiting tool call and continue; see [Security model](architecture.md#security-model) item 4 |
+| `/approve` | Run the waiting tool call and continue; see [Approval](architecture.md#approval) |
 | `/decline` | Decline the waiting tool call; the agent is not asked to reply |
 | `/model` | Show slots and routing. `/model <slot> <model>` changes a slot's model, `/model <slot> <provider> <model>` its provider too; saved to `state/config.json` ([details](configuration.md#switching-models-at-runtime)) |
 | `/compact` | Compact the context now |
@@ -579,18 +579,6 @@ automatically; saved shell output keeps the latest 10 files.
 
 ## What the agent can reach
 
-Its file tools reach only `workspace/`, never `state/`, and cannot
-write `workspace/config/jobs.json` (the cron-manager skill is the route
-to it). Skill scripts and shell commands are not confined: they run as
-the same user as faff, inherit its environment with every key from
-`state/.env`, and can read and change anything in `state/` and
-`backups/`, so use keys you can revoke. The container is the only
-boundary around them. They can reach the LAN, the Docker host and cloud
-metadata; blocking that is a host firewall matter. web_fetch at its
-default `always` can send workspace text out in a URL; set
-`tools.web_fetch` to `ask` in `state/config.json`
-([tools](configuration.md#tools)) and each fetch in Telegram, Discord
-and `faff chat` waits for `/approve`, while cron agent jobs and the
-heartbeat cannot fetch. The skill_invoke and shell_exec permissions
-gate the model's calls only; see
-[Security model](architecture.md#security-model).
+See [What the agent can
+reach](architecture.md#what-the-agent-can-reach); [tools](configuration.md#tools)
+says which setting narrows what.
