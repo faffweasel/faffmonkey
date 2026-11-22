@@ -889,7 +889,7 @@ content hash in `workspace/skills/.origin.json`. Pristine built-ins
 are updated automatically when their templates change; locally modified
 copies are preserved. Contrib updates use an explicit `faff skill install`.
 Installing a skill does not create cron jobs. See
-[Installation](skills.md#installation) and
+[Updating and resetting built-in skills](skills.md#updating-and-resetting-built-in-skills) and
 [Contrib skills](skills.md#contrib-skills) for update rules and setup steps.
 
 **Command seam.** Skills that provide a capability to other skills

@@ -2,80 +2,65 @@
 
 ## What a skill is
 
-A skill is a directory in `workspace/skills/` containing a `SKILL.md` file with YAML frontmatter and an optional `scripts/` directory. The agent sees skill names and descriptions in every system prompt and decides when to invoke them. Scripts run as subprocesses, not in the agent's process.
+A skill is a directory in `workspace/skills/` holding a `SKILL.md` (frontmatter, then instructions for the agent) and usually a `scripts/` directory. The agent sees each skill's name and description in its system prompt and decides when to use one; isolated cron jobs, which have no tools, get no skill list. Scripts run as subprocesses, not in the agent's process.
 
-Directory structure:
-
-```
-workspace/skills/<name>/
-  SKILL.md              Required. Frontmatter + instructions.
-  scripts/              Optional. Python scripts, one per action.
-  references/           Optional. Docs loaded on demand via file_read.
-  assets/               Optional. Templates and data files.
-
-workspace/skills-data/<name>/
-                        Persistent data (indexes, queues, caches).
-                        Created automatically on first invocation.
-```
+On the host, `workspace/` is under the data root: `~/.faffmonkey/workspace/` by default, or `$FAFF_HOME/workspace/`. Every `workspace/` path on this page is there.
 
 Skills can be used in three ways:
 
-- **The agent decides to.** `skill_invoke` is the tool the agent calls; you never type it. Saying "remind me on Friday" or "what's the weather" is enough.
-- **You run it directly** with `/skill <name> [action] [args]` in Telegram, Discord or `faff chat`, without a model call. A run sends the files its script attaches with the reply.
-- **Cron** runs a skill's `run.py` on a schedule with `session: "none"`. `run.py` is the skill's unattended entry point: it takes no arguments, keeps its settings and state in `SKILL_DATA`, and prints either `NO_REPLY` or a message. With `deliver: announce` the message goes straight to the channel and `NO_REPLY` sends nothing, so a skill can watch something (a threshold, a change, a due reminder) at zero token cost. Empty output is recorded as a failed run, so print `NO_REPLY` rather than nothing. The contrib `reminders` skill is the worked example.
+- **The agent decides to.** It calls the `skill_invoke` tool; you never type it. Saying "remind me on Friday" or "what's the weather" is enough.
+- **You run it directly** with `/skill <name> [action] [args]` in Telegram, Discord or `faff chat`, without a model call. The reply carries any files the script attaches.
+- **Cron** runs a skill's `run.py` on a schedule with `session: "none"`, no model call. See [Scheduling a script](#scheduling-a-script).
 
-With `skill_invoke`, omitting the action returns `SKILL.md` without the
-opening frontmatter block recognised by `parse_frontmatter`, unwrapped as
-instructions. A file without that block is returned whole. `/skill <name>`
-shows the operator the whole file, including frontmatter. Supplying an
-action runs its matching script in `scripts/` and returns stdout and stderr.
+A call without an action returns the skill's instructions: `skill_invoke` gives the agent `SKILL.md` without its frontmatter, and `/skill <name>` shows you the whole file. A call with an action runs the matching script in `scripts/` and returns its output, then its stderr, then `[exit code: N]` if it failed.
 
 ## Built-in skills
 
-These ship in `templates/workspace/skills/`. See [Installation](#installation)
-for installation and update rules.
+These ship in `templates/workspace/skills/` and are installed by `faff init`.
 
 | Skill | Actions | Description |
 |-------|---------|-------------|
 | **carry-over** | add, list, get, done, clear | Shared to-do list across sessions. Pending follow-ups appear in context until marked done or cleared, ordered by priority (urgent, normal, curious, simmering) and age. |
 | **document-search** | index, search, read | Full-text search (FTS5) over `workspace/documents/` and `workspace/shared/`, subfolders included (md, txt, csv, xlsx, pdf). Results use workspace paths; search and read update the index. Read returns indexed document text in parts, starting at the beginning or a result's location. |
-| **cron-manager** | list, add, update, remove, disable, enable, history, status | Schedule, list, and manage recurring tasks and one-shot reminders. CRUD operations on `workspace/config/jobs.json`. Use `status` first to inspect recent runs across all jobs, heartbeat activity and model slots. |
-| **heartbeat** | run, poke | The heartbeat's watchdog: health checks, then every trigger sensors dropped in `skills-data/heartbeat/triggers.d/` and the latest line of every `workspace/readings/*.jsonl`, written to `triggers.json`. The scheduler wakes the agent (an agent turn with tools) only when there is a trigger. `poke` drops a trigger by hand. |
-| **memory-search** | index, search | Search `memory/`, including `memory/issues.md`, and `MEMORY.md` by default. FTS5 keyword search, optional vector semantic search, or hybrid (RRF merge). Index is incremental (SHA-256 content hashing), refreshed before every search and by the runtime after daily notes and rollover writes. |
-| **morning-routine** | prepare, stamp | Daily startup: read carry-over, check preconscious buffer, gather overnight cron data, compose a greeting. Triggered by cron, not invoked directly. |
-| **preconscious** | add, read, run, drop_lowest | Track what should be top-of-mind for the next few days. Scored buffer of max 5 items with Currency (freshness) and Importance scores. Items decay daily and fade naturally. |
-| **skill-writer** | init_skill, quick_validate | Create new skills from templates. Scaffolds directory structure and validates frontmatter. Issues in `memory/issues.md` seen at least three times can seed automation proposals, using the issue and its conversations. |
+| **cron-manager** | list, add, update, remove, disable, enable, history, status | Schedule, list and manage recurring tasks and one-shot reminders in `workspace/config/jobs.json`. `status` shows recent runs across all jobs, heartbeat activity and model slots. |
+| **heartbeat** | run, poke | Runs every five minutes with no model call: health checks, then collects the triggers sensor skills have dropped and the latest readings ([Sensor skills](#sensor-skills)), and wakes the agent (a turn with tools) only when there is a trigger. `poke` wakes it by hand on the next run. |
+| **memory-search** | index, search | Search `memory/`, including `memory/issues.md`, and `MEMORY.md`. FTS5 keyword search, plus search by meaning once embeddings are set up ([Embeddings](installation.md#embeddings-optional)). The index is refreshed before every search. |
+| **morning-routine** | prepare, stamp | Daily startup: read carry-over, check the preconscious buffer, gather overnight cron output, compose a greeting. Run by the `morning` job (07:05) that the first channel wizard adds. |
+| **preconscious** | add, read, run, drop_lowest | What should be top-of-mind for the next few days: at most five items scored for freshness and importance, decaying daily. |
+| **skill-writer** | init_skill, quick_validate | Scaffolds and validates new skills ([Creating a skill](#creating-a-skill)). When an issue in `memory/issues.md` has come up three or more times, the agent may propose a skill for it; it creates one only when you ask or approve. |
 
-## Installation
+## Updating and resetting built-in skills
 
-Built-in skills are installed by `faff init` and kept current by `faff update`.
+`./bin/faff update`, run on the host with the agent stopped ([Upgrading](operating.md#upgrading)), compares each built-in with its template:
 
-`faff init` and `faff update` record provenance for each installed built-in in `workspace/skills/.origin.json` (source path plus a content hash of what was installed), the same mechanism `faff skill install` uses for contrib skills. On each run, `faff update` reconciles built-ins against the templates:
-
-- **Missing**: installed, with provenance recorded.
-- **Unmodified since install, template changed**: replaced with the new template version. Your copy is byte-identical to what shipped, so this is always safe.
+- **Missing**: installed.
+- **Unmodified since install, template changed**: replaced with the new version. Your copy is byte-identical to what shipped, so this is always safe.
 - **Modified locally**: left unchanged. If the template has also changed, update prints a warning.
-- **No provenance**: adopted silently if identical to the current template, otherwise flagged as unverifiable and left alone.
+- **No install record and differs from the template**: left alone and reported.
+
+To reset a built-in to its template version, discarding your edits, delete its directory and run update:
 
 ```bash
-faff update
+rm -rf ~/.faffmonkey/workspace/skills/memory-search
+docker compose stop
+./bin/faff update
+docker compose up -d
 ```
-
-To reset any built-in skill to its template version, delete its directory
-from `workspace/skills/` and run `faff update`. This discards your local edits.
 
 ## Contrib skills
 
-Optional skills live in `contrib/skills/`. None are installed by default; install the ones you want, one at a time, from the host's terminal:
+Optional skills live in `contrib/skills/`. None are installed by default; install the ones you want, one at a time:
 
 ```bash
 docker compose exec faffmonkey faff skill list             # installed and available
 docker compose exec faffmonkey faff skill install weather
 ```
 
+Installing does not create cron jobs or change settings. It prints the skill's missing dependencies and the setup steps from its `HUMAN.md`; follow them yourself or ask the agent, which uses cron-manager for jobs. The steps do not check what is already configured, so on a reinstall check before creating anything. `HUMAN.md` in the skill's directory has the full setup.
+
 | Skill | What it does | Needs |
 |---|---|---|
-| **weather** | Current weather and 5-day forecast (OpenWeatherMap); reads your location from `config/location.json` | `OPENWEATHERMAP_API_KEY` |
+| **weather** | Current weather and 5-day forecast (OpenWeatherMap); reads your location from `workspace/config/location.json` | `OPENWEATHERMAP_API_KEY` |
 | **aqi** | Air quality by station, with per-pollutant breakdown | `AQICN_API_KEY` |
 | **calendar** | Read-only view of ICS files and subscription URLs (Google, Outlook, Proton export) | |
 | **reminders** | Natural-language one-shot and recurring reminders, delivered via cron | |
@@ -87,114 +72,36 @@ docker compose exec faffmonkey faff skill install weather
 | **word-daily** | One vocabulary word a day with spaced repetition, any language pair | |
 | **weekly-state-of-me** | Weekly self-reflection over memory and issues, with optional images | |
 | **dreaming** | Dreams in quiet hours from recent memory, written to `memory/dreams/`, with optional images | |
-| **selfie** | Images of the character edited from reference photos, for chat and dream images that show the character | An image skill for `IMAGE_EDIT_CMD` |
+| **selfie** | Images of the character edited from reference photos, for chat and dream images that show the character | An image skill set as `IMAGE_EDIT_CMD` in `state/commands.json` |
 | **openrouter-image-simple** | Generate, edit and analyse images via OpenRouter | `OPENROUTER_API_KEY` |
 | **venice-ai-media** | Generate, edit and upscale images, image-to-video, via Venice AI | `VENICE_API_KEY` |
 
 If a skill needs an API key, add it to `state/.env`, then run
-`docker compose up -d` to apply the updated environment.
-`docker compose restart` does not apply environment changes.
+`docker compose up -d`. `docker compose restart` does not apply
+environment changes. Until then the skill is left out of the agent's
+skill list, and the agent says it cannot do that
+([Load-time gating](#load-time-gating)). Otherwise an installed skill
+needs no rebuild or restart.
 
-Install copies the directory to `workspace/skills/<name>/` and records provenance in `workspace/skills/.origin.json` with a directory content hash. Skills are live on creation and `workspace/` is a volume, so the installed skill needs no rebuild or restart. Contrib skills are stdlib-only; nothing is added to `requirements.extra.txt`.
-
-The copy comes from wherever `faff` is running. Inside the container that is `/app/contrib`, a snapshot of the checkout taken when the image was last built; a `git pull` does not change it. So after pulling a contrib fix, either rebuild before installing, or install from the host, which reads the checkout directly:
+Inside the container, install copies from the image's `contrib/`, which
+is only as new as the last build; a `git pull` does not change it. After
+pulling a contrib fix, install from the host, which reads the checkout:
 
 ```bash
-docker compose build
-docker compose up -d
-docker compose exec faffmonkey faff skill install word-daily
-# or, without a rebuild:
 ./bin/faff skill install word-daily
 ```
 
-Rules: install refuses to overwrite a same-named skill that did not come from contrib; re-running on an unmodified install updates it; a locally modified install needs `--force`. `faff update` reports stale or modified contrib installs alongside stale extensions, but it compares against the same contrib it would install from, so inside a container built before the fix it reports the old install as current.
+`./bin/faff update` lists contrib installs that are stale or modified
+since install.
 
-Each contrib skill ships two documents. `SKILL.md` contains runtime
-instructions for the agent. `HUMAN.md` contains setup, API-key,
-configuration and maintenance instructions for the operator. They are
-separate so loading the skill's runtime instructions does not also load
-its setup guide.
+## Removing a skill
 
-Installation reports declared dependencies and prints the
-`## After installation` section of `HUMAN.md`, when present. Put concise
-required setup, optional automation and suggested requests to the agent
-in that section; keep detailed instructions in subsequent sections.
-
-Installing makes the skill available subject to its dependencies; it does not create cron jobs or configure skill settings. Follow the printed steps yourself or ask the agent to help, using cron-manager for jobs. Required scheduling (such as reminder delivery and weekly reflections) is distinguished from optional automation (such as weather monitoring). The checklist does not inspect existing jobs or settings, so on reinstall check what is already configured before creating anything.
-
-Read `HUMAN.md` for the full setup instructions. If an installed skill is
-missing from the catalog, check [Load-time gating](#load-time-gating).
-
-## Skill data directories
-
-Each skill gets a persistent data directory at `workspace/skills-data/<name>/`. This directory is created automatically on first invocation by `skills.invoke()`. Single-consumer configuration (a skill's own repos, digests, calendars, aliases) lives here too; `workspace/config/` is reserved for cross-skill files the agent also treats as knowledge (`location.json`) and the restricted `jobs.json`.
-
-The data directory is passed to scripts via the `SKILL_DATA` environment variable. Skills use it for indexes, queues, caches, config, and any state that should persist across invocations.
-
-Observations of the world do not go there. A skill that measures something (a sensor: the contrib `aqi` and `weather` skills) appends one JSON line per run to `workspace/readings/<source>.jsonl` (`at`, `summary`, `data`; latest last; about seven days kept) and, when its rule fires, drops a trigger file in `skills-data/heartbeat/triggers.d/` for the heartbeat to wake the agent with. The skill's own state (threshold, last alerted, last condition) stays in its data directory. The heartbeat skill's SKILL.md gives both formats.
-
-Examples:
-
-| Skill | Data directory contents |
-|-------|------------------------|
-| carry-over | `queue.json` |
-| heartbeat | `config.json`, `triggers.json`, `reported.json`, `triggers.d/` (the trigger tray sensors write into) |
-| memory-search | `index.sqlite`, `config.json` |
-| preconscious | `buffer.json` |
-
-## Environment variables passed to scripts
-
-Scripts run as a subprocess with the full parent environment. That includes every key in `state/.env`. Scripts also receive any `state/commands.json` entries (the command seam) and three additional variables:
-
-| Variable | Value | Description |
-|----------|-------|-------------|
-| `WORKSPACE` | Absolute path to `workspace/` | The agent's working directory |
-| `SKILL_DATA` | Absolute path to `workspace/skills-data/<name>/` | Persistent data for this skill |
-| `TZ` | Timezone string (e.g. `Europe/London`) | User's configured timezone |
-
-The working directory is set to `workspace/`.
-
-Scripts are always invoked as `python3 <script> [args...]`. The runtime looks for a file matching the action name in `scripts/`, first without extension, then with `.py`.
-
-### Timeout
-
-Default: 600 seconds, which is also the maximum and matches the agent loop's inactivity timeout. A skill can declare a lower budget via the `timeout` frontmatter field; values above 600 are clamped.
-
-## Load-time gating
-
-The `metadata` frontmatter field supports a `requires` block for declaring dependencies:
-
-```yaml
-metadata: '{"faffmonkey":{"requires":{"bins":["python3"],"env":["OPENROUTER_API_KEY"]}}}'
+```bash
+rm -rf ~/.faffmonkey/workspace/skills/my-skill
+rm -rf ~/.faffmonkey/workspace/skills-data/my-skill    # optional: its data
 ```
 
-Fields:
-
-- `bins`: executables that must be available on `PATH`
-- `env`: environment variables that must be set
-
-At bootstrap, skills with missing required executables or environment
-variables are omitted from the catalog shown to the agent. Check the log
-for `skill <name> not offered: missing ...` if an installed skill does
-not appear.
-
-This filters discovery, not execution. A direct `/skill` or `skill_invoke`
-call can still attempt an action by name; the action may fail if its
-requirements are missing.
-
-## SKILL.md frontmatter
-
-| Field | Required | Description |
-|-------|----------|-------------|
-| `name` | Yes | Lowercase kebab-case, max 64 characters. Must match directory name. |
-| `description` | Yes | 1-1024 characters. Appears in the system prompt. Front-load the capability and include trigger phrases such as "Use when..." so the agent can decide when to invoke. |
-| `actions` | No | Comma-separated list of available script actions. |
-| `timeout` | No | Script timeout in seconds (default and max 600). |
-| `metadata` | No | Single-line JSON. Used for `requires` declarations. |
-
-Cover when to use the skill, what its actions do, arguments and flags,
-examples, and limitations. Choose headings that suit the skill; simple
-skills can combine these topics.
+`faff update` re-copies a deleted built-in.
 
 ## Creating a skill
 
@@ -207,73 +114,197 @@ Ask the agent to write one, or run the scaffolder yourself from any chat:
 /skill skill-writer init_skill my-skill --resources scripts,references
 ```
 
-This creates the directory structure and templates for `SKILL.md` and
-`HUMAN.md`. Fill in runtime instructions in `SKILL.md`, and setup,
-configuration and maintenance notes in `HUMAN.md`.
-
-After editing, validate:
+This creates `workspace/skills/my-skill/` with templates for `SKILL.md`
+and `HUMAN.md`. After editing, check the frontmatter:
 
 ```
 /skill skill-writer quick_validate my-skill
 ```
 
-Checks: name format (kebab-case, no consecutive hyphens, max 64 chars),
-description length (at most 1024 chars) and absence of angle brackets,
-and no unexpected frontmatter keys. Warns if a non-empty description
-lacks trigger language.
+It checks the name (kebab-case, no consecutive hyphens, at most 64
+characters), the description (at most 1024 characters, no angle
+brackets) and that no unexpected keys are present, and warns when a
+description lacks trigger language. It does not check that the skill
+works: the untouched scaffold passes.
 
 ### Manually
 
-Create the directory and SKILL.md:
-
 ```
 workspace/skills/my-skill/
-  SKILL.md
-  scripts/
-    my-action.py
+  SKILL.md              Required.
+  scripts/my-action.py  One script per action.
+  references/           Optional. Docs the agent reads with file_read.
+  assets/               Optional. Templates and data files.
+  HUMAN.md              Optional. Setup notes for the operator.
 ```
-
-Frontmatter:
 
 ```yaml
 ---
 name: my-skill
-description: One line describing when the agent should use this skill.
+description: What it does. Use when the user asks for ...
 actions: my-action
 ---
 ```
 
-Scripts receive action arguments as `sys.argv[1:]`. Read `WORKSPACE` and `SKILL_DATA` from environment variables. Write persistent state to `SKILL_DATA`. Print output to stdout. Exit 0 on success, non-zero on error.
+The body of `SKILL.md` tells the agent when to use the skill, what each
+action does, its arguments and flags, examples and limitations. Write
+each example as the command line after the skill name, for instance
+`add "call mum" "tomorrow 9am"`: the agent sends that line to
+`skill_invoke`.
 
-To attach a file to the response, print its path after the `MEDIA_PREFIX` the runtime sets for the run:
+`HUMAN.md` is for the operator: setup, keys, configuration and
+maintenance, kept apart so loading the skill does not load it. Install prints its
+`## After installation` section, so put the required setup, optional
+automation and suggested requests to the agent there, and the detail in
+later sections.
+
+New skills are live at once: no rebuild or restart.
+
+### Arguments
+
+The line after the action is split with shell quoting rules, the same
+for `/skill` and `skill_invoke`, and the parts arrive as `sys.argv[1:]`:
+`/skill my-skill my-action "two words" three` gives
+`["two words", "three"]`. The agent can also send `skill_invoke` the
+parts already split, for arguments holding quotes or JSON.
+
+### Scripts
+
+Scripts are always run as `python3 <script> [args...]`, the image's
+Python 3.14, so a script must be Python. The runtime looks in `scripts/`
+for a file named after the action, first without extension, then with
+`.py`. A script may import a pip package once it is in the image
+([Writing your own](extensions.md#writing-your-own), step 2).
+
+A script reads `WORKSPACE` and `SKILL_DATA` from its environment
+([Environment](#environment)), keeps its state in `SKILL_DATA`, prints
+its result to stdout and exits 0 on success, non-zero on error.
+
+To test a script, run it with `/skill`, from `faff chat` or a channel:
+it runs without a model call and shows you the output.
+
+### Attaching files
+
+To attach a file to the reply, print its path, absolute or relative to
+`workspace/`, after the `MEDIA_PREFIX` the runtime sets for the run:
 
 ```python
-print(f"{os.environ.get('MEDIA_PREFIX', 'MEDIA:')} {path}")
+print(f"{os.environ['MEDIA_PREFIX']} {path}")
 ```
 
-`MEDIA_PREFIX` is new for every run, so text your script prints from a file or the web cannot attach anything: a line without this run's value, a plain `MEDIA:` one included, is ordinary text. Attaching works for `skill_invoke` and `/skill`, even when the script exits non-zero, and the line is left out of the reply text.
+`MEDIA_PREFIX` is new for every run, so text your script prints from a
+file or the web cannot attach anything: a line without this run's value
+is ordinary text. Attaching works for `skill_invoke`, `/skill` and cron
+`none` jobs, even when the script exits non-zero, and the line is left
+out of the reply text.
 
-Each named file must resolve inside the workspace, exist, be a regular
-file and fit `max_attachment_mib` (default 20 MiB, configurable in
-`state/config.json`). A rejected file is dropped and the skill output
-gains `[attachment not sent: <path> (<reason>)]`. This also applies to
-cron `none` jobs, including output consisting only of a rejected media
-line. Valid files still attach. If a chat upload fails after these
-checks, a short `Couldn't send: <names>` notice names the files left
-unsent.
+Each file must be inside the workspace, exist, be a regular file and fit
+[`max_attachment_mib`](configuration.md#max_attachment_mib) (default
+20 MiB). A rejected file is dropped and the output gains
+`[attachment not sent: <path> (<reason>)]`; valid files still attach.
+If a chat upload fails after these checks, a short
+`Couldn't send: <names>` notice names the files left unsent.
 
-## Removing a skill
+### Scheduling a script
 
-Delete the skill directory from `workspace/skills/`:
+`run.py` is a skill's unattended entry point: it takes no arguments,
+keeps its settings and state in `SKILL_DATA`, and prints `NO_REPLY` or
+a message. A cron job runs it with `session: "none"`, provided the
+skill's `actions` line lists `run` or is absent. In
+`workspace/config/jobs.json`:
 
-```bash
-rm -rf workspace/skills/my-skill
+```json
+{
+  "id": "my-skill-check",
+  "schedule": "*/15 * * * *",
+  "skill": "my-skill",
+  "session": "none",
+  "deliver": { "mode": "announce", "channel": "last" }
+}
 ```
 
-Optionally remove its data:
+The message goes straight to the channel and `NO_REPLY` sends nothing,
+so a skill can watch something (a threshold, a change, a due reminder)
+at no token cost. Empty output is recorded as a failed run, so print
+`NO_REPLY` rather than nothing. The other job fields are in
+[Cron](operating.md#cron); the contrib `reminders` skill is a worked
+example.
 
-```bash
-rm -rf workspace/skills-data/my-skill
+### Sensor skills
+
+A sensor measures something for the heartbeat (the contrib `aqi` and
+`weather` skills). Each run it appends one JSON line to
+`workspace/readings/<source>.jsonl`, latest last, about seven days kept:
+
+```json
+{"at": "2026-08-29T15:00:00+00:00", "summary": "AQI 192 at Central Station, PM2.5", "data": {"aqi": 192}}
 ```
 
-For built-in skills, deleting the directory means `faff update` will re-copy the template version on next run. There is no clean way to opt out of a built-in: an empty directory in its place stops the re-copy, but `faff update` then reports it as "no provenance and differs from the template" on every run.
+When its rule fires, it writes
+`workspace/skills-data/heartbeat/triggers.d/<source>-<key>.json`, and
+the heartbeat wakes the agent with it:
+
+```json
+{"at": "2026-08-29T15:00:00+00:00", "source": "aqi", "kind": "alert", "text": "AQI 192, above your 180 threshold"}
+```
+
+Only `text` is required. `kind` is `alert` (a line was crossed),
+`occasion` (something is due) or `new` (something appeared). Write the
+same key again rather than adding files; the trigger is deleted once the
+agent has seen it. The sensor's own state (threshold, last alerted, last
+condition) stays in its `SKILL_DATA`.
+
+## Reference
+
+### SKILL.md frontmatter
+
+The frontmatter is read as one `key: value` per line, not as YAML: keep
+each value on its line.
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `name` | Yes | Lowercase kebab-case, max 64 characters. Must match directory name. |
+| `description` | Yes | 1-1024 characters. Appears in the system prompt. Front-load the capability and include trigger phrases such as "Use when..." so the agent can decide when to invoke. |
+| `actions` | No | Comma-separated list of actions. When present, only these can be run. |
+| `timeout` | No | Script timeout in seconds. Default and maximum 600; higher values are clamped. |
+| `metadata` | No | Single-line JSON. Used for `requires` declarations ([Load-time gating](#load-time-gating)). |
+
+### Environment
+
+Scripts run with the agent's full environment, every key in
+`state/.env` included, and with `workspace/` as the working directory.
+Each entry in `state/commands.json`, a JSON object of commands such as
+`{"IMAGE_EDIT_CMD": "..."}`, becomes a variable of the same name. The
+runtime also sets:
+
+| Variable | Value |
+|----------|-------|
+| `WORKSPACE` | Absolute path to `workspace/` |
+| `SKILL_DATA` | Absolute path to `workspace/skills-data/<name>/`, created on first run |
+| `MEDIA_PREFIX` | This run's attachment prefix ([Attaching files](#attaching-files)) |
+| `TZ` | The configured timezone (e.g. `Europe/London`) |
+
+### Data directories
+
+`SKILL_DATA` holds a skill's indexes, queues, caches, settings and
+state, including its own configuration (repos, digests, calendars,
+aliases). `workspace/config/` is for files several skills share and the
+agent treats as knowledge (`location.json`), and for `jobs.json`.
+Observations of the world go to `workspace/readings/`
+([Sensor skills](#sensor-skills)).
+
+### Load-time gating
+
+The `metadata` field declares what a skill needs:
+
+```yaml
+metadata: '{"faffmonkey":{"requires":{"bins":["python3"],"env":["OPENROUTER_API_KEY"]}}}'
+```
+
+- `bins`: executables that must be on `PATH`
+- `env`: variables that must be set, in `state/.env` or `state/commands.json`
+
+A skill missing one is left out of the agent's skill list, and the log
+says `skill <name> not offered: missing ...`. This filters discovery,
+not execution: a direct `/skill` or `skill_invoke` call can still run an
+action, which may then fail.
