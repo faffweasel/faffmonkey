@@ -88,7 +88,14 @@ a `log_level` above `INFO` hides these lines. Direct messages always work for
 allowed users. In Discord guild channels the `group_policy` applies:
 `mention` (default) answers only when the bot is @mentioned, `open`
 answers everything, `dm_only` never answers in a guild. Replies in a
-guild channel are visible to everyone there.
+guild channel are visible to everyone there. Telegram has no
+`group_policy`: in a group it answers every message from an allowed
+user that Telegram passes to it. A group conversation gets the same
+system prompt as yours, MEMORY.md, USER.md and the daily logs included;
+if a room has people you would not show those to, set Discord's
+`group_policy` to `dm_only` or keep the bot out of it. Scheduled
+messages go to the direct chat of whichever allowed user last messaged
+the bot directly, never to a room.
 
 Voice notes are transcribed before the agent sees them and the reply
 comes back as audio as well as text (when voice is set up). Photos are
@@ -466,8 +473,7 @@ issues. Open issues stay whatever their age. Lines outside the format stay untou
 are ignored by both reporting and removal.
 
 Group conversations still receive private memory in their system prompt.
-The code does not withhold it. See the
-[group-chat limitation](extensions.md#discord).
+The code does not withhold it. See [Channels](#channels).
 Group conversations are not captured into the daily log.
 
 After each reply, the loop checks the [daily-note thresholds](configuration.md#daily_note)

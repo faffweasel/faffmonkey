@@ -1,17 +1,14 @@
 # Extensions
 
-An extension is a single Python module at the root of `extensions/`
-that implements one of the seam protocols in `src/faffmonkey/seams/`:
-`Channel`, `Provider`, `SearchProvider`, `Transcriber` or
-`Synthesiser`. The container mounts `extensions/` read-only. The layout
-is flat by design: wiring rejects nested packages under `extensions/`
-and refuses to load if `extensions/__init__.py` exists.
+An extension is one Python module in `$FAFF_HOME/extensions/` that
+implements a seam Protocol from `src/faffmonkey/seams/`: a channel, a
+model provider, a search provider, a transcriber or a synthesiser. The
+container mounts `extensions/` read-only, so extensions are installed
+from the host. Modules sit at the top level: wiring refuses a package
+directory under `extensions/`, and refuses to start if
+`extensions/__init__.py` exists.
 
-The supplied implementations live in `contrib/`. Setup wizards copy
-them into `extensions/` and record the source path, SHA-256 and timestamp
-in `extensions/.origin.json`. Wiring also supports direct `contrib.`
-imports, including the Brave fallback and default OpenAI-compatible
-voice implementations.
+The implementations faffmonkey ships are in the checkout's `contrib/`:
 
 ```
 contrib/
@@ -21,39 +18,25 @@ contrib/
   transcriber_openai.py            OpenAI-compatible speech-to-text (stdlib only)
   synthesiser_openai.py            OpenAI-compatible text-to-speech (stdlib only)
   skills/                          Optional skills, see skills.md
-  providers/openai-compatible/     Provider presets, see below
+  providers/openai-compatible/     Provider presets
 ```
 
-The two subdirectories are not extensions. `contrib/skills/` holds
-optional skills installed into `workspace/skills/` with `faff skill
-install` ([skills.md](skills.md)). `contrib/providers/` holds JSON
-presets that `faff setup provider` reads to build its menu; they are
-never copied anywhere, and the provider implementation itself is the
-built-in `OpenAICompatProvider`. Adding a preset is dropping a file
-there ([configuration.md](configuration.md)).
+`contrib/skills/` holds skills, installed with `faff skill install`
+([skills.md](skills.md)). `contrib/providers/` holds the presets
+`faff setup provider` offers; the provider itself is built in
+([Adding a preset](configuration.md#adding-a-preset)).
 
 ## The wizards
 
-All four run on the host as `./bin/faff setup <name>`, not in the
-container: they write to `$FAFF_HOME/extensions/`, which the
-container mounts read-only, and to `$FAFF_HOME/requirements.extra.txt`,
-mirrored into the checkout for `docker compose build`. Run inside the
-container they detect the read-only mount and refuse with that
-guidance.
+The wizards run on the host, from the checkout, and refuse inside the
+container. Each copies its module from `contrib/` into
+`$FAFF_HOME/extensions/`, records it in `extensions/.origin.json`, and
+writes the key to `state/.env` and its settings to `state/config.json`.
 
-Each wizard copies the module, records it in `.origin.json`, asks for
-what it needs, writes secrets to `state/.env` (0600) and config to
-`state/config.json`. Re-running a wizard updates the config in place.
-
-### Applying changes
-
-- Config or extension-module changes: `docker compose restart`.
-- Changes to `state/.env`: `docker compose up -d` to apply the updated
-  environment.
-- Dependency changes: `docker compose build`, then
-  `docker compose up -d`.
-
-`docker compose restart` does not apply environment changes.
+Re-running a wizard replaces its whole block in `state/config.json`:
+`allowed_users` added by hand go back to the one id you enter, Discord's
+`group_policy` goes back to `mention`, and a voice re-run that turns on
+only one side removes the other.
 
 ### Telegram
 
@@ -63,19 +46,19 @@ docker compose build
 docker compose up -d
 ```
 
-1. Copies `channel_telegram.py`; adds `python-telegram-bot>=21,<22` to
-   `requirements.extra.txt`.
-2. Walks through creating a bot with @BotFather and validates the
-   token against the Telegram API.
+1. Copies `channel_telegram.py` and adds `python-telegram-bot>=21,<22`
+   to the image's pip requirements, hence the build.
+2. Walks through creating a bot with @BotFather and checks the token
+   with Telegram.
 3. Writes `TELEGRAM_BOT_TOKEN` to `state/.env`.
-4. Asks for your Telegram user id (from @userinfobot) and writes the
-   channel config with you as the only allowed user.
-5. Adds any missing [default daily jobs](operating.md#cron), leaving
-   existing jobs unchanged.
+4. Asks for your Telegram user id (from @userinfobot) and makes you the
+   only allowed user.
+5. Adds any missing [default daily jobs](operating.md#cron).
 
-At startup the channel registers the slash commands as the bot's
-command menu, replacing whatever a reused bot token had before. The
-Start button's `/start` is answered as `/help`.
+Scheduled messages start once you have sent the bot a direct message.
+At startup the bot's command menu is set to faffmonkey's slash
+commands, replacing whatever a reused bot had. The Start button's
+`/start` is answered as `/help`.
 
 ### Discord
 
@@ -85,32 +68,20 @@ docker compose build
 docker compose up -d
 ```
 
-1. Copies `channel_discord.py`; adds `discord.py>=2,<3`.
+1. Copies `channel_discord.py` and adds `discord.py>=2,<3`.
 2. Walks through creating an application in the Discord Developer
-   Portal, including enabling the Message Content privileged intent,
-   and validates the token.
+   Portal, including the Message Content privileged intent, and checks
+   the token.
 3. Writes `DISCORD_BOT_TOKEN` to `state/.env`.
-4. Asks for your Discord user id and writes the channel config with
-   `group_policy: "mention"`.
-5. Adds any missing [default daily jobs](operating.md#cron), leaving
-   existing jobs unchanged.
-6. Prints the OAuth2 URL to invite the bot to a server.
+4. Asks for your Discord user id and makes you the only allowed user,
+   with `group_policy: "mention"`: in a server (a guild, in Discord's
+   terms) the bot answers only when @mentioned.
+5. Adds any missing [default daily jobs](operating.md#cron).
+6. Prints the steps to generate the invite URL in the Developer Portal.
 
-`group_policy` controls guild channels: `mention` answers only when
-@mentioned, `open` answers every message, `dm_only` never answers in a
-guild. Direct messages always work for allowed users. Replies in a
-guild channel are visible to everyone there, not just `allowed_users`,
-which is why each guild channel gets its own conversation rather than
-sharing the main one (the channel sets `group_id` on the message; the
-runtime does the rest). Cron announcements only ever go to your DM,
-whichever room you last spoke in. Telegram groups work the same way.
-
-Known gap: the separate conversation is the history only. A group turn
-still gets the full system prompt, which includes MEMORY.md, USER.md,
-the daily logs and the carry-over and preconscious items. The code does
-not withhold it. If a room has people in it you would not show your
-memory files to, set `group_policy: "dm_only"` (Discord) or keep the
-bot out of the group (Telegram) until that is fixed.
+Scheduled messages start once you have sent the bot a direct message.
+Who the bot answers in a server or a Telegram group, and what a group
+conversation can see, is under [Channels](operating.md#channels).
 
 ### Search
 
@@ -119,15 +90,15 @@ bot out of the group (Telegram) until that is fixed.
 docker compose up -d
 ```
 
-1. Lists the available search providers (currently Brave Search).
+1. Offers Brave Search, the only search provider.
 2. Copies `search_provider_brave.py`.
-3. Asks for the Brave API key (brave.com/search/api) unless `state/.env`
-   already gives `BRAVE_API_KEY` a value, and writes it there.
-4. Writes the `search` block to `state/config.json`.
+3. Asks for the Brave API key (brave.com/search/api) unless
+   `state/.env` already has `BRAVE_API_KEY`, and writes it there.
+4. Writes the `search` block.
 
-Search has no pip dependency. With `search.provider` set to `brave`
-and no explicit `module`, wiring tries `extensions.search_provider_brave`,
-then `contrib.search_provider_brave`.
+No pip dependency, so no build. `docker compose up -d` applies a new
+key; when the wizard saved none and the agent is running,
+`docker compose restart` applies the rest.
 
 ### Voice
 
@@ -136,79 +107,95 @@ then `contrib.search_provider_brave`.
 docker compose up -d
 ```
 
-1. Asks which sides to enable: transcription, synthesis, or both.
+1. Asks whether to turn on transcription, synthesis, or both.
 2. Asks for the API base URL (default `https://api.openai.com/v1`; any
-   OpenAI-compatible audio endpoint works). For a plain `http://` URL
-   to a non-local host, asks whether to allow plain HTTP to that host.
-   Yes writes `allow_insecure: true`; no stops without writing anything.
-   HTTPS and local HTTP URLs do not trigger this question.
-3. Asks for the API key env var name. For the host `api.openai.com`,
-   Enter selects `OPENAI_API_KEY`; for any other host, Enter means no
-   key. A named variable prompts for the key unless `state/.env` already
-   gives it a value. Pasting a key at the name prompt asks again.
-4. Copies `transcriber_openai.py` and/or `synthesiser_openai.py`.
-5. Asks for the model names (defaults `whisper-1`, `tts-1`, voice
-   `alloy`) and writes the `voice` block.
+   OpenAI-compatible audio API works). For plain `http://` to a host
+   other than this machine, asks whether to allow plain HTTP; no stops
+   without writing anything.
+3. Asks for the name of the API key variable. For `api.openai.com`,
+   Enter gives `OPENAI_API_KEY`; for any other host, Enter means no
+   key. A named variable is asked for unless `state/.env` already has
+   it.
+4. Copies `transcriber_openai.py`, `synthesiser_openai.py` or both.
+5. Asks for the models (defaults `whisper-1`, `tts-1`, voice `alloy`)
+   and writes the `voice` block.
 
-No pip dependency. Voice notes are transcribed before the agent sees
-them, marked as transcripts, and replies to voice notes are synthesised
-and sent as audio alongside the text.
+Transcribed voice notes reach the agent marked as transcripts; replies
+to voice notes come back as audio as well as text. No build; apply it
+as for search.
 
 ## Updating an extension
 
-`faff update` (in the container) compares every deployed extension
-against its `contrib/` source and reports the stale ones, plus any
-whose deployed hash no longer matches what `.origin.json` recorded,
-meaning the file was edited after deployment. `faff doctor` runs the
-same check.
+`./bin/faff update` on the host ([Upgrading](operating.md#upgrading))
+compares each extension in `.origin.json` with the checkout's
+`contrib/` and lists the stale ones with the command to refresh each.
+It also flags a file edited since it was installed, an entry it cannot
+verify (reinstall it with its wizard), and one whose source is missing
+or outside `contrib/`. A module you wrote yourself is not in
+`.origin.json`, and update says nothing about it.
 
 To refresh one, on the host:
 
 ```bash
 ./bin/faff update-extension telegram
-./bin/faff update-extension brave
 docker compose restart
 ```
 
-The short name is the filename minus its `channel_`,
-`search_provider_`, `transcriber_` or `synthesiser_` prefix and `.py`.
-The command looks the file up in `.origin.json`, checks the source is
-inside `contrib/`, keeps the current copy as `.bak` (`.bak2`, `.bak3`,
-... on later updates), copies the new version and updates the hash.
-Already up to date is reported and nothing changes. A file that did not
-come from contrib cannot be updated this way.
-
-Restart to load the updated module. If its pip dependency changed,
-rebuild the image and run `docker compose up -d`.
+The name is the filename without its `channel_`, `search_provider_`,
+`transcriber_` or `synthesiser_` prefix and `.py`. Both voice files
+come out as `openai`, so name each by its full filename
+(`transcriber_openai.py`); update's stale list gives the name to use.
+The current copy is kept as `.bak` (`.bak2`, `.bak3` on later updates).
+`update-extension` copies only the module; it does not change pip
+requirements. A file that did not come from `contrib/` cannot be
+updated this way.
 
 ## Writing your own
 
-1. Read the protocol in `src/faffmonkey/seams/`. Every public method
-   on the protocol is required, including the ones that have a default
-   body: wiring compares method names, and a missing one fails at
-   startup with `missing methods: [...]`.
-2. Write a module with a class that satisfies it, using the contrib
-   file for the same seam as the example.
-3. Put the module at the root of `extensions/`.
-4. Add any pip dependency to `requirements.extra.txt` and rebuild the
-   image.
-5. Reference the class in `state/config.json` with a `module` field.
-6. `faff doctor` to confirm it loads.
+The Protocol files in `src/faffmonkey/seams/` are the spec:
+`channel.py`, `provider.py`, `search_provider.py`, `transcriber.py`
+and `synthesiser.py`. The message and result types they use are in
+`src/faffmonkey/types.py`. Every public method is required, including
+ones with a default body: wiring checks method names, and a missing one
+stops startup with `missing methods: [...]`. For an example, copy the
+`contrib/` file for the same seam; for a provider, read
+`src/faffmonkey/seams/provider_openai_compat.py`.
 
-| Protocol | File | Methods |
-|---|---|---|
-| `Channel` | `channel.py` | `start`, `stop`, `receive`, `send`, `is_allowed`, `is_closed` |
-| `Provider` | `provider.py` | `complete` |
-| `SearchProvider` | `search_provider.py` | `search` |
-| `Transcriber` | `transcriber.py` | `transcribe` |
-| `Synthesiser` | `synthesiser.py` | `synthesise` |
+1. Put the module at the top level of `$FAFF_HOME/extensions/`.
+2. If it needs a pip package, add the requirement to
+   `$FAFF_HOME/requirements.extra.txt`, the file the wizards write.
+   The build reads the checkout's copy, which `./bin/faff update`
+   refreshes from it; a line added only to the checkout's copy is lost
+   at the next update. The image installs the package for the whole
+   container, so skill scripts can import it too.
+   ```bash
+   docker compose stop
+   ./bin/faff update
+   docker compose build
+   ```
+3. Point config at the class with a `module` field: a channel in
+   `channels.<name>.module` (below), a provider in the model slot's
+   `module` ([example](configuration.md#a-provider-that-is-not-openai-compatible)),
+   search in [`search.module`](configuration.md#search), voice in
+   [`voice.transcriber_module` and `voice.synthesiser_module`](configuration.md#voice).
+   A provider, search or voice class receives as `api_key` the value
+   `state/.env` gives the block's `api_key_env`.
+4. Start it: `docker compose up -d` after a build,
+   `docker compose restart` otherwise. Then
+   `docker compose logs --tail=30 faffmonkey`. A search or voice module
+   that fails to load stops startup with one line, saying whether the
+   file or a dependency is missing. A channel that fails is logged as a
+   warning and skipped. A provider module loads at the first model
+   request, and a failure fails that request.
+   `docker compose exec faffmonkey faff doctor` loads channel modules
+   too, and no others.
 
 Constructor keyword arguments the runtime passes:
 
 | Seam | Always | Only if the constructor declares it |
 |---|---|---|
 | Channel | `allowed_users` (list of str), `workspace` (Path) | `group_policy` (str) |
-| Provider | `base_url`, `api_key`, `timeout` | `allow_insecure` (bool) |
+| Provider | `base_url`, `api_key`, `timeout` | `allow_insecure` (bool), `max_image_mib` (int) |
 | SearchProvider | `api_key` | |
 | Transcriber | `api_key`, `base_url`, `model` | |
 | Synthesiser | `api_key`, `base_url`, `model`, `voice` | |
@@ -228,14 +215,9 @@ Config for a custom channel:
 ```
 
 `telegram` and `discord` need no `module`: the runtime maps those
-names to `extensions.channel_telegram.TelegramChannel` and
-`extensions.channel_discord.DiscordChannel`. A custom provider goes in
-the model slot's `module` field, a custom search provider in
-`search.module`, and custom voice implementations in
-`voice.transcriber_module` and `voice.synthesiser_module`.
+names to their modules in `extensions/`.
 
-Module paths may only start with `extensions.`, `contrib.` or
-`faffmonkey.seams.`; symlinks in the import path are rejected. The
-runtime validates the instance against the protocol at wiring time and
-crashes at startup with a clear message if anything is missing,
-distinguishing a missing file from a missing dependency.
+Module paths must start with `extensions.`, `contrib.` or
+`faffmonkey.seams.`. A symlinked directory on the way to the module is
+refused; a symlinked module file is accepted when it resolves inside
+one of those directories.
