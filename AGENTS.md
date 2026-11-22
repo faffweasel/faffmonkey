@@ -8,11 +8,9 @@ CLI command is `faff`. Project name is `faffmonkey`. Repo: `github.com/faffwease
 
 ## Stack
 
-Python 3.14+, stdlib-only core, sqlite3, json, urllib.request, subprocess, zoneinfo.
+Python 3.14+, stdlib-only core.
 
 pip dependencies allowed ONLY for seam implementations (python-telegram-bot, discord.py), declared in `requirements.extra.txt` (`docs/extensions.md`). Never for `src/faffmonkey/`.
-
-Dev dependencies: pytest.
 
 ## Local Development Environment
 
@@ -24,9 +22,9 @@ Do not install packages globally. Do not run `pip install` outside the venv.
 
 ## Code Principles
 
-- **stdlib or nothing.** Before importing any third-party package, check if stdlib can do it. urllib.request not requests. json not pydantic. sqlite3 not sqlalchemy. subprocess not sh.
+- **stdlib or nothing.** Before importing any third-party package, check if stdlib can do it; [Python](#python) names the module for each job.
 - Prefer plain functions. A class earns its place only by owning mutable state with a lifecycle (`AgentLoop`, `SessionStore`, `ToolRegistry`, `Scheduler`), by being a `typing.Protocol` seam interface or its concrete implementation, by being a dataclass, by being an exception, or by subclassing a stdlib class made for it (`urllib.request` handlers, `http.client` connections).
-- No `typing.Any`. Type hints on all public functions. Dataclasses for structured data, not dicts.
+- No `typing.Any`. Type hints on all public functions.
 - One file per concern. Don't split prematurely, don't combine unrelated logic.
 - No dead code, no commented-out blocks, no TODO comments that aren't tracked in an issue.
 - Comments and docstrings describe the present: why the code is the way it
@@ -40,10 +38,10 @@ Do not install packages globally. Do not run `pip install` outside the venv.
 Seams extend the runtime (channels, providers, search, voice); skills extend the agent. Read the "Seams and wiring" section of `docs/architecture.md` before touching any seam.
 
 Key constraints:
-- All seam interfaces are in `src/faffmonkey/seams/`. They are `typing.Protocol` classes.
+- All seam interfaces are in `src/faffmonkey/seams/`. They are `typing.Protocol` classes, not `abc.ABC`.
 - All config-driven seam wiring happens in `src/faffmonkey/wiring.py`. It is the only place a seam implementation is chosen from config; the CLI resolves channels through the same helpers. A loaded implementation is checked against its Protocol.
 - Noop defaults exist for every optional seam. The agent runs with zero optional config.
-- `workspace/` is the agent's world. `state/` is runtime config. file_read and file_write cannot reach `state/`; shell_exec and skill scripts can, so the container is the real boundary. Telegram, Discord and `faff chat` can request approval for `ask` tools. Cron agent jobs, the heartbeat and rollover cannot; there shell_exec runs only single commands matching `tools.shell_preapproved`, or, at `always`, any command the blocklist allows.
+- `workspace/` is the agent's world. `state/` is runtime config. Telegram, Discord and `faff chat` can request approval for `ask` tools. Cron agent jobs, the heartbeat and rollover cannot; there shell_exec runs only single commands matching `tools.shell_preapproved`, or, at `always`, any command the blocklist allows.
 
 ## File Structure
 
@@ -123,9 +121,8 @@ Do not add subdirectories within `runtime/` or `seams/`.
 
 ## Python
 
-- Python 3.14+ is required. Run the test suite on Python 3.14.
-- `dataclasses` for all data types. No pydantic, no attrs.
-- `typing.Protocol` for seam interfaces. Not `abc.ABC`.
+- Run the test suite on Python 3.14.
+- `dataclasses` for all data types, not dicts. No pydantic, no attrs.
 - `sqlite3` with WAL mode for sessions and search indexes. Memory is Markdown; config and other state are JSON.
 - `urllib.request` for HTTP. Not requests, not httpx, not aiohttp.
 - `subprocess` for shell execution: `Popen` for a process-group kill or an output cap, `run()` otherwise. Not os.system, not sh.
@@ -133,7 +130,7 @@ Do not add subdirectories within `runtime/` or `seams/`.
 - `json` for config. Not YAML.
 - `pathlib.Path` throughout. Not os.path.
 - f-strings for formatting. Not .format(), not %.
-- `logging` module, not print(), for anything the operator reads in a log. `faff run` log lines carry time, level and source; there is no JSON formatter and adding one is not planned.
+- `logging` module, not print(), for anything the operator reads in a log. There is no JSON formatter and adding one is not planned.
 - No async in `src/faffmonkey/`: asyncio doubles complexity for zero benefit in a single-user agent. A channel built on an async library runs its event loop on its own thread.
 
 ## Testing
@@ -233,7 +230,7 @@ Do not report tests pass without showing the output.
 - Don't add a plugin loader. Config names a seam implementation by module path, imported only from `extensions.`, `contrib.` or `faffmonkey.seams.`.
 - Don't add any validation framework. Dataclasses + manual checks.
 - Don't add click or typer. Use argparse.
-- Don't add any dependency without confirming it's required and that stdlib can't do it.
+- Don't add any dependency without explicit approval.
 
 ## Testing Safety
 
@@ -241,4 +238,4 @@ Never point any faff command at the repo directory (`--path .`, `--base-dir .`, 
 
 ## Context
 
-docs/architecture.md is the source of truth for how the system works and must be updated in the same change as any behaviour it describes. This file is the source of truth for how to write the code. When in doubt, read the architecture doc and the code. When they disagree, the code is right and the doc gets fixed.
+docs/architecture.md is the source of truth for how the system works and must be updated in the same change as any behaviour it describes. This file is the source of truth for how to write the code. When the architecture doc and the code disagree, the code is right and the doc gets fixed.

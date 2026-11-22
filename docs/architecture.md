@@ -8,11 +8,9 @@ data root, does the boring thing reliably.
 
 ## Principles
 
-1. **Security first.** The container is the trust boundary. File tools
-   are workspace-restricted; shell and skill subprocesses can access
-   state and inherit API keys. Tool permissions have documented defaults
-   (see [Configuration](configuration.md#tools)). The core runtime has
-   zero external dependencies.
+1. **Security first.** The container is the trust boundary, not the file
+   tools' workspace restriction; [What the agent can
+   reach](#what-the-agent-can-reach) says what that leaves open.
 2. **Upgrades just work.** The data directory is the contract. Replace
    the container, data survives. A schema change first adds the new
    form, then migrates data to it, and only then removes the old one.
@@ -62,9 +60,8 @@ edit and how it reaches the image.
   memory-rules.md, summary-rules.md, sessions.db, main-session.lock,
   cron-state.json, channel-telegram.json and channel-discord.json (the
   owner's direct chat, so announcements reach it after a restart),
-  logs/ and backups/ (memory backups). File tools cannot reach it;
-  shell_exec and skill scripts can, because the container, not the path
-  check, is the security perimeter.
+  logs/ and backups/ (memory backups). File tools cannot reach it; code
+  the agent runs can ([What the agent can reach](#what-the-agent-can-reach)).
 - **contrib/** supplies seam implementations and optional skills. Setup
   wizards copy seam modules into extensions/; `faff skill install <name>`
   copies skills into workspace/skills/. Both record provenance in
@@ -141,16 +138,15 @@ endpoint and a missing key is rejected by Ollama's compat layer. A
 message with images carries a list of text and image parts.
 
 **Gap marker.** When the gap between the previous message and the
-user's reaches [`gap_marker_minutes`](configuration.md#gap_marker_minutes)
-(default 30), the turn's user message gets a prefix such as
+user's reaches [`gap_marker_minutes`](configuration.md#gap_marker_minutes),
+the turn's user message gets a prefix such as
 `[4 hours later] ` in the request, so the model knows time has passed.
 It is never stored.
 
 **Style reminder.** SOUL.md's `## Reminder` section is left out of the
 system prompt and sent with every request built from it instead, cron
-and heartbeat included, in the form set by the model's `reminder_role`:
-appended to the latest user message (`user`, the default) or as a final
-system message (`system`). Like the gap marker it exists only in the
+and heartbeat included, in the form the model's
+[`reminder_role`](configuration.md#models) sets. Like the gap marker it exists only in the
 request. Compaction, daily capture and rollover build their own prompts
 and get no reminder.
 
@@ -193,17 +189,11 @@ Rollover deletes retired sessions and compacted messages after
 Three model slots by default (`main`, `cheap`, `vision`), and
 `routing` maps each task to a slot: conversation, compaction, heartbeat,
 cron_default, image_understanding, memory. `models` is an open map, so
-extra slots can be added and named by a job's `model`. Every cron job
-without a `model` uses `routing.cron_default`, except the heartbeat,
-which uses `routing.heartbeat` (default `cheap`).
+extra slots can be added and named by a job's `model`.
 
-**Retries.** Chat, image_view, rollover and cron calls retry rate
-limits, server errors, timeouts and connection errors with exponential
-backoff, up to `1 + retries` tries per model, then try each of
-`fallback_models` in order with its own settings. An auth error or a
-refused connection moves to the next model at once. A 429's
-`Retry-After` sets the wait; a wait longer than the model's
-`max_retry_wait` (default 120 seconds) ends that model's tries. Daily
+**Retries.** Chat, image_view, rollover and cron calls retry a failed
+request, then try each of
+[`fallback_models`](configuration.md#fallback_models) in order. Daily
 capture and compaction make one call per route and fall back to their
 next route instead.
 
@@ -250,7 +240,7 @@ the text on disk. Comments go before the injection scan, so a comment
 cannot split a pattern past the scanner.
 
 **Character files.** Each gets a fixed line of guidance before its
-content, which is wrapped as data like MEMORY.md. No file's handling
+content. No file's handling
 depends on another existing. The user creates them in the workspace
 root; [Character files](operating.md#character-files) says how.
 
@@ -264,16 +254,14 @@ NOW.md's `<when>` is the file's modified time in `config.timezone`
 (`today HH:MM`, `yesterday HH:MM` or `on YYYY-MM-DD HH:MM`). When NOW.md
 has no lines left after comment removal, the guidance has no
 `last updated` clause and no content follows; CORE.md's guidance is the
-same either way. Whoever writes NOW.md chooses the labels, with any
-label guidance in brackets, such as
-`Mood (how you feel right now): content (since 14:00)`. Per-turn guidance
+same either way. Per-turn guidance
 does not restate size limits: `file_write` and `file_edit` enforce them
 (see [Memory limits](#memory-limits)).
 
 **Size cap.** The system prompt, the tool definitions as sent and the
 style reminder are estimated (1 token per CJK character, 1 per 4 bytes
 of other text) against two thirds of `compaction.threshold` times the
-model's context window, 50% at the default. Over the cap, `faff chat`
+model's context window. Over the cap, `faff chat`
 and `faff run` refuse to start and print a breakdown by file, tool
 definitions and reminder; `--allow-overflow` starts with a warning, and
 cron always does.
@@ -290,9 +278,9 @@ list.
 
 ### Compaction
 
-Compaction runs when the request reaches `compaction.threshold` (default
-0.75) of the context window, when the uncompacted messages reach 400,
-on `/compact`, or when the provider returns a context-length error. The
+Compaction runs when the request reaches `compaction.threshold` of the
+context window, when the uncompacted messages reach
+`compaction.hard_message_limit`, on `/compact`, or when the provider returns a context-length error. The
 size comes from the provider's prompt count for the last request, which
 includes tool definitions, images and the style reminder, plus an
 estimate of what was stored since; without one, from an estimate of the
@@ -308,8 +296,7 @@ shipped template when absent), which sets what a summary keeps and its
 sections. Its messages are sent in chunks of half that model's window,
 each folded into the running summary, because the compaction slot is
 normally `cheap`, whose window can be a fraction of the conversation
-model's. The last `compaction.protect_last_n` messages (default 20) stay
-as they are, and a tool call and its result are never split. If the
+model's. The last `compaction.protect_last_n` messages stay as they are, and a tool call and its result are never split. If the
 model fails, the `cheap` slot is tried, then a deterministic truncation,
 so compaction always reduces the context.
 
@@ -331,8 +318,8 @@ the main session, when
 capture sends the user and assistant text since then to the
 `routing.compaction` model, then the conversation model if that fails.
 The model answers through one tool, `daily_note(content)`, or with
-`NOTHING_TO_SAVE`. Group sessions never feed the daily log, an idle
-session makes no calls, and `/new` captures once before starting a new
+`NOTHING_TO_SAVE`. Group sessions never feed the daily log, and `/new`
+captures once before starting a new
 session, whether or not capture succeeds.
 
 The request carries a fixed prompt and the operator's rules from
@@ -354,12 +341,11 @@ person, project or MEMORY.md at the user's request stays.
 
 ### Rollover
 
-Nightly at `memory.rollover_at` in `config.timezone`, the scheduler runs
-the built-in `rollover` job: the day's conversation is settled into
-memory files, the main session is retired, and old data is deleted. The
-id is reserved in jobs.json, and `faff cron run` cannot run it. Each run
-writes a run log under `rollover`, shown by `faff cron history rollover`
-and `faff status`.
+Nightly at [`memory.rollover_at`](configuration.md#memory), the
+scheduler runs the built-in `rollover` job: the day's conversation is
+settled into memory files, the main session is retired, and old data is
+deleted. The id is reserved in jobs.json. Each run writes a run log
+under `rollover`.
 
 **Firing and retries.** A fire missed by more than the cron catch-up
 window (eleven minutes) waits for the next night, which then reads
@@ -375,12 +361,11 @@ main sessions. It splits that text at local midnight and at 40% of the
 `routing.memory` model's window, cutting a single message that is too
 big in the middle. Each chunk goes to the model with USER.md, the dated
 daily log, the person and project file names, and the operator's rules
-from `state/memory-rules.md`. Only the operator edits that file. The
-model can read MEMORY.md and memory/, edit existing MEMORY.md,
+from `state/memory-rules.md`. The model can read MEMORY.md and memory/, edit existing MEMORY.md,
 `memory/issues.md` and person and project files by exact match, convert
 an old person or project file, and replace the chunk's daily log. The
-rules ask it to merge and correct the log under `memory.daily_log_kb` KB
-(default 10), read a file before changing it, and keep `## Current`
+rules ask it to merge and correct the log under `memory.daily_log_kb` KB,
+read a file before changing it, and keep `## Current`
 true while adding dated changes to `## History`. A changed person or
 project file that MEMORY.md does not list gets a line in its
 `## Active projects` or `## Key people`. A write
@@ -418,14 +403,13 @@ Restoring a file means copying it back to its workspace path.
 
 - removes lines from MEMORY.md's `## Active projects` and `## Key people`
   whose every named file is missing or unchanged for more than
-  `memory.list_cleanup_days` days (default 30; `0` disables this);
+  `memory.list_cleanup_days` days;
 - checks MEMORY.md, WORLD.md, NOW.md and CORE.md against `memory.limits`
   and raises `memory-budget.json` for a file over them, at most once per
-  `memory.warn_every_days` (default 1; `0` disables); nothing is trimmed,
+  `memory.warn_every_days`; nothing is trimmed,
   and rollover never writes the character files or sends them to its
   model;
-- removes closed issues older than `memory.closed_issue_days` (default
-  90; `0` keeps them) and raises one `memory-issues.json` alert listing
+- removes closed issues older than `memory.closed_issue_days` and raises one `memory-issues.json` alert listing
   new, repeated and reopened issues;
 - retires the live main session if it has messages and starts a new one;
 - applies retention.
@@ -448,8 +432,7 @@ a rule, its status becomes `fixed`, `accepted` or `rule` with the date.
 
 #### Retention
 
-`memory.retain_days` (default 7; `0` keeps everything) applies at the
-end of a successful run. Retired sessions and their messages older than
+`memory.retain_days` applies at the end of a successful run. Retired sessions and their messages older than
 that are deleted, as are older compacted messages in any session; uncompacted
 messages in a live session stay whatever their age. Deleted rows are
 overwritten (SQLite `secure_delete`), though an old page can remain in
@@ -458,8 +441,7 @@ than the cutoff are removed, except the current fire's. Nothing is
 deleted after a failure, so unsettled messages are never lost.
 
 Tarballs in `$FAFF_HOME/backups/` keep `sessions.db` as it was when
-taken. `faff update` keeps the newest five `update-` and `pre-restore-`
-tarballs; any other tarball stays until the operator deletes it.
+taken ([Backup and restore](operating.md#backup-and-restore)).
 
 ## Seams and wiring
 
@@ -509,7 +491,7 @@ A skill is a directory under `workspace/skills/`: `SKILL.md` (required)
 plus optional `scripts/`, `references/`, `assets/` and `HUMAN.md`. Its
 data and settings live in `workspace/skills-data/<name>/`;
 `workspace/config/` holds only files shared across skills
-(`location.json`) and `jobs.json`, which the file tools cannot write.
+(`location.json`) and `jobs.json`.
 [Skills](skills.md) covers writing one and the full inventory.
 
 **Two documents per skill.** SKILL.md is for the model: when to invoke,
@@ -529,8 +511,8 @@ enable or disable, delete the directory to remove one.
 **Invocation.** An action is a script name: `index` runs `scripts/index`
 or `scripts/index.py`, with no name translation. If SKILL.md lists
 `actions`, only those run. Scripts run under `python3` in the workspace,
-with the parent environment plus `WORKSPACE`, `SKILL_DATA`, `TZ`, a
-`MEDIA_PREFIX` made fresh for each run, and the command-seam entries. A
+with the parent environment plus the variables
+[Environment](skills.md#environment) lists. A
 script must not share a name with a Python stdlib module, since its
 directory is first on `sys.path`. The result is stdout, then stderr,
 then `[exit code: N]` on failure, or `(no output)`. A cron
@@ -541,8 +523,7 @@ names a workspace file to send with the reply and is left out of the
 text; any other line, a plain `MEDIA:` one included, is text, so output
 the script did not mean as an attachment cannot send a file. Each file
 must resolve inside the workspace, exist, be a regular file and fit
-[`max_attachment_mib`](configuration.md#max_attachment_mib) (default 20
-MiB); a rejected file is dropped and the output gains
+[`max_attachment_mib`](configuration.md#max_attachment_mib); a rejected file is dropped and the output gains
 `[attachment not sent: <path> (<reason>)]`. The same applies to
 `/skill` and cron `none` jobs. `/skill` sends the files even when the
 script fails. Cron jobs and the heartbeat send them only with a
@@ -569,10 +550,9 @@ shell_exec gets the same environment as a skill except `SKILL_DATA` and
 `SKILL_DATA` must run through skill_invoke.
 
 **Provenance and update.** Installs record their source and a content
-hash in `workspace/skills/.origin.json`. `faff update` replaces an
-unmodified built-in when its template changes and leaves a locally
-modified one alone. Contrib skills update only through
-`faff skill install`. Installing a skill creates no cron jobs. See
+hash in `workspace/skills/.origin.json`, which is how `faff update`
+tells an unmodified built-in from a modified one. Contrib skills update
+only through `faff skill install`. See
 [Updating and resetting built-in
 skills](skills.md#updating-and-resetting-built-in-skills).
 
@@ -587,12 +567,9 @@ hour runs in both. A job inside the lost hour runs at the first real
 minute after it. `faff cron list` and the missed-run check expect the
 same fires as the scheduler.
 
-**Job fields.** `id`; `schedule` (5-field cron, day-of-week accepts 7
-for Sunday; with day-of-month and day-of-week both set, either matches)
-or `at` (one-shot); `prompt` or `skill`; `session`; `model` (a slot
-name); `deliver` (an object: `mode` `announce` or `none`, and
-`channel`); `enabled`; `on_failure` (see [Job health](#job-health));
-`context: "heartbeat"` for the heartbeat. Jobs are validated as whole
+**Job fields** are in [Cron](operating.md#cron). A `schedule`'s
+day-of-week accepts 7 for Sunday, and with day-of-month and day-of-week
+both set, either matches. Jobs are validated as whole
 shapes: `enabled` must be a real boolean (the string `"false"` is truthy
 and is what LLM-written JSON produces), only `session: "none"` reads
 `skill`, and every other mode needs a `prompt`. A rejected job is logged,
@@ -601,8 +578,8 @@ skipped and raised as a heartbeat trigger.
 #### Session modes
 
 - `agent` (the default): one tool-capable turn in a fresh session. `ask`
-  tools are not offered, since nobody can approve; shell_exec is offered
-  only when `tools.shell_preapproved` has patterns, limited to them. An
+  tools are not offered, since nobody can approve
+  ([Approval](#approval) has the shell_exec exception). An
   image in the request still goes to `routing.image_understanding`,
   because a slot chosen for text cannot necessarily read a picture.
 - `isolated`: one completion in a fresh context, no tools.
@@ -610,9 +587,7 @@ skipped and raised as a heartbeat trigger.
   exchange is written only once the reply is non-empty, since every row
   in the shared session is replayed on every later turn.
 - `none`: no model. Runs the skill's `run` script directly, at zero
-  tokens. The script takes no arguments, keeps its state in
-  `SKILL_DATA`, and prints `NO_REPLY` or a message; empty output is a
-  failed run.
+  tokens ([Scheduling a script](skills.md#scheduling-a-script)).
 
 No mode is both tool-capable and in the live conversation, by design: a
 tool-calling loop driven by the scheduler in the shared session would be
@@ -621,8 +596,8 @@ history; `main` has history and no tools.
 
 A completion that comes back as tool-call syntax is asked once more for
 plain text and fails rather than sending raw XML. Any mode re-prompts
-once on a reply that only acknowledges the job ("on it") instead of
-doing it. A provider that returns nothing is a failed run, not a
+once on a reply that only acknowledges the job
+([`ack_max_chars`](configuration.md#heartbeat)). A provider that returns nothing is a failed run, not a
 delivered "empty response" message; for the heartbeat it is logged as
 a success, nothing is sent and its triggers are deleted.
 
@@ -664,36 +639,33 @@ not reported to the agent as a jobs.json edit.
 One cron job (`id: heartbeat`, `context: "heartbeat"`, every five
 minutes by default) that costs nothing while nothing is happening:
 scripts decide whether to wake the model, and the model decides what to
-say. The first channel wizard creates it, delivering to `last`, with the
-`morning` job (07:05, agent, morning-routine skill) and the silent
-`preconscious-decay` job (06:01, `none`), whichever are missing.
-`faff init` cannot, because there is no channel to deliver to yet.
+say. The first channel wizard creates it with the other default jobs
+([Cron](operating.md#cron)); `faff init` cannot, because there is no
+channel to deliver to yet.
 
 A tick, in order:
 
 1. Skipped when `heartbeat.enabled` is false or the hour is outside
    `heartbeat.active_hours`, logged as a skipped run.
 2. The watchdog (the heartbeat skill's `run` script, no model) checks
-   that the morning routine ran by `morning_deadline_hour` (default 8,
-   in `skills-data/heartbeat/config.json`, raised once a day), collects
+   that the morning routine ran on time
+   ([Heartbeat](operating.md#heartbeat)), collects
    every trigger in `skills-data/heartbeat/triggers.d/` and the last line
    of every `workspace/readings/*.jsonl`, and writes
    `skills-data/heartbeat/triggers.json`. Its only decision is whether
    there are triggers.
 3. None: the tick ends with no model call and no run log, so
    `faff cron history heartbeat` shows wakes, errors and skipped runs.
-4. Triggers: one agent turn on `routing.heartbeat` (or the job's
-   `model`), with the same tools and limits as an `agent` job. The
+4. Triggers: one agent turn, with the same tools and limits as an
+   `agent` job. The
    prompt is the job's prompt, the triggers, the readings, HEARTBEAT.md
    as standing instructions and the heartbeat's recent deliveries. The
    reply is sent unless it is `NO_REPLY`, and the triggers it saw are
    deleted; a turn that raised keeps them for the retry.
 
-HEARTBEAT.md is read only on a wake, with the identity-file checks (an
-exact-case name, not a symlink); a file that fails them is ignored with
-a warning. It says how to weigh what the sensors found and when to stay
-quiet. Nothing evaluates it on its own, and an empty file changes
-nothing.
+HEARTBEAT.md is read only on a wake, with the identity-file checks
+([Layers](#layers)); a file that fails them is ignored with a warning.
+Nothing evaluates it on its own, and an empty file changes nothing.
 
 The watchdog runs inside the tick rather than as its own job: it cannot
 drift out of step with the tick that reads it, and a separate run would
@@ -706,14 +678,9 @@ front of the model rather than something it would have to remember.
 
 #### Triggers
 
-A sensor drops `skills-data/heartbeat/triggers.d/<source>-<key>.json`
-with `at`, `source`, `kind` and `text`. `text` is the line the model
-reads and the only required field; `kind` is `alert` (a line was
-crossed), `occasion` (something is due) or `new` (something appeared),
-and anything else reads as `alert`. The file stem stands in for a
-missing `source`. Writing the same key again replaces the file. Only
-names of letters, digits, `.`, `_` and `-`, starting with a letter or
-digit, are deleted after a wake. The heartbeat skill's `poke` action
+A sensor drops a trigger file in `skills-data/heartbeat/triggers.d/`, in
+the format [Sensor skills](skills.md#sensor-skills) gives. The heartbeat
+skill's `poke` action
 drops an `occasion` trigger; an `agent` job whose prompt invokes `poke`
 gives a "look around" wake at a fixed time even when no sensor has
 found anything. Rollover drops `memory-*.json` alerts here, and the
@@ -735,30 +702,23 @@ state, not its readings.
 A sensor is a skill's `run` script on a `session: "none"` job with
 `deliver.mode: "none"`, on whatever cadence the thing deserves. It
 fetches, appends a reading, applies a rule against its own state in
-`skills-data/<skill>/` (a threshold in that directory's `config.json`,
-ids already seen, the last known condition) and drops a trigger when the
-rule fires, writing its state first so a failed wake cannot re-alert
+`skills-data/<skill>/` and drops a trigger when the rule fires, writing its state first so a failed wake cannot re-alert
 every tick. The rules are deterministic on purpose: crossed a number,
 not seen before, now due. Whether a finding matters is judged on the
-wake, where the context is. The contrib `aqi` and `weather` skills are
-the shipped sensors. `reminders` delivers each reminder itself and also
+wake, where the context is. `reminders` delivers each reminder itself and also
 drops an `occasion` trigger, so the wake can add advice if the readings
 argue with the plan.
 
 #### Job health
 
 The scheduler raises job-health alerts as triggers with source `cron`,
-rollover included. Top-level `on_failure` in `state/config.json`
-defaults to `{"alert_after": 1, "remind_every_hours": 24}`; a job's own
-`on_failure` overrides either key, and rollover uses the top-level one.
-See [on_failure](configuration.md#on_failure).
+rollover included, as [`on_failure`](configuration.md#on_failure) sets.
 
 - The `alert_after`th failure in a row raises `<job> failed: <error>`;
   later failures raise `<job> still failing: ...` at most every
   `remind_every_hours`; success after an alert raises
-  `<job> working again after <count> failed runs`. `alert_after: 0`
-  silences all three; `remind_every_hours: 0` only the reminders.
-  Preflight failures count as failures; other skipped runs do not.
+  `<job> working again after <count> failed runs`. Preflight failures
+  count as failures; other skipped runs do not.
 - A scheduled fire missed beyond the eleven-minute window alerts once
   per expected time, for a job that has fired before and is not
   failing. One-shots and the heartbeat are excluded, since an outage
@@ -792,10 +752,7 @@ the first tick after restart. Manual runs never alert.
   created as needed, found with memory-search, not loaded every turn.
   Rollover settles changes into them.
 - **Issues** (`memory/issues.md`): one line per recurring problem,
-  kept by [rollover](#rollover). The heartbeat passes each alert on.
-  When the user says to make an issue a rule, the agent adds it to the
-  workspace AGENTS.md and says so. The weekly reflection skill reviews
-  the file.
+  kept by [rollover](#rollover).
 - **Memory index** (`skills-data/memory-search/index.sqlite`): the
   memory-search skill's FTS5 index over `memory/` and MEMORY.md. The
   skill refreshes it before every search, and the loop refreshes it after
@@ -865,8 +822,7 @@ memory files; files are corrected, they do not arbitrate.
    route, with no approval override. A path starting `state/` is refused
    with a note that only the operator edits it. The identity files and
    `skills/` are the agent's own and writable: it creates skills with
-   skill-writer and customises installed ones (a modified built-in is
-   left alone by `faff update`, which says so). The rule about asking
+   skill-writer and customises installed ones. The rule about asking
    before rewriting SOUL.md or IDENTITY.md is in the workspace
    AGENTS.md, not in code. `chmod 444` on an identity file stops
    file_write and file_edit, but the runtime user owns the file, so
@@ -892,13 +848,12 @@ memory files; files are corrected, they do not arbitrate.
    connection pinned to the checked address, up to five redirects each
    checked the same way, cloud metadata hostnames blocked.
 9. **Redaction.** See [Redaction](#redaction).
-10. **Permissions and access control.** Known tools missing from config
-    keep their defaults; a call to a tool the registry does not know is
-    denied. Senders outside `allowed_users` are dropped.
+10. **Permissions and access control.** A call to a tool the registry
+    does not know is denied. Senders outside `allowed_users` are dropped.
 
 ### Approval
 
-shell_exec defaults to `ask`. In Telegram and Discord (direct and group)
+In Telegram and Discord (direct and group)
 and `faff chat`, a call needing approval is stored in `state/sessions.db`
 and ends the turn; the batch's other calls do not run. Reply `/approve`
 to run it once and continue, or `/decline` to discard it. Anyone the
@@ -953,32 +908,30 @@ the agent runs.
 
 ## Tools
 
-| Tool | Default | Notes |
-|---|---|---|
-| file_read | always | negative offset reads from the end |
-| file_list | always | one directory, or with recursive=true the tree below it, returning at most 5,000 entries; optional name glob; size and modified time; sorted by name or newest first; symlinks skipped |
-| file_write / file_edit | always | file_write overwrites or appends and reports the path actually written; file_edit replaces exact text; both lint .py, .json, .toml and .yaml afterwards (informational) |
-| file_search | always | recursive, case-insensitive; 100 matches by default, at most 5,000 files |
-| file_copy / file_move / file_delete | always | copy and move refuse an existing destination; delete needs recursive=true for a non-empty directory and refuses the workspace root or a directory holding a protected file |
-| file_send | always | sends an existing workspace file with the reply in chat, cron agent jobs and the heartbeat, under file_read's path checks and the [attachment checks](#skills); files are sent as they are |
-| image_view | always | answers a question about a workspace image through `routing.image_understanding`, with no tools in that request; only the answer text, wrapped as untrusted, reaches the conversation model, and its tokens count in the run's usage; images over [`max_image_mib`](configuration.md#max_image_mib) (default 10 MiB) are refused |
-| archive_extract | always | zip and tar (gz, bz2, xz); the destination must not exist; links and special files skipped; every member checked for traversal, duplicates and protected paths before anything is written; 5,000 entries and 100 MB; files 0644 |
-| web_search | always | through the SearchProvider seam; fails if unconfigured; refuses a query containing a secret |
-| web_fetch | always | refuses a URL containing a secret; up to 50 KB of text inline; save_to writes the raw response (100 MB cap) under file_write's checks; 30-second socket timeout, within a 120-second limit on the call; SSRF-checked, up to five redirects |
-| shell_exec | ask | 600-second timeout, runs in the workspace, blocklist first; see [Approval](#approval) |
-| skill_invoke | always | returns SKILL.md, or runs an action script with the full environment; see [Approval](#approval) |
+| Tool | Notes |
+|---|---|
+| file_read | negative offset reads from the end |
+| file_list | one directory, or with recursive=true the tree below it, returning at most 5,000 entries; optional name glob; size and modified time; sorted by name or newest first; symlinks skipped |
+| file_write / file_edit | file_write overwrites or appends and reports the path actually written; file_edit replaces exact text; both lint .py, .json, .toml and .yaml afterwards (informational) |
+| file_search | recursive, case-insensitive; 100 matches by default, at most 5,000 files |
+| file_copy / file_move / file_delete | copy and move refuse an existing destination; delete needs recursive=true for a non-empty directory and refuses the workspace root or a directory holding a protected file |
+| file_send | sends an existing workspace file with the reply in chat, cron agent jobs and the heartbeat, under file_read's path checks and the [attachment checks](#skills); files are sent as they are |
+| image_view | answers a question about a workspace image through `routing.image_understanding`, with no tools in that request; only the answer text, wrapped as untrusted, reaches the conversation model, and its tokens count in the run's usage; images over [`max_image_mib`](configuration.md#max_image_mib) are refused |
+| archive_extract | zip and tar (gz, bz2, xz); the destination must not exist; links and special files skipped; every member checked for traversal, duplicates and protected paths before anything is written; 5,000 entries and 100 MB; files 0644 |
+| web_search | through the SearchProvider seam; fails if unconfigured; refuses a query containing a secret |
+| web_fetch | refuses a URL containing a secret; up to 50 KB of text inline; save_to writes the raw response (100 MB cap) under file_write's checks; 30-second socket timeout, within a 120-second limit on the call; SSRF-checked, up to five redirects |
+| shell_exec | 600-second timeout, runs in the workspace, blocklist first; see [Approval](#approval) |
+| skill_invoke | returns SKILL.md, or runs an action script with the full environment; see [Approval](#approval) |
 
-Every file tool is workspace-only and refuses symlinks; the tools that
-change files also refuse protected paths. The writing tools (file_write, file_edit, file_copy, web_fetch
+The file tools' path checks are in [Layers](#layers). The writing tools (file_write, file_edit, file_copy, web_fetch
 save_to, archive_extract) refuse a write that would leave less than 1 GB
 free.
 
 #### Memory limits
 
 The agent's `file_write` and `file_edit` check MEMORY.md, WORLD.md,
-NOW.md and CORE.md against `memory.limits` before saving, counting
-non-blank lines after comment removal and line length in characters. A
-write is refused only if it makes a file worse: more lines while over
+NOW.md and CORE.md against [`memory.limits`](configuration.md#memory)
+before saving. A write is refused only if it makes a file worse: more lines while over
 `max_lines`, or more lines over `max_line_chars`. A file already over
 can be trimmed or left no worse. A refusal saves nothing and says what
 to shorten; for CORE.md it asks which line the user wants to retire to
@@ -989,13 +942,10 @@ what they leave.
 
 ## Configuration
 
-Runtime configuration lives in `state/config.json`. Loading rejects
-invalid types, plain `http://` to a provider that is not local, and
-malformed secret-variable names. See [Configuration](configuration.md)
-for fields, defaults and model routing.
+Runtime configuration lives in `state/config.json`;
+[Configuration](configuration.md) has its fields, defaults and model
+routing.
 
-Secrets enter the runtime through environment variables, which compose
-loads from `state/.env` when it creates the container.
 `state/commands.json` supplies command-seam entries. Never put a key in
 it: every skill receives its values and redaction does not cover them.
 `workspace/config/jobs.json` holds the scheduler's jobs.
@@ -1005,8 +955,7 @@ it: every skill receives its values and redaction does not cover them.
 See Operating for the [CLI reference](operating.md#command-reference)
 and [slash commands](operating.md#slash-commands). Slash commands are
 handled by the runtime, not the model, though `/new` and `/compact` call
-one for capture and compaction. Telegram registers them as the bot's
-command menu.
+one for capture and compaction.
 
 Docker is required for production: a multi-stage build on a
 digest-pinned base, tzdata, BuildKit and rotated logs. `faff` is on

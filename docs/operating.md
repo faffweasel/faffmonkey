@@ -244,8 +244,7 @@ Behaviour worth knowing:
 ## Heartbeat
 
 The heartbeat is one cron job (`id: heartbeat`, every five minutes,
-`context: "heartbeat"`) that the first channel wizard creates alongside
-`morning` and `preconscious-decay`. It costs nothing while
+`context: "heartbeat"`). It costs nothing while
 nothing is happening: a script decides whether to wake the agent, and
 the agent decides what to say.
 
@@ -281,12 +280,9 @@ conversation is enough to add a line.
 ### Watching something
 
 "Warn me when the air quality gets bad", "tell me before it rains":
-these are sensors, which are skills with a `run` script on a
-`session: "none"` cron job. Each run records a reading and drops a
-trigger when its rule fires (a threshold you set, something new since
-last time, something due); the heartbeat wakes the agent with the
-reading and your standing instructions, and the agent decides whether
-and how to tell you. The contrib `aqi` and `weather` skills are
+these are sensors: skills that check something on a schedule and wake
+the heartbeat when it matters ([Sensor skills](skills.md#sensor-skills)).
+The contrib `aqi` and `weather` skills are
 sensors. Install one first
 (`docker compose exec faffmonkey faff skill install aqi`), then ask the
 agent and it sets the threshold and the job up itself.
@@ -374,8 +370,7 @@ every turn only when you create it in `workspace/`:
 ### Memory
 
 Memory is `workspace/MEMORY.md` (a short index), `memory/daily/` (one
-file per day; today's and yesterday's load into every conversation,
-cron agent and main jobs and the heartbeat, not `isolated` jobs), and
+file per day; today's and yesterday's load into every conversation), and
 `memory/people/`, `memory/projects/` (found via the memory-search
 skill), plus `memory/issues.md` for recurring issues. Memory files are
 loaded as untrusted data. Everything you say in conversation beats what
@@ -401,14 +396,12 @@ the heartbeat, or less often with `memory.warn_every_days`.
 ### Daily notes and nightly rollover
 
 Capture writes the daily log as you talk: after a reply, once
-[`daily_note`](configuration.md#daily_note)'s thresholds are reached
-(ten user turns or sixty minutes by default), a model notes what is
-worth keeping from the messages since the last note in today's log.
-Idle conversations make no calls. A failed capture retries on the next
-due turn.
+[`daily_note`](configuration.md#daily_note)'s thresholds are reached, a
+model notes what is worth keeping from the messages since the last note
+in today's log. Idle conversations make no calls.
 
-Nightly rollover, at [`memory.rollover_at`](configuration.md#memory)
-(04:00 by default), settles the day: it rewrites the daily logs into
+Nightly rollover, at [`memory.rollover_at`](configuration.md#memory),
+settles the day: it rewrites the daily logs into
 their final form, updates `MEMORY.md` and the person and project files,
 maintains `memory/issues.md`, starts a new main session, and removes
 `MEMORY.md` `## Active projects` and `## Key people` lines whose files

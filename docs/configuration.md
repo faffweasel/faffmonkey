@@ -149,8 +149,8 @@ Write a class satisfying `Provider`
 }
 ```
 
-The class is constructed with `base_url`, `api_key` and `timeout`, plus
-`allow_insecure` and `max_image_mib` if its constructor declares them.
+[Writing your own](extensions.md#writing-your-own) gives the constructor's
+arguments.
 
 ## Switching models at runtime
 
@@ -341,26 +341,22 @@ such as a 404 for an unknown model, fails the request with no fallback.
 | `ack_max_chars` | `300` | A scheduled job's reply shorter than this that looks like "on it" is asked once for the actual answer; applies to every cron job, heartbeat included |
 
 The schedule is the heartbeat job's in `workspace/config/jobs.json`;
-the wizard sets every five minutes. Each active tick runs the
-heartbeat's check script, which calls no model. An agent turn, and a
-model call, happens only when a trigger is waiting: a failed job, a
-sensor reading over its threshold, or something the check script
-found.
+the wizard sets every five minutes. [Heartbeat](operating.md#heartbeat)
+says what a tick does.
 
 ### compaction
 
 | Field | Default | Description |
 |---|---|---|
-| `threshold` | `0.75` | Fraction of `context_window` the whole request may reach before compaction. It uses the provider's count for the last request, which includes tool definitions, images and SOUL.md's `## Reminder`; without one, an estimate of the system prompt and history |
+| `threshold` | `0.75` | Fraction of `context_window` the whole request may reach before compaction ([Compaction](architecture.md#compaction) says how it is measured) |
 | `protect_last_n` | `20` | Most recent messages kept as they are (minimum 1) |
 | `hard_message_limit` | `400` | Uncompacted message count that triggers compaction regardless of tokens |
 
 ### daily_note
 
 Daily-note capture: a model notes the conversation since the last note
-in today's log in `workspace/memory/daily/`, following
-`state/memory-rules.md`, on the `compaction` route, then
-`conversation`.
+in today's log
+([Daily notes and nightly rollover](operating.md#daily-notes-and-nightly-rollover)).
 
 | Field | Default | Description |
 |---|---|---|
@@ -459,9 +455,7 @@ What each narrows:
 
 `never` tools are not offered to the agent. In Telegram, Discord and
 `faff chat`, an `ask` tool sends an approval request and ends the turn;
-reply `/approve` or `/decline`. One request waits per conversation,
-with no timeout. `/approve` is refused if the permission, the blocklist
-or a workspace file the command names has changed since the request.
+reply `/approve` or `/decline` ([Approval](architecture.md#approval)).
 In a Discord server with `group_policy: "mention"`, mention the bot in
 the reply.
 

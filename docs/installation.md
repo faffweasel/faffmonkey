@@ -124,9 +124,7 @@ Enables the `web_search` tool via Brave Search; needs a Brave API key
 The wizard asks for each half separately. Transcription turns Telegram
 and Discord voice notes into text before the agent sees them; synthesis
 speaks replies to voice notes, up to their first 4,096 characters.
-Uses an OpenAI-compatible API (Whisper-style transcription, TTS-style
-synthesis). OpenAI needs an API key; servers that require no key can
-be used by leaving the key name blank. No rebuild; apply it as for
+Uses an OpenAI-compatible API ([Voice](extensions.md#voice)). No rebuild; apply it as for
 search.
 
 ### Embeddings (optional)
@@ -166,10 +164,8 @@ exits non-zero if any check is red.
 
 If the container keeps restarting, `faff run` is exiting because no
 channel is configured or every channel failed to start; `docker compose
-logs --tail=30 faffmonkey` shows the reason. For more, run
-`docker compose stop faffmonkey`, then
-`docker compose run --rm faffmonkey faff doctor`, fix the problem,
-and run `docker compose up -d`.
+logs --tail=30 faffmonkey` shows the reason, and
+[Running](operating.md#running) has the next steps.
 
 Send the bot a message. From here, [operating.md](operating.md).
 

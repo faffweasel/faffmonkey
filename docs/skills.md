@@ -2,7 +2,7 @@
 
 ## What a skill is
 
-A skill is a directory in `workspace/skills/` holding a `SKILL.md` (frontmatter, then instructions for the agent) and usually a `scripts/` directory. The agent sees each skill's name and description in its system prompt and decides when to use one; isolated cron jobs, which have no tools, get no skill list. Scripts run as subprocesses, not in the agent's process.
+A skill is a directory in `workspace/skills/` holding a `SKILL.md` (frontmatter, then instructions for the agent) and usually a `scripts/` directory. The agent sees each skill's name and description in its system prompt and decides when to use one. Scripts run as subprocesses, not in the agent's process.
 
 On the host, `workspace/` is under the data root: `~/.faffmonkey/workspace/` by default, or `$FAFF_HOME/workspace/`. Every `workspace/` path on this page is there.
 
@@ -23,7 +23,7 @@ These ship in `templates/workspace/skills/` and are installed by `faff init`.
 | **carry-over** | add, list, get, done, clear | Shared to-do list across sessions. Pending follow-ups appear in context until marked done or cleared, ordered by priority (urgent, normal, curious, simmering) and age. |
 | **document-search** | index, search, read | Full-text search (FTS5) over `workspace/documents/` and `workspace/shared/`, subfolders included (md, txt, csv, xlsx, pdf). Results use workspace paths; search and read update the index. Read returns indexed document text in parts, starting at the beginning or a result's location. |
 | **cron-manager** | list, add, update, remove, disable, enable, history, status | Schedule, list and manage recurring tasks and one-shot reminders in `workspace/config/jobs.json`. `status` shows recent runs across all jobs, heartbeat activity and model slots. |
-| **heartbeat** | run, poke | Runs every five minutes with no model call: health checks, then collects the triggers sensor skills have dropped and the latest readings ([Sensor skills](#sensor-skills)), and wakes the agent (a turn with tools) only when there is a trigger. `poke` wakes it by hand on the next run. |
+| **heartbeat** | run, poke | Wakes the agent when a sensor or a job has something for it ([Heartbeat](operating.md#heartbeat), [Sensor skills](#sensor-skills)). `poke` wakes it by hand on the next run. |
 | **memory-search** | index, search | Search `memory/`, including `memory/issues.md`, and `MEMORY.md`. FTS5 keyword search, plus search by meaning once embeddings are set up ([Embeddings](installation.md#embeddings-optional)). The index is refreshed before every search. |
 | **morning-routine** | prepare, stamp | Daily startup: read carry-over, check the preconscious buffer, gather overnight cron output, compose a greeting. Run by the `morning` job (07:05) that the first channel wizard adds. |
 | **preconscious** | add, read, run, drop_lowest | What should be top-of-mind for the next few days: at most five items scored for freshness and importance, decaying daily. |
