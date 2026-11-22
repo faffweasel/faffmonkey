@@ -3,10 +3,11 @@
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 
 A minimal, self-hosted personal AI agent. One agent, stdlib-only
-Python 3.14+ core, Docker-required deployment. Talks to you on Telegram,
-Discord or the terminal, remembers across sessions, and runs cron
-jobs. Its heartbeat watchdog checks every five minutes by default
-and calls the model only when triggered.
+Python 3.14+ core, any OpenAI-compatible LLM, Docker-required
+deployment. Talks to you on Telegram, Discord or the terminal,
+remembers across sessions, and runs cron jobs. Its heartbeat watchdog
+checks every five minutes by default and calls the model only when
+triggered.
 
 Extensions add channels, search, voice, or a provider that is not
 OpenAI-compatible. Skills add what the agent can do: instructions,
@@ -81,10 +82,9 @@ Paths are in the data root.
 - **"No config found"**: `docker compose run --rm faffmonkey faff init`
 - **"No LLM provider configured"**: `docker compose run --rm faffmonkey faff setup provider`
 - **"env var not set"**, or a skill saying its key is not configured: fix the key in `state/.env`, then `docker compose up -d` (`restart` does not apply it)
-- **Bootstrap exceeds context budget**: trim workspace files, or raise `context_window` for `models.main` in `state/config.json`
+- **Bootstrap exceeds context budget**: trim workspace files, or raise `context_window` for the conversation model's slot (default `models.main`) in `state/config.json`
 - **Tool call denied**: check `tools` in `state/config.json`. `shell_exec` asks first; answer `/approve` or `/decline`. Scheduled work cannot ask.
-- **Cron jobs not firing**: `docker compose exec faffmonkey faff cron history <id>`
-- **Heartbeat never messages you**: see [Heartbeat](docs/operating.md#heartbeat)
+- **Cron jobs not firing**: `docker compose exec faffmonkey faff cron list` for the id, then `docker compose exec faffmonkey faff cron history <id>`
 - **"preflight failed"**: the model's `base_url` did not answer; in the container, `localhost` is the container ([Local Ollama](docs/configuration.md#local-ollama))
 - **Container keeps restarting**: no channel is configured, or every channel failed. `docker compose logs --tail=30 faffmonkey` says which.
 
