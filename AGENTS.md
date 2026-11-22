@@ -6,11 +6,11 @@ A minimal, self-hosted personal AI agent. Docker-required, stdlib-only Python co
 
 CLI command is `faff`. Project name is `faffmonkey`. Repo: `github.com/faffweasel/faffmonkey`.
 
-## Stack (overrides global)
+## Stack
 
-Python 3.14+, stdlib-only core, sqlite3, json, urllib.request, subprocess, zoneinfo. No TypeScript, no React, no Supabase, no Tailwind, no Biome.
+Python 3.14+, stdlib-only core, sqlite3, json, urllib.request, subprocess, zoneinfo.
 
-pip dependencies allowed ONLY for seam implementations (python-telegram-bot, discord.py). Never for core runtime. Prefer stdlib even in seam implementations (the Brave search and OpenAI voice extensions use urllib).
+pip dependencies allowed ONLY for seam implementations (python-telegram-bot, discord.py), declared in `requirements.extra.txt` (`docs/extensions.md`). Never for `src/faffmonkey/`.
 
 Dev dependencies: pytest.
 
@@ -22,10 +22,10 @@ Python venv at `.venv/`. All Python commands must use the venv:
 
 Do not install packages globally. Do not run `pip install` outside the venv.
 
-## Code Principles (overrides global)
+## Code Principles
 
 - **stdlib or nothing.** Before importing any third-party package, check if stdlib can do it. urllib.request not requests. json not pydantic. sqlite3 not sqlalchemy. subprocess not sh.
-- Prefer plain functions. A class earns its place only by owning mutable state with a lifecycle (`AgentLoop`, `SessionStore`, `ToolRegistry`, `Scheduler`), by being a `typing.Protocol` seam interface or its concrete implementation, by being a dataclass, or by being an exception. No inheritance hierarchies beyond `Exception`.
+- Prefer plain functions. A class earns its place only by owning mutable state with a lifecycle (`AgentLoop`, `SessionStore`, `ToolRegistry`, `Scheduler`), by being a `typing.Protocol` seam interface or its concrete implementation, by being a dataclass, by being an exception, or by subclassing a stdlib class made for it (`urllib.request` handlers, `http.client` connections).
 - No `typing.Any`. Type hints on all public functions. Dataclasses for structured data, not dicts.
 - One file per concern. Don't split prematurely, don't combine unrelated logic.
 - No dead code, no commented-out blocks, no TODO comments that aren't tracked in an issue.
@@ -37,13 +37,13 @@ Do not install packages globally. Do not run `pip install` outside the venv.
 
 ## Architecture: Read Before Writing
 
-The seams pattern is the only extensibility mechanism. Read the "Seams and wiring" section of `docs/architecture.md` before touching any seam.
+Seams extend the runtime (channels, providers, search, voice); skills extend the agent. Read the "Seams and wiring" section of `docs/architecture.md` before touching any seam.
 
 Key constraints:
 - All seam interfaces are in `src/faffmonkey/seams/`. They are `typing.Protocol` classes.
-- All config-driven seam wiring happens in `src/faffmonkey/wiring.py`. It is the only place a seam implementation is chosen from config; the CLI resolves channels through the same helpers.
+- All config-driven seam wiring happens in `src/faffmonkey/wiring.py`. It is the only place a seam implementation is chosen from config; the CLI resolves channels through the same helpers. A loaded implementation is checked against its Protocol.
 - Noop defaults exist for every optional seam. The agent runs with zero optional config.
-- `workspace/` is the agent's world. `state/` is runtime config. file_read and file_write cannot reach `state/`; shell_exec and skill scripts can, so the container is the real boundary. Telegram, Discord and `faff chat` can request approval for `ask` tools, answered with `/approve` or `/decline`. Cron agent jobs, the heartbeat and rollover cannot request approval; shell_exec in cron runs only commands matching `tools.shell_preapproved`, or everything if its permission is `always`.
+- `workspace/` is the agent's world. `state/` is runtime config. file_read and file_write cannot reach `state/`; shell_exec and skill scripts can, so the container is the real boundary. Telegram, Discord and `faff chat` can request approval for `ask` tools. Cron agent jobs, the heartbeat and rollover cannot; there shell_exec runs only single commands matching `tools.shell_preapproved`, or, at `always`, any command the blocklist allows.
 
 ## File Structure
 
@@ -51,9 +51,9 @@ Top level: `bin/faff` (host-side CLI wrapper, used by the compose
 quickstart), `src/`, `contrib/`, `templates/`, `tests/`, `docs/`,
 `conftest.py`.
 
-The trees below are exhaustive for `src/faffmonkey/` and `contrib/`, and
-that is the scope of the "do not create files outside this structure"
-rule.
+The trees below draw every file in `src/faffmonkey/` and `contrib/`
+except package `__init__.py` files and what is in `contrib/skills/` and
+`contrib/personas/`. Ask before adding a file they do not draw.
 
 ```
 src/faffmonkey/
@@ -119,27 +119,27 @@ contrib/
         └── venice.json
 ```
 
-Do not create files outside these two trees without asking. Do not add subdirectories within `runtime/` or `seams/`.
+Do not add subdirectories within `runtime/` or `seams/`.
 
 ## Python
 
 - Python 3.14+ is required. Run the test suite on Python 3.14.
 - `dataclasses` for all data types. No pydantic, no attrs.
 - `typing.Protocol` for seam interfaces. Not `abc.ABC`.
-- `sqlite3` with WAL mode for all persistence.
+- `sqlite3` with WAL mode for sessions and search indexes. Memory is Markdown; config and other state are JSON.
 - `urllib.request` for HTTP. Not requests, not httpx, not aiohttp.
-- `subprocess.run()` for shell execution. Not os.system, not sh.
+- `subprocess` for shell execution: `Popen` for a process-group kill or an output cap, `run()` otherwise. Not os.system, not sh.
 - `zoneinfo.ZoneInfo` for timezone handling. Not pytz.
 - `json` for config. Not YAML.
 - `pathlib.Path` throughout. Not os.path.
 - f-strings for formatting. Not .format(), not %.
 - `logging` module, not print(), for anything the operator reads in a log. `faff run` log lines carry time, level and source; there is no JSON formatter and adding one is not planned.
-- No async. The agent loop is synchronous. urllib.request is synchronous. sqlite3 is synchronous. Adding asyncio doubles complexity for zero benefit in a single-user agent.
+- No async in `src/faffmonkey/`: asyncio doubles complexity for zero benefit in a single-user agent. A channel built on an async library runs its event loop on its own thread.
 
 ## Testing
 
 - pytest only. No unittest.TestCase subclasses.
-- Tests in `tests/` mirroring `src/faffmonkey/` structure.
+- Tests are flat `tests/test_<module>.py` files, plus `tests/e2e/`.
 - `tests/` also holds the machinery the suite is built on, which pytest
   does not collect because it is not named `test_*`: `fakes.py` and
   `faux_provider.py` (the seam fakes), `e2e/scripted_provider.py`, and
@@ -149,22 +149,53 @@ Do not create files outside these two trees without asking. Do not add subdirect
   that actually happened, a Protocol or wire format, an invariant that
   survives a rewrite, or adversarial input. A test written by reading the
   implementation can only confirm it.
+- Before adding a test, name the requirement, the production route that
+  reaches it, the nearest existing test anywhere in `tests/`, and the
+  defect the new case catches that the suite does not. Different names,
+  fixtures or entry points are not different behaviour. Extend an
+  existing test when that is simpler. An integration test earns its place
+  beside a unit test only by checking wiring the unit test cannot.
+- Test reachable behaviour only. Trace it from a production entry point:
+  persisted data, config, provider output, model-written tool arguments.
+  Malformed external input, disk failures and interrupted work are
+  reachable; a state that earlier validation blocks is not. Test a
+  reusable function by its contract, not by one caller.
+- Prove the assertion runs. An assertion in a callback that never fires,
+  `all()` over an empty collection, or a loop with no iterations passes
+  without checking anything. Assert first that the expected requests,
+  messages or results exist; assert an expected empty outcome directly.
+- Every assertion catches a plausible defect that a stronger assertion in
+  the same test does not. A test that confirms its own mock's return
+  value, stdlib behaviour or a copy of the implementation's calculation
+  is deleted.
+- Each parameter case covers a distinct contract, boundary or failure
+  mode. Do not multiply a case by settings its path does not read. An
+  override test uses input whose result differs from the default: a
+  20-day-old file under a 7-day override, not a 40-day-old one that both
+  remove.
+- Check observable outcomes: saved files, messages, refusals, state.
+  Check an interaction only when the interaction is the requirement. A
+  harmless refactor must not break a test. No conditional setup or
+  assertions, no fixture framework, no second implementation of the
+  product inside a test.
+- Coverage, test count and line count are not targets.
 - A test docstring states the invariant, not the incident. "A timeout
   mid-batch still answers every remaining call", not "P4-M3: the remaining
   calls were left unanswered forever". The defect is the reason the test
   exists; the invariant is what it checks.
 - A failing test is a question about which side is wrong. Do not edit
   whichever of the two is cheaper to change until that question is answered.
-- Mock external I/O (provider calls, filesystem, network) with `unittest.mock.patch`.
-- tmp_path fixture for filesystem tests. Never write to real workspace/state.
-- conftest.py in the project root adds src/ to sys.path so that all test files can import faffmonkey without requiring pip install, do not add sys.path manipulation to individual test files or source files.
+- Stand in for a seam with the fakes, not a mock. Patch other network calls with `unittest.mock.patch`.
+- Filesystem tests use real files under tmp_path. Never write to real workspace/state.
+- The root conftest.py puts src/ on sys.path. Do not add sys.path changes to test or source files, except a test importing a skill script, which adds that script's directory. `wiring.py` adds the data root for `extensions.`.
 
-## Verification requirements (overrides global)
+## Verification requirements
 
 After any code change, run the test files the change can make fail. Find
 them by grepping `tests/` for the modules, functions and files the change
-touches. A test that cannot fail from the change proves nothing about it
-and is not run.
+touches. If the grep finds `tests/mutations.py`, run
+`tests/test_mutations_anchored.py` too. A test that cannot fail from the
+change proves nothing about it and is not run.
 ```bash
 .venv/bin/pytest tests/test_<file>.py -v --tb=short
 ```
@@ -176,14 +207,13 @@ Do not report tests pass without showing the output.
 - Secrets in `state/.env`, loaded as environment variables. Never in workspace, never in code.
 - File tools restricted to workspace/ paths. A path is resolved and refused if it lands outside workspace/, `..` included.
 - `runtime/blocklist.py` patterns checked BEFORE tool permission checking. No override.
-- `runtime/redaction.py` strips API key patterns from all outbound messages.
+- `runtime/redaction.py` strips API key patterns from the text of every outbound message; attached files are sent unchanged.
 - The container is the trust boundary, not workspace path restrictions. Document this honestly.
 
-## Git (extends global)
+## Git
 
-- Same commit conventions as global.
 - Tag releases: `v0.1.0`, `v0.1.1`.
-- Semver: patch for new seam implementations and bug fixes. Minor for interface changes.
+- Semver, pre-1.0: minor when a released config key, command, file layout, Protocol or skill contract changes or the upgrade needs operator action; patch for everything else.
 - Never commit `state/`, `backups/`, `workspace/` contents (except templates/).
 
 ## Docker
@@ -195,22 +225,19 @@ Do not report tests pass without showing the output.
 - Log driver: `json-file`, `max-size: 10m`, `max-file: 3`.
 - Compose service name: `faffmonkey`.
 
-## What Not To Do (extends global)
+## What Not To Do
 
-- Don't add async. This is a synchronous agent.
 - Don't add a web UI. CLI, Telegram, and Discord are the interfaces.
-- Don't add vector embeddings to core. That's a skill concern.
+- Don't add vector embeddings to `src/faffmonkey/`; that's the memory-search skill.
 - Don't add MCP. Skills call APIs directly.
-- Don't add a plugin loader. Seams are compile-time wiring.
-- Don't add pydantic, attrs, or any validation framework. Dataclasses + manual checks.
-- Don't add requests, httpx, or aiohttp. Use urllib.request.
-- Don't add sqlalchemy. Use sqlite3.
+- Don't add a plugin loader. Config names a seam implementation by module path, imported only from `extensions.`, `contrib.` or `faffmonkey.seams.`.
+- Don't add any validation framework. Dataclasses + manual checks.
 - Don't add click or typer. Use argparse.
 - Don't add any dependency without confirming it's required and that stdlib can't do it.
 
 ## Testing Safety
 
-Never point any faff command at the repo directory (`--path .`, `--base-dir .`, or `FAFF_HOME` set to the repo). Data defaults to `$FAFF_HOME` (`~/.faffmonkey`); for manual testing use a throwaway data root, e.g. `FAFF_HOME=/tmp/test-faff faff init`. The automated tests pass tmp_path fixtures and never touch a real data root.
+Never point any faff command at the repo directory (`--path .`, `--base-dir .`, or `FAFF_HOME` set to the repo). Data defaults to `$FAFF_HOME` (`~/.faffmonkey`); for manual testing use a throwaway data root, e.g. `FAFF_HOME=/tmp/test-faff .venv/bin/python bin/faff init`.
 
 ## Context
 
