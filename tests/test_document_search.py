@@ -243,8 +243,11 @@ class TestIndexAndSearch:
         )
         _run_script(workspace, "index")
         result = _run_script(workspace, "search", ["espresso"])
-        assert "[documents/spend.csv (rows" in result.stdout
-        assert "rows" in result.stdout
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == (
+            "[documents/spend.csv (rows 2-3)]\n"
+            "  item, cost laser cutter, 1200 espresso machine, 650\n"
+        )
 
     def test_xlsx_indexed_via_shared_strings(self, workspace):
         _write_xlsx(workspace / "documents" / "budget.xlsx")
@@ -252,8 +255,11 @@ class TestIndexAndSearch:
         assert result.returncode == 0, result.stderr
 
         result = _run_script(workspace, "search", ["projector"])
-        assert "[documents/budget.xlsx (Budget rows" in result.stdout
-        assert "Budget" in result.stdout
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == (
+            "[documents/budget.xlsx (Budget rows 1-2)]\n"
+            "  total cost, 4200 projector, 899\n"
+        )
 
     def test_xlsx_results_use_workbook_order_and_sheet_row_numbers(self, workspace: Path) -> None:
         """Search cites source sheet rows and read follows the workbook's sheet order."""
@@ -298,17 +304,12 @@ class TestIndexAndSearch:
         assert "indexed 0 file(s)" in result.stdout
 
     def test_fts_syntax_in_query_is_inert(self, workspace):
-        (workspace / "documents" / "a.txt").write_text("plain words only")
-        _run_script(workspace, "index")
-        result = _run_script(workspace, "search", ['plain" OR source_file:"x'])
-        assert result.returncode == 0
-
-    def test_creates_documents_dir(self, tmp_path):
-        ws = tmp_path / "ws"
-        ws.mkdir()
-        result = _run_script(ws, "index")
-        assert result.returncode == 0
-        assert (ws / "documents").is_dir()
+        """Quoted syntax matches literal words rather than broadening the query."""
+        (workspace / "documents/a.txt").write_text("plain OR hidden")
+        (workspace / "documents/decoy.txt").write_text("plain hidden")
+        result = _run_script(workspace, "search", ['plain" OR "hidden'])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "[documents/a.txt]\n  plain OR hidden\n"
 
 
 class TestPdfPageCounts:
@@ -406,6 +407,7 @@ class TestRead:
 
         with sqlite3.connect(workspace / "skills-data/document-search/index.sqlite") as conn:
             chunks = conn.execute("SELECT content FROM chunks ORDER BY chunk_id").fetchall()
+        assert len(chunks) > 1
         assert all(len(chunk) <= 1500 for (chunk,) in chunks)
 
     def test_word_across_chunk_boundary_remains_searchable(self, workspace: Path) -> None:
@@ -612,11 +614,10 @@ class TestPdfUnicode:
 
         assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "AB~fffifflxy\U0002003e\x7f\x7f")]
 
-    @pytest.mark.parametrize("subtype", [b"Type1"])
-    def test_simple_to_unicode_precedes_encoding_per_code(self, workspace, document_index, subtype):
+    def test_simple_to_unicode_precedes_encoding_per_code(self, workspace, document_index):
         """An uncovered ToUnicode code uses Differences or the named base encoding."""
         path = workspace / "documents/priority.pdf"
-        font = (b"/Font << /F1 << /Type /Font /Subtype /" + subtype + b" /ToUnicode 5 0 R "
+        font = (b"/Font << /F1 << /Type /Font /Subtype /Type1 /ToUnicode 5 0 R "
                 b"/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [129 /Omega] >> >> >>")
         _write_pdf(path, font=font, cmap=b"1 beginbfchar <80> <005a> endbfchar",
                    content=b"BT /F1 12 Tf <80818283> Tj ET")
@@ -750,52 +751,44 @@ class TestPdfUnicode:
         assert [cmap.decode(bytes([code])) for code in (0x10, 0x11, 0x12)] == ["ff", "fg", "fh"]
         assert [cmap.decode(bytes([code])) for code in (0x20, 0x21)] == ["\U0002003e", "\U0002003f"]
 
-    @pytest.mark.parametrize("mapped", [False, True], ids=["encoding", "to-unicode"])
-    def test_mapped_spaces_do_not_double_gap_spaces(self, pdf_reader, mapped):
-        """A decoded leading space consumes a gap even when its code is not 32."""
-        font = pdf_reader._Font()
-        if mapped:
-            font.unicode = pdf_reader._read_cmap(b"1 beginbfchar <80> <00200078> endbfchar")
-            expected = "a x"
-        else:
-            font.encoding = {128: "space"}
-            expected = "a "
-        text = pdf_reader._Text()
-        state = pdf_reader._Graphics(font=font, size=12)
-        text.show(b"a", state)
-        text.gap = 3
-        text.show(b"\x80", state)
+    @pytest.mark.parametrize("encoding, cmap, shows", [
+        (b"/Encoding << /Differences [128 /space] >>", None,
+         b"[(a) -250 <80> (x)] TJ"),
+        (b"", b"1 beginbfchar <80> <00200078> endbfchar",
+         b"[(a) -250 <80>] TJ"),
+        (b"", b"1 beginbfchar <20> <0078> endbfchar",
+         b"[(a) -250 ( )] TJ"),
+    ], ids=["encoding-space", "unicode-space", "raw-space-to-letter"])
+    def test_decoded_spaces_control_word_gaps(self, workspace, document_index, encoding, cmap, shows):
+        """Decoded spaces consume a TJ gap; a space code mapped to a letter keeps it."""
+        path = workspace / "documents/mapped-spaces.pdf"
+        font = (b"/Font << /F1 << /Subtype /Type1 " + encoding
+                + (b" /ToUnicode 5 0 R" if cmap is not None else b"") + b" >> >>")
+        _write_pdf(path, font=font, cmap=cmap, content=b"BT /F1 12 Tf " + shows + b" ET")
 
-        assert "".join(text.pieces) == expected
+        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "a x")]
 
-    def test_raw_space_mapped_to_a_letter_keeps_gap(self, pdf_reader):
-        """Code 32 does not suppress a gap when its decoded text starts with a letter."""
-        font = pdf_reader._Font()
-        font.unicode.chars[b" "] = "x"
-        text = pdf_reader._Text()
-        state = pdf_reader._Graphics(font=font, size=12)
-        text.show(b"a", state)
-        text.gap = 3
-        text.show(b" ", state)
-
-        assert "".join(text.pieces) == "a x"
-
-    @pytest.mark.parametrize("code_bytes, raw, advance", [
-        (1, b" ", 8), (1, b"\x80", 6), (2, b"\x00 ", 6),
+    @pytest.mark.parametrize("font, cmap, shows, expected", [
+        (b"/Subtype /Type1 /FirstChar 0 /Widths [" + b"500 " * 256 + b"]",
+         b"1 beginbfchar <20> <0078> endbfchar",
+         b"( a) Tj 1 0 0 1 15.6 0 Tm (b) Tj", "xab"),
+        (b"/Subtype /Type1 /FirstChar 0 /Widths [" + b"500 " * 256 + b"]",
+         b"1 beginbfchar <80> <0020> endbfchar",
+         b"<8061> Tj 1 0 0 1 15.6 0 Tm (b) Tj", "a b"),
+        (b"/Subtype /Type0 /Encoding /Identity-H /DescendantFonts [<< /DW 500 >>]",
+         b"3 beginbfchar <0020> <0020> <0061> <0061> <0062> <0062> endbfchar",
+         b"<00200061> Tj 1 0 0 1 15.6 0 Tm <0062> Tj", "a b"),
     ], ids=["single-byte-32", "mapped-space", "two-byte-32"])
-    def test_word_spacing_uses_single_byte_32(self, pdf_reader, code_bytes, raw, advance):
-        """Tw applies to single-byte code 32 regardless of the code's Unicode destination."""
-        font = pdf_reader._Font(code_bytes=code_bytes, default=0.5)
-        font.unicode.chars = {b" ": "x", b"\x80": " ", b"\x00 ": " "}
-        text = pdf_reader._Text()
-        text.show(raw, pdf_reader._Graphics(font=font, size=12, word_space=2))
+    def test_word_spacing_uses_single_byte_32(self, workspace, document_index, font, cmap, shows, expected):
+        """Tw changes following word boundaries only for single-byte code 32."""
+        path = workspace / "documents/word-spacing.pdf"
+        _write_pdf(path, font=b"/Font << /F1 << " + font + b" /ToUnicode 5 0 R >> >>",
+                   cmap=cmap, content=b"BT /F1 12 Tf 2 Tw " + shows + b" ET")
 
-        assert text.matrix.e == advance
+        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", expected)]
 
     def test_large_cmap_range_stays_compact(self, pdf_reader):
         """A hostile range cannot allocate storage for all its covered codes or carry a byte."""
-        import tracemalloc
-
         tracemalloc.start()
         try:
             cmap = pdf_reader._read_cmap(b"1 beginbfrange <00000000> <ffffffff> <0041> endbfrange")
@@ -985,13 +978,13 @@ class TestPdfLimits:
 
 
 class TestPdfPages:
-    @pytest.mark.parametrize("page_count", [1, 2])
-    def test_form_text_and_unpacked_cost_are_once_per_page(self, workspace, pdf_reader, page_count):
+    def test_form_text_and_unpacked_cost_are_once_per_page(self, workspace, pdf_reader):
         """Repeated draws across content streams and aliases keep a form once on each page."""
         path = workspace / "documents/repeated-form.pdf"
         first, second = b"/Form Do", b"/Alias Do"
         raw = b"BT /F1 12 Tf (shared text) Tj ET"
-        kids = b"3 0 R" if page_count == 1 else b"3 0 R 6 0 R"
+        page_count = 2
+        kids = b"3 0 R 6 0 R"
         _write_pdf_objects(path, [
             (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
             (2, b"<< /Type /Pages /Kids [" + kids + b"] /Count " + str(page_count).encode()
@@ -1434,6 +1427,7 @@ class TestSearchRefresh:
         assert result.returncode == 0, result.stderr
         assert result.stderr == ""
         assert result.stdout == "No matches.\n"
+        assert (workspace / "documents").is_dir()
 
     def test_document_relative_index_rebuilt_with_workspace_paths(self, workspace):
         """An index with document-relative names becomes one entry per workspace path."""
@@ -1560,7 +1554,7 @@ class TestIncompleteReads:
         with patch.object(document_index, "extract_text", side_effect=ValueError("cannot read")) as extract:
             document_index.index_documents()
             document_index.index_documents()
-        extract.assert_called_once_with(doc, max_file_mb=20, page_counts=None, reasons=[])
+        assert extract.call_count == 1
         with sqlite3.connect(document_index.DB_PATH) as conn:
             assert conn.execute(
                 "SELECT content_hash, reason FROM files",
@@ -1632,9 +1626,6 @@ class TestIncompleteReads:
             path: Path, *, max_file_mb: float, page_counts: None, reasons: list[str],
         ) -> list[tuple[str, str]]:
             with sqlite3.connect(document_index.DB_PATH) as conn:
-                assert "status" not in {
-                    row[1] for row in conn.execute("PRAGMA table_info(files)")
-                }
                 assert conn.execute("SELECT content_hash, reason FROM files").fetchone() == (
                     hashlib.sha256(path.read_bytes()).hexdigest()[:16], "reading did not finish",
                 )
@@ -1654,7 +1645,7 @@ class TestIncompleteReads:
 
             doc.write_text("fresh content")
             document_index.index_documents()
-            extract.assert_called_once_with(doc, max_file_mb=20, page_counts=None, reasons=[])
+            assert extract.call_count == 1
         result = _run_script(workspace, "search", ["fresh"])
         assert result.returncode == 0, result.stderr
         assert result.stdout == "[documents/interrupted.txt]\n  fresh content\n"

@@ -5,48 +5,48 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from contrib.synthesiser_openai import (
-    OpenAISynthesiser,
-    _MAX_INPUT_CHARS,
-    _MAX_RESPONSE_BYTES,
-)
+from contrib.synthesiser_openai import OpenAISynthesiser
 
 
 def _mock_response(body: bytes) -> MagicMock:
     mock_resp = MagicMock()
-    mock_resp.read.return_value = body
-    mock_resp.__enter__ = lambda s: s
-    mock_resp.__exit__ = MagicMock(return_value=False)
+    mock_resp.read.side_effect = io.BytesIO(body).read
+    mock_resp.__enter__.return_value = mock_resp
     return mock_resp
 
 
 class TestOpenAISynthesiser:
-    def test_empty_text_returns_none(self):
+    @patch("contrib.synthesiser_openai._no_redirect_opener.open")
+    def test_empty_text_returns_none(self, send):
         s = OpenAISynthesiser(api_key="key")
         assert s.synthesise("") is None
         assert s.synthesise("   ") is None
+        send.assert_not_called()
 
-    def test_strips_trailing_slash_from_base_url(self):
-        s = OpenAISynthesiser(api_key="key", base_url="https://api.example.com/v1/")
-        assert s.base_url == "https://api.example.com/v1"
-
-    @pytest.mark.parametrize("api_key", ["", "key"])
+    @pytest.mark.parametrize("api_key,authorization", [("", None), ("key", "Bearer key")])
     @patch("contrib.synthesiser_openai._no_redirect_opener.open")
-    def test_synthesises_audio(self, mock_urlopen, api_key):
+    def test_synthesises_audio(self, mock_urlopen, api_key, authorization):
         """A server result is returned with optional Bearer authentication."""
-        mock_urlopen.return_value = _mock_response(b"OGGDATA")
-        s = OpenAISynthesiser(api_key=api_key, model="tts-1", voice="alloy")
+        response = _mock_response(b"OGGDATA")
+        mock_urlopen.return_value = response
+        s = OpenAISynthesiser(
+            api_key=api_key, model="local-tts", voice="nova", base_url="https://voice.example/v1/",
+        )
 
         result = s.synthesise("hello world")
 
         assert result == (b"OGGDATA", "audio/ogg")
+        mock_urlopen.assert_called_once()
+        response.read.assert_called_once_with(10 * 1024 * 1024 + 1)
         req = mock_urlopen.call_args[0][0]
-        assert req.full_url == "https://api.openai.com/v1/audio/speech"
-        assert req.get_header("Authorization") == (f"Bearer {api_key}" if api_key else None)
+        assert req.full_url == "https://voice.example/v1/audio/speech"
+        assert req.get_method() == "POST"
+        assert req.get_header("Content-type") == "application/json"
+        assert req.get_header("Authorization") == authorization
         payload = json.loads(req.data.decode())
         assert payload == {
-            "model": "tts-1",
-            "voice": "alloy",
+            "model": "local-tts",
+            "voice": "nova",
             "input": "hello world",
             "response_format": "opus",
         }
@@ -56,10 +56,10 @@ class TestOpenAISynthesiser:
         mock_urlopen.return_value = _mock_response(b"OGGDATA")
         s = OpenAISynthesiser(api_key="key")
 
-        s.synthesise("x" * (_MAX_INPUT_CHARS + 500))
+        s.synthesise("a" * 4095 + "z" + "TAIL")
 
         payload = json.loads(mock_urlopen.call_args[0][0].data.decode())
-        assert len(payload["input"]) == _MAX_INPUT_CHARS
+        assert payload["input"] == "a" * 4095 + "z"
 
     @patch("contrib.synthesiser_openai._no_redirect_opener.open")
     def test_empty_audio_returns_none(self, mock_urlopen):
@@ -85,7 +85,7 @@ class TestOpenAISynthesiser:
 
     @patch("contrib.synthesiser_openai._no_redirect_opener.open")
     def test_oversized_response_raises_runtime_error(self, mock_urlopen):
-        mock_urlopen.return_value = _mock_response(b"x" * (_MAX_RESPONSE_BYTES + 1))
+        mock_urlopen.return_value = _mock_response(b"x" * (10 * 1024 * 1024 + 1))
         s = OpenAISynthesiser(api_key="key")
         with pytest.raises(RuntimeError, match="size limit"):
             s.synthesise("hello")

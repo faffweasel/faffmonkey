@@ -13,10 +13,8 @@ from tests.mutations import MUTATIONS, ROOT
 @pytest.mark.parametrize("mutation", MUTATIONS, ids=lambda m: m.name)
 def test_mutation_anchor_exists(mutation):
     source = (ROOT / mutation.path).read_text()
-    assert mutation.old in source, (
-        f"{mutation.name}: anchor not found in {mutation.path}; "
+    matches = source.count(mutation.old)
+    assert matches == 1, (
+        f"{mutation.name}: expected one anchor in {mutation.path}, found {matches}; "
         "update or retire the mutation"
-    )
-    assert source.count(mutation.old) == 1, (
-        f"{mutation.name}: anchor matches more than once in {mutation.path}"
     )

@@ -8,30 +8,18 @@ from faffmonkey.runtime.tokens import BudgetResult, check_budget, count_tokens, 
 
 class TestCountTokens:
     @pytest.mark.parametrize(("text", "expected"), [
-        ("", 0),
-        ("abc", 1),
-        ("abcd", 1),
-        ("abcde", 2),
-        ("hello world", 3),
-        ("a" * 350, 88),
-        ("一", 1),
-        ("あ", 1),
-        ("ア", 1),
-        ("한", 1),
-        ("Ａ", 1),
-        ("一二三", 3),
-        ("一" * 100, 100),
-        ("é", 1),
-        ("éé", 1),
-        ("😀", 1),
-        ("😀😀", 2),
-        ("😀" * 50, 50),
-        ("👨‍👩‍👧‍👦" * 10, 63),
-        ("hello 一二三", 5),
-        ("hello world " + "一二三" * 30, 93),
-        ("a" * 100 + "一", 26),
-        ("a一b二c三d", 4),
-        ("é一é", 2),
+        pytest.param("", 0, id="empty"),
+        pytest.param("abc", 1, id="three-ascii-bytes"),
+        pytest.param("abcd", 1, id="four-ascii-bytes"),
+        pytest.param("abcde", 2, id="five-ascii-bytes"),
+        pytest.param("a b c", 2, id="spaces-count-as-bytes"),
+        pytest.param("a" * 350, 88, id="rounded-long-ascii"),
+        pytest.param("ééé", 2, id="two-byte-characters"),
+        pytest.param("😀😀", 2, id="four-byte-emoji"),
+        pytest.param("👨‍👩‍👧‍👦" * 10, 63, id="joined-emoji"),
+        pytest.param("hello 一二三", 5, id="mixed-rounded"),
+        pytest.param("a一b二c三d", 4, id="interleaved-ascii"),
+        pytest.param("é一é", 2, id="interleaved-two-byte"),
     ])
     def test_cjk_characters_and_rounded_total_of_other_utf8_bytes(self, text, expected):
         assert count_tokens(text) == expected
@@ -72,28 +60,19 @@ def test_cut_text_within_budget_is_unchanged(text):
 
 
 class TestCheckBudget:
-    def test_within_budget(self):
-        text = "a" * 350  # 88 tokens
-        result = check_budget(text, model_context_window=1000, config=CompactionConfig())
-        assert result.ok is True
-        assert result.total_tokens == 88
-        assert result.max_tokens == 500
+    @pytest.mark.parametrize("size,expected", [
+        (350, BudgetResult(ok=True, total_tokens=88, max_tokens=500)),
+        (2000, BudgetResult(ok=True, total_tokens=500, max_tokens=500)),
+        (2001, BudgetResult(ok=False, total_tokens=501, max_tokens=500)),
+    ], ids=["below", "exact", "above"])
+    def test_default_budget_boundaries(self, size, expected):
+        """The default allowance accepts an exact fit and refuses the next token."""
+        result = check_budget("a" * size, 1000, CompactionConfig())
+        assert result.ok is expected.ok
+        assert result == expected
 
-    def test_over_budget(self):
-        text = "a" * 3500  # 875 tokens
-        result = check_budget(text, model_context_window=1000, config=CompactionConfig())
-        assert result.ok is False
-        assert result.total_tokens == 875
-        assert result.max_tokens == 500
-
-    def test_exactly_at_budget(self):
-        text = "a" * 2000  # 500 tokens
-        result = check_budget(text, model_context_window=1000, config=CompactionConfig())
-        assert result.ok is True
-        assert result.total_tokens == 500
-        assert result.max_tokens == 500
-
-    @pytest.mark.parametrize("threshold,limit", [(0.15, 100), (0.03, 20), (0.9, 600)])
+    @pytest.mark.parametrize("threshold,limit", [(0.15, 100), (0.151, 100), (0.9, 600)],
+                             ids=["lower-cap", "fractional-cap", "higher-cap"])
     def test_limit_tracks_compaction_threshold(self, threshold, limit):
         """The startup allowance is two thirds of the configured compaction threshold."""
         text = "a" * 700
@@ -105,7 +84,7 @@ class TestCheckBudget:
     def test_tool_definitions_and_reminder_count_towards_the_budget(self):
         """All fixed request content consumes the startup allowance."""
         result = check_budget(
-            "x" * 1600, 1000, CompactionConfig(),
-            tool_definitions="x" * 320, reminder="x" * 84,
+            "x" * 1599, 1000, CompactionConfig(),
+            tool_definitions="x" * 319, reminder="x" * 81,
         )
         assert result == BudgetResult(ok=False, total_tokens=501, max_tokens=500)

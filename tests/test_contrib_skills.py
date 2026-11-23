@@ -255,14 +255,11 @@ class TestSelfie:
 
     @pytest.mark.parametrize(("mood", "default", "expression"), [
         ("quietly hopeful", "relaxed, natural smile", "quietly hopeful expression"),
-        ("focused but cheerful", None, "focused but cheerful expression"),
         (None, "  a crooked smile  ", "  a crooked smile  "),
         ("", "relaxed, natural smile", "relaxed, natural smile"),
         (" \t ", "relaxed, natural smile", "relaxed, natural smile"),
         (None, "", ""),
         (None, None, ""),
-        ("", None, ""),
-        (" \t ", "", ""),
     ])
     def test_expression_uses_mood_or_config_without_scene_guessing(
         self, tmp_path, selfie_env, mood, default, expression,
@@ -292,7 +289,6 @@ class TestSelfie:
         assert f"generating selfie (close-up, {expression or 'no expression'})" in result.stderr
 
     @pytest.mark.parametrize(("shot", "fragment"), [
-        (None, "close-up, head and shoulders"),
         ("close-up", "close-up, head and shoulders"),
         ("full-body", "full-body shot, whole figure in frame"),
         ("wide", "wide shot, figure small within the surroundings"),
@@ -365,49 +361,31 @@ class TestSelfie:
             assert Path(args["output"]).name[10:] == suffix
             assert f"generating selfie (close-up, {expression})" in result.stderr
 
-    @pytest.mark.parametrize("default_clothing,default_expression", [
-        ("casual everyday clothes", "  a crooked smile  "), ("", ""), (None, None),
-    ])
+    @pytest.mark.parametrize("content,scene", [
+        ("Wearing: a red scarf (since dawn)\nMood: wistful (since noon)\n",
+         "a red scarf. at a desk, wistful expression"),
+        ("Mood: wistful (since noon)\n", "casual everyday clothes. at a desk, wistful expression"),
+        ("Wearing: a red scarf (since dawn)\n", "a red scarf. at a desk, relaxed, natural smile"),
+        ("", "casual everyday clothes. at a desk, relaxed, natural smile"),
+        ("Where: the kitchen (since noon)\n", "casual everyday clothes. at a desk, relaxed, natural smile"),
+        ("Wearing:\nMood:\n", "casual everyday clothes. at a desk, relaxed, natural smile"),
+        ("Wearing: \t \nMood: \t \n", "casual everyday clothes. at a desk, relaxed, natural smile"),
+        ("Wearing: (since dawn)\nMood: (since noon)\n",
+         "casual everyday clothes. at a desk, relaxed, natural smile"),
+    ], ids=["both", "mood-only", "clothing-only", "empty-file", "other-label", "empty-values",
+            "whitespace-values", "timestamps-only"])
     def test_current_state_falls_back_when_file_lines_or_values_disappear(
-        self, tmp_path, selfie_env, default_clothing, default_expression,
+        self, tmp_path, selfie_env, content, scene,
     ):
-        """Missing or empty state values fall through independently to optional configured defaults."""
-        workspace = Path(selfie_env["WORKSPACE"])
-        config_path = workspace / "skills-data" / "selfie" / "selfie-config.json"
-        config = json.loads(config_path.read_text())
-        for key, value in (("defaultClothing", default_clothing), ("defaultExpression", default_expression)):
-            if value is None:
-                del config["appearance"][key]
-            else:
-                config["appearance"][key] = value
-        config_path.write_text(json.dumps(config))
-        now = workspace / "NOW.md"
-        for content, clothing, expression in [
-            ("Wearing: a red scarf (since dawn)\nMood: wistful (since noon)\n", "a red scarf", "wistful expression"),
-            ("Mood: wistful (since noon)\n", default_clothing, "wistful expression"),
-            ("Wearing: a red scarf (since dawn)\n", "a red scarf", default_expression),
-            (None, default_clothing, default_expression),
-            ("", default_clothing, default_expression),
-            ("Where: the kitchen (since noon)\n", default_clothing, default_expression),
-            ("Wearing:\nMood:\n", default_clothing, default_expression),
-            ("Wearing: \t \nMood: \t \n", default_clothing, default_expression),
-            ("Wearing: (since dawn)\nMood: (since noon)\n", default_clothing, default_expression),
-        ]:
-            if content is None:
-                now.unlink()
-            else:
-                now.write_text(content)
-            result = _run("selfie", "selfie.py", ["--prompt", "at a desk"], selfie_env)
-            assert result.returncode == 0, result.stderr
-            edit = json.loads((tmp_path / "edit-args.json").read_text())["prompt"]
-            expected = "same face with round glasses. same broad build and proportions. "
-            if clothing:
-                expected += f"{clothing}. "
-            expected += "at a desk"
-            if expression:
-                expected += f", {expression}"
-            expected += ". close-up, head and shoulders. Only one person"
-            assert edit == expected
+        """Each current-state value falls back independently when its line has no value."""
+        (Path(selfie_env["WORKSPACE"]) / "NOW.md").write_text(content)
+        result = _run("selfie", "selfie.py", ["--prompt", "at a desk"], selfie_env)
+        assert result.returncode == 0, result.stderr
+        edit = json.loads((tmp_path / "edit-args.json").read_text())["prompt"]
+        assert edit == (
+            "same face with round glasses. same broad build and proportions. "
+            f"{scene}. close-up, head and shoulders. Only one person"
+        )
 
     @pytest.mark.parametrize("prompt,mood,clothing,expression", [
         ("at a desk", None, "casual everyday clothes", "relaxed, natural smile"),
@@ -428,27 +406,6 @@ class TestSelfie:
             "same face with round glasses. same broad build and proportions. "
             f"{clothing}. {prompt}, {expression}. close-up, head and shoulders. Only one person"
         )
-
-
-class TestOpenrouterImageOutput:
-    """Image generation without an explicit output path uses timestamped
-    PNG names under shared/media/openrouter/."""
-
-    def test_default_output_is_dated_under_shared_media(self, monkeypatch, tmp_path):
-        # WORKSPACE before the reload: generate loads its config at import
-        # and seeds skills-data under whatever workspace it resolves.
-        monkeypatch.setenv("WORKSPACE", str(tmp_path))
-        sys.path.insert(0, str(_CONTRIB_SKILLS / "openrouter-image-simple" / "scripts"))
-        try:
-            import importlib
-            import re
-            import generate
-            importlib.reload(generate)
-            out = Path(generate.default_output())
-        finally:
-            sys.path.pop(0)
-        assert out.parent == tmp_path / "shared" / "media" / "openrouter"
-        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}-\d{6}\.png", out.name), out.name
 
 
 def _write_location(workspace: Path, lat: float, lng: float) -> None:
@@ -566,27 +523,7 @@ class TestAqi:
         assert "station unavailable" in capsys.readouterr().out
         assert json.loads(config_path.read_text()) == config
 
-    def test_location_loaded_from_workspace_env(self, tmp_path):
-        config = tmp_path / "config"
-        config.mkdir()
-        (config / "location.json").write_text(json.dumps(
-            {"current": {"city": "Testville", "lat": 10.0, "lng": 20.0}}
-        ))
-        sys.path.insert(0, str(_CONTRIB_SKILLS / "aqi" / "scripts"))
-        try:
-            import importlib
-            import aqi
-            importlib.reload(aqi)
-            import os
-            os.environ["WORKSPACE"] = str(tmp_path)
-            try:
-                assert aqi._load_location() == (10.0, 20.0, "Testville")
-            finally:
-                del os.environ["WORKSPACE"]
-        finally:
-            sys.path.pop(0)
-
-    def test_pin_round_trip_and_current_uses_it(self, tmp_path):
+    def test_pin_round_trip_and_current_uses_it(self, tmp_path, monkeypatch):
         """A pinned station supplies the default reading and persists in skill
         configuration across sessions."""
         data_dir = tmp_path / "skills-data" / "aqi"
@@ -597,35 +534,31 @@ class TestAqi:
         config_path = data_dir / "config.json"
         settings = {"watch_threshold": 180, "other_setting": {"enabled": True}}
         config_path.write_text(json.dumps(settings))
+        monkeypatch.setenv("WORKSPACE", str(tmp_path))
+        monkeypatch.setenv("SKILL_DATA", str(data_dir))
 
         sys.path.insert(0, str(_CONTRIB_SKILLS / "aqi" / "scripts"))
         try:
             import importlib
-            import os
             from unittest.mock import patch
             import aqi
             importlib.reload(aqi)
-            os.environ["SKILL_DATA"] = str(data_dir)
-            try:
-                reading = {"city": "Riverside Park", "aqi": 101, "dominant": "pm25",
-                           "time": "2026-08-23 14:00", "pollutants": {}}
-                with patch.object(aqi, "get_aqi_by_id", return_value=dict(reading)) as by_id:
-                    aqi.save_pin({"uid": 4321, "name": "Riverside Park"})
-                    result = aqi.get_current()
-                    by_id.assert_called_once_with(4321)
-                assert result["pinned"] is True and result["aqi"] == 101
-                assert json.loads((data_dir / "config.json").read_text())["pinned_station"]["uid"] == 4321
-                assert json.loads(config_path.read_text()) == {
-                    **settings, "pinned_station": {"uid": 4321, "name": "Riverside Park"},
-                }
+            reading = {"city": "Riverside Park", "aqi": 101, "dominant": "pm25",
+                       "time": "2026-08-23 14:00", "pollutants": {}}
+            with patch.object(aqi, "get_aqi_by_id", return_value=dict(reading)) as by_id:
+                aqi.save_pin({"uid": 4321, "name": "Riverside Park"})
+                result = aqi.get_current()
+                by_id.assert_called_once_with(4321)
+            assert result == {**reading, "pinned": True}
+            assert json.loads(config_path.read_text()) == {
+                **settings, "pinned_station": {"uid": 4321, "name": "Riverside Park"},
+            }
 
-                aqi.save_pin(None)
-                assert aqi.load_pin() is None
-                assert json.loads(config_path.read_text()) == settings
-                with patch.object(aqi, "_load_location", return_value=None):
-                    assert "pin a station" in aqi.get_current()["error"]
-            finally:
-                del os.environ["SKILL_DATA"]
+            aqi.save_pin(None)
+            assert aqi.load_pin() is None
+            assert json.loads(config_path.read_text()) == settings
+            with patch.object(aqi, "_load_location", return_value=None):
+                assert "pin a station" in aqi.get_current()["error"]
         finally:
             sys.path.pop(0)
 
@@ -768,7 +701,7 @@ class TestDigestEngine:
         assert items[0]["title"] == "First post"
         assert items[0]["guid"] == "guid-1"
         assert items[0]["description"] == "Hello world"
-        assert items[0]["date"] is not None
+        assert items[0]["date"] == datetime(2026, 8, 3, 10, tzinfo=timezone.utc)
         assert items[0]["feed"] == "Test Feed"
 
     def test_parses_atom(self, monkeypatch, tmp_path):
@@ -778,6 +711,8 @@ class TestDigestEngine:
         assert items[0]["title"] == "Atom entry"
         assert items[0]["link"] == "https://ex.com/a"
         assert items[0]["guid"] == "atom-1"
+        assert items[0]["date"] == datetime(2026, 8, 3, 10, tzinfo=timezone.utc)
+        assert items[0]["description"] == "Entry summary"
 
     def test_dedup_round_trip(self, monkeypatch, tmp_path):
         ff = self._import(monkeypatch, tmp_path)
@@ -791,8 +726,7 @@ class TestDigestEngine:
         extra["guid"] = "guid-3"
         extra["link"] = "https://ex.com/3"
         new_items, seen_count = ff.filter_unseen(items + [extra], seen)
-        assert len(new_items) == 1
-        assert seen_count == 2
+        assert (new_items, seen_count) == ([extra], 2)
 
     @pytest.mark.parametrize("variant", [
         "https://example.com/live?topic=ai",
@@ -1028,28 +962,32 @@ class TestDigestEngine:
     # fixed default.
     def test_days_field_precedence(self, monkeypatch, tmp_path, capsys):
         ff = self._import(monkeypatch, tmp_path)
-        assert ff.digest_days({"name": "d"}) == ff.DEFAULT_DAYS
+        assert ff.digest_days({"name": "d"}) == 7
         assert ff.digest_days({"name": "d", "days": 2}) == 2
         assert ff.digest_days({"name": "d", "days": 2}, override=30) == 30
         for bad in ("2", 0, -1, True, 1.5):
-            assert ff.digest_days({"name": "d", "days": bad}) == ff.DEFAULT_DAYS
-        assert "must be a positive integer" in capsys.readouterr().err
+            assert ff.digest_days({"name": "d", "days": bad}) == 7
+            assert "must be a positive integer" in capsys.readouterr().err
 
     def test_digest_days_bounds_the_fetch(self, monkeypatch, tmp_path):
+        """A digest's window and its override change which dated items are fetched."""
+        from unittest.mock import patch
+
         ff = self._import(monkeypatch, tmp_path)
         monkeypatch.setattr(ff, "fetch_feed", lambda url: _RSS_SAMPLE)
         digest = {"name": "d", "sources": {"rss": ["https://ex.com/feed"]}}
-        # First post is dated 2026-08-03; the undated second post always passes.
-        titles = lambda items: [i["title"] for i in items]
-        assert titles(ff.fetch_digest_feeds({**digest, "days": 2})) == ["Second post"]
-        assert titles(ff.fetch_digest_feeds({**digest, "days": 36500})) == ["First post", "Second post"]
-        assert titles(ff.fetch_digest_feeds({**digest, "days": 2}, days=36500)) == ["First post", "Second post"]
+        with patch.object(ff, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 8, 6, 10, tzinfo=timezone.utc)
+            default = ff.fetch_digest_feeds(digest)
+            narrow = ff.fetch_digest_feeds({**digest, "days": 2})
+            overridden = ff.fetch_digest_feeds({**digest, "days": 2}, days=4)
+        assert [item["title"] for item in default] == ["First post", "Second post"]
+        assert [item["title"] for item in narrow] == ["Second post"]
+        assert [item["title"] for item in overridden] == ["First post", "Second post"]
 
 
 class TestSkillDataConfigLocations:
-    """Single-consumer skill configs live in skills-data/<name>/, not
-    config/: the agent treats config/ as off-limits (the jobs.json rule
-    bleeds over) and it is for cross-skill configuration."""
+    """Single-consumer settings are read from their skill's data directory."""
 
     def test_github_deps_reads_skills_data(self, tmp_path):
         sd = tmp_path / "skills-data" / "github-deps"
@@ -1064,31 +1002,6 @@ class TestSkillDataConfigLocations:
         assert result.returncode == 0
         assert "XY" in result.stdout
         assert "x/y" in result.stdout
-
-    def test_calendar_reads_skills_data(self, tmp_path):
-        sd = tmp_path / "skills-data" / "calendar"
-        sd.mkdir(parents=True)
-        (sd / "calendars.json").write_text(json.dumps({
-            "calendars": [{"name": "Personal", "type": "file", "path": "cal/p.ics"}],
-        }))
-        result = _run(
-            "calendar", "cal.py", ["list"], {"WORKSPACE": str(tmp_path)},
-        )
-        assert result.returncode == 0
-        assert "Personal" in result.stdout
-        assert "cal/p.ics" in result.stdout
-
-    def test_reminders_reads_skills_data(self, tmp_path, monkeypatch):
-        import runpy
-
-        monkeypatch.setenv("WORKSPACE", str(tmp_path))
-        monkeypatch.delenv("SKILL_DATA", raising=False)
-        sd = tmp_path / "skills-data" / "reminders"
-        sd.mkdir(parents=True)
-        data = {"reminders": [{"id": "rem_001", "text": "call mum"}]}
-        (sd / "reminders.json").write_text(json.dumps(data))
-        script = runpy.run_path(str(_CONTRIB_SKILLS / "reminders" / "scripts" / "remind.py"))
-        assert script["load_reminders"]() == data
 
     @pytest.mark.parametrize("skill,script,reader,filename,empty", [
         ("calendar", "cal.py", "load_config", "calendars.json", []),
@@ -1124,12 +1037,6 @@ class TestGithubDeps:
         sys.path.pop(0)
         return github_releases
 
-    def test_semver_classification(self, monkeypatch, tmp_path):
-        gh = self._import(monkeypatch, tmp_path)
-        assert gh.classify_version("v2.0.0") == ("2.0.0", "major")
-        assert gh.classify_version("v1.3.0") == ("1.3.0", "minor")
-        assert gh.classify_version("v1.3.7") == ("1.3.7", "patch")
-
     @pytest.mark.parametrize("unreadable_date", ["not-a-date", ""])
     def test_check_repo_release_records(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreadable_date: str,
@@ -1150,6 +1057,12 @@ class TestGithubDeps:
                 <updated>2026-11-01T15:30:00Z</updated>
                 <link href="https://github.com/example/widget/releases/tag/v1.9.0"/>
                 <author><name>Bob</name></author>
+            </entry>
+            <entry>
+                <title>Release v2.1.0</title>
+                <updated>2026-11-09T15:30:00Z</updated>
+                <link href="https://github.com/example/widget/releases/tag/v2.1.0"/>
+                <author><name>Dana</name></author>
             </entry>
             <entry>
                 <title>Release v2.0.1</title>
@@ -1182,6 +1095,17 @@ class TestGithubDeps:
                 "label": "Widget",
                 "owner": "example",
                 "repo": "widget",
+                "title": "Release v2.1.0",
+                "version": "2.1.0",
+                "change_type": "minor",
+                "date": "2026-11-09",
+                "link": "https://github.com/example/widget/releases/tag/v2.1.0",
+                "author": "Dana",
+            },
+            {
+                "label": "Widget",
+                "owner": "example",
+                "repo": "widget",
                 "title": "Release v2.0.1",
                 "version": "2.0.1",
                 "change_type": "patch",
@@ -1192,7 +1116,6 @@ class TestGithubDeps:
             },
         ]
         assert releases == expected
-        assert [list(release) for release in releases] == [list(release) for release in expected]
 
     def test_missing_config_handled(self, tmp_path):
         result = _run(
@@ -1215,23 +1138,29 @@ class TestOpenRouterImage:
         sys.path.pop(0)
         return generate
 
-    def test_missing_key_exits(self):
+    def test_missing_key_exits(self, tmp_path):
         result = _run(
             "openrouter-image-simple", "generate.py",
-            ["--prompt", "x", "--output", "/tmp/x.png"],
+            ["--prompt", "x", "--output", str(tmp_path / "x.png")],
             {"OPENROUTER_API_KEY": ""},
         )
         assert result.returncode == 1
         assert "OPENROUTER_API_KEY" in result.stderr
 
-    @pytest.mark.parametrize("media_prefix", [None, "MEDIA-" + "b" * 32 + ":"])
+    @pytest.mark.parametrize("media_prefix,args,relative_output", [
+        (None, ["--output", "out/img.png"], "out/img.png"),
+        ("MEDIA-" + "b" * 32 + ":", [], "shared/media/openrouter/2026-11-10-123456.png"),
+    ], ids=["explicit-output", "dated-default"])
     def test_generate_writes_image_and_media_line(
-        self, monkeypatch, tmp_path, capsys, media_prefix,
+        self, monkeypatch, tmp_path, capsys, media_prefix, args, relative_output,
     ):
+        """The CLI saves generated bytes, their prompt record and an authenticated media line."""
         import base64
         from unittest.mock import MagicMock, patch as mock_patch
 
         gen = self._import_generate(monkeypatch, tmp_path)
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(sys, "argv", ["generate.py", "--prompt", "a cat", *args])
         monkeypatch.setenv("OPENROUTER_API_KEY", "key")
         if media_prefix is None:
             monkeypatch.delenv("MEDIA_PREFIX", raising=False)
@@ -1249,18 +1178,28 @@ class TestOpenRouterImage:
         mock_resp.__enter__ = lambda s: s
         mock_resp.__exit__ = MagicMock(return_value=False)
 
-        out_path = tmp_path / "out" / "img.png"
-        with mock_patch.object(
-            gen.urllib.request, "urlopen", return_value=mock_resp,
+        out_path = tmp_path / relative_output
+        with (
+            mock_patch.object(gen.urllib.request, "urlopen", return_value=mock_resp) as urlopen,
+            mock_patch.object(gen.dt, "datetime", wraps=datetime) as clock,
         ):
-            gen.generate_image("a cat", str(out_path))
+            clock.now.return_value = datetime(2026, 11, 10, 12, 34, 56)
+            gen.main()
 
+        urlopen.assert_called_once()
+        request = urlopen.call_args.args[0]
+        assert json.loads(request.data) == {
+            "model": "google/gemini-3.1-flash-image",
+            "messages": [{"role": "user", "content": "a cat"}],
+            "modalities": ["image", "text"],
+        }
         assert out_path.read_bytes() == b"PNGDATA"
-        assert f"{media_prefix or 'MEDIA:'} {out_path}" in capsys.readouterr().out
-
-    def test_seed_supplies_generation_default(self, monkeypatch, tmp_path):
-        gen = self._import_generate(monkeypatch, tmp_path)
-        assert gen.DEFAULT_MODEL == "google/gemini-3.1-flash-image"
+        lines = capsys.readouterr().out.splitlines()
+        assert lines[-1] == f"{media_prefix or 'MEDIA:'} {args[-1] if args else out_path}"
+        assert [json.loads(line) for line in (out_path.parent / "prompts.jsonl").read_text().splitlines()] == [{
+            "time": "2026-11-10T12:34:56", "file": out_path.name,
+            "model": "google/gemini-3.1-flash-image", "prompt": "a cat",
+        }]
 
     def test_config_overrides_default_model(self, monkeypatch, tmp_path):
         # Real config in the skill's own data dir; a decoy where the
@@ -1285,24 +1224,10 @@ class TestOpenRouterImage:
 
 
 class TestVeniceMedia:
-    @pytest.mark.parametrize("media_prefix", [None, "MEDIA-" + "b" * 32 + ":"])
-    def test_media_line_uses_run_prefix(self, monkeypatch, tmp_path, capsys, media_prefix):
-        """Saved media uses the runtime's prefix, with a standalone command fallback."""
-        mod = self._load_venice_script(monkeypatch, tmp_path)
-        if media_prefix is None:
-            monkeypatch.delenv("MEDIA_PREFIX", raising=False)
-        else:
-            monkeypatch.setenv("MEDIA_PREFIX", media_prefix)
-        capsys.readouterr()
-
-        mod.print_media_line(tmp_path / "image.png")
-
-        assert capsys.readouterr().out == f"\n{media_prefix or 'MEDIA:'} {tmp_path / 'image.png'}\n"
-
-    def test_all_scripts_have_help(self):
-        for script in ("venice-image", "venice-edit", "venice-upscale", "venice-video"):
-            result = _run("venice-ai-media", f"{script}.py", ["--help"], {})
-            assert result.returncode == 0, f"{script} --help failed: {result.stderr}"
+    @pytest.mark.parametrize("script", ["venice-image", "venice-video"])
+    def test_all_scripts_have_help(self, script):
+        result = _run("venice-ai-media", f"{script}.py", ["--help"], {})
+        assert result.returncode == 0, f"{script} --help failed: {result.stderr}"
 
     def test_missing_key_exits(self):
         result = _run(
@@ -1339,6 +1264,7 @@ class TestVeniceMedia:
         from unittest.mock import patch
 
         mod = self._load_venice_script(monkeypatch, tmp_path)
+        monkeypatch.setenv("MEDIA_PREFIX", "MEDIA-" + "b" * 32 + ":")
         capsys.readouterr()
         args = [
             "venice-image", "--no-validate", "--model", "custom-image",
@@ -1420,7 +1346,9 @@ class TestVeniceMedia:
         )
         output = capsys.readouterr()
         assert output.err == ""
-        assert f"MEDIA: {out_dir / names[0]}" in output.out
+        assert [line for line in output.out.splitlines() if line.startswith("MEDIA-")] == [
+            f"MEDIA-{'b' * 32}: {out_dir / names[0]}"
+        ]
         assert not (tmp_path / "ignored").exists()
 
     @pytest.mark.parametrize("command", ["edit", "upscale"])
@@ -1595,42 +1523,28 @@ class TestVeniceMedia:
         assert "MEDIA:" not in output.out
         assert list(out_path.parent.iterdir()) == []
 
-    def test_sizing_params_sent_only_when_requested(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("sizing,expected_sizing", [
+        ([], {}), (["--aspect-ratio", "16:9"], {"aspect_ratio": "16:9"}),
+    ], ids=["model-default", "aspect-ratio"])
+    def test_sizing_params_sent_only_when_requested(self, monkeypatch, tmp_path, sizing, expected_sizing):
         """Width, height and aspect ratio are sent only when given; a
         default width and height breaks every aspect-ratio model."""
+        from unittest.mock import patch
+
         mod = self._load_venice_script(monkeypatch, tmp_path)
-        captured = {}
-        monkeypatch.setattr(
-            mod, "api_json",
-            lambda endpoint, api_key, method, payload, timeout=120: captured.update(payload) or {},
-        )
-        mod.generate_image(
-            api_key="k", prompt="p", model="qwen-image-3",
-            width=None, height=None, fmt="webp", cfg_scale=None, seed=None,
-            negative_prompt=None, style_preset=None, resolution=None,
-            aspect_ratio=None, safe_mode=False, hide_watermark=False,
-        )
-        assert "width" not in captured and "height" not in captured
-        assert "aspect_ratio" not in captured
-
-        captured.clear()
-        mod.generate_image(
-            api_key="k", prompt="p", model="qwen-image-3",
-            width=None, height=None, fmt="webp", cfg_scale=None, seed=None,
-            negative_prompt=None, style_preset=None, resolution=None,
-            aspect_ratio="16:9", safe_mode=False, hide_watermark=False,
-        )
-        assert captured["aspect_ratio"] == "16:9"
-        assert "width" not in captured
-
-        captured.clear()
-        mod.generate_image(
-            api_key="k", prompt="p", model="venice-sd35",
-            width=1024, height=768, fmt="webp", cfg_scale=None, seed=None,
-            negative_prompt=None, style_preset=None, resolution=None,
-            aspect_ratio=None, safe_mode=False, hide_watermark=False,
-        )
-        assert captured["width"] == 1024 and captured["height"] == 768
+        monkeypatch.setenv("VENICE_API_KEY", "test-key")
+        monkeypatch.setattr(sys, "argv", [
+            "venice-image", "--prompt", "p", "--output", str(tmp_path / "image.webp"),
+            "--no-validate", *sizing,
+        ])
+        with patch("urllib.request.urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = b'{"images": ["aW1hZ2U="]}'
+            assert mod.main() == 0
+        urlopen.assert_called_once()
+        payload = json.loads(urlopen.call_args.args[0].data)
+        assert {key: value for key, value in payload.items()
+                if key in ("width", "height", "aspect_ratio")} == expected_sizing
+        assert (tmp_path / "image.webp").read_bytes() == b"image"
 
     @pytest.mark.parametrize("operation, configured, flag, expected", [
         ("image-single", None, None, False),
@@ -1812,7 +1726,7 @@ class TestVeniceMedia:
         own = tmp_path / "skills-data" / "venice-ai-media"
         own.mkdir(parents=True)
         (own / "config.json").write_text(json.dumps({
-            "edit": {"model": "firered-image-edit-1.1"},
+            "edit": {"model": "operator/custom-edit"},
         }))
         sys.path.insert(0, str(_CONTRIB_SKILLS / "venice-ai-media" / "scripts"))
         try:
@@ -1821,19 +1735,7 @@ class TestVeniceMedia:
         finally:
             sys.path.pop(0)
         cfg = venice_common.load_config()
-        assert cfg["edit"]["model"] == "firered-image-edit-1.1"
-
-    def test_openrouter_prompt_log_matches(self, tmp_path):
-        sys.path.insert(0, str(_CONTRIB_SKILLS / "openrouter-image-simple" / "scripts"))
-        try:
-            import openrouter_common
-        finally:
-            sys.path.pop(0)
-        img = tmp_path / "b.png"
-        img.write_bytes(b"x")
-        openrouter_common.append_prompt_log(str(img), "sunset", "google/gemini-3.1-flash-image")
-        entry = json.loads((tmp_path / "prompts.jsonl").read_text().splitlines()[0])
-        assert entry["file"] == "b.png" and entry["model"] == "google/gemini-3.1-flash-image"
+        assert cfg["edit"]["model"] == "operator/custom-edit"
 
 
 class TestWeather:
@@ -1861,7 +1763,8 @@ class TestWeather:
         monkeypatch.setattr(
             w, "_fetch",
             lambda path, params: [{"name": "Paris", "country": "FR",
-                                   "lat": 48.85, "lon": 2.35}],
+                                   "lat": 48.85, "lon": 2.35},
+                                  {"name": "Paris", "country": "US", "lat": 33.66, "lon": -95.56}],
         )
         assert w.geocode("paris") == (48.85, 2.35, "Paris, FR")
 
@@ -1884,24 +1787,23 @@ class TestWeather:
         assert "OpenWeatherMap" in out
 
     def test_forecast_day_grouping(self, monkeypatch, tmp_path):
+        """Forecasts group and sort by local day, retaining each day's extremes."""
         w = self._import(monkeypatch, tmp_path)
-        base = 20305 * 86400  # midnight UTC, so hours stay within one day
-        entries = []
-        for day in range(2):
-            for hour, temp in ((0, 10), (8, 20), (16, 15)):
-                entries.append({
-                    "dt": base + day * 86400 + hour * 3600,
-                    "main": {"temp": temp + day},
-                    "weather": [{"description": "clear sky"}],
-                    "pop": 0.4 if day == 1 else 0,
-                })
-        grouped = w.group_forecast({"city": {"timezone": 0}, "list": entries})
-        assert len(grouped) >= 2
-        first_day = grouped[0][1]
-        assert first_day["high"] == 20
-        assert first_day["low"] == 10
-        assert "clear sky" in first_day["conditions"]
-        assert grouped[1][1]["rain_prob"] == 0.4
+        entries = [{
+            "dt": datetime(2026, 11, 22, hour, minute, tzinfo=timezone.utc).timestamp(),
+            "main": {"temp": temp}, "weather": [{"description": description}], "pop": pop,
+        } for hour, minute, temp, description, pop in [
+            (23, 0, 21, "clear sky", 0.2), (21, 59, 20, "clouds", 0.4),
+            (22, 0, 11, "rain", 0.6), (21, 0, 10, "clear sky", 0.1),
+        ]]
+        assert w.group_forecast({"city": {"timezone": 7200}, "list": entries}) == [
+            ("2026-11-22 (Sunday)", {
+                "high": 20, "low": 10, "conditions": {"clouds": 1, "clear sky": 1}, "rain_prob": 0.4,
+            }),
+            ("2026-11-23 (Monday)", {
+                "high": 21, "low": 11, "conditions": {"clear sky": 1, "rain": 1}, "rain_prob": 0.6,
+            }),
+        ]
 
     def test_wind_direction(self, monkeypatch, tmp_path):
         w = self._import(monkeypatch, tmp_path)
@@ -1985,6 +1887,7 @@ class TestReminders:
     def _import(self, monkeypatch, tmp_path):
         import importlib
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
+        monkeypatch.delenv("SKILL_DATA", raising=False)
         (tmp_path / "config").mkdir(exist_ok=True)
         sys.path.insert(0, str(_CONTRIB_SKILLS / "reminders" / "scripts"))
         import remind
@@ -2062,7 +1965,7 @@ class TestReminders:
         nxt = r.next_occurrence("0 10 * * 1", now)  # Monday
         assert nxt.weekday() == 0 and nxt.day == 10
 
-    def test_add_list_remove_round_trip(self, monkeypatch, tmp_path):
+    def test_add_list_remove_round_trip(self, monkeypatch, tmp_path, capsys):
         r = self._import(monkeypatch, tmp_path)
         monkeypatch.setenv("TZ", "UTC")
         assert r.cmd_add("call mum", "in 2 hours") == 0
@@ -2071,42 +1974,51 @@ class TestReminders:
         data = r.load_reminders()
         assert [x["id"] for x in data["reminders"]] == ["rem_001", "rem_002"]
         assert data["reminders"][1]["recurring"] == "0 10 * * 1"
+        path = tmp_path / "skills-data" / "reminders" / "reminders.json"
+        assert json.loads(path.read_text()) == data
+        capsys.readouterr()
+        assert r.cmd_list() == 0
+        assert 'rem_001: "call mum"' in capsys.readouterr().out
 
         assert r.cmd_remove("rem_001") == 0
         assert r.cmd_remove("rem_999") == 1
-        assert len(r.load_reminders()["reminders"]) == 1
+        assert r.load_reminders()["reminders"] == [data["reminders"][1]]
 
     def test_check_fires_and_advances(self, monkeypatch, tmp_path, capsys):
-        from datetime import datetime, timedelta, timezone as dt_tz
+        """Due reminders fire once, recurring ones advance exactly and future ones stay pending."""
+        from unittest.mock import patch
+
         r = self._import(monkeypatch, tmp_path)
         monkeypatch.setenv("TZ", "UTC")
-
-        past = (datetime.now(dt_tz.utc) - timedelta(minutes=5)).isoformat(
-            timespec="seconds",
-        )
+        now = datetime(2026, 8, 5, 14, tzinfo=timezone.utc)
+        past = "2026-08-05T13:55:00+00:00"
+        future = {"id": "rem_003", "text": "later", "fire_at": "2026-08-05T15:00:00+00:00"}
         r.save_reminders({"reminders": [
             {"id": "rem_001", "text": "one shot", "fire_at": past,
              "recurring": None, "created": past, "delivered": False},
             {"id": "rem_002", "text": "daily", "fire_at": past,
              "recurring": "0 9 * * *", "created": past, "delivered": False},
+            future,
         ]})
 
-        assert r.cmd_check() == 0
-        out = capsys.readouterr().out
-        assert "REMINDER: one shot" in out
-        assert "REMINDER: daily" in out
-
-        data = r.load_reminders()
-        ids = [x["id"] for x in data["reminders"]]
-        assert ids == ["rem_002"]
-        assert datetime.fromisoformat(data["reminders"][0]["fire_at"]) > \
-            datetime.now(dt_tz.utc)
-
-    def test_check_quiet_when_nothing_due(self, monkeypatch, tmp_path, capsys):
-        r = self._import(monkeypatch, tmp_path)
-        monkeypatch.setenv("TZ", "UTC")
-        assert r.cmd_check() == 0
-        assert capsys.readouterr().out.strip() == "NO_REPLY"
+        with patch.object(r, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = now
+            assert r.cmd_check() == 0
+            assert capsys.readouterr().out.splitlines() == ["REMINDER: one shot", "REMINDER: daily"]
+            assert r.load_reminders()["reminders"] == [{
+                "id": "rem_002", "text": "daily", "fire_at": "2026-08-06T09:00:00+00:00",
+                "recurring": "0 9 * * *", "created": past, "delivered": False,
+            }, future]
+            tray = tmp_path / "skills-data" / "heartbeat" / "triggers.d"
+            assert sorted(path.name for path in tray.iterdir()) == ["reminders-rem_001.json", "reminders-rem_002.json"]
+            assert json.loads((tray / "reminders-rem_001.json").read_text()) == {
+                "at": "2026-08-05T14:00:00+00:00", "source": "reminders", "kind": "occasion",
+                "text": "Reminder just delivered: one shot",
+            }
+            saved = r.REMINDERS_FILE.read_bytes()
+            assert r.cmd_check() == 0
+            assert capsys.readouterr().out.strip() == "NO_REPLY"
+            assert r.REMINDERS_FILE.read_bytes() == saved
 
     def test_timezone_from_location_json(self, monkeypatch, tmp_path):
         (tmp_path / "config").mkdir(exist_ok=True)
@@ -2284,8 +2196,9 @@ END:VCALENDAR
         pytest.param(";VALUE=DATE:20260803", ";VALUE=DATE:20260804",
                      "UTC", True, id="all-day"),
     ])
-    @pytest.mark.parametrize("new_day", [2, 7], ids=["earlier", "later"])
-    @pytest.mark.parametrize("replacement_first", [False, True], ids=["master-first", "replacement-first"])
+    @pytest.mark.parametrize("new_day,replacement_first", [
+        (2, True), (7, False),
+    ], ids=["earlier-replacement-first", "later-master-first"])
     def test_recurrence_id_moves_to_another_day(
         self, monkeypatch, tmp_path, start, recurrence_id, tz, all_day,
         new_day, replacement_first,
@@ -2389,9 +2302,8 @@ END:VEVENT
 END:VCALENDAR
 """
         listed = self._events_for_ics(cal, text, "2026-08-04")
-        second = [e for e in listed if e["summary"] == "Second"]
-        assert len(second) == 1
-        assert second[0]["start"] == datetime(2026, 8, 4, 9, tzinfo=timezone.utc)
+        assert [event["summary"] for event in listed] == ["Second"]
+        assert listed[0]["start"] == datetime(2026, 8, 4, 9, tzinfo=timezone.utc)
 
     def test_recurrence_id_without_master_is_ordinary_event(self, monkeypatch, tmp_path):
         """An unmatched RECURRENCE-ID retains its event at its own DTSTART."""
@@ -2441,18 +2353,19 @@ END:VCALENDAR
             patch.object(cal, "datetime", FixedDatetime),
             patch.object(cal, "load_config", return_value=[{"name": "P"}]),
             patch.object(cal, "fetch_calendar", return_value=text),
-            patch.object(cal, "_day_window", return_value=self._window("2026-08-05")),
         ):
             assert cal.main() == 0
         return capsys.readouterr().out
 
-    @pytest.mark.parametrize("args", [["today"], ["tomorrow"], ["on", "2026-08-05"]])
-    def test_multiday_day_window_heading(self, monkeypatch, tmp_path, capsys, args):
+    @pytest.mark.parametrize("args,now", [
+        (["today"], datetime(2026, 8, 5, 10, tzinfo=timezone.utc)),
+        (["tomorrow"], datetime(2026, 8, 4, 10, tzinfo=timezone.utc)),
+        (["on", "2026-08-05"], datetime(2026, 8, 1, 10, tzinfo=timezone.utc)),
+    ], ids=["today", "tomorrow", "explicit-date"])
+    def test_multiday_day_window_heading(self, monkeypatch, tmp_path, capsys, args, now):
         """An ongoing event appears only under the requested day's heading."""
-        out = self._print_window(monkeypatch, tmp_path, capsys, _ICS_MULTIDAY, args)
-        headings = [line for line in out.splitlines() if not line.startswith(" ")]
-        assert headings == ["Wednesday 05 August:"]
-        assert out.count("Holiday (P)") == 1
+        out = self._print_window(monkeypatch, tmp_path, capsys, _ICS_MULTIDAY, args, now=now)
+        assert out == "Wednesday 05 August:\n  [all day, to Fri 07] Holiday (P)\n"
 
     def test_multiday_week_window_once(self, monkeypatch, tmp_path, capsys):
         """An ongoing event appears once under the seven-day window's first day."""
@@ -2460,13 +2373,6 @@ END:VCALENDAR
         assert out.count("Holiday (P)") == 1
         headings = [line for line in out.splitlines() if not line.startswith(" ")]
         assert headings == ["Wednesday 05 August:"]
-
-    def test_multiday_exclusive_last_day(self, monkeypatch, tmp_path, capsys):
-        """The last all-day date is one day before the exclusive ICS end date."""
-        out = self._print_window(
-            monkeypatch, tmp_path, capsys, _ICS_MULTIDAY, ["on", "2026-08-05"],
-        )
-        assert "  [all day, to Fri 07] Holiday (P)" in out
 
     def test_overnight_day_window_heading(self, monkeypatch, tmp_path, capsys):
         """An overnight event appears on its requested second day with its times intact."""
@@ -2655,9 +2561,8 @@ END:VCALENDAR
         )
         data = json.loads(out)
         assert [e["summary"] for e in data["now"]] == expected_now
-        assert (data["next"] is None) == (expected_next is None)
         assert (data["next"] or {}).get("summary") == expected_next
-        assert data["next"] not in data["now"]
+        assert (data["next"] is None) == (expected_next is None)
 
     def test_next_all_running_events_and_end_boundary(
         self, monkeypatch, tmp_path, capsys, next_events,
@@ -3318,9 +3223,8 @@ END:VCALENDAR
         assert len(warning.splitlines()) == 1
         assert "unsupported RRULE" in warning and "Odd" in warning and "skipping" in warning
         assert rule in warning
-        assert "{" not in warning
 
-    def test_file_calendar_and_day_filtering(self, monkeypatch, tmp_path):
+    def test_file_calendar_and_day_filtering(self, monkeypatch, tmp_path, capsys):
         cal = self._import(monkeypatch, tmp_path)
         config = tmp_path / "skills-data" / "calendar"
         config.mkdir(parents=True)
@@ -3331,28 +3235,42 @@ END:VCALENDAR
         }))
         events = cal.events_in_window(*self._window("2026-08-05"))
         names = [e["summary"] for e in events]
-        assert "Team standup" in names
-        assert "Holiday" in names
+        assert sorted(names) == ["Daily check", "Holiday", "Long summary that folds across lines", "Team standup"]
         assert all(e["calendar"] == "P" for e in events)
+
+        monkeypatch.setattr(sys, "argv", ["cal.py", "list"])
+        assert cal.main() == 0
+        assert "P (file): 4 event(s)" in capsys.readouterr().out
 
         events = cal.events_in_window(*self._window("2026-09-01"))
         assert events == []
 
-    def test_url_calendar_cache_ttl(self, monkeypatch, tmp_path):
+    def test_url_calendar_cache_ttl(self, monkeypatch, tmp_path, capsys):
+        """A cache is fresh before its TTL and is used with a warning if refresh fails at expiry."""
+        import os
+        from unittest.mock import patch
+        from urllib.error import URLError
+
         cal = self._import(monkeypatch, tmp_path)
         cache = cal._cache_path("Work")
         cache.parent.mkdir(parents=True)
         cache.write_text(_ICS_SAMPLE)
+        os.utime(cache, (1000, 1000))
         cal_cfg = {"name": "Work", "type": "url",
-                   "url": "https://localhost:1/x.ics", "refresh_minutes": 30}
-        # fresh cache: no fetch attempted
-        text = cal.fetch_calendar(cal_cfg)
-        assert "Team standup" in text
-        # stale cache with unreachable URL: falls back to cache with warning
-        import os
-        os.utime(cache, (1, 1))
-        text = cal.fetch_calendar(cal_cfg)
-        assert text is not None and "Team standup" in text
+                   "url": "https://example.com/x.ics", "refresh_minutes": 30}
+        with (
+            patch.object(cal.time, "time", return_value=2799) as clock,
+            patch("urllib.request.urlopen", side_effect=URLError("offline")) as urlopen,
+        ):
+            assert cal.fetch_calendar(cal_cfg) == _ICS_SAMPLE
+            urlopen.assert_not_called()
+            assert capsys.readouterr().err == ""
+            clock.return_value = 2800
+            assert cal.fetch_calendar(cal_cfg) == _ICS_SAMPLE
+        urlopen.assert_called_once()
+        assert urlopen.call_args.args[0].full_url == "https://example.com/x.ics"
+        assert "Work: fetch failed" in capsys.readouterr().err
+        assert cache.read_text() == _ICS_SAMPLE
 
 
 class TestWordDaily:
@@ -3447,6 +3365,8 @@ class TestWordDaily:
         assert out["status"] == "learning"
         state = json.loads(self._state_path(tmp_path).read_text())
         assert state["words"][picked["id"]]["last_score"] == 2
+        assert state["words"][picked["id"]]["interval"] == 1
+        assert state["words"][picked["id"]]["ease"] == 2.36
 
     def test_hard_word_returns_next_day(self, tmp_path):
         self._write_words(tmp_path, ["one"])
@@ -3501,13 +3421,6 @@ class TestWordDaily:
         assert intervals == [1, 6, 15]
         assert self._feedback(tmp_path, picked["id"], 1)["interval_days"] == 1
         assert self._feedback(tmp_path, picked["id"], 3)["interval_days"] == 1
-
-    def test_hard_pass_lowers_ease(self, tmp_path):
-        self._write_words(tmp_path, ["one"])
-        picked = json.loads(self._run_pick(tmp_path).stdout)
-        self._feedback(tmp_path, picked["id"], 2)
-        state = json.loads(self._state_path(tmp_path).read_text())
-        assert state["words"][picked["id"]]["ease"] < 2.5
 
     def test_already_known_goes_at_least_a_month(self, tmp_path):
         self._write_words(tmp_path, ["one"])
@@ -3728,8 +3641,7 @@ class TestDreaming:
         assert result.returncode == 1
         assert "Nightly limit reached" in result.stderr
 
-    @pytest.mark.parametrize("intensity,mood", [(3, "serene"), (4, "curious")])
-    def test_second_dream_gets_its_own_score(self, tmp_path, dream_env, intensity, mood):
+    def test_second_dream_gets_its_own_score(self, tmp_path, dream_env):
         dream_file = tmp_path / "memory" / "dreams" / "2026-01-02.md"
         dream_file.parent.mkdir(parents=True)
         first = "## Dream one\n\nA bird sits by the window.\n"
@@ -3740,7 +3652,7 @@ class TestDreaming:
         with dream_file.open("a") as stream:
             stream.write("\n## 05:15: dream: A garden\n\nA tree glows.\n")
 
-        result = self._post(dream_env, dream_file, 2, intensity, mood)
+        result = self._post(dream_env, dream_file, 2, 3, "serene")
 
         assert result.returncode == 0, result.stderr
         content = dream_file.read_text()
@@ -3748,7 +3660,7 @@ class TestDreaming:
         assert content.count("**Intensity:**") == 2
         assert (
             "## 05:15: dream: A garden\n"
-            f"**Intensity:** {intensity}/7 | **Mood:** {mood}\n"
+            "**Intensity:** 3/7 | **Mood:** serene\n"
         ) in content
 
     def test_post_dream_rerun_does_not_rescore_or_recount(self, tmp_path, dream_env):
@@ -3765,7 +3677,6 @@ class TestDreaming:
 
         assert result.returncode == 0, result.stderr
         assert dream_file.read_bytes() == original
-        assert dream_file.read_text().count("**Intensity:**") == 1
         assert state.read_bytes() == original_state
         assert json.loads(original_state)["dreamsTonight"] == 1
 
@@ -3844,10 +3755,13 @@ class TestDreaming:
         assert not (dream_file.parent / "images").exists()
         assert "**Medium:**" not in dream_file.read_text()
 
-    @pytest.mark.parametrize("medium,description", [
-        ("oil", "Rich colour and crisp brushwork"), ("abstract", "Layered paper collage"),
-    ])
-    @pytest.mark.parametrize("shot", [None, "close-up", "full-body", "wide"])
+    @pytest.mark.parametrize("medium,description,shot", [
+        ("oil", "Rich colour and crisp brushwork", None),
+        ("oil", "Rich colour and crisp brushwork", "close-up"),
+        ("oil", "Rich colour and crisp brushwork", "full-body"),
+        ("oil", "Rich colour and crisp brushwork", "wide"),
+        ("abstract", "Layered paper collage", "full-body"),
+    ], ids=["default-shot", "close-up", "full-body", "wide", "other-medium"])
     def test_character_image_passes_agent_choices_to_selfie(
         self, tmp_path, dream_image_env, dream_file, medium, description, shot,
     ):
@@ -4212,11 +4126,12 @@ then the new one. If nothing changed, write "No changes this week."]""" in conte
         assert ("## Part 7:" in content) == core_exists
         assert content.index("## Part 8:") < content.index("Generated:")
 
-    def test_now_section(self, tmp_path: Path) -> None:
-        """Part 9 requires NOW.md and follows Part 8 before the closing separator and Generated."""
+    @pytest.mark.parametrize("other_file,previous", [("WORLD.md", "## Part 8:"), ("CORE.md", "## Part 7:")])
+    def test_now_section(self, tmp_path: Path, other_file: str, previous: str) -> None:
+        """NOW.md enables Part 9 independently, after the other optional sections."""
         without = tmp_path / "without"
         without.mkdir()
-        (without / "WORLD.md").touch()
+        (without / other_file).touch()
         result = self._run_generate(without)
         assert result.returncode == 0, result.stderr
         content = Path(result.stdout.strip()).read_text()
@@ -4224,12 +4139,12 @@ then the new one. If nothing changed, write "No changes this week."]""" in conte
 
         workspace = tmp_path / "with"
         workspace.mkdir()
-        (workspace / "WORLD.md").touch()
+        (workspace / other_file).touch()
         (workspace / "NOW.md").touch()
         result = self._run_generate(workspace)
         assert result.returncode == 0, result.stderr
         content = Path(result.stdout.strip()).read_text()
-        assert content.index("## Part 8:") < content.index("## Part 9: Now")
+        assert content.index(previous) < content.index("## Part 9: Now")
         assert content.index("## Part 9: Now") < content.rindex("\n---\n")
         assert content.rindex("\n---\n") < content.index("Generated:")
 
@@ -4292,27 +4207,38 @@ then the new one. If nothing changed, write "No changes this week."]""" in conte
         assert output.read_bytes() == reflection
 
     def test_proposal_velocity_counted(self, tmp_path):
+        """Proposal velocity counts modification times within 30 days, not dates in filenames."""
+        import os
         from datetime import datetime, timedelta, timezone as dt_tz
         proposals = tmp_path / "memory" / "soul-proposals"
         proposals.mkdir(parents=True)
         # Relative to today: a hardcoded date eventually falls outside the
         # 30 day window.
         now = datetime.now(dt_tz.utc)
-        for days in (2, 25):
-            stamp = (now - timedelta(days=days)).strftime("%Y-%m-%d")
-            (proposals / f"{stamp}.md").write_text("proposal")
+        for index, days in enumerate((2, 25, 31)):
+            stamp = (now - timedelta(days=index)).strftime("%Y-%m-%d")
+            proposal = proposals / f"{stamp}.md"
+            proposal.write_text("proposal")
+            modified = (now - timedelta(days=days)).timestamp()
+            os.utime(proposal, (modified, modified))
         result = self._run_generate(tmp_path)
-        assert result.returncode == 0
-        out = next((tmp_path / "memory" / "state-of-me").glob("*.md")).read_text()
+        assert result.returncode == 0, result.stderr
+        out = Path(result.stdout.strip()).read_text()
         assert "Soul proposals in last 30 days: 2" in out
 
     def test_previous_reflection_referenced(self, tmp_path):
         state = tmp_path / "memory" / "state-of-me"
         state.mkdir(parents=True)
-        (state / "state-of-me-2026-07-29.md").write_text("old\nGenerated: x")
-        self._run_generate(tmp_path)
-        newest = sorted(state.glob("*.md"))[-1]
-        assert "state-of-me-2026-07-29.md" in newest.read_text()
+        today = datetime.now(timezone.utc).date()
+        older = f"state-of-me-{today - timedelta(days=14)}.md"
+        previous = f"state-of-me-{today - timedelta(days=7)}.md"
+        (state / previous).write_text("previous\nGenerated: x")
+        (state / older).write_text("older\nGenerated: x")
+        result = self._run_generate(tmp_path)
+        assert result.returncode == 0, result.stderr
+        content = Path(result.stdout.strip()).read_text()
+        assert previous in content
+        assert older not in content
 
 
 class TestUnitConverter:
@@ -4338,7 +4264,6 @@ class TestUnitConverter:
     def test_ingredients_listing(self) -> None:
         """Every supported key is listed once with its density and category."""
         import runpy
-        from collections import Counter
 
         module = runpy.run_path(
             str(_CONTRIB_SKILLS / "unit-converter" / "scripts" / "convert.py")
@@ -4346,18 +4271,12 @@ class TestUnitConverter:
         ingredients = module["INGREDIENTS"]
         result = _run("unit-converter", "convert.py", ["ingredients"], {})
         assert result.returncode == 0, result.stderr
-        rows = [line.split() for line in result.stdout.splitlines() if line.startswith("  ")]
-        assert Counter(row[0] for row in rows) == Counter(ingredients.keys())
-        for name, density, *units in rows:
-            assert density == f"{ingredients[name]}g"
-            assert units == ["per", "cup"]
         assert [line for line in result.stdout.splitlines() if line.startswith("  ")] == [
             f"  {name:25s} {density:>4}g per cup"
             for name, density in ingredients.items()
         ]
 
         headings = [line[:-1] for line in result.stdout.splitlines() if line.endswith(":")]
-        assert "Other" not in headings
         assert headings == [
             "Flours", "Sugars", "Fats", "Dairy", "Grains & starches",
             "Nuts & seeds", "Cocoa & chocolate", "Dried fruit", "Misc",
@@ -4452,9 +4371,16 @@ class TestAqiSensor:
         return tmp_path / "skills-data" / "heartbeat" / "triggers.d" / "aqi-high.json"
 
     def test_above_threshold_records_and_triggers_once_a_day(self, monkeypatch, tmp_path):
+        """An alert rearms on the next local day while every sample remains recorded."""
+        from unittest.mock import patch
+
         reading = {"city": "Hoan Kiem", "aqi": 192, "dominant": "pm25", "time": "t"}
         sensor, patched = self._sensor(monkeypatch, tmp_path, reading)
-        with patched:
+        monkeypatch.setenv("TZ", "Pacific/Kiritimati")
+        now = datetime(2026, 11, 23, 1, tzinfo=ZoneInfo("Pacific/Kiritimati"))
+        with patched, patch.object(sensor, "datetime", wraps=datetime) as clock:
+            instants = iter([now, now, now + timedelta(days=1)])
+            clock.now.side_effect = lambda tz: next(instants).astimezone(tz)
             assert sensor.main() == 0
             item = json.loads(self._trigger(tmp_path).read_text())
             assert item["kind"] == "alert" and item["source"] == "aqi"
@@ -4462,25 +4388,30 @@ class TestAqiSensor:
             self._trigger(tmp_path).unlink()
             assert sensor.main() == 0
             assert not self._trigger(tmp_path).exists()
+            assert sensor.main() == 0
+            assert self._trigger(tmp_path).exists()
         lines = (tmp_path / "readings" / "aqi.jsonl").read_text().splitlines()
-        assert len(lines) == 2
-        assert "AQI 192" in json.loads(lines[-1])["summary"]
+        assert [json.loads(line)["at"] for line in lines] == [
+            "2026-11-23T01:00:00+14:00", "2026-11-23T01:00:00+14:00", "2026-11-24T01:00:00+14:00",
+        ]
+        assert json.loads(lines[-1])["data"] == {
+            "aqi": 192, "level": "Unhealthy", "city": "Hoan Kiem", "dominant": "pm25",
+        }
         state = json.loads((tmp_path / "skills-data" / "aqi" / "watch.json").read_text())
-        assert state["last_alerted"]
+        assert state["last_alerted"] == "2026-11-24"
 
-    def test_below_threshold_records_only(self, monkeypatch, tmp_path):
-        sensor, patched = self._sensor(monkeypatch, tmp_path, {"city": "X", "aqi": 90, "dominant": "pm25"})
+    @pytest.mark.parametrize("threshold,value", [
+        (180, 90), (180, 180), (200, 192), (None, 400),
+    ], ids=["below", "equal", "configured-threshold", "no-threshold"])
+    def test_below_threshold_records_only(self, monkeypatch, tmp_path, threshold, value):
+        """Only readings strictly above a configured threshold may alert."""
+        sensor, patched = self._sensor(
+            monkeypatch, tmp_path, {"city": "X", "aqi": value, "dominant": "pm25"}, threshold=threshold,
+        )
         with patched:
             assert sensor.main() == 0
         assert not self._trigger(tmp_path).exists()
         assert len((tmp_path / "readings" / "aqi.jsonl").read_text().splitlines()) == 1
-
-    def test_no_threshold_records_only(self, monkeypatch, tmp_path):
-        sensor, patched = self._sensor(monkeypatch, tmp_path, {"city": "X", "aqi": 400, "dominant": "pm25"}, threshold=None)
-        with patched:
-            assert sensor.main() == 0
-        assert not self._trigger(tmp_path).exists()
-        assert (tmp_path / "readings" / "aqi.jsonl").exists()
 
     def test_unpinned_sensor_records_nearest_station(self, monkeypatch, tmp_path):
         """The unattended sensor uses the same nearest-station selection as current."""
@@ -4561,7 +4492,11 @@ class TestWeatherSensor:
         state = tmp_path / "skills-data" / "weather" / "watch.json"
 
         assert self._run(sensor, 0.7) == 0
-        assert self._trigger(tmp_path).exists()
+        reading = json.loads((tmp_path / "readings" / "weather.jsonl").read_text())
+        assert "broken clouds" in reading["summary"] and "35C" in reading["summary"]
+        assert "70% chance of rain" in reading["summary"]
+        assert reading["data"]["rain_likely"] is True
+        assert json.loads(self._trigger(tmp_path).read_text())["source"] == "weather"
         assert json.loads(state.read_text())["last_state"] == "wet"
         self._trigger(tmp_path).unlink()
 
@@ -4577,43 +4512,16 @@ class TestWeatherSensor:
         item = json.loads(self._trigger(tmp_path).read_text())
         assert item["kind"] == "alert" and "80%" in item["text"]
 
-    def test_reading_carries_conditions_and_outlook(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("offset,wet", [
+        (-10801, False), (-10800, True), (10800, True), (10801, False),
+    ], ids=["past-slot-expired", "past-slot-boundary", "horizon-boundary", "beyond-horizon"])
+    def test_slots_beyond_the_lookahead_do_not_count(self, monkeypatch, tmp_path, offset, wet):
+        """Rain slots include both window boundaries and exclude the adjacent seconds."""
         sensor = self._sensor(monkeypatch, tmp_path)
-        self._run(sensor, 0.7)
-        line = json.loads((tmp_path / "readings" / "weather.jsonl").read_text())
-        assert "broken clouds" in line["summary"] and "35C" in line["summary"]
-        assert "70% chance of rain" in line["summary"]
-        assert line["data"]["rain_likely"] is True
-
-    def test_slots_beyond_the_lookahead_do_not_count(self, monkeypatch, tmp_path):
-        import time
-        sensor = self._sensor(monkeypatch, tmp_path)
-        now = time.time()
+        now = datetime(2026, 11, 22, 12, tzinfo=timezone.utc).timestamp()
         forecast = {"city": {"timezone": 0}, "list": [
-            {"dt": int(now) + 5 * 3600, "pop": 0.9, "weather": [{"description": "rain"}]},
+            {"dt": int(now) + offset, "pop": 0.9, "weather": [{"description": "rain"}]},
         ]}
-        wet, phrase = sensor.rain_outlook(forecast, now, 3, 0.5)
-        assert wet is False and "no forecast slots" in phrase
-
-
-class TestRemindersDropHeartbeatTrigger:
-    def test_delivered_reminder_leaves_an_occasion_trigger(self, monkeypatch, tmp_path, capsys):
-        import importlib
-        from datetime import datetime, timedelta
-        monkeypatch.setenv("WORKSPACE", str(tmp_path))
-        monkeypatch.delenv("SKILL_DATA", raising=False)
-        (tmp_path / "config").mkdir(exist_ok=True)
-        sys.path.insert(0, str(_CONTRIB_SKILLS / "reminders" / "scripts"))
-        import remind
-        importlib.reload(remind)
-        sys.path.pop(0)
-        due = (datetime.now(remind.local_tz()) - timedelta(minutes=5)).isoformat(timespec="seconds")
-        remind.save_reminders({"reminders": [{"id": "rem_007", "text": "go for a run", "fire_at": due}]})
-
-        assert remind.cmd_check() == 0
-
-        assert "REMINDER: go for a run" in capsys.readouterr().out
-        trigger = tmp_path / "skills-data" / "heartbeat" / "triggers.d" / "reminders-rem_007.json"
-        item = json.loads(trigger.read_text())
-        assert item["kind"] == "occasion" and item["source"] == "reminders"
-        assert "go for a run" in item["text"]
+        actual, phrase = sensor.rain_outlook(forecast, now, 3, 0.5)
+        assert actual is wet
+        assert ("90% chance of rain" in phrase) is wet

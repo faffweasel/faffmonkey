@@ -229,21 +229,16 @@ class TestSchemaVersioning:
 
 
 class TestSessionCRUD:
-    def test_create_main_session(self, store):
-        session = store.get_or_create_main_session("cli")
-        assert session.channel_id == "cli"
-        assert session.active is True
-        assert session.id
-
-    def test_get_or_create_returns_existing(self, store):
-        s1 = store.get_or_create_main_session("cli")
-        s2 = store.get_or_create_main_session("cli")
-        assert s1.id == s2.id
-
     def test_different_channels_get_different_sessions(self, store):
+        """Each conversation key creates and resumes its own active session."""
         s1 = store.get_or_create_main_session("cli")
         s2 = store.get_or_create_main_session("telegram")
+        assert (s1.channel_id, s2.channel_id) == ("cli", "telegram")
+        assert s1.active is True and s2.active is True
+        assert s1.id and s2.id
         assert s1.id != s2.id
+        assert store.get_or_create_main_session("cli").id == s1.id
+        assert store.get_or_create_main_session("telegram").id == s2.id
 
 
 class TestMessagePersistence:
@@ -258,8 +253,7 @@ class TestMessagePersistence:
         assert message == unstored
         assert message_to_dict(message) == {"role": "user", "content": "hello"}
 
-    @pytest.mark.parametrize("include_compacted", [False, True])
-    def test_count_and_history_agree_for_each_view(self, store, include_compacted):
+    def test_count_and_history_agree_for_each_view(self, store):
         """Counts and history describe the same session and compaction view."""
         session = store.get_or_create_main_session("cli")
         other = store.get_or_create_main_session("telegram")
@@ -268,14 +262,15 @@ class TestMessagePersistence:
         foreign = store.append_message(other.id, "user", "another session")
         store.mark_compacted(session.id, [first, foreign])
 
-        history = store.get_history(session.id, include_compacted=include_compacted)
-        assert store.message_count(
-            session.id, include_compacted=include_compacted,
-        ) == len(history)
-        assert [m.id for m in history] == ([first, second] if include_compacted else [second])
+        assert [m.id for m in store.get_history(session.id, include_compacted=True)] == [first, second]
+        assert store.message_count(session.id, include_compacted=True) == 2
+        assert [m.id for m in store.get_history(session.id, include_compacted=False)] == [second]
+        assert store.message_count(session.id, include_compacted=False) == 1
         assert [m.id for m in store.get_history(session.id)] == [second]
         assert store.message_count(session.id) == 1
         assert [m.id for m in store.get_history(other.id)] == [foreign]
+        assert [m.content for m in store.get_history(other.id)] == ["another session"]
+        assert store.message_count(other.id, include_compacted=True) == 1
 
     def test_marking_is_not_limited_by_batch_size(self, store, tmp_path):
         """A head larger than SQLite's parameter limit is marked and committed in full."""
@@ -293,59 +288,39 @@ class TestMessagePersistence:
                 (session.id,),
             ).fetchone()[0] == len(ids)
 
-    def test_append_and_retrieve(self, store):
-        session = store.get_or_create_main_session("cli")
-        store.append_message(session.id, "user", "hello")
-        store.append_message(session.id, "assistant", "hi there")
-
-        history = store.get_history(session.id)
-        assert len(history) == 2
-        assert history[0].role == "user"
-        assert history[0].content == "hello"
-        assert history[1].role == "assistant"
-        assert history[1].content == "hi there"
-
     def test_append_with_tool_calls(self, store):
+        """Every call and its result retain their content, arguments and linking IDs."""
         session = store.get_or_create_main_session("cli")
-        calls = [ToolCall(id="tc1", name="shell_exec", arguments={"cmd": "ls"})]
-        store.append_message(session.id, "assistant", "running command", tool_calls=calls)
+        calls = [
+            ToolCall(id="tc1", name="shell_exec", arguments={"command": "ls"}),
+            ToolCall(id="tc2", name="file_read", arguments={"path": "notes/日記.md"}),
+        ]
+        store.append_message(session.id, "assistant", "checking", tool_calls=calls,
+                             timestamp="2026-10-19T10:00:00+00:00")
+        store.append_message(session.id, "tool", "file listing", tool_call_id="tc1",
+                             timestamp="2026-10-19T10:00:01+00:00")
+        store.append_message(session.id, "tool", "日記", tool_call_id="tc2",
+                             timestamp="2026-10-19T10:00:02+00:00")
 
-        history = store.get_history(session.id)
-        assert len(history) == 1
-        assert history[0].tool_calls is not None
-        assert len(history[0].tool_calls) == 1
-        assert history[0].tool_calls[0].id == "tc1"
-        assert history[0].tool_calls[0].name == "shell_exec"
-        assert history[0].tool_calls[0].arguments == {"cmd": "ls"}
-
-    def test_append_with_tool_call_id(self, store):
-        session = store.get_or_create_main_session("cli")
-        store.append_message(session.id, "tool", "file listing", tool_call_id="tc1")
-
-        history = store.get_history(session.id)
-        assert len(history) == 1
-        assert history[0].tool_call_id == "tc1"
+        assert store.get_history(session.id) == [
+            Message(role="assistant", content="checking", tool_calls=calls,
+                    timestamp="2026-10-19T10:00:00+00:00"),
+            Message(role="tool", content="file listing", tool_call_id="tc1",
+                    timestamp="2026-10-19T10:00:01+00:00"),
+            Message(role="tool", content="日記", tool_call_id="tc2",
+                    timestamp="2026-10-19T10:00:02+00:00"),
+        ]
 
     def test_history_ordered_by_timestamp(self, store):
+        """History follows message time even when messages arrive out of order."""
         session = store.get_or_create_main_session("cli")
-        store.append_message(session.id, "user", "first")
-        store.append_message(session.id, "assistant", "second")
-        store.append_message(session.id, "user", "third")
+        store.append_message(session.id, "assistant", "second", timestamp="2026-10-19T10:00:01+00:00")
+        store.append_message(session.id, "user", "third", timestamp="2026-10-19T10:00:02+00:00")
+        store.append_message(session.id, "user", "first", timestamp="2026-10-19T10:00:00+00:00")
 
         history = store.get_history(session.id)
         contents = [m.content for m in history]
         assert contents == ["first", "second", "third"]
-
-    def test_messages_isolated_between_sessions(self, store):
-        s1 = store.get_or_create_main_session("cli")
-        s2 = store.get_or_create_main_session("telegram")
-        store.append_message(s1.id, "user", "cli msg")
-        store.append_message(s2.id, "user", "telegram msg")
-
-        assert len(store.get_history(s1.id)) == 1
-        assert store.get_history(s1.id)[0].content == "cli msg"
-        assert len(store.get_history(s2.id)) == 1
-        assert store.get_history(s2.id)[0].content == "telegram msg"
 
 
 class TestRetiredSessions:
@@ -425,64 +400,51 @@ class TestRetiredSessions:
 
 class TestSessionResume:
     def test_resume_after_reopen(self, db_path):
+        """Restart resumes the active session with both sides of its conversation intact."""
         s1 = SessionStore(db_path)
         session = s1.get_or_create_main_session("cli")
-        s1.append_message(session.id, "user", "before restart")
-        s1.append_message(session.id, "assistant", "noted")
+        s1.append_message(session.id, "user", "before restart", timestamp="2026-10-19T10:00:00+00:00")
+        s1.append_message(session.id, "assistant", "noted", timestamp="2026-10-19T10:00:01+00:00")
         original_id = session.id
         s1.close()
 
         s2 = SessionStore(db_path)
         resumed = s2.get_or_create_main_session("cli")
         assert resumed.id == original_id
-        history = s2.get_history(resumed.id)
-        assert len(history) == 2
-        assert history[0].content == "before restart"
+        assert s2.get_history(resumed.id) == [
+            Message(role="user", content="before restart", timestamp="2026-10-19T10:00:00+00:00"),
+            Message(role="assistant", content="noted", timestamp="2026-10-19T10:00:01+00:00"),
+        ]
         s2.close()
-
-class TestDeactivation:
-    def test_deactivate_session(self, store):
-        session = store.get_or_create_main_session("cli")
-        store.append_message(session.id, "user", "hello")
-        store.deactivate_session(session.id)
-
-        new_session = store.get_or_create_main_session("cli")
-        assert new_session.id != session.id
-        assert len(store.get_history(new_session.id)) == 0
-
-    def test_deactivated_session_history_preserved(self, store):
-        session = store.get_or_create_main_session("cli")
-        store.append_message(session.id, "user", "preserved")
-        store.deactivate_session(session.id)
-
-        history = store.get_history(session.id)
-        assert len(history) == 1
-        assert history[0].content == "preserved"
 
 
 class TestCallerManagedTransaction:
-    def test_begin_commit_groups_operations(self, store):
+    def test_begin_commit_groups_operations(self, store, db_path):
+        """Compaction marks and appended messages become visible together at commit."""
         session = store.get_or_create_main_session("cli")
         message_id = store.append_message(session.id, "user", "before")
         store.begin()
         store.mark_compacted(session.id, [message_id])
-        assert store._in_transaction is True
         store.append_message(session.id, "system", "summary")
         store.append_message(session.id, "user", "recent")
+        with sqlite3.connect(db_path) as observer:
+            assert observer.execute(
+                "SELECT content, compacted FROM messages WHERE session_id = ? ORDER BY timestamp",
+                (session.id,),
+            ).fetchall() == [("before", 0)]
         store.commit()
-        history = store.get_history(session.id)
-        assert len(history) == 2
-        assert history[0].content == "summary"
-        assert [m.content for m in store.get_history(session.id, include_compacted=True)] == [
-            "before", "summary", "recent",
-        ]
+        with sqlite3.connect(db_path) as observer:
+            assert observer.execute(
+                "SELECT content, compacted FROM messages WHERE session_id = ? ORDER BY timestamp",
+                (session.id,),
+            ).fetchall() == [("before", 1), ("summary", 0), ("recent", 0)]
+        assert [m.content for m in store.get_history(session.id)] == ["summary", "recent"]
 
     def test_rollback_reverts_all(self, store):
         session = store.get_or_create_main_session("cli")
         message_id = store.append_message(session.id, "user", "keeper")
         store.begin()
         store.mark_compacted(session.id, [message_id])
-        assert store._in_transaction is True
         store.append_message(session.id, "system", "should vanish")
         store.rollback()
         history = store.get_history(session.id)
@@ -533,51 +495,32 @@ def test_consumption_and_retention_defer_to_the_callers_transaction(store, metho
 class _FailingConn:
     """Wraps a real sqlite3.Connection, raising on a target SQL statement."""
 
-    def __init__(self, real_conn: sqlite3.Connection, fail_on: str, *, substring: bool = False) -> None:
+    def __init__(self, real_conn: sqlite3.Connection, fail_on: str) -> None:
         self._real = real_conn
         self._fail_on = fail_on
-        self._substring = substring
 
     def execute(self, sql, *args, **kwargs):
-        match = self._fail_on in sql if self._substring else sql == self._fail_on
-        if match:
+        if sql == self._fail_on:
             raise sqlite3.OperationalError("disk I/O error")
         return self._real.execute(sql, *args, **kwargs)
 
-    def __getattr__(self, name):
-        return getattr(self._real, name)
-
 
 class TestTransactionFlagClearedOnFailure:
-    def test_commit_failure_clears_in_transaction(self, store):
-        store.get_or_create_main_session("cli")
-        store.begin()
-        assert store._in_transaction is True
-
-        real_conn = store._conn
-        store._conn = _FailingConn(real_conn, "COMMIT")
-        with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
-            store.commit()
-
-        assert store._in_transaction is False
-
-        store._conn = real_conn
-        store._conn.execute("ROLLBACK")
-
     def test_rollback_failure_clears_in_transaction(self, store):
         store.get_or_create_main_session("cli")
         store.begin()
         assert store._in_transaction is True
 
         real_conn = store._conn
-        store._conn = _FailingConn(real_conn, "ROLLBACK")
-        with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
-            store.rollback()
+        with patch.object(store, "_conn", _FailingConn(real_conn, "ROLLBACK")):
+            with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
+                store.rollback()
 
         assert store._in_transaction is False
-        store._conn = real_conn
+        real_conn.execute("ROLLBACK")
 
-    def test_autocommit_resumes_after_failed_commit(self, store):
+    def test_autocommit_resumes_after_failed_commit(self, store, db_path):
+        """After a failed commit is rolled back, later appends persist independently."""
         session = store.get_or_create_main_session("cli")
         store.append_message(session.id, "user", "before transaction")
 
@@ -585,59 +528,49 @@ class TestTransactionFlagClearedOnFailure:
         store.append_message(session.id, "user", "in transaction")
 
         real_conn = store._conn
-        store._conn = _FailingConn(real_conn, "COMMIT")
-        with pytest.raises(sqlite3.OperationalError):
-            store.commit()
-
-        store._conn = real_conn
-        store._conn.execute("ROLLBACK")
+        with patch.object(store, "_conn", _FailingConn(real_conn, "COMMIT")):
+            with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
+                store.commit()
+        real_conn.execute("ROLLBACK")
 
         store.append_message(session.id, "user", "after failed commit")
 
-        history = store.get_history(session.id)
-        contents = [m.content for m in history]
-        assert "before transaction" in contents
-        assert "after failed commit" in contents
+        with sqlite3.connect(db_path) as observer:
+            assert observer.execute(
+                "SELECT content FROM messages WHERE session_id = ? ORDER BY timestamp",
+                (session.id,),
+            ).fetchall() == [("before transaction",), ("after failed commit",)]
 
 
 class TestCrossThreadSafety:
     def test_two_threads_persist_messages(self, db_path):
-        import threading
-
-        # Pre-create the DB so threads don't contend on schema init.
+        """Concurrent per-thread stores preserve every message in its own conversation."""
         init_store = SessionStore(db_path)
         init_store.close()
+        ready = threading.Barrier(2)
 
-        errors: list[Exception] = []
-
-        def _writer(channel_id: str, count: int) -> None:
+        def _writer(channel_id: str) -> None:
+            s = SessionStore(db_path)
             try:
-                s = SessionStore(db_path)
-                s._conn.execute("PRAGMA busy_timeout = 2000")
-                try:
-                    session = s.get_or_create_main_session(channel_id)
-                    for i in range(count):
-                        s.append_message(session.id, "user", f"{channel_id} msg {i}")
-                finally:
-                    s.close()
-            except Exception as e:
-                errors.append(e)
+                ready.wait(timeout=5)
+                session = s.get_or_create_main_session(channel_id)
+                for i in range(20):
+                    s.append_message(session.id, "user", f"{channel_id} msg {i}")
+            finally:
+                s.close()
 
-        t1 = threading.Thread(target=_writer, args=("telegram", 20))
-        t2 = threading.Thread(target=_writer, args=("discord", 20))
-        t1.start()
-        t2.start()
-        t1.join()
-        t2.join()
-
-        assert errors == [], f"thread errors: {errors}"
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(_writer, channel) for channel in ("telegram", "discord")]
+            for future in futures:
+                future.result(timeout=10)
 
         verify = SessionStore(db_path)
         try:
-            tg = verify.get_or_create_main_session("telegram")
-            dc = verify.get_or_create_main_session("discord")
-            assert len(verify.get_history(tg.id)) == 20
-            assert len(verify.get_history(dc.id)) == 20
+            for channel in ("telegram", "discord"):
+                session = verify.get_or_create_main_session(channel)
+                assert [m.content for m in verify.get_history(session.id)] == [
+                    f"{channel} msg {i}" for i in range(20)
+                ]
         finally:
             verify.close()
 
@@ -658,16 +591,20 @@ class TestCrossThreadSafety:
         store_b.close()
 
 
-
-
 class TestDailyNoteCursor:
-    def test_cursor_is_per_session(self, store):
+    def test_cursor_is_per_session(self, store, db_path):
+        """A saved cursor survives retirement and reopen without leaking into a new session."""
         a = store.get_or_create_main_session("cli")
         store.set_daily_note_at(a.id, "2026-08-25T12:00:00+00:00")
         store.deactivate_session(a.id)
         b = store.get_or_create_main_session("cli")
         assert b.id != a.id
-        assert store.daily_note_at(b.id) is None
+        reopened = SessionStore(db_path)
+        try:
+            assert reopened.daily_note_at(a.id) == "2026-08-25T12:00:00+00:00"
+            assert reopened.daily_note_at(b.id) is None
+        finally:
+            reopened.close()
 
 
 class TestDeleteSession:
@@ -693,6 +630,8 @@ class TestDeleteSession:
         history = store.get_history(session.id)
         store.begin()
         store.delete_session(session.id)
+        assert store._conn.execute("SELECT id FROM sessions WHERE id = ?", (session.id,)).fetchone() is None
+        assert store.get_history(session.id) == []
         store.append_message(store.get_or_create_main_session("other").id, "user", "discard")
         store.rollback()
 
@@ -806,29 +745,45 @@ def test_retention_failure_rolls_back_all_deletions(store):
     assert store._conn.execute("SELECT active FROM sessions WHERE id = ?", (retired.id,)).fetchone()[0] == 0
 
 
-@pytest.mark.parametrize("live_only", [False, True])
-def test_rollover_capture_markers_cover_only_chunk_sessions_without_regression(store, live_only):
+@pytest.mark.parametrize("since, live_only", [
+    ("2026-10-19T17:00:00+00:00", False),
+    ("2026-10-19T17:00:00+00:00", True),
+    (None, True),
+], ids=["incremental", "restricted", "initial"])
+def test_rollover_capture_markers_cover_only_chunk_sessions_without_regression(store, since, live_only):
     """Settling advances participating main sessions, preserving newer capture markers."""
     before, through, after = [f"2026-10-19T{hour}:00:00+00:00" for hour in ("17", "18", "19")]
     retired = store.get_or_create_main_session("main")
     store.append_message(retired.id, "user", "Retired", timestamp=through)
     store.deactivate_session(retired.id)
-    live = store.get_or_create_main_session("main")
-    store.append_message(live.id, "assistant", "Live", timestamp=through)
-    store.set_daily_note_at(live.id, after)
+    newer = store.get_or_create_main_session("main")
+    store.append_message(newer.id, "assistant", "Already captured", timestamp=through)
+    store.set_daily_note_at(newer.id, after)
+    store.deactivate_session(newer.id)
     group = store.get_or_create_main_session("telegram:group")
     store.append_message(group.id, "user", "Group", timestamp=through)
-    store.deactivate_session(live.id)
     outside = store.get_or_create_main_session("main")
     store.append_message(outside.id, "user", "Outside", timestamp=before)
     store.append_message(outside.id, "user", "Outside", timestamp=after)
+    store.deactivate_session(outside.id)
+    nontext = store.get_or_create_main_session("main")
+    store.append_message(nontext.id, "tool", "Tool output", tool_call_id="call", timestamp=through)
+    store.append_message(nontext.id, "system", "Summary", timestamp=through)
+    store.append_message(nontext.id, "user", "", timestamp=through)
+    store.append_message(nontext.id, "assistant", timestamp=through)
+    store.deactivate_session(nontext.id)
+    live = store.get_or_create_main_session("main")
+    store.append_message(live.id, "assistant", "Live", timestamp=through)
+    store.set_daily_note_at(live.id, before)
 
-    store.advance_daily_note_at("main", before, through, session_id=live.id if live_only else None)
+    store.advance_daily_note_at("main", since, through, session_id=live.id if live_only else None)
 
-    assert store.daily_note_at(live.id) == after
+    assert store.daily_note_at(newer.id) == after
+    assert store.daily_note_at(live.id) == through
     assert store.daily_note_at(retired.id) == (None if live_only else through)
     assert store.daily_note_at(group.id) is None
     assert store.daily_note_at(outside.id) is None
+    assert store.daily_note_at(nontext.id) is None
 
 
 class TestApprovalStorage:
@@ -849,6 +804,7 @@ class TestApprovalStorage:
         second.close()
         reopened = SessionStore(db_path)
         request = reopened.take_approval(session.id)
+        assert request.call.name == call.name
         assert request.call.arguments == call.arguments
         assert request.call.id != call.id
         assert request.file_hashes == hashes
@@ -856,16 +812,29 @@ class TestApprovalStorage:
         reopened.close()
 
     def test_consumption_is_visible_to_another_store(self, db_path):
-        """Taking a request prevents it being run twice through separate connections."""
+        """Concurrent consumers using separate connections receive one request between them."""
         first = SessionStore(db_path)
-        second = SessionStore(db_path)
         session = first.get_or_create_main_session("main")
         call = ToolCall(id="ask", name="skill_invoke", arguments={"name": "probe", "action": "run"})
         first.request_approval(session.id, call, {})
-        assert second.take_approval(session.id).call.arguments == call.arguments
-        assert first.take_approval(session.id) is None
         first.close()
-        second.close()
+        ready = threading.Barrier(2)
+
+        def consume():
+            store = SessionStore(db_path)
+            try:
+                ready.wait(timeout=5)
+                return store.take_approval(session.id)
+            finally:
+                store.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(consume) for _ in range(2)]
+            requests = [future.result(timeout=10) for future in futures]
+        taken = [request for request in requests if request is not None]
+        assert len(taken) == 1
+        assert taken[0].call.name == call.name
+        assert taken[0].call.arguments == call.arguments
 
     def test_retirement_deletes_request_in_the_callers_transaction(self, store):
         """Rolling back retirement restores the request; committed retirement ends it."""

@@ -1,19 +1,20 @@
 import json
 
+import pytest
 
 from faffmonkey.cli.__main__ import _check_provider_configured, _require_config
 
 
 class TestFirstRunDetection:
-    def test_main_model_no_provider(self, tmp_path, capsys):
-        config = {"models": {"main": {"model": "llama3"}}}
+    @pytest.mark.parametrize("main", [
+        pytest.param({"model": "llama3"}, id="missing-provider"),
+        pytest.param({"provider": "ollama-local"}, id="missing-model"),
+    ])
+    def test_incomplete_main_model_is_refused(self, tmp_path, capsys, main):
+        config = {"models": {"main": main}}
         (tmp_path / "config.json").write_text(json.dumps(config))
-        assert _check_provider_configured(tmp_path) is False
-
-    def test_main_model_no_model_name(self, tmp_path, capsys):
-        config = {"models": {"main": {"provider": "ollama-local"}}}
-        (tmp_path / "config.json").write_text(json.dumps(config))
-        assert _check_provider_configured(tmp_path) is False
+        assert _require_config(tmp_path) is False
+        assert "faff setup provider" in capsys.readouterr().out
 
     def test_require_config_no_config(self, tmp_path, capsys):
         assert _require_config(tmp_path) is False
@@ -39,7 +40,7 @@ class TestFirstRunDetection:
         (tmp_path / "config.json").write_text("not json at all")
         assert _check_provider_configured(tmp_path) is False
         out = capsys.readouterr().out
-        assert "faff init" in out.lower() or "invalid" in out.lower()
+        assert "faff init" in out
 
 
 class TestStatusOnAFreshInit:

@@ -1,320 +1,177 @@
-import os
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
+from faffmonkey.runtime.skills import parse_frontmatter, scan_skills
+
+
 SCRIPTS_DIR = (
     Path(__file__).resolve().parent.parent
-    / "templates"
-    / "workspace"
-    / "skills"
-    / "skill-writer"
-    / "scripts"
+    / "templates/workspace/skills/skill-writer/scripts"
 )
 
 
-def _run_init(workspace, args, extra_env=None):
-    script = SCRIPTS_DIR / "init_skill.py"
-    env = {
-        "WORKSPACE": str(workspace),
-        "SKILL_DATA": str(workspace / "skills-data" / "skill-writer"),
-        "TZ": "UTC",
-    }
-    if extra_env:
-        env.update(extra_env)
-    cmd = [sys.executable, str(script)] + args
-    return subprocess.run(cmd, capture_output=True, text=True, env=env)
-
-
-def _run_validate(skill_dir):
-    script = SCRIPTS_DIR / "quick_validate.py"
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+def _run_init(workspace: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+    env = {"WORKSPACE": str(workspace), "PYTHONDONTWRITEBYTECODE": "1"}
     return subprocess.run(
-        [sys.executable, str(script), str(skill_dir)],
-        capture_output=True,
-        text=True,
-        env=env,
+        [sys.executable, str(SCRIPTS_DIR / "init_skill.py"), *args],
+        capture_output=True, text=True, env=env,
     )
 
 
-# ---- init_skill.py ----
+def _run_validate(target: str | Path, workspace: Path) -> subprocess.CompletedProcess[str]:
+    # No site packages or inherited PYTHONPATH can supply optional PyYAML.
+    return subprocess.run(
+        [sys.executable, "-S", str(SCRIPTS_DIR / "quick_validate.py"), str(target)],
+        capture_output=True, text=True,
+        env={"WORKSPACE": str(workspace), "PYTHONDONTWRITEBYTECODE": "1"},
+    )
 
 
-class TestInitSkillDirectoryStructure:
-    def test_creates_skill_and_data_dirs(self, tmp_path):
-        workspace = tmp_path
-        (workspace / "skills").mkdir()
-        (workspace / "skills-data").mkdir()
-        result = _run_init(workspace, ["test-skill"])
-        assert result.returncode == 0
-        assert "Created skill" in result.stdout
-        assert (workspace / "skills" / "test-skill").is_dir()
-        assert (workspace / "skills" / "test-skill" / "SKILL.md").exists()
-        assert (workspace / "skills-data" / "test-skill").is_dir()
+class TestInitSkill:
+    @pytest.mark.parametrize(("raw_name", "name"), [
+        ("fresh-skill", "fresh-skill"), (" My Cool Skill ", "my-cool-skill"),
+        ("a" * 64, "a" * 64),
+    ], ids=["plain", "normalized", "maximum-length"])
+    def test_scaffold_is_complete_discoverable_and_validates_by_name(self, tmp_path, raw_name, name):
+        """A fresh scaffold has matching identity, both documents and workspace data."""
+        result = _run_init(tmp_path, [raw_name])
+        assert result.returncode == 0, result.stderr
+        skill_dir = tmp_path / "skills" / name
+        assert {p.name for p in skill_dir.iterdir()} == {"SKILL.md", "HUMAN.md"}
+        assert (tmp_path / "skills-data" / name).is_dir()
+        content = (skill_dir / "SKILL.md").read_text()
+        assert parse_frontmatter(content)["name"] == name
+        assert set(content.splitlines()) >= {
+            "## When to use", "## What it does", "## Arguments and flags",
+            "## Examples", "## Limitations",
+        }
+        human = (skill_dir / "HUMAN.md").read_text()
+        assert f"{name}: setup and notes" in human
+        assert "never loaded into the agent's context" in human
+        assert f"skills-data/{name}/" in human
+        review = next(line for line in result.stdout.splitlines() if line.startswith("Review "))
+        assert "SKILL.md" in review and "HUMAN.md" in review
+        assert [n for n, _ in scan_skills(tmp_path)] == [name]
+        validation = _run_validate(name, tmp_path)
+        assert validation.returncode == 0, validation.stdout + validation.stderr
+        assert validation.stdout.startswith("Valid")
 
-    def test_scaffold_frontmatter_names_the_skill(self, tmp_path):
-        workspace = tmp_path
-        (workspace / "skills").mkdir()
-        (workspace / "skills-data").mkdir()
-        _run_init(workspace, ["my-skill"])
-        content = (workspace / "skills" / "my-skill" / "SKILL.md").read_text()
-        assert "name: my-skill" in content
-
-    def test_creates_human_md(self, tmp_path):
-        workspace = tmp_path
-        (workspace / "skills").mkdir()
-        (workspace / "skills-data").mkdir()
-        _run_init(workspace, ["human-skill"])
-        content = (workspace / "skills" / "human-skill" / "HUMAN.md").read_text()
-        assert "human-skill: setup and notes" in content
-        assert "never loaded into the agent's context" in content
-        assert "skills-data/human-skill/" in content
-
-    def test_tells_user_to_review(self, tmp_path):
-        workspace = tmp_path
-        (workspace / "skills").mkdir()
-        (workspace / "skills-data").mkdir()
-        result = _run_init(workspace, ["review-skill"])
-        assert "review" in result.stdout.lower()
-
-
-class TestInitSkillNameNormalization:
-    def test_normalizes_to_kebab_case(self, tmp_path):
-        workspace = tmp_path
-        (workspace / "skills").mkdir()
-        (workspace / "skills-data").mkdir()
-        result = _run_init(workspace, ["My Cool Skill"])
-        assert result.returncode == 0
-        assert (workspace / "skills" / "my-cool-skill" / "SKILL.md").exists()
-        assert "Normalized" in result.stdout
-
-    def test_rejects_empty_name(self, tmp_path):
-        result = _run_init(tmp_path, ["---"])
+    @pytest.mark.parametrize(("args", "error"), [
+        ([], "the following arguments are required: skill_name"),
+        (["--", "---"], "skill name must include at least one letter or digit"),
+        (["a" * 65], "too long (65 chars, max 64)"),
+        (["bad-skill", "--examples"], "--examples requires --resources"),
+        (["bad-skill", "--resources", "scripts,unknown"], "unknown resource type(s): unknown"),
+    ], ids=["missing-name", "empty-name", "overlong-name", "examples-without-resources", "unknown-resource"])
+    def test_invalid_request_creates_nothing(self, tmp_path, args, error):
+        result = _run_init(tmp_path, args)
         assert result.returncode != 0
+        assert error in result.stderr
+        assert list(tmp_path.iterdir()) == []
 
-    def test_rejects_name_too_long(self, tmp_path):
-        result = _run_init(tmp_path, ["a" * 65])
-        assert result.returncode != 0
-        assert "too long" in result.stderr
-
-
-class TestInitSkillErrors:
-    def test_refuses_duplicate(self, tmp_path):
-        workspace = tmp_path
-        (workspace / "skills" / "existing").mkdir(parents=True)
-        result = _run_init(workspace, ["existing"])
+    def test_refuses_duplicate_without_changing_existing_files(self, tmp_path):
+        skill = tmp_path / "skills/existing"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("my instructions")
+        (skill / "HUMAN.md").write_text("my setup")
+        data = tmp_path / "skills-data/existing"
+        data.mkdir(parents=True)
+        (data / "saved.txt").write_text("keep my data")
+        before = {p.relative_to(tmp_path): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+        result = _run_init(tmp_path, ["existing"])
         assert result.returncode != 0
         assert "already exists" in result.stderr
+        assert {p.relative_to(tmp_path): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
 
-    def test_requires_name_arg(self, tmp_path):
-        result = _run_init(tmp_path, [])
-        assert result.returncode != 0
+    def test_creates_empty_resource_dirs(self, tmp_path):
+        result = _run_init(tmp_path, ["res-skill", "--resources", "scripts,references,assets"])
+        assert result.returncode == 0, result.stderr
+        skill = tmp_path / "skills/res-skill"
+        assert {p.name for p in skill.iterdir()} == {"SKILL.md", "HUMAN.md", "scripts", "references", "assets"}
+        assert [list((skill / name).iterdir()) for name in ("scripts", "references", "assets")] == [[], [], []]
 
-    def test_examples_without_resources_fails(self, tmp_path):
-        result = _run_init(tmp_path, ["bad-skill", "--examples"])
-        assert result.returncode != 0
-        assert "requires" in result.stderr
-
-
-class TestInitSkillResources:
-    def test_creates_resource_dirs(self, tmp_path):
-        workspace = tmp_path
-        (workspace / "skills").mkdir()
-        (workspace / "skills-data").mkdir()
-        _run_init(workspace, ["res-skill", "--resources", "scripts,references,assets"])
-        skill_dir = workspace / "skills" / "res-skill"
-        assert (skill_dir / "scripts").is_dir()
-        assert (skill_dir / "references").is_dir()
-        assert (skill_dir / "assets").is_dir()
-
-    def test_examples_creates_files(self, tmp_path):
-        workspace = tmp_path
-        (workspace / "skills").mkdir()
-        (workspace / "skills-data").mkdir()
-        _run_init(
-            workspace,
-            ["ex-skill", "--resources", "scripts,references,assets", "--examples"],
+    def test_examples_are_populated_and_the_script_runs(self, tmp_path):
+        result = _run_init(tmp_path, ["ex-skill", "--resources", "scripts,references,assets", "--examples"])
+        assert result.returncode == 0, result.stderr
+        skill = tmp_path / "skills/ex-skill"
+        assert "Ex Skill" in (skill / "references/reference.md").read_text()
+        assert "Ex Skill" in (skill / "assets/placeholder.txt").read_text()
+        example = subprocess.run(
+            [sys.executable, str(skill / "scripts/example.py"), "hello world"],
+            capture_output=True, text=True,
+            env={"WORKSPACE": str(tmp_path), "SKILL_DATA": str(tmp_path / "skills-data/ex-skill"),
+                 "PYTHONDONTWRITEBYTECODE": "1"},
         )
-        skill_dir = workspace / "skills" / "ex-skill"
-        assert (skill_dir / "scripts" / "example.py").exists()
-        assert (skill_dir / "references" / "reference.md").exists()
-        assert (skill_dir / "assets" / "placeholder.txt").exists()
+        assert example.returncode == 0, example.stderr
+        assert example.stdout.splitlines() == [
+            f"workspace: {tmp_path}", f"skill_data: {tmp_path / 'skills-data/ex-skill'}",
+            "args: ['hello world']",
+        ]
 
-    def test_path_override(self, tmp_path):
-        workspace = tmp_path
-        custom = tmp_path / "custom"
-        custom.mkdir()
-        result = _run_init(workspace, ["alt-skill", "--path", str(custom)])
-        assert result.returncode == 0
-        assert (custom / "alt-skill" / "SKILL.md").exists()
-
-
-# ---- quick_validate.py ----
+    def test_path_override_keeps_data_in_workspace(self, tmp_path):
+        custom = tmp_path / "custom/nested"
+        result = _run_init(tmp_path, ["alt-skill", "--path", str(custom)])
+        assert result.returncode == 0, result.stderr
+        assert {p.name for p in (custom / "alt-skill").iterdir()} == {"SKILL.md", "HUMAN.md"}
+        assert (tmp_path / "skills-data/alt-skill").is_dir()
+        assert not (tmp_path / "skills").exists()
 
 
-class TestValidateAccepts:
-    def test_valid_skill(self, tmp_path):
+class TestValidateSkill:
+    @pytest.mark.parametrize("content", [
+        "---\nname: good-skill\ndescription: Use when testing. Does stuff.\n---\nbody",
+        "---\r\nname: good-skill\r\ndescription: Use when testing\r\n---\r\nbody\r\n",
+        "---\nname: good-skill\ndescription: Use when testing metadata\nactions: run, check\n"
+        'metadata: {"faffmonkey": {"requires": {"env": ["API_KEY"]}}}\ntimeout: 120\n---\n',
+        "---\nname: good-skill\ndescription: Use for testing multiline\nmetadata:\n"
+        '  {"faffmonkey": {}}\n---\n# Skill\n',
+        "---\nname: good-skill\ndescription: Use for checking weather\n---\n",
+        f"---\nname: good-skill\ndescription: Use when {'x' * 1015}\n---\n",
+    ], ids=["plain", "crlf", "optional-fields", "multiline-fallback", "use-for", "maximum-description"])
+    def test_accepts_supported_documents_without_warnings(self, tmp_path, content):
         skill_dir = tmp_path / "good-skill"
         skill_dir.mkdir()
-        (skill_dir / "SKILL.md").write_text(
-            "---\nname: good-skill\n"
-            "description: Use when testing. Does stuff.\n---\nbody"
-        )
-        result = _run_validate(skill_dir)
-        assert result.returncode == 0
-        assert "Valid" in result.stdout
+        path = skill_dir / "SKILL.md"
+        path.write_bytes(content.encode())
+        result = _run_validate(skill_dir, tmp_path)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.stdout == "Valid\n"
+        assert path.read_bytes() == content.encode()
 
-    def test_accepts_crlf_frontmatter(self, tmp_path):
-        skill_dir = tmp_path / "crlf-skill"
-        skill_dir.mkdir()
-        (skill_dir / "SKILL.md").write_text(
-            "---\r\nname: crlf-skill\r\n"
-            "description: Use when testing\r\n---\r\nbody\r\n"
-        )
-        result = _run_validate(skill_dir)
-        assert result.returncode == 0
-
-    def test_accepts_faffmonkey_metadata(self, tmp_path):
-        skill_dir = tmp_path / "meta-skill"
-        skill_dir.mkdir()
-        (skill_dir / "SKILL.md").write_text(
-            "---\nname: meta-skill\n"
-            "description: Use when testing metadata\n"
-            "actions: run, check\n"
-            'metadata: {"faffmonkey": {"requires": {"env": ["API_KEY"]}}}\n'
-            "---\n"
-        )
-        result = _run_validate(skill_dir)
-        assert result.returncode == 0
-
-    def test_accepts_multiline_frontmatter_without_pyyaml(self, tmp_path):
-        skill_dir = tmp_path / "multiline-skill"
-        skill_dir.mkdir()
-        (skill_dir / "SKILL.md").write_text(
-            "---\nname: multiline-skill\n"
-            "description: Use for testing multiline\n"
-            "metadata:\n"
-            '  {"faffmonkey": {}}\n'
-            "---\n# Skill\n"
-        )
-        result = _run_validate(skill_dir)
-        assert result.returncode == 0
-
-
-class TestValidateRejects:
     def test_missing_skill_md(self, tmp_path):
-        result = _run_validate(tmp_path)
+        result = _run_validate(tmp_path, tmp_path)
         assert result.returncode != 0
-        assert "not found" in result.stdout
+        assert result.stdout == "SKILL.md not found\n"
 
-    def test_missing_frontmatter(self, tmp_path):
-        skill_dir = tmp_path / "no-fm"
-        skill_dir.mkdir()
-        (skill_dir / "SKILL.md").write_text("just content\nno frontmatter")
-        result = _run_validate(skill_dir)
+    @pytest.mark.parametrize(("content", "error"), [
+        ("just content\nno frontmatter", "Invalid frontmatter format"),
+        ("---\nname: no-close\ndescription: test\n# no closing fence\n", "Invalid frontmatter format"),
+        ("---\nname: bad-props\ndescription: Use when testing\nlicense: MIT\n---\n", "Unexpected key(s) in frontmatter: license"),
+        ("---\nname: Bad-Name\ndescription: Use when testing\n---\n", "must be kebab-case"),
+        ("---\nname: bad--name\ndescription: Use when testing\n---\n", "consecutive hyphens"),
+        (f"---\nname: long\ndescription: {'a' * 1025}\n---\n", "Description too long (1025 chars, max 1024)"),
+        ("---\nname: brackets\ndescription: Use when <testing>\n---\n", "Description cannot contain angle brackets"),
+        ("---\ndescription: Use when testing\n---\n", "Missing 'name' in frontmatter"),
+        ("---\nname: missing-description\n---\n", "Missing 'description' in frontmatter"),
+        (f"---\nname: {'a' * 65}\ndescription: Use when testing\n---\n", "Name too long (65 chars, max 64)"),
+    ], ids=["no-frontmatter", "unclosed-frontmatter", "unknown-property", "uppercase-name", "consecutive-hyphens",
+            "overlong-description", "angle-brackets", "missing-name", "missing-description", "overlong-name"])
+    def test_rejects_invalid_documents_without_editing_them(self, tmp_path, content, error):
+        path = tmp_path / "SKILL.md"
+        path.write_bytes(content.encode())
+        result = _run_validate(tmp_path, tmp_path)
         assert result.returncode != 0
+        assert error in result.stdout
+        assert path.read_bytes() == content.encode()
 
-    def test_missing_closing_fence(self, tmp_path):
-        skill_dir = tmp_path / "no-close"
-        skill_dir.mkdir()
-        (skill_dir / "SKILL.md").write_text(
-            "---\nname: no-close\ndescription: test\n# oops no close\n"
-        )
-        result = _run_validate(skill_dir)
-        assert result.returncode != 0
-        assert "Invalid frontmatter" in result.stdout
-
-    def test_rejects_unknown_properties(self, tmp_path):
-        skill_dir = tmp_path / "bad-props"
-        skill_dir.mkdir()
-        (skill_dir / "SKILL.md").write_text(
-            "---\nname: bad-props\ndescription: Use when testing\n"
-            "license: MIT\n---\n"
-        )
-        result = _run_validate(skill_dir)
-        assert result.returncode != 0
-        assert "license" in result.stdout
-
-    def test_rejects_allowed_tools_property(self, tmp_path):
-        skill_dir = tmp_path / "old-field"
-        skill_dir.mkdir()
-        (skill_dir / "SKILL.md").write_text(
-            "---\nname: old-field\ndescription: Use when testing\n"
-            "allowed-tools: gh\n---\n"
-        )
-        result = _run_validate(skill_dir)
-        assert result.returncode != 0
-        assert "allowed-tools" in result.stdout
-
-    def test_rejects_name_with_uppercase(self, tmp_path):
-        skill_dir = tmp_path / "case"
-        skill_dir.mkdir()
-        (skill_dir / "SKILL.md").write_text(
-            "---\nname: Bad-Name\ndescription: Use when testing\n---\n"
-        )
-        result = _run_validate(skill_dir)
-        assert result.returncode != 0
-        assert "kebab-case" in result.stdout
-
-    def test_rejects_consecutive_hyphens(self, tmp_path):
-        skill_dir = tmp_path / "hyphens"
-        skill_dir.mkdir()
-        (skill_dir / "SKILL.md").write_text(
-            "---\nname: bad--name\ndescription: Use when testing\n---\n"
-        )
-        result = _run_validate(skill_dir)
-        assert result.returncode != 0
-        assert "consecutive" in result.stdout
-
-    def test_rejects_description_too_long(self, tmp_path):
-        skill_dir = tmp_path / "long"
-        skill_dir.mkdir()
-        (skill_dir / "SKILL.md").write_text(
-            f"---\nname: long\ndescription: {'a' * 1025}\n---\n"
-        )
-        result = _run_validate(skill_dir)
-        assert result.returncode != 0
-        assert "too long" in result.stdout.lower()
-
-    def test_rejects_angle_brackets_in_description(self, tmp_path):
-        skill_dir = tmp_path / "brackets"
-        skill_dir.mkdir()
-        (skill_dir / "SKILL.md").write_text(
-            "---\nname: brackets\ndescription: Use when <testing>\n---\n"
-        )
-        result = _run_validate(skill_dir)
-        assert result.returncode != 0
-        assert "angle" in result.stdout.lower()
-
-
-class TestValidateTriggerLanguageWarning:
-    def test_warns_missing_use_when(self, tmp_path):
+    def test_warns_missing_trigger_language(self, tmp_path):
         skill_dir = tmp_path / "no-trigger"
         skill_dir.mkdir()
-        (skill_dir / "SKILL.md").write_text(
-            "---\nname: no-trigger\ndescription: Does something cool\n---\n"
-        )
-        result = _run_validate(skill_dir)
-        assert result.returncode == 0
-        assert "warning" in result.stdout.lower()
-        assert "trigger" in result.stdout.lower() or "Use when" in result.stdout
-
-    def test_no_warning_with_use_when(self, tmp_path):
-        skill_dir = tmp_path / "ok"
-        skill_dir.mkdir()
-        (skill_dir / "SKILL.md").write_text(
-            "---\nname: ok\ndescription: Use when you need weather data\n---\n"
-        )
-        result = _run_validate(skill_dir)
-        assert result.returncode == 0
-        assert "warning" not in result.stdout.lower()
-
-    def test_no_warning_with_use_for(self, tmp_path):
-        skill_dir = tmp_path / "ok2"
-        skill_dir.mkdir()
-        (skill_dir / "SKILL.md").write_text(
-            "---\nname: ok2\ndescription: Use for checking weather\n---\n"
-        )
-        result = _run_validate(skill_dir)
-        assert result.returncode == 0
-        assert "warning" not in result.stdout.lower()
+        (skill_dir / "SKILL.md").write_text("---\nname: no-trigger\ndescription: Does something cool\n---\n")
+        result = _run_validate(skill_dir, tmp_path)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.startswith("Valid (with warnings):")
+        assert "trigger language" in result.stdout

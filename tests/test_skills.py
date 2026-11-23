@@ -1,19 +1,18 @@
 import json
-import re
 import os
+import re
 import subprocess
 import sys
-from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
-from faffmonkey.config import Config
 from faffmonkey.runtime.loop import handle_slash_command
 from faffmonkey.runtime.skills import (
     invoke,
+    load_commands,
     load_full,
     parse_frontmatter,
     parse_media_lines,
@@ -26,21 +25,9 @@ from faffmonkey.types import OutboundMessage, ToolCall
 from tests.helpers import make_config
 
 
-_make_config = partial(make_config, defaults={
-    "tool_permissions": {
-        "file_read": "always", "file_write": "always", "web_search": "always",
-        "web_fetch": "always", "shell_exec": "ask", "skill_invoke": "always",
-    },
-})
-
-
-def _slash_command(
-    text: str, config: Config, clear_history: Callable[[], None], **kwargs,
-) -> str | OutboundMessage | None:
-    kwargs.setdefault("new_session", MagicMock())
-    kwargs.setdefault("status_fn", MagicMock())
-    kwargs.setdefault("delete_fn", MagicMock())
-    return handle_slash_command(text, config, clear_history, **kwargs)
+_slash_command = partial(
+    handle_slash_command, new_session=lambda: None, status_fn=lambda: "", delete_fn=lambda: None,
+)
 
 
 def _setup_skill(workspace, name, frontmatter, script_name=None, script_content=None):
@@ -52,15 +39,12 @@ def _setup_skill(workspace, name, frontmatter, script_name=None, script_content=
     if script_name and script_content:
         script = scripts_dir / script_name
         script.write_text(script_content)
-    return skill_dir
 
 
 class TestParseFrontmatter:
-    def test_empty_string(self):
-        assert parse_frontmatter("") == {}
-
-    def test_no_frontmatter(self):
-        assert parse_frontmatter("just some text") == {}
+    @pytest.mark.parametrize("text", ["", "just some text"], ids=["empty", "no-block"])
+    def test_no_frontmatter(self, text):
+        assert parse_frontmatter(text) == {}
 
     def test_quoted_values(self):
         text = '---\nname: "my-skill"\ndescription: \'does stuff\'\n---\n'
@@ -78,105 +62,71 @@ class TestScanSkills:
     def test_scans_multiple_skills(self, tmp_path):
         _setup_skill(tmp_path, "weather", "---\nname: weather\ndescription: Check weather\n---\n")
         _setup_skill(tmp_path, "cron", "---\nname: cron-manager\ndescription: Manage cron\n---\n")
-        result = scan_skills(tmp_path)
-        assert len(result) == 2
-        names = [r[0] for r in result]
-        assert "weather" in names
-        assert "cron-manager" in names
-
-    def test_skips_dir_without_skill_md(self, tmp_path):
         (tmp_path / "skills" / "incomplete").mkdir(parents=True)
         (tmp_path / "skills" / "incomplete" / "README.md").write_text("nothing")
-        assert scan_skills(tmp_path) == []
+        (tmp_path / "skills" / "stray_file.md").write_text("not a skill dir")
+        assert scan_skills(tmp_path) == [
+            ("cron-manager", "Manage cron"), ("weather", "Check weather"),
+        ]
 
     def test_uses_dirname_when_no_name(self, tmp_path):
         _setup_skill(tmp_path, "my-skill", "---\ndescription: does stuff\n---\n")
-        result = scan_skills(tmp_path)
-        assert result[0][0] == "my-skill"
-        assert result[0][1] == "does stuff"
-
-    def test_no_skills_dir(self, tmp_path):
-        assert scan_skills(tmp_path) == []
-
-    def test_nonexistent_workspace(self, tmp_path):
-        assert scan_skills(tmp_path / "nope") == []
-
-    def test_skips_files_in_skills_dir(self, tmp_path):
-        skills = tmp_path / "skills"
-        skills.mkdir()
-        (skills / "stray_file.md").write_text("not a skill dir")
-        assert scan_skills(tmp_path) == []
+        assert scan_skills(tmp_path) == [("my-skill", "does stuff")]
 
     def test_live_on_creation(self, tmp_path):
         assert scan_skills(tmp_path) == []
         _setup_skill(tmp_path, "new-skill", "---\nname: new-skill\ndescription: new\n---\n")
-        result = scan_skills(tmp_path)
-        assert len(result) == 1
-        assert result[0][0] == "new-skill"
+        assert scan_skills(tmp_path) == [("new-skill", "new")]
 
 
 class TestLoadFull:
-    def test_returns_none_for_missing(self, tmp_path):
-        assert load_full(tmp_path, "nonexistent") is None
-
     def test_returns_none_when_dir_exists_but_no_skill_md(self, tmp_path):
         (tmp_path / "skills" / "broken").mkdir(parents=True)
         assert load_full(tmp_path, "broken") is None
 
 
 class TestParseMediaLines:
-    @pytest.mark.parametrize("path", ["shared/my chart.png", "../outside.png", "/etc/passwd", ""])
-    def test_paths_stay_inside_workspace(self, tmp_path, path):
-        """Authenticated attachments still obey workspace containment."""
+    def test_relative_path_with_spaces(self, tmp_path):
         prefix = "MEDIA-" + "a" * 32 + ":"
-        if path.startswith("shared/"):
-            (tmp_path / "shared").mkdir()
-            (tmp_path / path).write_bytes(b"image")
-        files, notices = parse_media_lines(f"  {prefix} {path}  ", tmp_path, prefix)
-        assert files == ([tmp_path / path] if path.startswith("shared/") else [])
-        assert notices == (
-            [f"[attachment not sent: {path} (outside workspace)]"]
-            if path in ("../outside.png", "/etc/passwd") else []
+        path = tmp_path / "my chart.png"
+        path.write_bytes(b"image")
+        assert parse_media_lines(f"  {prefix} my chart.png  ", tmp_path, prefix) == ([path], [])
+
+    def test_absolute_path_outside_workspace(self, tmp_path):
+        prefix = "MEDIA-" + "a" * 32 + ":"
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        outside = tmp_path / "outside.png"
+        outside.write_bytes(b"image")
+        assert parse_media_lines(f"{prefix} {outside}", workspace, prefix) == (
+            [], [f"[attachment not sent: {outside} (outside workspace)]"],
         )
+
+    def test_empty_directive_is_ignored(self, tmp_path):
+        prefix = "MEDIA-" + "a" * 32 + ":"
+        assert parse_media_lines(f"  {prefix}  ", tmp_path, prefix) == ([], [])
 
 
 class TestInvoke:
-    def test_runs_script_and_captures_output(self, tmp_path):
-        script = "import sys; print('hello from skill')"
-        _setup_skill(tmp_path, "greeter", "---\nname: greeter\n---\n", "greet.py", script)
-        output, attachments, is_error = invoke(tmp_path, "greeter", "greet")
-        assert "hello from skill" in output
-        assert not is_error
-        assert attachments == []
-
     def test_script_not_found(self, tmp_path):
         _setup_skill(tmp_path, "empty", "---\nname: empty\n---\n")
-        output, attachments, is_error = invoke(tmp_path, "empty", "missing")
-        assert "script not found" in output
-        assert is_error
+        assert invoke(tmp_path, "empty", "missing") == (
+            "script not found: empty/scripts/missing", [], True,
+        )
 
     def test_script_error_returns_stderr(self, tmp_path):
-        script = "import sys; print('oh no', file=sys.stderr); sys.exit(1)"
+        script = "import sys; print('partial result'); print('oh no', file=sys.stderr); sys.exit(1)"
         _setup_skill(tmp_path, "failing", "---\nname: failing\n---\n", "fail.py", script)
-        output, attachments, is_error = invoke(tmp_path, "failing", "fail")
-        assert "oh no" in output
-        assert is_error
-        assert "[exit code: 1]" in output
-
-    def test_media_lines_in_output(self, tmp_path):
-        media_path = tmp_path / "shared" / "out.png"
-        media_path.parent.mkdir()
-        media_path.write_bytes(b"image")
-        script = f"import os; print('result data'); print(os.environ['MEDIA_PREFIX'], {str(media_path)!r})"
-        _setup_skill(tmp_path, "media-skill", "---\nname: media-skill\n---\n", "run.py", script)
-        output, attachments, is_error = invoke(tmp_path, "media-skill", "run")
-        assert not is_error
-        assert len(attachments) == 1
-        assert attachments[0] == media_path.resolve()
+        assert invoke(tmp_path, "failing", "fail") == (
+            "partial result\n\noh no\n\n[exit code: 1]", [], True,
+        )
 
     def test_environment_variables(self, tmp_path):
         script = (
             "import os\n"
+            "from pathlib import Path\n"
+            "Path(os.environ['SKILL_DATA'], 'saved.txt').write_text('saved')\n"
+            "Path('cwd-marker.txt').write_text('workspace')\n"
             "print(f'WORKSPACE={os.environ.get(\"WORKSPACE\", \"\")}')\n"
             "print(f'SKILL_DATA={os.environ.get(\"SKILL_DATA\", \"\")}')\n"
             "print(f'TZ={os.environ.get(\"TZ\", \"\")}')\n"
@@ -186,25 +136,22 @@ class TestInvoke:
         with patch.dict(os.environ, {"_FAFFMONKEY_TEST_MARKER": "present"}):
             output, _, is_error = invoke(tmp_path, "env-test", "check", tz="Asia/Ho_Chi_Minh")
         assert not is_error
-        assert f"WORKSPACE={tmp_path}" in output
-        assert f"SKILL_DATA={tmp_path / 'skills-data' / 'env-test'}" in output
-        assert "TZ=Asia/Ho_Chi_Minh" in output
-        assert "INHERITED=present" in output
-
-    def test_creates_skill_data_dir(self, tmp_path):
-        script = "print('ok')"
-        _setup_skill(tmp_path, "data-test", "---\nname: data-test\n---\n", "run.py", script)
-        data_dir = tmp_path / "skills-data" / "data-test"
-        assert not data_dir.exists()
-        invoke(tmp_path, "data-test", "run")
-        assert data_dir.is_dir()
+        assert output.splitlines() == [
+            f"WORKSPACE={tmp_path}",
+            f"SKILL_DATA={tmp_path / 'skills-data' / 'env-test'}",
+            "TZ=Asia/Ho_Chi_Minh", "INHERITED=present",
+        ]
+        assert (tmp_path / "skills-data/env-test/saved.txt").read_text() == "saved"
+        assert (tmp_path / "cwd-marker.txt").read_text() == "workspace"
 
     def test_passes_args_to_script(self, tmp_path):
-        script = "import sys; print(' '.join(sys.argv[1:]))"
+        script = "import json, sys; print(json.dumps(sys.argv[1:]))"
         _setup_skill(tmp_path, "args-test", "---\nname: args-test\n---\n", "run.py", script)
-        output, _, is_error = invoke(tmp_path, "args-test", "run", args=["hello", "world"])
+        args = ["hello world", "today's word", ""]
+        output, attachments, is_error = invoke(tmp_path, "args-test", "run", args=args)
         assert not is_error
-        assert "hello world" in output
+        assert attachments == []
+        assert json.loads(output) == args
 
     def test_timeout(self, tmp_path):
         script = "import time; time.sleep(120)"
@@ -229,41 +176,13 @@ class TestInvoke:
         scripts_dir = skill_dir / "scripts"
         scripts_dir.mkdir()
         script = scripts_dir / "run"
-        script.write_text("#!/usr/bin/env python3\nprint('bare')")
-        script.chmod(0o755)
+        script.write_text("print('bare')")
         output, _, is_error = invoke(tmp_path, "bare-script", "run")
-        assert "bare" in output
+        assert output == "bare\n"
         assert not is_error
 
 
 class TestToolRegistrySkillInvoke:
-    def test_skill_invoke_loads_md_when_no_action(self, tmp_path):
-        content = "---\nname: weather\ndescription: Check weather\n---\n\n# Weather docs"
-        _setup_skill(tmp_path, "weather", content)
-        reg = ToolRegistry(
-            workspace=tmp_path,
-            permissions={"skill_invoke": "always"},
-            shell_preapproved=[],
-        )
-        call = ToolCall(id="1", name="skill_invoke", arguments={"name": "weather"})
-        result = reg.dispatch(call)
-        assert "SKILL.md for weather" in result.content
-        assert "# Weather docs" in result.content
-        assert not result.is_error
-
-    def test_skill_invoke_runs_action(self, tmp_path):
-        script = "print('invoked')"
-        _setup_skill(tmp_path, "runner", "---\nname: runner\n---\n", "do.py", script)
-        reg = ToolRegistry(
-            workspace=tmp_path,
-            permissions={"skill_invoke": "always"},
-            shell_preapproved=[],
-        )
-        call = ToolCall(id="2", name="skill_invoke", arguments={"name": "runner", "input": "do"})
-        result = reg.dispatch(call)
-        assert "invoked" in result.content
-        assert not result.is_error
-
     def test_skill_invoke_not_found(self, tmp_path):
         reg = ToolRegistry(
             workspace=tmp_path,
@@ -297,8 +216,11 @@ class TestToolRegistrySkillInvoke:
 
 
 class TestSlashSkillCommand:
+    @pytest.mark.parametrize(("exit_code", "suffix"), [
+        (0, ""), (1, "\n[exit code: 1]"),
+    ], ids=["success", "failure"])
     def test_media_lines_are_omitted_and_other_output_is_preserved(
-        self, tmp_path: Path,
+        self, tmp_path: Path, exit_code: int, suffix: str,
     ) -> None:
         """Consuming authenticated directives preserves other lines and their whitespace."""
         output = " before  \n{prefix} first.png\n\n\t{prefix} second.png\nnote MEDIA: stays\nend without newline"
@@ -306,55 +228,49 @@ class TestSlashSkillCommand:
         (tmp_path / "second.png").write_bytes(b"second")
         script = (
             "import os, sys\n"
-            f"sys.stdout.write({output!r}.replace('{{prefix}}', os.environ['MEDIA_PREFIX']))"
+            f"sys.stdout.write({output!r}.replace('{{prefix}}', os.environ['MEDIA_PREFIX']))\n"
+            f"sys.exit({exit_code})\n"
         )
         _setup_skill(tmp_path, "media", "---\nname: media\n---\n", "run.py", script)
 
         result = _slash_command(
-            "/skill media run", _make_config(), lambda: None, workspace=tmp_path,
+            "/skill media run", make_config(), lambda: None, workspace=tmp_path,
         )
 
-        assert result.text == " before  \n\nnote MEDIA: stays\nend without newline"
+        assert result.text == " before  \n\nnote MEDIA: stays\nend without newline" + suffix
         assert result.attachments == [tmp_path / "first.png", tmp_path / "second.png"]
 
     def test_skill_loads_md(self, tmp_path):
         content = "---\nname: weather\ndescription: Check weather\n---\n\n# Full docs"
         _setup_skill(tmp_path, "weather", content)
-        config = _make_config()
+        config = make_config()
         result = _slash_command("/skill weather", config, lambda: None, workspace=tmp_path)
         assert result.text == f"[SKILL.md for weather]\n\n{content}"
         assert result.attachments == []
 
-    def test_skill_runs_action(self, tmp_path):
-        script = "print('from slash')"
-        _setup_skill(tmp_path, "runner", "---\nname: runner\n---\n", "go.py", script)
-        config = _make_config()
-        result = _slash_command("/skill runner go", config, lambda: None, workspace=tmp_path)
-        assert "from slash" in result.text
-        assert result.attachments == []
-
     def test_skill_not_found_lists_available(self, tmp_path):
         _setup_skill(tmp_path, "real-skill", "---\nname: real-skill\ndescription: exists\n---\n")
-        config = _make_config()
+        config = make_config()
         result = _slash_command("/skill bogus", config, lambda: None, workspace=tmp_path)
         assert "not found" in result.text
         assert "real-skill" in result.text
 
     def test_skill_not_found_no_skills(self, tmp_path):
-        config = _make_config()
+        config = make_config()
         result = _slash_command("/skill bogus", config, lambda: None, workspace=tmp_path)
         assert "not found" in result.text
         assert "No skills installed" in result.text
 
     def test_skill_no_args(self):
-        config = _make_config()
+        config = make_config()
         result = _slash_command("/skill", config, lambda: None)
         assert "usage" in result.text.lower()
 
 
-@pytest.mark.parametrize("caller", ["tool", "slash"])
-@pytest.mark.parametrize("limit", [1, 20, 25])
-def test_skill_callers_check_each_attachment(tmp_path: Path, caller: str, limit: int) -> None:
+@pytest.mark.parametrize(("settings", "limit"), [
+    ({}, 20), ({"max_attachment_mib": 1}, 1), ({"max_attachment_mib": 25}, 25),
+], ids=["default", "smaller-cap", "larger-cap"])
+def test_skill_callers_check_each_attachment(tmp_path: Path, settings: dict, limit: int) -> None:
     """Every rejected directive gets a reason while an exact-cap file still attaches."""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -370,84 +286,96 @@ def test_skill_callers_check_each_attachment(tmp_path: Path, caller: str, limit:
         "for path in ('missing.png', 'folder', 'large.png', '../outside.png', 'valid.png'):\n"
         "    print(os.environ['MEDIA_PREFIX'], path)\n",
     )
-    config = _make_config() if limit == 20 else _make_config(max_attachment_mib=limit)
-    if caller == "tool":
-        registry = ToolRegistry(
-            workspace=workspace, permissions={"skill_invoke": "always"},
-            shell_preapproved=[], config=config,
-        )
-        result = registry.dispatch(ToolCall(
-            id="media", name="skill_invoke", arguments={"name": "media", "input": "run"},
-        ))
-        assert not result.is_error
-        text, files = result.content, result.attachments
-    else:
-        result = _slash_command("/skill media run", config, lambda: None, workspace=workspace)
-        assert isinstance(result, OutboundMessage)
-        text, files = result.text, result.attachments
-    assert files == [workspace / "valid.png"]
-    assert "result data" in text
-    assert "MEDIA-" not in text
-    for path, reason in (
-        ("missing.png", "file does not exist"),
-        ("folder", "not a regular file"),
-        ("large.png", f"exceeds {limit} MiB limit"),
-        ("../outside.png", "outside workspace"),
-    ):
-        assert text.count(f"[attachment not sent: {path} ({reason})]") == 1
-    assert text.count("[attachment not sent:") == 4
+    config = make_config(**settings)
+    registry = ToolRegistry(
+        workspace=workspace, permissions={"skill_invoke": "always"},
+        shell_preapproved=[], config=config,
+    )
+    tool = registry.dispatch(ToolCall(
+        id="media", name="skill_invoke", arguments={"name": "media", "input": "run"},
+    ))
+    slash = _slash_command("/skill media run", config, lambda: None, workspace=workspace)
+    assert not tool.is_error
+    assert isinstance(slash, OutboundMessage)
+    for text, files in [(tool.content, tool.attachments), (slash.text, slash.attachments)]:
+        assert files == [workspace / "valid.png"]
+        assert "result data" in text
+        assert "MEDIA-" not in text
+        for path, reason in (
+            ("missing.png", "file does not exist"),
+            ("folder", "not a regular file"),
+            ("large.png", f"exceeds {limit} MiB limit"),
+            ("../outside.png", "outside workspace"),
+        ):
+            assert text.count(f"[attachment not sent: {path} ({reason})]") == 1
+        assert text.count("[attachment not sent:") == 4
 
 
 class TestCronManagerTemplate:
-    @pytest.mark.parametrize("action", ["add", "update"])
     @pytest.mark.parametrize("key", ["alert_after", "remind_every_hours"])
-    @pytest.mark.parametrize("value", [-1, True, "3", 1.5, None])
-    def test_failure_policy_invalid_values_leave_jobs_unchanged(self, workspace, action, key, value):
-        """Both write actions refuse invalid failure settings before modifying jobs."""
-        job = {"id": "j", "schedule": "1 7 * * *", "prompt": "check"}
+    @pytest.mark.parametrize("value", [-1, True, "3", 1.5, None],
+                             ids=["negative", "boolean", "string", "fraction", "null"])
+    def test_failure_policy_invalid_values_leave_jobs_unchanged(self, workspace, key, value):
+        """Add rejects each invalid failure-setting shape without changing existing jobs."""
         path = workspace / "config/jobs.json"
-        path.write_text(json.dumps([job] if action == "update" else []))
-        before = path.read_text()
-        policy = {"on_failure": {key: value}}
-        args = ["j", json.dumps(policy)] if action == "update" else [json.dumps({**job, **policy})]
-        result = self._run_script(workspace, action, args)
+        path.write_text('[{"id": "existing", "schedule": "0 7 * * *", "prompt": "keep"}]')
+        before = path.read_bytes()
+        job = {"id": "j", "schedule": "1 7 * * *", "prompt": "check",
+               "on_failure": {key: value}}
+        result = self._run_script(workspace, "add", [json.dumps(job)])
         assert result.returncode != 0
         assert f"on_failure.{key} must be a non-negative integer" in result.stderr
-        assert path.read_text() == before
+        assert path.read_bytes() == before
 
-    @pytest.mark.parametrize("action", ["add", "update"])
-    @pytest.mark.parametrize("value", [[], "never", True])
-    def test_failure_policy_requires_object(self, workspace, action, value):
-        """Both write actions require an object for a failure policy."""
-        job = {"id": "j", "schedule": "1 7 * * *", "prompt": "check"}
+    @pytest.mark.parametrize(("policy", "error"), [
+        ({"alert_after": -1}, "on_failure.alert_after must be a non-negative integer"),
+        ({"remind_every_hours": True}, "on_failure.remind_every_hours must be a non-negative integer"),
+        ([], "on_failure must be a JSON object"),
+    ], ids=["alert-setting", "reminder-setting", "policy-shape"])
+    def test_update_validates_failure_policy_before_saving(self, workspace, policy, error):
+        """Update validates a merged job before replacing its persisted bytes."""
         path = workspace / "config/jobs.json"
-        path.write_text(json.dumps([job] if action == "update" else []))
-        before = path.read_text()
-        args = ["j", json.dumps({"on_failure": value})] if action == "update" else [
-            json.dumps({**job, "on_failure": value}),
-        ]
-        result = self._run_script(workspace, action, args)
+        path.write_text('[{"id": "j", "schedule": "0 7 * * *", "prompt": "keep"}]')
+        before = path.read_bytes()
+        result = self._run_script(workspace, "update", ["j", json.dumps({"on_failure": policy})])
+        assert result.returncode != 0
+        assert error in result.stderr
+        assert path.read_bytes() == before
+
+    @pytest.mark.parametrize("value", [[], "never", True], ids=["array", "string", "boolean"])
+    def test_failure_policy_requires_object(self, workspace, value):
+        """Add requires an object for a failure policy."""
+        path = workspace / "config/jobs.json"
+        before = path.read_bytes()
+        job = {"id": "j", "schedule": "1 7 * * *", "prompt": "check", "on_failure": value}
+        result = self._run_script(workspace, "add", [json.dumps(job)])
         assert result.returncode != 0
         assert "on_failure must be a JSON object" in result.stderr
-        assert path.read_text() == before
+        assert path.read_bytes() == before
 
-    @pytest.mark.parametrize("policy", [
-        {}, {"alert_after": 0}, {"remind_every_hours": 0},
-        {"alert_after": 1, "remind_every_hours": 1},
-    ])
-    def test_failure_policy_add_update_and_remove(self, workspace, policy):
-        """Job policies retain partial overrides and can be removed to restore defaults."""
+    @pytest.mark.parametrize("policy", [{}, {"alert_after": 0}, {"remind_every_hours": 0}],
+                             ids=["inherit-all", "silence-alerts", "silence-reminders"])
+    def test_failure_policy_partial_overrides_are_saved(self, workspace, policy):
         job = {"id": "j", "schedule": "1 7 * * *", "prompt": "check", "on_failure": policy}
+        result = self._run_script(workspace, "add", [json.dumps(job)])
+        assert result.returncode == 0, result.stderr
+        assert json.loads((workspace / "config/jobs.json").read_text()) == [{**job, "enabled": True}]
+
+    def test_failure_policy_add_update_and_remove(self, workspace):
+        """Update replaces the whole policy; null removes it to restore defaults."""
+        job = {"id": "j", "schedule": "1 7 * * *", "prompt": "check",
+               "on_failure": {"alert_after": 1, "remind_every_hours": 1}}
         path = workspace / "config/jobs.json"
         result = self._run_script(workspace, "add", [json.dumps(job)])
         assert result.returncode == 0, result.stderr
-        assert json.loads(path.read_text())[0]["on_failure"] == policy
+        assert json.loads(path.read_text()) == [{**job, "enabled": True}]
         result = self._run_script(workspace, "update", ["j", '{"on_failure": {"alert_after": 3}}'])
         assert result.returncode == 0, result.stderr
-        assert json.loads(path.read_text())[0]["on_failure"] == {"alert_after": 3}
+        assert json.loads(path.read_text()) == [{**job, "enabled": True, "on_failure": {"alert_after": 3}}]
         result = self._run_script(workspace, "update", ["j", '{"on_failure": null}'])
         assert result.returncode == 0, result.stderr
-        assert "on_failure" not in json.loads(path.read_text())[0]
+        assert json.loads(path.read_text()) == [{"id": "j", "schedule": "1 7 * * *",
+                                                "prompt": "check", "enabled": True}]
 
     @pytest.fixture
     def workspace(self, tmp_path):
@@ -513,9 +441,7 @@ class TestCronManagerTemplate:
             ("rollover", "2026-08-22T22:15:00-04:00", "skipped", 3, "preflight failed"),
         ]:
             entry = {"timestamp": stamp, "status": status,
-                     "duration_ms": duration, "tokens": {}}
-            if error is not None:
-                entry["error"] = error
+                     "duration_ms": duration, "tokens": {}, "error": error}
             (logs / f"{job_id}.jsonl").write_text(json.dumps(entry) + "\n")
 
         result = self._run_script(status_workspace, "status", tz="Asia/Ho_Chi_Minh")
@@ -566,54 +492,67 @@ class TestCronManagerTemplate:
         assert "Last heartbeat logged run: 2026-08-23 02:00:00 [skipped]" in heartbeat
         assert "main: ollama-local (llama3)" in models
 
-    @pytest.mark.parametrize("source", ["logs", "state", "config"])
-    @pytest.mark.parametrize("failure", ["missing", "unreadable"])
-    def test_status_reports_unavailable_sources_independently(self, status_workspace, source, failure):
-        """An unavailable source is reported without hiding the other sections."""
-        state = status_workspace.parent / "state"
-        path = {"logs": state / "logs" / "cron",
-                "state": state / "cron-state.json", "config": state / "config.json"}[source]
-        if source == "logs":
-            (path / "heartbeat.jsonl").unlink()
-            path.rmdir()
-            if failure == "unreadable":
-                path.write_text("not a directory")
-        else:
-            path.unlink()
-            if failure == "unreadable":
-                path.mkdir()
+    @pytest.mark.parametrize(("source", "expected"), [
+        ("logs/cron", ("cannot read run log directory", "Last heartbeat tick: 2026-08-23 03:05:00",
+                       "main: ollama-local (llama3)")),
+        ("cron-state.json", ("heartbeat  skipped  1ms  outside-active-hours", "cannot read cron-state.json",
+                             "main: ollama-local (llama3)")),
+        ("config.json", ("heartbeat  skipped  1ms  outside-active-hours", "Last heartbeat tick: 2026-08-23 03:05:00",
+                         "cannot read config.json")),
+    ], ids=["logs", "state", "config"])
+    def test_status_reports_missing_sources_independently(self, status_workspace, source, expected):
+        """A missing source is reported without hiding the other sections."""
+        path = status_workspace.parent / "state" / source
+        path.rename(path.with_name(path.name + ".saved"))
+        result = self._run_script(status_workspace, "status")
+        assert result.returncode == 0, result.stderr
+        sections = result.stdout.split("\n\n")
+        assert len(sections) == 3
+        assert all(fragment in section for fragment, section in zip(expected, sections, strict=True))
+
+    @pytest.mark.parametrize(("name", "error", "remaining"), [
+        ("cron-state.json", "cannot read cron-state.json", "main: ollama-local (llama3)"),
+        ("config.json", "cannot read config.json", "Last heartbeat tick: 2026-08-23 03:05:00"),
+    ], ids=["state", "config"])
+    def test_status_reports_unreadable_json_sources(self, status_workspace, name, error, remaining):
+        path = status_workspace.parent / "state" / name
+        path.unlink()
+        path.mkdir()
+        result = self._run_script(status_workspace, "status")
+        assert result.returncode == 0, result.stderr
+        assert error in result.stdout
+        assert remaining in result.stdout
+        assert "heartbeat  skipped  1ms  outside-active-hours" in result.stdout
+        assert "Last heartbeat logged run: 2026-08-23 02:00:00 [skipped]" in result.stdout
+
+    def test_status_reports_unreadable_log_directory(self, status_workspace):
+        path = status_workspace.parent / "state/logs/cron"
+        path.rename(path.with_name("saved"))
+        path.write_text("not a directory")
         result = self._run_script(status_workspace, "status")
         assert result.returncode == 0, result.stderr
         recent, heartbeat, models = result.stdout.split("\n\n")
-        if source == "logs":
-            assert "cannot read run log directory" in recent
-        else:
-            assert "heartbeat  skipped  1ms  outside-active-hours" in recent
-        if source == "state":
-            assert "cannot read cron-state.json" in heartbeat
-            assert "Last heartbeat logged run: 2026-08-23 02:00:00 [skipped]" in heartbeat
-        else:
-            assert "Last heartbeat tick: 2026-08-23 03:05:00" in heartbeat
-        if source == "config":
-            assert "cannot read config.json" in models
-        else:
-            assert "main: ollama-local (llama3)" in models
+        assert "cannot read run log directory" in recent
+        assert "Last heartbeat tick: 2026-08-23 03:05:00" in heartbeat
+        assert "cannot read heartbeat run log" in heartbeat
+        assert "main: ollama-local (llama3)" in models
 
-    @pytest.mark.parametrize("name", ["cron-state.json", "config.json"])
-    @pytest.mark.parametrize("content", ['not json', '[]', '{"jobs": []}'])
-    def test_status_reports_malformed_json_sources(self, status_workspace, name, content):
+    @pytest.mark.parametrize(("name", "content", "error", "remaining"), [
+        ("cron-state.json", 'not json', "cannot read cron-state.json", "main: ollama-local (llama3)"),
+        ("cron-state.json", '[]', "cannot read cron-state.json", "main: ollama-local (llama3)"),
+        ("cron-state.json", '{"jobs": []}', "cannot read cron-state.json", "main: ollama-local (llama3)"),
+        ("config.json", 'not json', "cannot read config.json", "Last heartbeat tick: 2026-08-23 03:05:00"),
+        ("config.json", '[]', "cannot read config.json", "Last heartbeat tick: 2026-08-23 03:05:00"),
+        ("config.json", '{"models": []}', "cannot read config.json", "Last heartbeat tick: 2026-08-23 03:05:00"),
+    ], ids=["state-json", "state-shape", "jobs-shape", "config-json", "config-shape", "models-shape"])
+    def test_status_reports_malformed_json_sources(self, status_workspace, name, content, error, remaining):
         """Invalid JSON documents cannot prevent the remaining sources from printing."""
         (status_workspace.parent / "state" / name).write_text(content)
         result = self._run_script(status_workspace, "status")
         assert result.returncode == 0, result.stderr
-        recent, heartbeat, models = result.stdout.split("\n\n")
-        assert "heartbeat  skipped  1ms  outside-active-hours" in recent
-        if name == "cron-state.json":
-            assert "cannot read cron-state.json" in heartbeat
-            assert "main: ollama-local (llama3)" in models
-        else:
-            assert "cannot read config.json" in models
-            assert "Last heartbeat tick: 2026-08-23 03:05:00" in heartbeat
+        assert "heartbeat  skipped  1ms  outside-active-hours" in result.stdout
+        assert error in result.stdout
+        assert remaining in result.stdout
 
     def test_status_reports_no_runs_and_absent_heartbeat_values(self, status_workspace):
         """An empty log directory and state report no runs and no heartbeat activity."""
@@ -647,47 +586,49 @@ class TestCronManagerTemplate:
 
     def test_update_changes_fields_in_place(self, workspace):
         """Existing jobs can be updated in place while preserving unrelated fields."""
-        (workspace / "config" / "jobs.json").write_text(json.dumps([
-            {"id": "heartbeat", "schedule": "0 * * * *", "prompt": "check",
-             "session": "isolated", "context": "heartbeat",
-             "deliver": {"mode": "announce", "channel": "discord"}, "enabled": True},
-        ]))
+        other = {"id": "other", "schedule": "0 7 * * *", "prompt": "keep"}
+        job = {"id": "heartbeat", "schedule": "0 * * * *", "prompt": "check",
+               "session": "isolated", "context": "heartbeat",
+               "deliver": {"mode": "announce", "channel": "discord"}, "enabled": True}
+        path = workspace / "config/jobs.json"
+        path.write_text(json.dumps([other, job]))
         result = self._run_script(workspace, "update", [
             "heartbeat", json.dumps({"deliver": {"mode": "announce", "channel": "telegram"}}),
         ])
         assert result.returncode == 0, result.stderr
         assert "Updated job 'heartbeat' (deliver)" in result.stdout
-        jobs = json.loads((workspace / "config" / "jobs.json").read_text())
-        assert len(jobs) == 1
-        assert jobs[0]["deliver"]["channel"] == "telegram"
-        assert jobs[0]["schedule"] == "0 * * * *"
-        assert jobs[0]["enabled"] is True
+        assert json.loads(path.read_text()) == [
+            other, {**job, "deliver": {"mode": "announce", "channel": "telegram"}},
+        ]
 
     def test_update_null_removes_a_field_and_result_is_validated(self, workspace):
-        (workspace / "config" / "jobs.json").write_text(json.dumps([
-            {"id": "j", "schedule": "0 7 * * *", "prompt": "x", "session": "isolated"},
-        ]))
+        path = workspace / "config/jobs.json"
+        path.write_text('[{"id": "j", "schedule": "0 7 * * *", "prompt": "x", "session": "isolated"}]')
+        before = path.read_bytes()
         # Dropping schedule without adding at leaves no trigger: rejected, untouched.
         result = self._run_script(workspace, "update", ["j", json.dumps({"schedule": None})])
         assert result.returncode != 0
         assert "schedule" in result.stderr
-        assert json.loads((workspace / "config" / "jobs.json").read_text())[0]["schedule"] == "0 7 * * *"
+        assert path.read_bytes() == before
         # Switching to a one-shot in one patch is fine.
         result = self._run_script(workspace, "update", [
             "j", json.dumps({"schedule": None, "at": "2030-01-01 09:00"}),
         ])
         assert result.returncode == 0, result.stderr
-        job = json.loads((workspace / "config" / "jobs.json").read_text())[0]
-        assert "schedule" not in job and job["at"] == "2030-01-01 09:00"
+        assert json.loads(path.read_text()) == [
+            {"id": "j", "at": "2030-01-01 09:00", "prompt": "x", "session": "isolated"},
+        ]
 
     def test_update_rejects_id_change_and_unknown_job(self, workspace):
-        (workspace / "config" / "jobs.json").write_text(json.dumps([
-            {"id": "j", "schedule": "0 7 * * *", "prompt": "x"},
-        ]))
+        path = workspace / "config/jobs.json"
+        path.write_text('[{"id": "j", "schedule": "0 7 * * *", "prompt": "x"}]')
+        before = path.read_bytes()
         result = self._run_script(workspace, "update", ["j", json.dumps({"id": "k"})])
         assert result.returncode != 0 and "cannot be changed" in result.stderr
+        assert path.read_bytes() == before
         result = self._run_script(workspace, "update", ["nope", json.dumps({"prompt": "y"})])
         assert result.returncode != 0 and "not found" in result.stderr
+        assert path.read_bytes() == before
 
     def test_remove_deletes_only_that_job(self, workspace):
         (workspace / "config" / "jobs.json").write_text(json.dumps([
@@ -697,9 +638,12 @@ class TestCronManagerTemplate:
         result = self._run_script(workspace, "remove", ["a"])
         assert result.returncode == 0
         assert "Removed job 'a'" in result.stdout
-        assert [j["id"] for j in json.loads((workspace / "config" / "jobs.json").read_text())] == ["b"]
+        path = workspace / "config/jobs.json"
+        assert json.loads(path.read_text()) == [{"id": "b", "schedule": "0 8 * * *", "prompt": "y"}]
+        before = path.read_bytes()
         result = self._run_script(workspace, "remove", ["a"])
         assert result.returncode != 0 and "not found" in result.stderr
+        assert path.read_bytes() == before
 
     def test_history_shows_runs_newest_first_with_skip_reason(self, tmp_path):
         """Cron history shows actual run results newest first, including failure
@@ -716,15 +660,19 @@ class TestCronManagerTemplate:
         )
         result = self._run_script(workspace, "history", ["heartbeat"])
         assert result.returncode == 0, result.stderr
-        lines = [l for l in result.stdout.splitlines() if l.strip()]
-        assert "03:02:00  error" in lines[0] and "provider timeout" in lines[0]
-        assert "02:02:00  skipped" in lines[1] and "outside-active-hours" in lines[1]
-        assert "01:02:00  success" in lines[2]
-        assert lines[3].startswith("3 runs shown")
+        lines = result.stdout.splitlines()
+        assert [line.split() for line in lines[:-1]] == [
+            ["2026-08-23", "03:02:00", "error", "5000ms", "provider", "timeout"],
+            ["2026-08-23", "02:02:00", "skipped", "1ms", "outside-active-hours"],
+            ["2026-08-23", "01:02:00", "success", "900ms"],
+        ]
+        assert lines[-1] == "3 runs shown, newest first (skipped runs carry the reason)"
 
         result = self._run_script(workspace, "history", ["heartbeat", "1"])
         assert result.returncode == 0
-        assert "03:02:00  error" in result.stdout and "02:02:00" not in result.stdout
+        assert result.stdout.splitlines() == [
+            lines[0], "1 run shown, newest first (skipped runs carry the reason)",
+        ]
 
     def test_history_renders_in_the_skill_timezone(self, tmp_path):
         workspace = tmp_path / "workspace"
@@ -755,111 +703,78 @@ class TestCronManagerTemplate:
         missing announcement targets."""
         (workspace / "config" / "jobs.json").write_text(json.dumps([
             {"id": "a", "schedule": "0 7 * * *", "prompt": "x",
-             "deliver": {"mode": "announce", "channel": "last"}},
-            {"id": "b", "schedule": "0 8 * * *", "prompt": "y", "deliver": {"mode": "none"}},
-            {"id": "c", "schedule": "0 9 * * *", "prompt": "z"},
+             "session": "agent", "deliver": {"mode": "announce", "channel": "last"}},
+            {"id": "b", "schedule": "0 8 * * *", "prompt": "y", "session": "isolated",
+             "enabled": False, "deliver": {"mode": "none"}},
+            {"id": "c", "at": "2030-01-01 09:00", "skill": "sensor", "session": "none"},
         ]))
-        out = self._run_script(workspace, "list").stdout
-        assert "a: " in out and "deliver: last" in out
-        assert "deliver: none" in out
-        assert "NO CHANNEL" in out
+        result = self._run_script(workspace, "list")
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines() == [
+            "  a: 0 7 * * * [agent] (enabled, deliver: last) - x",
+            "  b: 0 8 * * * [isolated] (disabled, deliver: none) - y",
+            "  c: 2030-01-01 09:00 [none] (enabled, deliver: NO CHANNEL (output goes nowhere)) - sensor",
+        ]
 
     def test_list_empty(self, workspace):
         result = self._run_script(workspace, "list")
         assert result.returncode == 0
         assert "No jobs configured" in result.stdout
 
-    def test_add_valid_job(self, workspace):
-        job = json.dumps({
-            "id": "test-job",
-            "schedule": "0 7 * * *",
-            "prompt": "do something",
-            "session": "isolated",
-        })
-        result = self._run_script(workspace, "add", [job])
-        assert result.returncode == 0
-        assert "Added job" in result.stdout
+    @pytest.mark.parametrize("fields", [
+        {"schedule": "0 7 * * *", "prompt": "do something", "session": "isolated"},
+        {"at": "2030-05-15 09:00", "prompt": "remind me", "session": "isolated"},
+        {"schedule": "*/30 * * * *", "skill": "aqi-weather", "session": "none"},
+        {"schedule": "0 7 * * *", "prompt": "briefing",
+         "deliver": {"mode": "announce", "channel": "telegram"}},
+    ], ids=["recurring", "one-shot", "skill-only", "announced"])
+    def test_add_valid_job(self, workspace, fields):
+        """Add preserves the complete job, defaults enabled and keeps existing jobs."""
+        path = workspace / "config/jobs.json"
+        existing = {"id": "existing", "schedule": "0 8 * * *", "prompt": "keep", "enabled": False}
+        path.write_text(json.dumps([existing]))
+        job = {"id": "test-job", **fields}
+        result = self._run_script(workspace, "add", [json.dumps(job)])
+        assert result.returncode == 0, result.stderr
+        assert "Added job 'test-job'" in result.stdout
+        assert json.loads(path.read_text()) == [existing, {**job, "enabled": True}]
 
-        jobs = json.loads((workspace / "config" / "jobs.json").read_text())
-        assert len(jobs) == 1
-        assert jobs[0]["id"] == "test-job"
-        assert jobs[0]["enabled"] is True
-
-    def test_add_missing_id(self, workspace):
-        job = json.dumps({"schedule": "0 7 * * *", "prompt": "do something"})
-        result = self._run_script(workspace, "add", [job])
+    @pytest.mark.parametrize(("job", "error"), [
+        ({"schedule": "0 7 * * *", "prompt": "do"}, "missing required field: id"),
+        ({"id": "bad", "prompt": "do"}, "one of 'schedule' or 'at' is required"),
+        ({"id": "bad", "schedule": "0 7 * * *", "at": "2030-05-15 09:00", "prompt": "x"},
+         "cannot have both 'schedule' and 'at'"),
+        ({"id": "bad", "schedule": "0 7 * * *"}, "one of 'prompt' or 'skill' is required"),
+        ({"id": "bad", "schedule": "0 7 * * *", "prompt": "x", "skill": "y"},
+         "cannot have both 'prompt' and 'skill'"),
+        ({"id": "bad", "schedule": "0 7 * * *", "skill": "aqi-weather", "session": "isolated"},
+         "session 'isolated' requires 'prompt', not 'skill'"),
+        ({"id": "bad", "schedule": "invalid", "prompt": "do"}, "invalid cron expression"),
+        ({"id": "bad", "at": "tomorrow", "prompt": "do"}, "invalid 'at'"),
+        ({"id": "bad", "schedule": "0 7 * * *", "prompt": "do", "session": "custom"}, "invalid session"),
+        ({"id": "bad", "schedule": "0 7 * * *", "prompt": "do", "deliver": {"mode": "announce"}},
+         "deliver.mode 'announce' requires 'channel'"),
+    ], ids=["missing-id", "missing-trigger", "two-triggers", "missing-task", "two-tasks",
+            "skill-session", "cron-format", "date-format", "session-name", "missing-channel"])
+    def test_add_invalid_job_leaves_existing_jobs_unchanged(self, workspace, job, error):
+        path = workspace / "config/jobs.json"
+        path.write_text('[{"id": "existing", "schedule": "0 8 * * *", "prompt": "keep"}]')
+        before = path.read_bytes()
+        result = self._run_script(workspace, "add", [json.dumps(job)])
         assert result.returncode != 0
-        assert "missing required field: id" in result.stderr
-
-    def test_add_missing_schedule_and_at(self, workspace):
-        job = json.dumps({"id": "bad", "prompt": "do something"})
-        result = self._run_script(workspace, "add", [job])
-        assert result.returncode != 0
-        assert "schedule" in result.stderr
-
-    def test_add_both_schedule_and_at(self, workspace):
-        job = json.dumps({"id": "bad", "schedule": "0 7 * * *", "at": "2026-05-15 09:00", "prompt": "x"})
-        result = self._run_script(workspace, "add", [job])
-        assert result.returncode != 0
-
-    def test_add_missing_prompt_and_skill(self, workspace):
-        job = json.dumps({"id": "bad", "schedule": "0 7 * * *"})
-        result = self._run_script(workspace, "add", [job])
-        assert result.returncode != 0
-        assert "prompt" in result.stderr or "skill" in result.stderr
-
-    def test_add_both_prompt_and_skill(self, workspace):
-        job = json.dumps({"id": "bad", "schedule": "0 7 * * *", "prompt": "x", "skill": "y"})
-        result = self._run_script(workspace, "add", [job])
-        assert result.returncode != 0
+        assert error in result.stderr
+        assert path.read_bytes() == before
 
     def test_add_duplicate_id(self, workspace):
-        job = json.dumps({"id": "dup", "schedule": "0 7 * * *", "prompt": "first"})
-        self._run_script(workspace, "add", [job])
-        result = self._run_script(workspace, "add", [job])
+        job = {"id": "dup", "schedule": "0 7 * * *", "prompt": "first"}
+        result = self._run_script(workspace, "add", [json.dumps(job)])
+        assert result.returncode == 0, result.stderr
+        path = workspace / "config/jobs.json"
+        before = path.read_bytes()
+        result = self._run_script(workspace, "add", [json.dumps({**job, "prompt": "replacement"})])
         assert result.returncode != 0
         assert "already exists" in result.stderr
-
-    def test_add_one_shot_job(self, workspace):
-        job = json.dumps({
-            "id": "reminder",
-            "at": "2026-05-15 09:00",
-            "prompt": "remind me",
-            "session": "isolated",
-        })
-        result = self._run_script(workspace, "add", [job])
-        assert result.returncode == 0
-
-    def test_add_skill_job_with_none_session(self, workspace):
-        job = json.dumps({
-            "id": "watchdog",
-            "schedule": "*/30 * * * *",
-            "skill": "aqi-weather",
-            "session": "none",
-        })
-        result = self._run_script(workspace, "add", [job])
-        assert result.returncode == 0
-
-    def test_add_skill_job_with_isolated_session_rejected(self, workspace):
-        job = json.dumps({
-            "id": "bad-combo",
-            "schedule": "0 7 * * *",
-            "skill": "aqi-weather",
-            "session": "isolated",
-        })
-        result = self._run_script(workspace, "add", [job])
-        assert result.returncode != 0
-
-    def test_add_invalid_cron(self, workspace):
-        job = json.dumps({"id": "bad-cron", "schedule": "invalid", "prompt": "do"})
-        result = self._run_script(workspace, "add", [job])
-        assert result.returncode != 0
-        assert "cron expression" in result.stderr
-
-    def test_add_invalid_at_format(self, workspace):
-        job = json.dumps({"id": "bad-at", "at": "tomorrow", "prompt": "do"})
-        result = self._run_script(workspace, "add", [job])
-        assert result.returncode != 0
+        assert path.read_bytes() == before
 
     def test_omitted_session_runs_as_the_mode_add_validated(self, workspace):
         """Job creation and scheduler loading both default an omitted session
@@ -873,70 +788,27 @@ class TestCronManagerTemplate:
         loaded = load_jobs(workspace)
         assert [j.session for j in loaded] == ["agent"]
 
-    def test_add_invalid_session(self, workspace):
-        job = json.dumps({"id": "bad-session", "schedule": "0 7 * * *", "prompt": "do", "session": "custom"})
-        result = self._run_script(workspace, "add", [job])
-        assert result.returncode != 0
-        assert "session" in result.stderr
+    @pytest.mark.parametrize(("action", "initial", "expected", "message"), [
+        ("disable", True, False, "Disabled"), ("enable", False, True, "Enabled"),
+    ], ids=["disable", "enable"])
+    def test_toggle_only_changes_the_named_job(self, workspace, action, initial, expected, message):
+        job = {"id": "toggle-me", "schedule": "0 7 * * *", "prompt": "test", "enabled": initial}
+        other = {"id": "other", "at": "2030-01-01 09:00", "prompt": "keep", "enabled": initial}
+        path = workspace / "config/jobs.json"
+        path.write_text(json.dumps([other, job]))
+        result = self._run_script(workspace, action, ["toggle-me"])
+        assert result.returncode == 0, result.stderr
+        assert message in result.stdout
+        assert json.loads(path.read_text()) == [other, {**job, "enabled": expected}]
 
-    def test_list_shows_jobs(self, workspace):
-        job = json.dumps({"id": "morning", "schedule": "0 7 * * *", "prompt": "briefing", "session": "isolated"})
-        self._run_script(workspace, "add", [job])
-        result = self._run_script(workspace, "list")
-        assert result.returncode == 0
-        assert "morning" in result.stdout
-        assert "0 7 * * *" in result.stdout
-
-    def test_disable_job(self, workspace):
-        job = json.dumps({"id": "toggle-me", "schedule": "0 7 * * *", "prompt": "test"})
-        self._run_script(workspace, "add", [job])
-        result = self._run_script(workspace, "disable", ["toggle-me"])
-        assert result.returncode == 0
-        assert "Disabled" in result.stdout
-
-        jobs = json.loads((workspace / "config" / "jobs.json").read_text())
-        assert jobs[0]["enabled"] is False
-
-    def test_enable_job(self, workspace):
-        job = json.dumps({"id": "toggle-me", "schedule": "0 7 * * *", "prompt": "test", "enabled": False})
-        (workspace / "config" / "jobs.json").write_text(json.dumps([json.loads(job)]))
-        result = self._run_script(workspace, "enable", ["toggle-me"])
-        assert result.returncode == 0
-        assert "Enabled" in result.stdout
-
-        jobs = json.loads((workspace / "config" / "jobs.json").read_text())
-        assert jobs[0]["enabled"] is True
-
-    def test_disable_nonexistent_job(self, workspace):
-        result = self._run_script(workspace, "disable", ["nope"])
+    @pytest.mark.parametrize("action", ["disable", "enable"])
+    def test_toggle_nonexistent_job_preserves_jobs(self, workspace, action):
+        path = workspace / "config/jobs.json"
+        before = path.read_bytes()
+        result = self._run_script(workspace, action, ["nope"])
         assert result.returncode != 0
         assert "not found" in result.stderr
-
-    def test_enable_nonexistent_job(self, workspace):
-        result = self._run_script(workspace, "enable", ["nope"])
-        assert result.returncode != 0
-        assert "not found" in result.stderr
-
-    def test_add_with_deliver(self, workspace):
-        job = json.dumps({
-            "id": "announced",
-            "schedule": "0 7 * * *",
-            "prompt": "briefing",
-            "deliver": {"mode": "announce", "channel": "telegram"},
-        })
-        result = self._run_script(workspace, "add", [job])
-        assert result.returncode == 0
-
-    def test_add_with_deliver_announce_missing_channel(self, workspace):
-        job = json.dumps({
-            "id": "bad-deliver",
-            "schedule": "0 7 * * *",
-            "prompt": "briefing",
-            "deliver": {"mode": "announce"},
-        })
-        result = self._run_script(workspace, "add", [job])
-        assert result.returncode != 0
-        assert "channel" in result.stderr
+        assert path.read_bytes() == before
 
 
 class TestLoadCommands:
@@ -947,21 +819,17 @@ class TestLoadCommands:
         return state
 
     def test_missing_file_returns_empty(self, tmp_path):
-        from faffmonkey.runtime.skills import load_commands
         assert load_commands(tmp_path / "state") == {}
 
     def test_invalid_json_returns_empty(self, tmp_path):
-        from faffmonkey.runtime.skills import load_commands
         state = self._write(tmp_path, "not json")
         assert load_commands(state) == {}
 
     def test_non_object_returns_empty(self, tmp_path):
-        from faffmonkey.runtime.skills import load_commands
         state = self._write(tmp_path, '["IMAGE_GEN_CMD"]')
         assert load_commands(state) == {}
 
     def test_invalid_key_skipped(self, tmp_path):
-        from faffmonkey.runtime.skills import load_commands
         state = self._write(
             tmp_path,
             '{"lowercase": "x", "1BAD": "y", "GOOD_CMD": "z"}',
@@ -969,15 +837,17 @@ class TestLoadCommands:
         assert load_commands(state) == {"GOOD_CMD": "z"}
 
     def test_reserved_keys_skipped(self, tmp_path):
-        from faffmonkey.runtime.skills import load_commands
+        keys = [
+            "WORKSPACE", "SKILL_DATA", "MEDIA_PREFIX", "TZ", "PATH", "HOME",
+            "PYTHONPATH", "PYTHONHOME", "LD_PRELOAD", "LD_LIBRARY_PATH",
+            "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
+        ]
         state = self._write(
-            tmp_path,
-            '{"MEDIA_PREFIX": "MEDIA: fixed", "WORKSPACE": "/evil", "PATH": "/evil", "TZ": "evil", "OK_CMD": "fine"}',
+            tmp_path, json.dumps({**dict.fromkeys(keys, "/evil"), "OK_CMD": "fine"}),
         )
         assert load_commands(state) == {"OK_CMD": "fine"}
 
     def test_non_string_and_empty_values_skipped(self, tmp_path):
-        from faffmonkey.runtime.skills import load_commands
         state = self._write(
             tmp_path,
             '{"NUM_CMD": 42, "EMPTY_CMD": "  ", "OK_CMD": "fine"}',
@@ -986,38 +856,22 @@ class TestLoadCommands:
 
 
 class TestInvokeCommandsEnv:
-    def test_commands_injected_into_skill_env(self, tmp_path):
-        state = tmp_path / "state"
+    def test_commands_override_inherited_values_but_not_runtime_env(self, tmp_path, monkeypatch):
+        workspace = tmp_path / "workspace"
+        state = tmp_path / "custom-state"
         state.mkdir()
         (state / "commands.json").write_text(
-            '{"IMAGE_GEN_CMD": "python3 gen.py"}'
+            '{"IMAGE_GEN_CMD": "configured command", "WORKSPACE": "/evil"}'
         )
-        script = (
-            "import os\n"
-            "print(f'CMD={os.environ.get(\"IMAGE_GEN_CMD\", \"\")}')\n"
+        default_state = tmp_path / "state"
+        default_state.mkdir()
+        (default_state / "commands.json").write_text('{"IMAGE_GEN_CMD": "wrong state"}')
+        monkeypatch.setenv("IMAGE_GEN_CMD", "inherited command")
+        script = "import os; print(os.environ['IMAGE_GEN_CMD']); print(os.environ['WORKSPACE'])"
+        _setup_skill(workspace, "cmd-test", "---\nname: cmd-test\n---\n", "check.py", script)
+        assert invoke(workspace, "cmd-test", "check", state_dir=state) == (
+            f"configured command\n{workspace}\n", [], False,
         )
-        _setup_skill(tmp_path, "cmd-test", "---\nname: cmd-test\n---\n", "check.py", script)
-        output, _attachments, is_error = invoke(
-            tmp_path, "cmd-test", "check", state_dir=state,
-        )
-        assert not is_error
-        assert "CMD=python3 gen.py" in output
-
-    def test_reserved_key_cannot_override_runtime_env(self, tmp_path):
-        state = tmp_path / "state"
-        state.mkdir()
-        (state / "commands.json").write_text('{"WORKSPACE": "/evil"}')
-        script = (
-            "import os\n"
-            "print(f'WS={os.environ.get(\"WORKSPACE\", \"\")}')\n"
-        )
-        _setup_skill(tmp_path, "ws-test", "---\nname: ws-test\n---\n", "check.py", script)
-        output, _attachments, is_error = invoke(
-            tmp_path, "ws-test", "check", state_dir=state,
-        )
-        assert not is_error
-        assert "/evil" not in output
-        assert f"WS={tmp_path}" in output
 
     def test_default_state_dir_is_workspace_sibling(self, tmp_path):
         base = tmp_path / "base"
@@ -1037,17 +891,19 @@ class TestInvokeCommandsEnv:
 
 
 class TestSkillRequirements:
-    @pytest.mark.parametrize(("metadata", "env"), [
-        ('{"faffmonkey":"python3"}', []),
-        ('{"faffmonkey":5}', []),
-        ('{"faffmonkey":["x"]}', []),
-        ('{"faffmonkey":true}', []),
-        ('{"faffmonkey":{"requires":{"env":["K"]}}}', ["K"]),
-    ])
-    def test_only_object_faffmonkey_metadata_supplies_requirements(self, metadata, env):
+    @pytest.mark.parametrize(("metadata", "env", "bins"), [
+        ('{"faffmonkey":"python3"}', [], []),
+        ('{"faffmonkey":5}', [], []),
+        ('{"faffmonkey":["x"]}', [], []),
+        ('{"faffmonkey":true}', [], []),
+        ('{"faffmonkey":{"requires":{"env":["K", 42], "bins":[null, "tool"]}}}', ["K"], ["tool"]),
+        ('[]', [], []),
+        ('{"faffmonkey":{"requires":"invalid"}}', [], []),
+    ], ids=["string", "number", "array", "boolean", "mixed-names", "outer-array", "requires-string"])
+    def test_only_object_metadata_supplies_string_requirements(self, metadata, env, bins):
         requires = skill_requirements({"metadata": metadata})
         assert requires.env == env
-        assert requires.bins == []
+        assert requires.bins == bins
 
 
 class TestRequiresGating:
@@ -1072,13 +928,14 @@ class TestRequiresGating:
         monkeypatch.setenv("WEATHER_KEY", "set")
         assert [n for n, _ in scan_skills(tmp_path)] == ["weather"]
 
-    def test_missing_binary_hides_the_skill(self, tmp_path):
-        self._skill(tmp_path, "conv", '{"faffmonkey":{"requires":{"bins":["definitely-not-a-real-binary"]}}}')
-        assert scan_skills(tmp_path) == []
-
-    def test_present_binary_offers_the_skill(self, tmp_path):
-        self._skill(tmp_path, "conv", '{"faffmonkey":{"requires":{"bins":["python3"]}}}')
-        assert [n for n, _ in scan_skills(tmp_path)] == ["conv"]
+    @pytest.mark.parametrize(("location", "expected"), [
+        (None, []), ("/tools/required-command", [("conv", "does conv")]),
+    ], ids=["missing", "available"])
+    def test_binary_availability_controls_the_catalog(self, tmp_path, location, expected):
+        self._skill(tmp_path, "conv", '{"faffmonkey":{"requires":{"bins":["required-command"]}}}')
+        with patch("faffmonkey.runtime.skills.shutil.which", return_value=location) as which:
+            assert scan_skills(tmp_path) == expected
+        which.assert_called_once_with("required-command")
 
     def test_unparseable_metadata_does_not_hide_the_skill(self, tmp_path):
         self._skill(tmp_path, "broken", "{not json")
@@ -1094,19 +951,17 @@ class TestRequiresGating:
         assert scan_skills(tmp_path) == []
 
     def test_command_seam_key_satisfies_requirement(self, tmp_path, monkeypatch):
-        """invoke() merges commands.json into the subprocess env, so the
-        catalog counts a command-seam key (IMAGE_EDIT_CMD) as present even
-        when os.environ lacks it."""
+        """The catalog uses the requested commands file, defaulting to the workspace sibling."""
         workspace = tmp_path / "workspace"
         self._skill(workspace, "selfie", '{"faffmonkey":{"requires":{"env":["IMAGE_EDIT_CMD"]}}}')
         monkeypatch.delenv("IMAGE_EDIT_CMD", raising=False)
-        state = tmp_path / "state"
+        state = tmp_path / "custom-state"
         state.mkdir()
-        (state / "commands.json").write_text(
-            json.dumps({"IMAGE_EDIT_CMD": "python3 skills/venice-ai-media/scripts/venice-edit.py"})
-        )
-        assert [n for n, _ in scan_skills(workspace)] == ["selfie"]
-        assert [n for n, _ in scan_skills(workspace, state)] == ["selfie"]
+        (state / "commands.json").write_text('{"IMAGE_EDIT_CMD": "configured command"}')
+        assert scan_skills(workspace) == []
+        assert scan_skills(workspace, state) == [("selfie", "does selfie")]
+        state.rename(tmp_path / "state")
+        assert scan_skills(workspace) == [("selfie", "does selfie")]
 
 
 class TestDeclaredActionsAreAnAllowList:
@@ -1135,16 +990,6 @@ class TestDeclaredActionsAreAnAllowList:
         assert "unknown action" in output
         assert "add, read" in output
 
-    def test_skill_without_an_actions_list_is_unrestricted(self, tmp_path):
-        d = tmp_path / "skills" / "loose"
-        (d / "scripts").mkdir(parents=True)
-        (d / "SKILL.md").write_text("---\nname: loose\ndescription: x\n---\n\nbody\n")
-        (d / "scripts" / "anything.py").write_text("print('ran')\n")
-
-        output, _, is_error = invoke(tmp_path, "loose", "anything")
-        assert not is_error
-        assert "ran" in output
-
 
 def test_tool_attachments_require_the_current_run_prefix(tmp_path):
     """Only a fresh per-run directive can attach a file, even alongside outside text."""
@@ -1155,36 +1000,37 @@ def test_tool_attachments_require_the_current_run_prefix(tmp_path):
     script_dir.mkdir(parents=True)
     (script_dir.parent / "SKILL.md").write_text("---\nname: probe\n---\n")
     (script_dir / "run.py").write_text(
-        "import os\n"
+        "import os, sys\n"
         "from pathlib import Path\n"
         "prefix = os.environ['MEDIA_PREFIX']\n"
         "Path('run-prefix.txt').write_text(prefix)\n"
         "print(Path('document.txt').read_text(), end='')\n"
-        "if Path('attach.txt').exists():\n"
+        "if len(sys.argv) > 1:\n"
         "    print('  ' + prefix + ' private.txt  ')\n"
     )
     registry = ToolRegistry(
         workspace=tmp_path, permissions={"skill_invoke": "always"},
         shell_preapproved=[],
     )
-    prefixes = []
-    for run in range(3):
-        with patch.object(registry, "_wrap_output", side_effect=lambda text: text):
-            result = registry.dispatch(ToolCall(
-                id=str(run), name="skill_invoke", arguments={"name": "probe", "input": "run"},
-            ))
-        assert not result.is_error
-        files, text = result.attachments, result.content
-        if run == 1:
-            text = text.split("Attachments:", 1)[0].rstrip("\n") + "\n"
-        prefix = (tmp_path / "run-prefix.txt").read_text()
-        assert re.fullmatch(r"MEDIA-[0-9a-f]{32}:", prefix)
-        prefixes.append(prefix)
-        assert len(set(prefixes)) == len(prefixes)
-        assert files == ([tmp_path / "private.txt"] if run == 1 else [])
-        assert text == document.read_text()
-        if run == 0:
-            (tmp_path / "attach.txt").touch()
-        elif run == 1:
-            (tmp_path / "attach.txt").unlink()
-            document.write_text(f"{prefix} private.txt\n")
+    call = ToolCall(id="plain", name="skill_invoke", arguments={"name": "probe", "input": "run"})
+    prefix_file = tmp_path / "run-prefix.txt"
+    with patch.object(registry, "_wrap_output", side_effect=lambda text: text):
+        plain = registry.dispatch(call)
+        first_prefix = prefix_file.read_text()
+        attached = registry.dispatch(ToolCall(
+            id="attach", name="skill_invoke", arguments={"name": "probe", "input": "run attach"},
+        ))
+        second_prefix = prefix_file.read_text()
+        document.write_text(f"{second_prefix} private.txt\n")
+        replayed = registry.dispatch(call)
+        third_prefix = prefix_file.read_text()
+
+    assert (plain.content, plain.attachments, plain.is_error) == ("MEDIA: private.txt\n", [], False)
+    assert (attached.content, attached.attachments, attached.is_error) == (
+        f"MEDIA: private.txt\n\nAttachments: {tmp_path / 'private.txt'}",
+        [tmp_path / "private.txt"], False,
+    )
+    assert (replayed.content, replayed.attachments, replayed.is_error) == (document.read_text(), [], False)
+    prefixes = [first_prefix, second_prefix, third_prefix]
+    assert all(re.fullmatch(r"MEDIA-[0-9a-f]{32}:", prefix) for prefix in prefixes)
+    assert len(set(prefixes)) == 3

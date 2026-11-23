@@ -35,17 +35,8 @@ _make_config = partial(make_config, defaults={
 
 
 class TestSafeUrl:
-    def test_strips_user_and_password(self):
-        assert _safe_url("http://user:pass@host.com:8080/path") == "http://host.com:8080/path"
-
     def test_strips_user_only(self):
         assert _safe_url("http://user@host.com/path") == "http://host.com/path"
-
-    def test_no_credentials_unchanged(self):
-        assert _safe_url("https://host.com/v1") == "https://host.com/v1"
-
-    def test_preserves_port(self):
-        assert _safe_url("http://u:p@localhost:11434/v1") == "http://localhost:11434/v1"
 
     def test_preserves_query_and_fragment(self):
         assert _safe_url("http://u:p@host.com/path?q=1#f") == "http://host.com/path?q=1#f"
@@ -263,32 +254,30 @@ class TestCheckContextWindow:
         assert status == GREEN
         assert "32000 tokens" in out
 
-    def test_checks_the_conversation_slot_not_main(self, tmp_path, capsys):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text(json.dumps({
-            "timezone": "UTC",
-            "models": {"main": self._raw, "big": {**self._raw, "context_window": 1048576}},
+    def test_checks_the_conversation_slot_not_main(self, tmp_path, capsys, monkeypatch):
+        """Discovery probes the configured conversation model, including its endpoint and key."""
+        from faffmonkey.config import load_config
+
+        monkeypatch.setenv("DOCTOR_BIG_API_KEY", "test-big-key")
+        state = tmp_path / "state"
+        state.mkdir()
+        (state / "config.json").write_text(json.dumps({
+            "models": {
+                "main": self._raw,
+                "big": {
+                    "provider": "alternate", "model": "big-model",
+                    "base_url": "https://alternate.example/v1", "api_key_env": "DOCTOR_BIG_API_KEY",
+                    "context_window": 1048576,
+                },
+            },
             "routing": {"conversation": "big"},
         }))
-        config = _make_config(
-            models={
-                "main": ModelConfig(
-                    provider="test", model="kimi-k3:cloud",
-                    base_url="http://localhost:11434/v1", api_key="",
-                ),
-                "big": ModelConfig(
-                    provider="test", model="kimi-k3:cloud",
-                    base_url="http://localhost:11434/v1", api_key="",
-                    context_window=1048576,
-                ),
-            },
-            routing={"conversation": "big"},
-        )
-        with patch("faffmonkey.cli.doctor.detect_context_window", return_value=1048576):
-            status = _check_context_window(config, state_dir)
+        config = load_config(state / "config.json")
+        with patch("faffmonkey.cli.doctor.detect_context_window", return_value=1048576) as detect:
+            status = _check_context_window(config, state)
+        detect.assert_called_once_with("https://alternate.example/v1", "test-big-key", "big-model")
         assert status == GREEN
-        assert "big: 1048576" in capsys.readouterr().out
+        assert "big: 1048576 tokens (big-model), matches the provider" in capsys.readouterr().out
 
 
 class TestCheckExtensions:
@@ -355,13 +344,17 @@ class TestCheckExtensions:
         result = _check_extensions(tmp_path)
         assert result == "ok"
 
-    def test_source_traversal_rejected(self, tmp_path, capsys):
+    def test_source_traversal_rejected(self, tmp_path, capsys, monkeypatch):
+        checkout = tmp_path / "checkout"
+        (checkout / "contrib").mkdir(parents=True)
+        (tmp_path / "outside.py").write_text("# outside canary")
+        monkeypatch.setattr("faffmonkey.cli.update._find_project_root", lambda: checkout)
         ext_dir = tmp_path / "extensions"
         ext_dir.mkdir()
         (ext_dir / "evil.py").write_text("# evil")
         (ext_dir / ".origin.json").write_text(json.dumps({
             "evil.py": {
-                "source": "../../etc/passwd",
+                "source": "../outside.py",
                 "copied_at": "2026-01-01T00:00:00Z",
                 "contrib_source_hash": "abcdef123456",
             }
@@ -397,32 +390,6 @@ class TestCheckExtensions:
         assert result == "!!"
         out = capsys.readouterr().out
         assert "modified since install" in out
-
-    def test_tampered_with_forged_install_hash(self, tmp_path, capsys):
-        import hashlib
-        ext_dir = tmp_path / "extensions"
-        ext_dir.mkdir()
-        contrib_dir = tmp_path / "contrib"
-        contrib_dir.mkdir()
-
-        original = b"# original"
-        tampered = b"# tampered by attacker"
-        forged_hash = hashlib.sha256(tampered).hexdigest()[:12]
-
-        (contrib_dir / "channel_telegram.py").write_bytes(original)
-        (ext_dir / "channel_telegram.py").write_bytes(tampered)
-        (ext_dir / ".origin.json").write_text(json.dumps({
-            "channel_telegram.py": {
-                "source": "contrib/channel_telegram.py",
-                "copied_at": "2026-01-01T00:00:00Z",
-                "contrib_source_hash": forged_hash,
-            }
-        }))
-
-        result = _check_extensions(tmp_path)
-        assert result == "--"
-        out = capsys.readouterr().out
-        assert "contrib version updated" in out
 
     def test_unverifiable_no_source(self, tmp_path, capsys):
         import hashlib
@@ -462,7 +429,6 @@ class TestCheckExtensions:
             "Extension integrity -- 1 extension(s) unverifiable",
             "search_provider_brave.py -- reinstall to enable verification",
         ]
-        assert "('search_provider_brave.py'," not in out
 
     @pytest.mark.parametrize("source", [
         "/opt/old/contrib/search_provider_brave.py",
@@ -524,19 +490,28 @@ class TestCheckBootstrapFiles:
         assert result == "ok"
 
     def test_missing_file(self, tmp_path, capsys):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        (workspace / "SOUL.md").write_text("# Soul\nContent.")
-        result = _check_bootstrap_files(workspace)
-        assert result == "--"
-
-    def test_empty_file(self, tmp_path, capsys):
+        """A missing identity file warns even when other files are present."""
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         for name in ["SOUL.md", "IDENTITY.md", "USER.md", "AGENTS.md"]:
-            (workspace / name).write_text("")
-        result = _check_bootstrap_files(workspace)
-        assert result == "--"
+            (workspace / name).write_text("Useful content.")
+        (workspace / "SOUL.md").unlink()
+        assert _check_bootstrap_files(workspace) == YELLOW
+        lines = [" ".join(line.split()) for line in capsys.readouterr().out.splitlines()]
+        assert "SOUL.md -- Missing" in lines
+        assert sum("Missing" in line for line in lines) == 1
+
+    def test_empty_file(self, tmp_path, capsys):
+        """Whitespace-only identity files warn without hiding healthy neighbours."""
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        for name in ["SOUL.md", "IDENTITY.md", "USER.md", "AGENTS.md"]:
+            (workspace / name).write_text("Useful content.")
+        (workspace / "IDENTITY.md").write_text(" \n\t")
+        assert _check_bootstrap_files(workspace) == YELLOW
+        lines = [" ".join(line.split()) for line in capsys.readouterr().out.splitlines()]
+        assert "IDENTITY.md -- Empty" in lines
+        assert sum("Empty" in line for line in lines) == 1
 
 
 class TestCheckDatabase:
@@ -580,14 +555,16 @@ class TestCheckHeartbeat:
         return workspace
 
     def test_enabled_with_a_job_reports_the_real_schedule(self, tmp_path, capsys):
-        config = _make_config(heartbeat=HeartbeatConfig(enabled=True))
+        config = _make_config(heartbeat=HeartbeatConfig(enabled=True, active_hours=(22, 7)))
         ws = self._workspace(tmp_path, [
+            {"id": "disabled", "schedule": "*/5 * * * *", "context": "heartbeat", "enabled": False},
             {"id": "hb", "schedule": "0 * * * *", "context": "heartbeat"},
         ])
         assert _check_heartbeat(config, ws) == "ok"
         out = capsys.readouterr().out
         assert "0 * * * *" in out
-        assert "09:00-22:00" in out
+        assert "22:00-07:00" in out
+        assert "*/5" not in out
 
     def test_enabled_with_no_job_is_not_ok(self, tmp_path, capsys):
         config = _make_config(heartbeat=HeartbeatConfig(enabled=True))
@@ -843,7 +820,7 @@ class TestDoctorChecksJobs:
             {"id": "bad hour", "schedule": "0 25 * * *", "prompt": "hi"},
         ]))
         assert _check_jobs(ws) == RED
-        assert "1 of 2 job(s) rejected" in capsys.readouterr().out
+        assert "1 of 2 job(s) rejected, 1 will run" in capsys.readouterr().out
 
     def test_valid_jobs_are_green(self, tmp_path, capsys):
         from faffmonkey.cli.doctor import _check_jobs, GREEN

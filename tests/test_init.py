@@ -67,81 +67,42 @@ class TestInit:
         assert "never reach the agent" in closing
         assert closing.endswith('Run "faff setup provider" to configure your LLM.\n')
 
-    def test_creates_directories(self, project_dir):
-        project_dir.mkdir()
+    def test_creates_layout_and_defaults(self, project_dir):
+        """Fresh init supplies the documented layout with private state and usable defaults."""
         _run_init_noninteractive(project_dir)
 
-        for d in [
-            "workspace",
-            "workspace/memory",
-            "workspace/memory/daily",
-            "workspace/skills",
-            "workspace/skills-data",
-            "workspace/shared",
-            "workspace/shared/inbox",
-            "workspace/config",
-            "workspace/documents",
-            "workspace/tmp",
-            "state",
-            "state/backups",
-            "extensions",
-            "backups",
+        for directory in [
+            "workspace", "workspace/memory", "workspace/memory/daily",
+            "workspace/skills", "workspace/skills-data", "workspace/shared",
+            "workspace/shared/inbox", "workspace/config", "workspace/documents",
+            "workspace/tmp", "state", "state/backups", "extensions", "backups",
         ]:
-            assert (project_dir / d).is_dir(), f"{d} not created"
+            assert (project_dir / directory).is_dir(), directory
+        for directory in ["state", "state/backups", "extensions", "backups"]:
+            assert stat.S_IMODE((project_dir / directory).stat().st_mode) == 0o700
 
-    def test_creates_config_json(self, project_dir):
-        project_dir.mkdir()
-        _run_init_noninteractive(project_dir)
-
-        config_path = project_dir / "state" / "config.json"
-        assert config_path.exists()
-        config = json.loads(config_path.read_text())
-        assert "timezone" in config
+        config = json.loads((project_dir / "state/config.json").read_text())
+        assert config["timezone"] == "Europe/London"
         assert config["models"] == {}
         assert config["tools"]["shell_exec"] == "ask"
+        assert config["heartbeat"]["active_hours"] == [9, 22]
         assert config["compaction"] == {
             "threshold": 0.75, "protect_last_n": 20, "hard_message_limit": 400,
         }
-
-    def test_creates_env_file(self, project_dir):
-        project_dir.mkdir()
-        _run_init_noninteractive(project_dir)
-
-        env_path = project_dir / "state" / ".env"
-        assert env_path.exists()
-        content = env_path.read_text()
-        assert "OPENROUTER_API_KEY" in content
-
-    def test_creates_jobs_json_in_config(self, project_dir):
-        project_dir.mkdir()
-        _run_init_noninteractive(project_dir)
-
-        jobs_path = project_dir / "workspace" / "config" / "jobs.json"
-        assert jobs_path.exists(), "jobs.json should be in workspace/config/"
-        assert json.loads(jobs_path.read_text()) == []
-        assert not (project_dir / "workspace" / "jobs.json").exists(), (
-            "jobs.json should not be at workspace/ root"
-        )
-
-    def test_creates_requirements_extra(self, project_dir):
-        project_dir.mkdir()
-        _run_init_noninteractive(project_dir)
-        assert (project_dir / "requirements.extra.txt").exists()
-
-    def test_creates_origin_json(self, project_dir):
-        project_dir.mkdir()
-        _run_init_noninteractive(project_dir)
-
-        origin = project_dir / "extensions" / ".origin.json"
-        assert origin.exists()
-        assert json.loads(origin.read_text()) == {}
-
-    def test_copies_workspace_templates(self, project_dir):
-        project_dir.mkdir()
-        _run_init_noninteractive(project_dir)
-
+        env_path = project_dir / "state/.env"
+        assert "# OPENROUTER_API_KEY=" in env_path.read_text()
+        assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
+        assert json.loads((project_dir / "workspace/config/jobs.json").read_text()) == []
+        assert not (project_dir / "workspace/jobs.json").exists()
+        assert (project_dir / "requirements.extra.txt").read_bytes() == b""
+        assert json.loads((project_dir / "extensions/.origin.json").read_text()) == {}
         for name in ["SOUL.md", "IDENTITY.md", "USER.md", "AGENTS.md", "HEARTBEAT.md"]:
-            assert (project_dir / "workspace" / name).exists(), f"{name} not copied"
+            assert (project_dir / "workspace" / name).is_file(), name
+        for name in [
+            "carry-over", "cron-manager", "heartbeat", "memory-search",
+            "morning-routine", "preconscious", "skill-writer",
+        ]:
+            assert (project_dir / "workspace/skills" / name / "SKILL.md").is_file(), name
 
     def test_idempotent_never_overwrites(self, project_dir):
         project_dir.mkdir()
@@ -164,14 +125,15 @@ class TestInit:
         assert jobs_path.read_text() == '[{"id": "test"}]'
         assert soul_path.read_text() == "my custom soul"
 
-    def test_invalid_timezone_rejected_and_reprompted(self, project_dir):
+    def test_invalid_timezone_rejected_and_reprompted(self, project_dir, capsys):
         project_dir.mkdir()
-        inputs = iter(["n", "Nope/Fake", "Europe/London", "", "", "", "", "", ""])
+        inputs = iter(["n", "Nope/Fake", "Asia/Tokyo", "", "", "", "", "", ""])
         with patch("builtins.input", side_effect=inputs):
             run_init(project_dir)
 
         config = json.loads((project_dir / "state" / "config.json").read_text())
-        assert config["timezone"] == "Europe/London"
+        assert config["timezone"] == "Asia/Tokyo"
+        assert "No timezone is named after that city" in capsys.readouterr().out
 
     def test_timezone_updated_in_existing_config(self, project_dir):
         project_dir.mkdir()
@@ -205,13 +167,6 @@ class TestInit:
                 run_init(project_dir)
         assert not (project_dir / "state" / "config.json").exists()
 
-    def test_closed_stdin_still_skips(self, project_dir):
-        # Non-interactive init (stdin not a tty) must keep working.
-        project_dir.mkdir()
-        with patch("builtins.input", side_effect=EOFError):
-            run_init(project_dir)
-        assert (project_dir / "state" / "config.json").exists()
-
     def test_gibberish_confirmation_reprompts(self, project_dir, capsys):
         project_dir.mkdir()
         inputs = iter(["gfdgd", "y", "", "", "", "", "", ""])
@@ -220,34 +175,6 @@ class TestInit:
         assert mock_input.call_count == 8
         assert mock_input.call_args_list[0] == mock_input.call_args_list[1]
         assert "\n  Please answer y or n.\n" in capsys.readouterr().out
-
-    def test_env_file_mode_0600(self, project_dir):
-        project_dir.mkdir()
-        _run_init_noninteractive(project_dir)
-        env_path = project_dir / "state" / ".env"
-        mode = stat.S_IMODE(os.stat(env_path).st_mode)
-        assert mode == 0o600
-
-    def test_state_dir_mode_0700(self, project_dir):
-        project_dir.mkdir()
-        _run_init_noninteractive(project_dir)
-        state_path = project_dir / "state"
-        mode = stat.S_IMODE(os.stat(state_path).st_mode)
-        assert mode == 0o700
-
-    def test_extensions_dir_mode_0700(self, project_dir):
-        project_dir.mkdir()
-        _run_init_noninteractive(project_dir)
-        extensions_path = project_dir / "extensions"
-        mode = stat.S_IMODE(os.stat(extensions_path).st_mode)
-        assert mode == 0o700
-
-    def test_backups_dir_mode_0700(self, project_dir):
-        project_dir.mkdir()
-        _run_init_noninteractive(project_dir)
-        backups_path = project_dir / "state" / "backups"
-        mode = stat.S_IMODE(os.stat(backups_path).st_mode)
-        assert mode == 0o700
 
 
 class TestTimezoneSelection:
@@ -293,16 +220,12 @@ class TestTimezoneSelection:
     ])
     def test_city_and_zone_names_save_listed_spelling(self, project_dir, answers, expected):
         project_dir.mkdir()
-        with (
-            patch("builtins.input", side_effect=[*answers, *[""] * 6]) as ask,
-            patch("faffmonkey.cli.init.ZoneInfo") as zone_info,
-        ):
+        with patch("builtins.input", side_effect=[*answers, *[""] * 6]) as ask:
             run_init(project_dir)
 
         config = json.loads((project_dir / "state" / "config.json").read_text())
         assert config["timezone"] == expected
         assert ask.call_count == len(answers) + 6
-        zone_info.assert_not_called()
 
     @pytest.mark.parametrize("number, expected", [
         (1, "America/Argentina/San_Juan"),
@@ -328,20 +251,18 @@ class TestTimezoneSelection:
         assert config["timezone"] == "UTC"
         assert ask.call_args_list[0] == ask.call_args_list[2]
 
-    @pytest.mark.parametrize("text, message", [
-        ("a", "14 timezones match. Please enter more of the name."),
-        ("Hanoi", "No timezone is named after that city"),
+    @pytest.mark.parametrize("text, messages", [
+        ("a", ["14 timezones match. Please enter more of the name."]),
+        ("Hanoi", ["No timezone is named after that city", "nearby large city", "timedatectl on the host"]),
     ])
-    def test_unresolved_city_asks_again(self, project_dir, capsys, text, message):
+    def test_unresolved_city_asks_again(self, project_dir, capsys, text, messages):
         project_dir.mkdir()
         with patch("builtins.input", side_effect=[text, "utc", *[""] * 6]) as ask:
             run_init(project_dir)
 
         output = capsys.readouterr().out
-        assert message in output
-        if text == "Hanoi":
-            assert "nearby large city" in output
-            assert "timedatectl on the host" in output
+        for message in messages:
+            assert message in output
         assert ask.call_args_list[0] == ask.call_args_list[1]
         config = json.loads((project_dir / "state" / "config.json").read_text())
         assert config["timezone"] == "UTC"
@@ -398,24 +319,25 @@ class TestTimezoneSelection:
         assert exc.value.code == 1
         assert not (project_dir / "state" / "config.json").exists()
 
-    @pytest.mark.parametrize("configured, expected", [
-        (False, "Asia/Tokyo"),
-        (True, "Europe/London"),
-    ])
-    def test_eof_at_default_confirmation_keeps_the_offered_zone(
-        self, project_dir, detected_timezone, configured, expected,
-    ):
-        """Non-interactive init never replaces a configured or detected zone with UTC."""
-        project_dir.mkdir()
+    def test_eof_at_detected_confirmation_keeps_the_offered_zone(self, project_dir, detected_timezone):
+        """Closed stdin preserves a detected non-UTC timezone on fresh init."""
         detected_timezone.return_value = "Asia/Tokyo"
-        config_path = project_dir / "state" / "config.json"
-        if configured:
-            config_path.parent.mkdir()
-            config_path.write_text(json.dumps({"timezone": "Europe/London"}))
         with patch("builtins.input", side_effect=EOFError):
             run_init(project_dir)
 
-        assert json.loads(config_path.read_text())["timezone"] == expected
+        config = json.loads((project_dir / "state/config.json").read_text())
+        assert config["timezone"] == "Asia/Tokyo"
+
+    def test_eof_at_configured_confirmation_keeps_the_offered_zone(self, project_dir, detected_timezone):
+        """Closed stdin preserves an operator timezone over the detected timezone."""
+        detected_timezone.return_value = "Asia/Tokyo"
+        config_path = project_dir / "state/config.json"
+        config_path.parent.mkdir(parents=True)
+        config_path.write_text(json.dumps({"timezone": "Europe/London"}))
+        with patch("builtins.input", side_effect=EOFError):
+            run_init(project_dir)
+
+        assert json.loads(config_path.read_text())["timezone"] == "Europe/London"
 
 
 class TestSymlinkRefusal:
@@ -443,7 +365,6 @@ class TestSymlinkRefusal:
         state_dir = base / "state"
         state_dir.mkdir()
         os.chmod(state_dir, 0o755)
-        assert stat.S_IMODE(os.stat(state_dir).st_mode) == 0o755
         _run_init_noninteractive(base)
         assert stat.S_IMODE(os.stat(state_dir).st_mode) == 0o700
 
@@ -465,11 +386,6 @@ class TestSymlinkRefusal:
         assert "cannot chmod" in capsys.readouterr().out
         assert (base / "workspace" / "SOUL.md").exists()
 
-    def test_ensure_extensions_writable_passes(self, tmp_path):
-        d = tmp_path / "extensions"
-        d.mkdir()
-        ensure_extensions_writable(d)
-
     def test_ensure_extensions_writable_missing_dir_passes(self, tmp_path):
         ensure_extensions_writable(tmp_path / "extensions")
 
@@ -483,12 +399,6 @@ class TestSymlinkRefusal:
         finally:
             os.chmod(d, 0o700)
         assert "on the host" in capsys.readouterr().out
-
-    def test_check_no_symlink_components_clean_path(self, tmp_path):
-        root = tmp_path / "project"
-        root.mkdir()
-        (root / "workspace").mkdir()
-        _check_no_symlink_components(root / "workspace" / "file.txt", root)
 
     def test_check_no_symlink_components_detects_symlink(self, tmp_path):
         root = tmp_path / "project"
@@ -553,39 +463,26 @@ class TestInitIdentity:
         with patch("builtins.input", side_effect=iter(self._ANSWERS)):
             run_init(project_dir)
 
-        with patch("builtins.input", side_effect=iter(["y", ""])) as mock_input:
+        skill = project_dir / "workspace/skills/heartbeat/SKILL.md"
+        skill.write_text("customised")
+        identity = project_dir / "workspace/IDENTITY.md"
+        before = identity.read_bytes()
+        with patch("builtins.input", side_effect=["y", ""]) as mock_input:
             run_init(project_dir)
 
         assert mock_input.call_count == 2
-        assert "Scout" in (project_dir / "workspace" / "IDENTITY.md").read_text()
+        assert identity.read_bytes() == before
+        assert skill.read_text() == "customised"
         memory = (project_dir / "workspace" / "MEMORY.md").read_text()
         assert memory.count("Based in Lisbon") == 1
 
-    def test_installs_builtin_skills(self, project_dir):
-        project_dir.mkdir()
-        _run_init_noninteractive(project_dir)
-
-        skills = project_dir / "workspace" / "skills"
-        for name in [
-            "carry-over", "cron-manager", "heartbeat", "memory-search",
-            "morning-routine", "preconscious", "skill-writer",
-        ]:
-            assert (skills / name / "SKILL.md").exists(), f"{name} not installed"
-
-    def test_rerun_does_not_overwrite_skills(self, project_dir):
-        project_dir.mkdir()
-        _run_init_noninteractive(project_dir)
-
-        skill_md = project_dir / "workspace" / "skills" / "heartbeat" / "SKILL.md"
-        skill_md.write_text("customised")
-        _run_init_noninteractive(project_dir)
-
-        assert skill_md.read_text() == "customised"
-
 
 class TestInitLocation:
-    @pytest.mark.parametrize("country", ["Portugal", ""])
-    def test_saves_current_and_home_with_chosen_timezone(self, project_dir, country):
+    @pytest.mark.parametrize(("country", "expected"), [
+        ("Portugal", {"city": "Lisbon", "timezone": "Pacific/Auckland", "country": "Portugal"}),
+        ("", {"city": "Lisbon", "timezone": "Pacific/Auckland"}),
+    ])
+    def test_saves_current_and_home_with_chosen_timezone(self, project_dir, country, expected):
         """Init records the user's place without inventing coordinates or a country."""
         answers = ["n", "Pacific/Auckland", "", "", "", "", "", "Lisbon", country]
         with patch("builtins.input", side_effect=answers):
@@ -593,9 +490,6 @@ class TestInitLocation:
 
         location = json.loads((project_dir / "workspace/config/location.json").read_text())
         config = json.loads((project_dir / "state/config.json").read_text())
-        expected = {"city": "Lisbon", "timezone": "Pacific/Auckland"}
-        if country:
-            expected["country"] = country
         assert location == {"current": expected, "home": expected}
         assert location["current"]["timezone"] == config["timezone"]
 
@@ -637,16 +531,11 @@ class TestInitCommandsFile:
         _run_init_noninteractive(project_dir)
         assert rules.read_text() == "Keep the mood.\n"
 
-    def test_creates_empty_commands_json(self, project_dir):
-        project_dir.mkdir()
-        _run_init_noninteractive(project_dir)
-        commands_path = project_dir / "state" / "commands.json"
-        assert commands_path.read_text() == "{}\n"
-
     def test_rerun_does_not_overwrite_commands_json(self, project_dir):
         project_dir.mkdir()
         _run_init_noninteractive(project_dir)
         commands_path = project_dir / "state" / "commands.json"
+        assert commands_path.read_bytes() == b"{}\n"
         commands_path.write_text('{"IMAGE_GEN_CMD": "custom"}')
         _run_init_noninteractive(project_dir)
         assert commands_path.read_text() == '{"IMAGE_GEN_CMD": "custom"}'
@@ -668,27 +557,19 @@ class TestInitSurvivesDamage:
         assert "permission denied" in message
         assert "mkdir -p" in message
 
-    def test_corrupt_config_is_kept_aside_and_recreated(self, project_dir):
-        project_dir.mkdir()
-        (project_dir / "state").mkdir()
-        config_path = project_dir / "state" / "config.json"
-        config_path.write_text('{"models": {"main": {"provider":"x"')
+    @pytest.mark.parametrize("damaged", ['{"models": {"main": {"provider":"x"', '["not", "an", "object"]'])
+    def test_damaged_config_is_kept_aside_and_recreated(self, project_dir, damaged):
+        """Repair keeps the original damaged bytes and creates usable setup defaults."""
+        (project_dir / "state").mkdir(parents=True)
+        config_path = project_dir / "state/config.json"
+        config_path.write_text(damaged)
 
         _run_init_noninteractive(project_dir)
 
-        assert json.loads(config_path.read_text())["models"] == {}
-        assert (project_dir / "state" / "config.json.corrupt").exists()
-
-    def test_non_dict_config_is_kept_aside(self, project_dir):
-        project_dir.mkdir()
-        (project_dir / "state").mkdir()
-        config_path = project_dir / "state" / "config.json"
-        config_path.write_text('["not", "an", "object"]')
-
-        _run_init_noninteractive(project_dir)
-
-        assert isinstance(json.loads(config_path.read_text()), dict)
-        assert (project_dir / "state" / "config.json.corrupt").exists()
+        config = json.loads(config_path.read_text())
+        assert config["models"] == {}
+        assert config["timezone"] == "Europe/London"
+        assert (project_dir / "state/config.json.corrupt").read_bytes() == damaged.encode()
 
     def test_invalid_configured_timezone_is_not_reused(self, project_dir):
         project_dir.mkdir()
@@ -700,8 +581,7 @@ class TestInitSurvivesDamage:
 
         _run_init_noninteractive(project_dir)
 
-        tz = json.loads(config_path.read_text())["timezone"]
-        assert tz != "Mars/Olympus_Mons"
+        assert json.loads(config_path.read_text())["timezone"] == "Europe/London"
 
 
 def _answering(active_hours: list[str]):

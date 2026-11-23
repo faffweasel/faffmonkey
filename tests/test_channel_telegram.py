@@ -15,7 +15,6 @@ from contrib.channel_telegram import (
     SEND_ATTEMPTS,
     TelegramChannel,
     _group_id,
-    _normalise_command,
 )
 
 
@@ -50,12 +49,6 @@ class TestSend:
             ch.send(message)
         return mock_rcts
 
-    def test_text_sent_via_event_loop(self):
-        ch = self._sending_channel()
-        mock_rcts = self._patched_send(ch, OutboundMessage(text="reply"))
-        assert mock_rcts.call_count == 1
-        ch._app.bot.send_message.assert_called_once_with(chat_id=42, text="reply")
-
     def test_ogg_audio_sent_as_voice(self):
         ch = self._sending_channel()
         mock_rcts = self._patched_send(ch, OutboundMessage(
@@ -64,6 +57,7 @@ class TestSend:
         assert mock_rcts.call_count == 2
         ch._app.bot.send_voice.assert_called_once()
         assert ch._app.bot.send_voice.call_args.kwargs["chat_id"] == 42
+        assert ch._app.bot.send_voice.call_args.kwargs["voice"].read() == b"OGGDATA"
         ch._app.bot.send_audio.assert_not_called()
 
     def test_other_audio_sent_as_audio_file(self):
@@ -73,6 +67,8 @@ class TestSend:
         ))
         assert mock_rcts.call_count == 2
         ch._app.bot.send_audio.assert_called_once()
+        assert ch._app.bot.send_audio.call_args.kwargs["chat_id"] == 42
+        assert ch._app.bot.send_audio.call_args.kwargs["audio"].read() == b"WAVDATA"
         ch._app.bot.send_voice.assert_not_called()
 
     def test_an_undeliverable_send_raises(self, caplog):
@@ -191,6 +187,7 @@ class TestStop:
     def test_stop_noop_before_start(self):
         ch = _make_channel(allowed_users=["1"])
         ch.stop()
+        assert ch.is_closed() is True
 
 
 def _update(user_id: str, chat_id: int | None = 99) -> MagicMock:
@@ -203,20 +200,25 @@ def _update(user_id: str, chat_id: int | None = 99) -> MagicMock:
     else:
         update.effective_chat = MagicMock()
         update.effective_chat.id = chat_id
+        update.effective_chat.type = "private"
     return update
 
 
 class TestDocuments:
-    @pytest.mark.parametrize("mime_type,file_name,is_image", [
-        ("image/png", "../../screenshot.png", True),
-        ("image/jpeg", "/outside/photo.bin", True),
-        ("application/pdf", "../../notes.pdf", False),
-        (None, "../../untyped.png", False),
+    @pytest.mark.parametrize("mime_type,file_name,caption,image_names,file_names,text", [
+        pytest.param("image/png", "../../screenshot.png", None,
+                     ["screenshot.png"], [], "(sent a photo)", id="image-traversal"),
+        pytest.param("image/jpeg", "/outside/photo.bin", "describe this",
+                     ["photo.bin"], [], "describe this", id="image-caption-absolute"),
+        pytest.param("application/pdf", "../../notes.pdf", None,
+                     [], ["notes.pdf"], "[document: ../../notes.pdf]", id="document"),
+        pytest.param("application/pdf", "../../notes.pdf", "read this",
+                     [], ["notes.pdf"], "read this", id="document-caption"),
+        pytest.param(None, "../../untyped.png", None,
+                     [], ["untyped.png"], "[document: ../../untyped.png]", id="untyped"),
     ])
-    @pytest.mark.parametrize("caption", [None, "describe this"])
     def test_document_mime_routes_saved_file(
-        self, mime_type: str | None, file_name: str, is_image: bool,
-        caption: str | None, tmp_path: Path,
+        self, mime_type, file_name, caption, image_names, file_names, text, tmp_path,
     ) -> None:
         """MIME determines image routing; captions and safe inbox names survive."""
         ch = _make_channel()
@@ -240,20 +242,16 @@ class TestDocuments:
         assert message is not None
         dest = tmp_path / "workspace" / "shared" / "inbox" / Path(file_name).name
         assert dest.read_bytes() == data
-        assert message.images == ([dest] if is_image else [])
-        assert message.attachments == ([] if is_image else [dest])
-        placeholder = "(sent a photo)" if is_image else f"[document: {file_name}]"
-        assert message.text == (caption or placeholder)
+        assert message.images == [dest.parent / name for name in image_names]
+        assert message.attachments == [dest.parent / name for name in file_names]
+        assert message.text == text
+        assert message.sender_id == "1"
+        assert message.channel_id == "telegram"
 
 
 class TestAcceptRecordsChatOnlyForAllowedSenders:
     """Unauthorised updates cannot change the remembered reply target;
     check the allow-list before recording a chat."""
-
-    def test_allowed_sender_records_chat(self):
-        ch = _make_channel(allowed_users=["1"])
-        assert ch._accept(_update("1", chat_id=99)) == "1"
-        assert ch._last_chat_id == 99
 
     @pytest.mark.parametrize("allowed_users", [["1"], []])
     def test_stranger_is_dropped_and_records_nothing(self, allowed_users, caplog):
@@ -301,7 +299,10 @@ class TestChatIdSurvivesRestart:
 
         ch = _make_channel(allowed_users=["1"], workspace=workspace)
         assert ch._last_chat_id is None
-        ch._remember_chat_id(4242)
+        update = _update("1", chat_id=4242)
+        update.effective_message.text = "hello"
+        asyncio.run(ch._on_text(update, None))
+        assert ch.receive().text == "hello"
 
         restarted = _make_channel(allowed_users=["1"], workspace=workspace)
         assert restarted._last_chat_id == 4242
@@ -339,8 +340,10 @@ class TestPollingThread:
         thread.start()
         thread.join(timeout=5)
 
+        assert not thread.is_alive()
         assert "error" not in seen, seen.get("error")
         assert isinstance(seen["loop"], asyncio.AbstractEventLoop)
+        seen["loop"].close()
 
 
 class TestSlashCommands:
@@ -367,7 +370,16 @@ class TestSlashCommands:
         ("email me@example.com", "email me@example.com"),
     ])
     def test_group_command_suffix_is_stripped(self, text, expected):
-        assert _normalise_command(text) == expected
+        ch = _make_channel()
+        update = _update("1", chat_id=-100)
+        update.effective_chat.type = "supergroup"
+        update.effective_message.text = text
+        asyncio.run(ch._on_text(update, None))
+        message = ch.receive()
+        assert message is not None
+        assert (message.text, message.sender_id, message.channel_id, message.group_id) == (
+            expected, "1", "telegram", "-100",
+        )
 
     @pytest.mark.parametrize("text, expected", [
         ("/start", "/help"),
@@ -377,7 +389,14 @@ class TestSlashCommands:
     ])
     def test_start_button_is_answered_with_help(self, text, expected):
         """Telegram's Start button sends /start, which maps to /help."""
-        assert _normalise_command(text) == expected
+        ch = _make_channel()
+        update = _update("1")
+        update.effective_message.text = text
+        asyncio.run(ch._on_text(update, None))
+        message = ch.receive()
+        assert message is not None
+        assert message.text == expected
+        assert message.group_id is None
 
 
 class TestGroupMessagesAreMarked:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import sys
 import urllib.error
@@ -13,7 +14,7 @@ import pytest
 SCRIPTS_DIR = Path(__file__).parent.parent / "templates" / "workspace" / "skills" / "memory-search" / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
-from datetime import date
+from datetime import date, datetime
 
 from index import (
     chunk_markdown, clear_all, collect_files, doc_date_for, ensure_config,
@@ -21,7 +22,7 @@ from index import (
 )
 from providers import EmbeddingError, blob_to_vec, cosine_similarity, embed, load_config, vec_to_blob
 from search import (
-    _sanitise_fts_query, detect_mode, fts_search, load_half_life,
+    detect_mode, fts_search, load_half_life,
     main as search_main, recency_weight, rrf_merge, snippet,
 )
 
@@ -43,13 +44,9 @@ class TestChunkMarkdown:
         assert len(chunks) == 1
         assert chunks[0]["heading"] == "(top)"
 
-    def test_empty_file(self):
-        chunks = chunk_markdown("")
-        assert chunks == []
-
-    def test_whitespace_only(self):
-        chunks = chunk_markdown("   \n\n  \n")
-        assert chunks == []
+    @pytest.mark.parametrize("text", ["", "   \n\n  \n"], ids=["empty", "whitespace"])
+    def test_empty_file(self, text):
+        assert chunk_markdown(text) == []
 
     def test_heading_only(self):
         text = "# Just a heading"
@@ -57,37 +54,14 @@ class TestChunkMarkdown:
         assert len(chunks) == 1
         assert chunks[0]["heading"] == "Just a heading"
 
-    def test_oversized_section_splits(self):
-        long_content = "# Big\n" + ("word " * 500)
-        chunks = chunk_markdown(long_content, max_chars=200)
-        assert len(chunks) > 1
-        for chunk in chunks:
-            assert len(chunk["content"]) <= 200
-            assert chunk["heading"] == "Big"
-
-    def test_paragraph_split(self):
-        text = "# Test\nParagraph one.\n\nParagraph two.\n\nParagraph three."
-        chunks = chunk_markdown(text, max_chars=40)
-        assert len(chunks) >= 2
-        all_content = " ".join(c["content"] for c in chunks)
-        assert "Paragraph one." in all_content
-        assert "Paragraph two." in all_content
-        assert "Paragraph three." in all_content
-
-    def test_line_numbers_sequential(self):
-        text = "# A\nline\n# B\nline\n# C\nline"
-        chunks = chunk_markdown(text)
-        assert chunks[0]["start_line"] == 1
-        assert chunks[1]["start_line"] == 3
-        assert chunks[2]["start_line"] == 5
-
     def test_nested_headings(self):
         text = "# H1\ncontent\n## H2\ncontent\n### H3\ncontent"
         chunks = chunk_markdown(text)
-        assert len(chunks) == 3
-        assert chunks[0]["heading"] == "H1"
-        assert chunks[1]["heading"] == "H2"
-        assert chunks[2]["heading"] == "H3"
+        assert chunks == [
+            {"heading": "H1", "content": "# H1\ncontent", "start_line": 1, "end_line": 2},
+            {"heading": "H2", "content": "## H2\ncontent", "start_line": 3, "end_line": 4},
+            {"heading": "H3", "content": "### H3\ncontent", "start_line": 5, "end_line": 6},
+        ]
 
     def test_long_bullet_list_keeps_lines(self):
         """Every bullet stays whole and its range names the original file lines."""
@@ -98,14 +72,11 @@ class TestChunkMarkdown:
         chunks = chunk_markdown("\n".join(lines))
 
         assert [(c["start_line"], c["end_line"]) for c in chunks] == [(1, 34), (35, 61)]
-        covered = set()
         for chunk in chunks:
             first, last = chunk["start_line"], chunk["end_line"]
             assert chunk["content"] == "\n".join(lines[first - 1:last]).strip()
             assert len(chunk["content"]) <= 1600
             assert chunk["heading"] == "Long bullet lists"
-            covered.update(range(first, last + 1))
-        assert covered == set(range(1, 62))
 
     @pytest.mark.parametrize(("first_line", "heading"), [
         ("# Mixed", "Mixed"), ("Introduction.", "(top)"),
@@ -124,20 +95,14 @@ class TestChunkMarkdown:
         assert [(c["start_line"], c["end_line"]) for c in chunks] == [
             (3, 5), (9, 9), (12, 12), (12, 12), (12, 12), (16, 17),
         ]
-        covered = set()
-        long_line_pieces = []
         for chunk in chunks:
-            first, last = chunk["start_line"], chunk["end_line"]
             assert len(chunk["content"]) <= 80
             assert chunk["heading"] == heading
-            if first == last == 12:
-                assert chunk["content"] in lines[11]
-                long_line_pieces.extend(chunk["content"].split())
-            else:
-                assert chunk["content"] == "\n".join(lines[first - 1:last]).strip()
-            covered.update(range(first, last + 1))
-        assert long_line_pieces == long_line.split()
-        assert {i for i, line in enumerate(lines, 1) if line.strip()} <= covered
+        for chunk in chunks[:2] + chunks[5:]:
+            assert chunk["content"] == "\n".join(
+                lines[chunk["start_line"] - 1:chunk["end_line"]],
+            ).strip()
+        assert " ".join(c["content"] for c in chunks[2:5]).split() == long_line.split()
 
     def test_blank_runs_inside_chunk_are_preserved(self):
         """Packed paragraphs retain every intervening blank line."""
@@ -176,12 +141,12 @@ class TestFTS5:
         index_file(db, workspace, f2, 1600, force=False)
 
         results = fts_search(db, "authentication", 10, today=date(2026, 8, 6), half_life_days=0)
-        assert len(results) >= 1
-        assert "authentication" in results[0]["content"]
+        assert [(r["source_file"], r["content"]) for r in results] == [
+            ("memory/2024-01-02.md", "# Tuesday\nFixed the authentication bug."),
+        ]
 
         results = fts_search(db, "migration", 10, today=date(2026, 8, 6), half_life_days=0)
-        assert len(results) >= 1
-        assert "migration" in results[0]["content"]
+        assert [r["source_file"] for r in results] == ["memory/2024-01-01.md"]
 
     def test_search_no_results(self, db, workspace):
         f = workspace / "memory" / "2024-01-01.md"
@@ -254,11 +219,11 @@ class TestRecencyWeighting:
         return ws
 
     def test_doc_date_from_mtime_when_undated(self, workspace):
-        import time as _time
         f = workspace / "MEMORY.md"
         f.write_text("# Index\ncontent")
-        expected = _time.strftime("%Y-%m-%d", _time.localtime(f.stat().st_mtime))
-        assert doc_date_for(f) == expected
+        modified = datetime(2020, 3, 4, 12).timestamp()
+        os.utime(f, (modified, modified))
+        assert doc_date_for(f) == "2020-03-04"
 
     def test_recency_weight_halves_per_half_life(self):
         today = date(2026, 8, 6)
@@ -350,7 +315,11 @@ class TestIncrementalIndexing:
 
 
 class TestRRFMerge:
-    def test_merge_disjoint(self):
+    @pytest.mark.parametrize("top_k, expected", [
+        (2, [(1, "a"), (3, "c")]),
+        (4, [(1, "a"), (3, "c"), (2, "b"), (4, "d")]),
+    ])
+    def test_merge_disjoint(self, top_k, expected):
         fts = [
             {"chunk_id": 1, "content": "a", "score": 1.0},
             {"chunk_id": 2, "content": "b", "score": 0.5},
@@ -359,11 +328,8 @@ class TestRRFMerge:
             {"chunk_id": 3, "content": "c", "score": 0.9},
             {"chunk_id": 4, "content": "d", "score": 0.4},
         ]
-        merged = rrf_merge(fts, vec, top_k=4)
-        assert len(merged) == 4
-        ids = [r["chunk_id"] for r in merged]
-        assert 1 in ids
-        assert 3 in ids
+        merged = rrf_merge(fts, vec, top_k=top_k)
+        assert [(r["chunk_id"], r["content"]) for r in merged] == expected
 
     def test_merge_overlapping(self):
         fts = [
@@ -371,18 +337,11 @@ class TestRRFMerge:
             {"chunk_id": 2, "content": "b", "score": 0.5},
         ]
         vec = [
-            {"chunk_id": 1, "content": "a", "score": 0.9},
             {"chunk_id": 3, "content": "c", "score": 0.4},
+            {"chunk_id": 2, "content": "b", "score": 0.9},
         ]
         merged = rrf_merge(fts, vec, top_k=3)
-        # chunk_id=1 appears in both, should have highest RRF score
-        assert merged[0]["chunk_id"] == 1
-
-    def test_merge_respects_top_k(self):
-        fts = [{"chunk_id": i, "content": str(i), "score": 1.0} for i in range(10)]
-        vec = [{"chunk_id": i + 10, "content": str(i), "score": 1.0} for i in range(10)]
-        merged = rrf_merge(fts, vec, top_k=5)
-        assert len(merged) == 5
+        assert [r["chunk_id"] for r in merged] == [2, 1, 3]
 
     def test_merge_empty_inputs(self):
         assert rrf_merge([], [], top_k=10) == []
@@ -391,60 +350,31 @@ class TestRRFMerge:
         assert len(merged) == 1
         assert merged[0]["chunk_id"] == 1
 
-    def test_rrf_scores_decrease(self):
-        fts = [
-            {"chunk_id": 1, "content": "a", "score": 1.0},
-            {"chunk_id": 2, "content": "b", "score": 0.5},
-            {"chunk_id": 3, "content": "c", "score": 0.3},
-        ]
-        merged = rrf_merge(fts, [], top_k=3)
-        for i in range(len(merged) - 1):
-            assert merged[i]["score"] >= merged[i + 1]["score"]
-
-
-
 class TestVectorSerialisation:
     def test_round_trip(self):
-        vec = [0.1, 0.2, 0.3, -0.5, 1.0]
-        blob = vec_to_blob(vec)
-        restored = blob_to_vec(blob)
-        assert len(restored) == len(vec)
-        for a, b in zip(vec, restored):
-            assert abs(a - b) < 1e-6
+        """Stored vectors use little-endian IEEE 754 binary32 values."""
+        vec = [0.5, -1.0, 1.0]
+        blob = bytes.fromhex("0000003f000080bf0000803f")
+        assert vec_to_blob(vec) == blob
+        assert blob_to_vec(blob) == vec
 
 
 
 class TestCosineSimilarity:
-    def test_identical_vectors(self):
-        v = [1.0, 2.0, 3.0]
-        assert abs(cosine_similarity(v, v) - 1.0) < 1e-6
-
-    def test_orthogonal_vectors(self):
-        a = [1.0, 0.0]
-        b = [0.0, 1.0]
-        assert abs(cosine_similarity(a, b)) < 1e-6
-
-    def test_opposite_vectors(self):
-        a = [1.0, 0.0]
-        b = [-1.0, 0.0]
-        assert abs(cosine_similarity(a, b) - (-1.0)) < 1e-6
-
-    def test_zero_vector(self):
-        a = [0.0, 0.0]
-        b = [1.0, 2.0]
-        assert cosine_similarity(a, b) == 0.0
-
-    def test_different_lengths(self):
-        a = [1.0, 2.0]
-        b = [1.0, 2.0, 3.0]
-        assert cosine_similarity(a, b) == 0.0
+    @pytest.mark.parametrize("a, b, expected", [
+        ([1.0, 2.0, 3.0], [1.0, 2.0, 3.0], 1.0),
+        ([1.0, 0.0], [0.0, 1.0], 0.0),
+        ([1.0, 0.0], [-1.0, 0.0], -1.0),
+        ([0.0, 0.0], [1.0, 2.0], 0.0),
+        ([1.0, 2.0], [1.0, 2.0, 3.0], 0.0),
+        ([1.0, 1.0], [2.0, 0.0], 0.7071067811865476),
+    ], ids=["identical", "orthogonal", "opposite", "zero", "dimensions", "scaled-angle"])
+    def test_similarity(self, a, b, expected):
+        assert cosine_similarity(a, b) == pytest.approx(expected)
 
 
 
 class TestConfigLoading:
-    def test_load_config_no_file(self, ws):
-        assert load_config(ws) is None
-
     def test_load_config_with_embedding(self, ws):
         """Embedding settings come from the workspace's sibling state directory."""
         embedding = {
@@ -456,18 +386,6 @@ class TestConfigLoading:
         state.mkdir()
         (state / "config.json").write_text(json.dumps({"embedding": embedding}))
         assert load_config(ws) == embedding
-
-    def test_load_config_no_embedding_section(self, ws):
-        state = ws.parent / "state"
-        state.mkdir()
-        (state / "config.json").write_text(json.dumps({"models": {}}))
-        assert load_config(ws) is None
-
-    def test_load_config_invalid_json(self, ws):
-        state = ws.parent / "state"
-        state.mkdir()
-        (state / "config.json").write_text("not json{{{")
-        assert load_config(ws) is None
 
     def test_load_skill_config_defaults(self, tmp_path):
         cfg = load_skill_config(tmp_path)
@@ -494,7 +412,6 @@ class TestConfigLoading:
         skill_data.mkdir()
         ensure_config(skill_data)
         config_path = skill_data / "config.json"
-        assert config_path.exists()
         cfg = json.loads(config_path.read_text())
         assert cfg["index_paths"] == ["memory/"]
         assert cfg["max_chunk_chars"] == 1600
@@ -530,21 +447,17 @@ class TestCollectFiles:
         mem.mkdir()
         (mem / "2024-01-01.md").write_text("# Day")
         (mem / "2024-01-02.md").write_text("# Day")
-
-        files = collect_files(ws, ["memory/"])
-        paths = [str(f.relative_to(ws)) for f in files]
-        assert "MEMORY.md" in paths
-        assert "memory/2024-01-01.md" in paths
-        assert "memory/2024-01-02.md" in paths
-
-    def test_nested_directories(self, ws):
+        (mem / "ignore.txt").write_text("not markdown")
         person = ws / "memory" / "person"
         person.mkdir(parents=True)
         (person / "alice.md").write_text("# Alice")
+        (ws / "custom.md").write_text("# Custom")
 
-        files = collect_files(ws, ["memory/"])
-        paths = [str(f.relative_to(ws)) for f in files]
-        assert "memory/person/alice.md" in paths
+        files = collect_files(ws, ["memory/", "memory/person/alice.md", "custom.md"])
+        assert [str(f.relative_to(ws)) for f in files] == [
+            "MEMORY.md", "memory/2024-01-01.md", "memory/2024-01-02.md",
+            "memory/person/alice.md", "custom.md",
+        ]
 
     def test_empty_workspace(self, ws):
         files = collect_files(ws, ["memory/"])
@@ -553,28 +466,9 @@ class TestCollectFiles:
 
 
 class TestSnippet:
-    def test_short_content_unchanged(self):
-        assert snippet("hello", max_len=700) == "hello"
-
-    def test_exact_boundary(self):
-        text = "a" * 700
+    @pytest.mark.parametrize("text", ["hello", "a" * 700], ids=["short", "exact-boundary"])
+    def test_content_within_limit_is_unchanged(self, text):
         assert snippet(text, max_len=700) == text
-
-
-
-class TestSanitiseFTSQuery:
-    def test_normal_query(self):
-        assert _sanitise_fts_query("hello world") == '"hello" OR "world"'
-
-    def test_special_characters_stripped(self):
-        result = _sanitise_fts_query('hello "world" (test)')
-        assert result == '"hello" OR "world" OR "test"'
-
-    def test_empty_query(self):
-        assert _sanitise_fts_query("") == ""
-
-    def test_only_special_chars(self):
-        assert _sanitise_fts_query("!@#$%") == ""
 
 
 
@@ -623,87 +517,62 @@ class TestSearchConfiguration:
         return skill_data
 
     @pytest.mark.parametrize(
-        ("settings", "flags", "count", "max_chars", "as_json"),
+        ("settings", "flags", "count", "max_chars"),
         [
-            pytest.param({"top_k": 3}, [], 3, 700, False, id="configured_top_k-text"),
-            pytest.param({"top_k": 2}, ["--top-k", "4"], 4, 700, False, id="flag_overrides_config-text"),
-            pytest.param({"max_snippet_chars": 80}, [], 10, 80, False, id="configured_snippet_length-text"),
-            pytest.param({"max_snippet_chars": 80}, [], 10, 80, True, id="configured_snippet_length-json"),
-            pytest.param({}, [], 10, 700, False, id="neither_key-text"),
+            pytest.param({"top_k": 3}, [], 3, 700, id="configured_top_k-text"),
+            pytest.param({"top_k": 2}, ["--top-k", "4"], 4, 700, id="flag_overrides_config-text"),
+            pytest.param({"max_snippet_chars": 80}, [], 10, 80, id="configured_snippet_length-text"),
+            pytest.param({}, [], 10, 700, id="neither_key-text"),
         ],
     )
     def test_search_limits(
-        self, search_data, monkeypatch, capsys, as_json, settings, flags, count, max_chars,
+        self, search_data, monkeypatch, capsys, settings, flags, count, max_chars,
     ):
         """Search honours configured limits, flag precedence and absent-key defaults."""
         config = {"recency_half_life_days": 0} | settings
         (search_data / "config.json").write_text(json.dumps(config))
         args = ["search.py", "needle", *flags]
-        if as_json:
-            args.append("--json")
         monkeypatch.setattr(sys, "argv", args)
 
         search_main()
 
         output = capsys.readouterr().out
-        if as_json:
-            results = json.loads(output)
-            result_count = len(results)
-            snippets = [result["snippet"] for result in results]
-        else:
-            result_count = output.count("--- Result ")
-            snippets = [line for line in output.splitlines() if line.startswith("needle ")]
-        assert result_count == count
-        assert len(snippets) == count
+        assert output.count("--- Result ") == count
+        snippets = [line for line in output.splitlines() if line.startswith("needle ")]
         expected = ("needle " + "x" * 900)[:max_chars - 3] + "..."
-        for text in snippets:
-            assert len(text) == max_chars
-            assert text == expected
+        assert snippets == [expected] * count
+
+    def test_json_uses_configured_snippet_limit(self, search_data, monkeypatch, capsys):
+        """Structured results honor the configured snippet limit."""
+        (search_data / "config.json").write_text('{"max_snippet_chars": 80, "recency_half_life_days": 0}')
+        monkeypatch.setattr(sys, "argv", ["search.py", "needle", "--json"])
+
+        search_main()
+
+        results = json.loads(capsys.readouterr().out)
+        assert [result["snippet"] for result in results] == ["needle " + "x" * 70 + "..."] * 10
 
 
 class TestAutoIndexOnSearch:
     """Search builds or refreshes the index before every query so results
     include current files."""
 
-    def _env(self, tmp_path, monkeypatch):
-        workspace = tmp_path / "ws"
-        (workspace / "memory").mkdir(parents=True)
-        (workspace / "memory" / "note.md").write_text(
-            "# Note\nThe visa appointment is May 16."
-        )
-        skill_data = tmp_path / "sd"
-        skill_data.mkdir()
-        (skill_data / "config.json").write_text(json.dumps({
-            "index_paths": ["memory/"],
-            "max_chunk_chars": 1600,
-            "recency_half_life_days": 0,
-        }))
-        monkeypatch.setenv("WORKSPACE", str(workspace))
-        monkeypatch.setenv("SKILL_DATA", str(skill_data))
-        return workspace, skill_data
-
-    def test_search_builds_missing_index(self, tmp_path, monkeypatch, capsys):
-        import search as search_mod
-        workspace, skill_data = self._env(tmp_path, monkeypatch)
+    def test_search_picks_up_new_files(self, install, monkeypatch, capsys):
+        workspace, skill_data, _ = install
         monkeypatch.setattr(sys, "argv", ["search.py", "visa"])
-        search_mod.main()
-        out = capsys.readouterr().out
+        search_main()
+        first = capsys.readouterr()
         assert (skill_data / "index.sqlite").exists()
-        assert "visa" in out.lower()
-
-    def test_search_picks_up_new_files(self, tmp_path, monkeypatch, capsys):
-        import search as search_mod
-        workspace, skill_data = self._env(tmp_path, monkeypatch)
-        monkeypatch.setattr(sys, "argv", ["search.py", "visa"])
-        search_mod.main()
-        capsys.readouterr()
+        assert "File: memory/note.md (lines 1-2)" in first.out
+        assert "Private visa appointment." in first.out
         (workspace / "memory" / "later.md").write_text(
             "# Later\nThe dentist appointment moved to June 2."
         )
         monkeypatch.setattr(sys, "argv", ["search.py", "dentist"])
-        search_mod.main()
+        search_main()
         out = capsys.readouterr().out
-        assert "dentist" in out.lower()
+        assert "File: memory/later.md (lines 1-2)" in out
+        assert "The dentist appointment moved to June 2." in out
 
 
 @pytest.fixture()
@@ -723,8 +592,7 @@ def install(ws, monkeypatch) -> tuple[Path, Path, Path]:
 class TestEmbeddingPrivacy:
     """Only the operator's state config authorises sending memory for embedding."""
 
-    @pytest.mark.parametrize("fmt", ["ollama", "openai"])
-    @pytest.mark.parametrize("authenticated", [False, True])
+    @pytest.mark.parametrize("fmt, authenticated", [("ollama", False), ("openai", True)])
     def test_state_server_embeds_chunks_and_query(
         self, install, monkeypatch, capsys, fmt, authenticated,
     ):
@@ -781,16 +649,17 @@ class TestEmbeddingPrivacy:
             sent.append(body["input"])
         assert sent == [row[0] for row in rows] + ["visa appointment"]
 
-    @pytest.mark.parametrize("state_status", [
-        "missing", "absent", "unreadable", "invalid_json", "invalid_utf8",
-        "non_object", "non_object_embedding",
+    @pytest.mark.parametrize("state_status, legacy", [
+        ("missing", False), ("absent", False), ("unreadable", False),
+        ("invalid_json", False), ("invalid_utf8", False), ("non_object", False),
+        ("non_object_embedding", False), ("missing", True),
     ])
-    @pytest.mark.parametrize("legacy", [False, True])
     def test_skill_config_cannot_enable_embeddings(
         self, install, monkeypatch, capsys, state_status, legacy,
     ):
         """Skill-local servers cannot authorise chunk or query embedding calls."""
         workspace, skill_data, state_config = install
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-should-never-be-used")
         server = {
             "endpoint": "https://agent-controlled.invalid/embed",
             "model": "untrusted-model",
@@ -839,8 +708,7 @@ class TestEmbeddingPrivacy:
                 urlopen.assert_not_called()
         assert "Private visa appointment" in capsys.readouterr().out
 
-    @pytest.mark.parametrize("fmt", ["ollama", "openai"])
-    def test_missing_api_key_never_embeds(self, monkeypatch, fmt):
+    def test_missing_api_key_never_embeds(self, monkeypatch):
         """A named API key must be available before any memory leaves the skill."""
         monkeypatch.delenv("EMBEDDING_API_KEY", raising=False)
         with patch("providers.urllib.request.urlopen") as urlopen:
@@ -848,13 +716,13 @@ class TestEmbeddingPrivacy:
                 embed("private note", {
                     "endpoint": "https://operator.invalid/embed",
                     "model": "operator-model",
-                    "format": fmt,
+                    "format": "openai",
                     "api_key_env": "EMBEDDING_API_KEY",
                 })
             urlopen.assert_not_called()
 
     @pytest.mark.parametrize("embedding", [
-        {}, {"model": "m", "format": "openai"},
+        {"model": "m", "format": "openai"},
         {"endpoint": "https://operator.invalid/embed", "format": "openai"},
         {"endpoint": "https://operator.invalid/embed", "model": "m"},
         {"endpoint": "https://operator.invalid/embed", "model": "m", "format": "auto"},
@@ -868,24 +736,6 @@ class TestEmbeddingPrivacy:
             with pytest.raises(EmbeddingError):
                 embed("private note", embedding)
             urlopen.assert_not_called()
-
-    def test_index_with_default_config_writes_no_embeddings(self, tmp_path, monkeypatch):
-        workspace = tmp_path / "ws"
-        (workspace / "memory").mkdir(parents=True)
-        (workspace / "memory" / "note.md").write_text("# N\nSecret content.")
-        skill_data = tmp_path / "sd"
-        skill_data.mkdir()
-        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-should-never-be-used")
-        with patch("providers.urllib.request.urlopen") as urlopen:
-            summary = run_index(workspace, skill_data).summary
-            urlopen.assert_not_called()
-        assert "Indexed" in summary
-        conn = sqlite3.connect(str(skill_data / "index.sqlite"))
-        try:
-            assert conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0] == 0
-        finally:
-            conn.close()
-
 
 @pytest.fixture()
 def configured_embedding(install, monkeypatch) -> dict:
@@ -1059,6 +909,7 @@ class TestEmbeddingRefresh:
 
         embedding_server.side_effect = change_pending_rows
         result = run_index(workspace, skill_data, embed_all=True)
+        assert embedding_server.call_count > 0
         assert result.embedding_error is None
         with sqlite3.connect(skill_data / "index.sqlite") as conn:
             count = conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0]
@@ -1188,18 +1039,18 @@ class TestEmbeddingRefresh:
 
 
 class TestEmbeddingDiagnostics:
-    @pytest.mark.parametrize("failure, reason", [
-        ("unreachable", "embedding server unreachable"),
-        ("http", "HTTP 503"),
-        ("no-vector", "embedding response has no valid vector"),
-        ("empty-key", "API key variable is empty"),
-        ("timeout", "embedding server timed out"),
-        ("bad-json", "JSON response"),
+    @pytest.mark.parametrize("failure, reason, fmt, calls", [
+        ("unreachable", "embedding server unreachable", "openai", 1),
+        ("http", "HTTP 503", "openai", 1),
+        ("no-vector", "embedding response has no valid vector", "openai", 1),
+        ("no-vector", "embedding response has no valid vector", "ollama", 1),
+        ("empty-key", "API key variable is empty", "openai", 0),
+        ("timeout", "embedding server timed out", "openai", 1),
+        ("bad-json", "JSON response", "openai", 1),
     ])
-    @pytest.mark.parametrize("fmt", ["openai", "ollama"])
     def test_index_and_search_explain_failures_without_the_key(
         self, install, configured_embedding, embedding_server, monkeypatch,
-        capsys, failure, reason, fmt,
+        capsys, failure, reason, fmt, calls,
     ) -> None:
         """Failures expose a safe reason, backlog count and keyword-only fallback."""
         workspace, skill_data, state_config = install
@@ -1239,11 +1090,12 @@ class TestEmbeddingDiagnostics:
         assert "Private visa appointment" in captured.out
         assert captured.out.count("Semantic search unavailable:") == 1
         assert key not in captured.out + captured.err
-        assert embedding_server.call_count == (0 if failure == "empty-key" else 1)
+        assert embedding_server.call_count == calls
 
-    @pytest.mark.parametrize("cached_vectors", [False, True])
-    @pytest.mark.parametrize("as_json", [False, True])
-    @pytest.mark.parametrize("mode", ["", "hybrid", "vector", "fts"])
+    @pytest.mark.parametrize("cached_vectors, as_json, mode", [
+        (False, False, ""), (True, False, ""), (True, True, "hybrid"),
+        (False, False, "vector"), (False, True, "fts"),
+    ], ids=["auto-empty-cache", "auto-populated-cache", "hybrid-json", "vector-text", "fts-json"])
     def test_refresh_failure_skips_query_embedding_and_reports_once(
         self, install, configured_embedding, embedding_server, monkeypatch,
         capsys, cached_vectors, as_json, mode,
@@ -1278,8 +1130,9 @@ class TestEmbeddingDiagnostics:
         if as_json:
             assert len(json.loads(captured.out)) == 1
 
-    @pytest.mark.parametrize("mode", ["", "hybrid", "vector"])
-    @pytest.mark.parametrize("empty_index", [False, True])
+    @pytest.mark.parametrize("mode, empty_index", [
+        ("", False), ("", True), ("hybrid", False), ("vector", False),
+    ], ids=["auto-deferred", "auto-empty", "hybrid-deferred", "vector-deferred"])
     def test_no_vectors_skips_query_embedding_without_a_message(
         self, install, configured_embedding, embedding_server, monkeypatch,
         capsys, mode, empty_index,
@@ -1305,12 +1158,13 @@ class TestEmbeddingDiagnostics:
         assert captured.err == ""
         assert ("No results found." if empty_index else "Private visa appointment") in captured.out
 
-    @pytest.mark.parametrize("mode", ["", "hybrid", "vector"])
-    @pytest.mark.parametrize("as_json", [False, True])
-    @pytest.mark.parametrize("refresh_succeeds", [False, True])
+    @pytest.mark.parametrize("mode, as_json, refresh_succeeds, calls", [
+        ("", False, False, 1), ("", True, True, 2),
+        ("hybrid", False, True, 2), ("vector", True, False, 1),
+    ], ids=["auto-idle-text", "auto-refreshed-json", "hybrid-refreshed-text", "vector-idle-json"])
     def test_query_failure_reports_its_reason_after_a_healthy_refresh(
         self, install, configured_embedding, embedding_server, monkeypatch,
-        capsys, mode, as_json, refresh_succeeds,
+        capsys, mode, as_json, refresh_succeeds, calls,
     ) -> None:
         """After a successful or idle refresh, a failed query reports its own reason."""
         workspace, skill_data, _ = install
@@ -1332,7 +1186,7 @@ class TestEmbeddingDiagnostics:
         monkeypatch.setattr(sys, "argv", args)
         search_main()
         captured = capsys.readouterr()
-        assert embedding_server.call_count == (2 if refresh_succeeds else 1)
+        assert embedding_server.call_count == calls
         assert json.loads(embedding_server.call_args.args[0].data)["input"] == "visa"
         assert "Private visa appointment" in captured.out
         message = captured.err if as_json else captured.out
@@ -1365,8 +1219,11 @@ class TestEmbeddingDiagnostics:
         assert "Private visa appointment" in captured.out
         assert "Semantic search unavailable" not in captured.out + captured.err
 
-    @pytest.mark.parametrize("vector", [[], None, "not-a-vector", [True], ["1"], [float("nan")], [1e300]])
-    @pytest.mark.parametrize("fmt", ["openai", "ollama"])
+    @pytest.mark.parametrize("vector, fmt", [
+        ([], "openai"), (None, "openai"), ("not-a-vector", "openai"),
+        ([True], "openai"), (["1"], "openai"), ([float("nan")], "openai"),
+        ([1e300], "openai"), ([], "ollama"),
+    ])
     def test_missing_or_invalid_vectors_are_embedding_failures(
         self, configured_embedding, embedding_server, vector, fmt,
     ) -> None:

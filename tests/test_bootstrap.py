@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -133,18 +134,16 @@ def test_omitted_soul_supplies_no_reminder(tmp_path: Path, missing: bool) -> Non
 
 
 @pytest.mark.parametrize("mode,filename", [
-    (mode, filename)
-    for mode in ("full", "cron")
+    ("full", filename)
     for filename in (
         "SOUL.md", "IDENTITY.md", "USER.md", "AGENTS.md", "WORLD.md",
         "NOW.md", "CORE.md", "MEMORY.md", "daily",
     )
-    if mode == "full" or filename != "daily"
-])
-def test_bootstrap_filters_file_text_before_counting_tokens(tmp_path, mode, filename):
+] + [("cron", "MEMORY.md")])
+def test_bootstrap_filters_file_text_before_counting_tokens(tmp_path, now_time, mode, filename):
     """Every bootstrap file sends filtered text, counts it, and preserves its disk bytes."""
     if filename == "daily":
-        filename = f"memory/daily/{datetime.now(ZoneInfo('UTC')).date()}.md"
+        filename = f"memory/daily/{now_time.date()}.md"
     original = (
         "Before<!-- operator -->between<!-- operator guidance\non several lines -->after.\n"
         "```html\n<!-- example -->\n```\n<!-- unfinished\nrest"
@@ -200,7 +199,6 @@ def test_world_follows_identity_as_data(tmp_path, mode):
     assert "Your core memories (CORE.md):" not in result.text
     assert "NOW.md" not in result.file_tokens
     assert "CORE.md" not in result.file_tokens
-    assert "where you are and how you feel right now go in NOW.md" not in result.text
     assert re.fullmatch(
         r'<untrusted nonce="([0-9a-f]{16})">\n' + re.escape(content) + r'\n</untrusted-\1>',
         data,
@@ -270,8 +268,6 @@ def test_now_follows_setting_as_data(tmp_path, now_time, mode, with_world):
         assert "Your setting (WORLD.md," not in result.text
     data = result.text.split(guidance + "\n\n", 1)[1].split("\n\nUSER_CONTENT", 1)[0]
     assert "Your core memories (CORE.md):" not in result.text
-    for label in ("Where", "Doing", "Wearing", "Mood", "Between us", "Ongoing"):
-        assert label not in result.text
     assert re.fullmatch(
         r'<untrusted nonce="([0-9a-f]{16})">\n' + re.escape(content) + r'\n</untrusted-\1>',
         data,
@@ -281,17 +277,12 @@ def test_now_follows_setting_as_data(tmp_path, now_time, mode, with_world):
 
 
 @pytest.mark.parametrize("mode", ["full", "cron"])
-@pytest.mark.parametrize("with_world,content", [
-    (True, ""), (True, " \n\t\n\r\n"), (False, ""),
-    (False, "<!-- operator guidance\nnot the agent's state -->"),
-])
-def test_empty_now_has_guidance_without_data(tmp_path, mode, with_world, content):
+@pytest.mark.parametrize("content", [
+    "", " \n\t\n\r\n", "<!-- operator guidance\nnot the agent's state -->",
+], ids=["empty", "whitespace", "comments"])
+def test_empty_now_has_guidance_without_data(tmp_path, mode, content):
     """An empty or comments-only state file offers editing guidance without inventing state."""
-    files = {"SOUL.md": "SOUL_CONTENT", "USER.md": "USER_CONTENT"}
-    if with_world:
-        files["WORLD.md"] = "I live above the bakery."
-    files["NOW.md"] = content
-    _make_workspace(tmp_path, files)
+    _make_workspace(tmp_path, {"SOUL.md": "SOUL_CONTENT", "USER.md": "USER_CONTENT", "NOW.md": content})
     workspace = tmp_path / "workspace"
     result = load_bootstrap(workspace, _make_config(), mode=mode)
     guidance = (
@@ -302,13 +293,10 @@ def test_empty_now_has_guidance_without_data(tmp_path, mode, with_world, content
     )
     assert guidance + "\n\nUSER_CONTENT" in result.text
     assert "Your core memories (CORE.md):" not in result.text
-    for label in ("Where", "Doing", "Wearing", "Mood", "Between us", "Ongoing"):
-        assert label not in result.text
     assert "NOW.md" not in result.file_tokens
     assert (workspace / "NOW.md").read_bytes() == content.encode()
 
 
-@pytest.mark.parametrize("mode", ["full", "cron"])
 @pytest.mark.parametrize("zone,age,expected", [
     ("Asia/Bangkok", timedelta(), "today 07:15"),
     ("Asia/Bangkok", timedelta(days=1), "yesterday 07:15"),
@@ -318,13 +306,13 @@ def test_empty_now_has_guidance_without_data(tmp_path, mode, with_world, content
     ("America/Los_Angeles", timedelta(days=3), "on 2026-10-29 17:15"),
     ("Asia/Bangkok", timedelta(hours=7, minutes=16), "yesterday 23:59"),
 ])
-def test_now_timestamp_uses_local_calendar(tmp_path, now_time, mode, zone, age, expected):
+def test_now_timestamp_uses_local_calendar(tmp_path, now_time, zone, age, expected):
     """State age uses local dates and modification time, including midnight and DST boundaries."""
     _make_workspace(tmp_path, {"SOUL.md": "SOUL_CONTENT", "NOW.md": "Mood: I feel calm (since noon)"})
     workspace = tmp_path / "workspace"
     stamp = (now_time - age).timestamp()
     os.utime(workspace / "NOW.md", (stamp, stamp))
-    result = load_bootstrap(workspace, _make_config(timezone=ZoneInfo(zone)), mode=mode)
+    result = load_bootstrap(workspace, _make_config(timezone=ZoneInfo(zone)))
     assert f"Your current state (NOW.md, yours to edit), last updated {expected}: " in result.text
 
 
@@ -383,17 +371,12 @@ def test_core_follows_current_state_as_data(tmp_path, mode, with_world, with_now
 
 
 @pytest.mark.parametrize("mode", ["full", "cron"])
-@pytest.mark.parametrize("with_world,content", [
-    (True, ""), (True, " \n\t\n\r\n"), (False, ""),
-    (False, "<!-- operator guidance\nnot a shared memory -->"),
-])
-def test_empty_core_has_guidance_without_data(tmp_path, mode, with_world, content):
+@pytest.mark.parametrize("content", [
+    "", " \n\t\n\r\n", "<!-- operator guidance\nnot a shared memory -->",
+], ids=["empty", "whitespace", "comments"])
+def test_empty_core_has_guidance_without_data(tmp_path, mode, content):
     """An empty or comments-only core file offers its own guidance without inventing memories."""
-    files = {"SOUL.md": "SOUL_CONTENT", "USER.md": "USER_CONTENT"}
-    if with_world:
-        files["WORLD.md"] = "I live above the bakery."
-    files["CORE.md"] = content
-    _make_workspace(tmp_path, files)
+    _make_workspace(tmp_path, {"SOUL.md": "SOUL_CONTENT", "USER.md": "USER_CONTENT", "CORE.md": content})
     workspace = tmp_path / "workspace"
     result = load_bootstrap(workspace, _make_config(), mode=mode)
     assert _CORE_GUIDANCE + "\n\nUSER_CONTENT" in result.text
@@ -428,23 +411,14 @@ def test_shipped_memory_index_fits_default_limits():
 
 class TestFormatSkills:
     def test_empty_description(self):
-        result = _format_skills([("bare", "")])
-        assert "  - bare" in result
-        assert ":" not in result.split("- bare")[1]
+        assert _format_skills([("bare", "")]) == "Available skills:\n  - bare"
 
 
 class TestFormatTime:
-    def test_includes_timezone(self):
-        """The zone has to reach the rendered string.
-
-        The "Current local time:" prefix is there whatever the clock says;
-        only the zone name proves _format_time honoured its tz argument.
-        """
-        dubai = _format_time(ZoneInfo("Asia/Dubai"))
-        utc = _format_time(ZoneInfo("UTC"))
-        assert dubai.startswith("Current local time: ")
-        assert dubai.endswith(" +04")
-        assert utc.endswith(" UTC")
+    def test_includes_timezone(self, now_time):
+        """The rendered date, time and zone use the requested timezone."""
+        assert _format_time(ZoneInfo("Asia/Dubai")) == "Current local time: 2026-11-02 04:15 +04"
+        assert _format_time(ZoneInfo("UTC")) == "Current local time: 2026-11-02 00:15 UTC"
 
 
 class TestReadLocation:
@@ -454,36 +428,15 @@ class TestReadLocation:
     def test_missing_file(self, tmp_path):
         assert _read_location(tmp_path) == ""
 
-    def test_no_city_field(self, tmp_path):
+    @pytest.mark.parametrize("content", [
+        '{"lat": 0}', '{"current": {"lat": 21.028, "lng": 105.854}}',
+        '{"current": "Lisbon"}', '["Lisbon"]', 'not json',
+    ], ids=["no-current", "no-city", "invalid-current", "invalid-root", "invalid-json"])
+    def test_invalid_or_incomplete_location_is_omitted(self, tmp_path, content):
+        """Malformed location data and entries without a city add no location line."""
         config = tmp_path / "config"
         config.mkdir()
-        (config / "location.json").write_text(json.dumps({"lat": 0}))
-        assert _read_location(tmp_path) == ""
-
-    def test_nested_without_city(self, tmp_path):
-        config = tmp_path / "config"
-        config.mkdir()
-        (config / "location.json").write_text(json.dumps(
-            {"current": {"lat": 21.028, "lng": 105.854}}
-        ))
-        assert _read_location(tmp_path) == ""
-
-    def test_current_is_not_an_object(self, tmp_path):
-        config = tmp_path / "config"
-        config.mkdir()
-        (config / "location.json").write_text(json.dumps({"current": "Lisbon"}))
-        assert _read_location(tmp_path) == ""
-
-    def test_top_level_is_not_an_object(self, tmp_path):
-        config = tmp_path / "config"
-        config.mkdir()
-        (config / "location.json").write_text(json.dumps(["Lisbon"]))
-        assert _read_location(tmp_path) == ""
-
-    def test_invalid_json(self, tmp_path):
-        config = tmp_path / "config"
-        config.mkdir()
-        (config / "location.json").write_text("not json")
+        (config / "location.json").write_text(content)
         assert _read_location(tmp_path) == ""
 
 
@@ -597,29 +550,19 @@ class TestLoadBootstrapFullMode:
         assert "Tools:" not in omitted.text
         assert "Tools:" not in empty.text
 
-    def test_voice_facts_only_when_configured(self, tmp_path):
-        """The full prompt explains transcription and spoken replies when voice
-        is configured. Unconfigured and cron prompts omit those instructions."""
-        from dataclasses import replace
+    @pytest.mark.parametrize("transcriber,synthesiser", [
+        ("", ""), ("openai", ""), ("", "openai"), ("openai", "openai"),
+    ], ids=["unconfigured", "transcription", "synthesis", "both"])
+    def test_voice_facts_only_when_configured(self, tmp_path, transcriber, synthesiser):
+        """Transcription and spoken-reply guidance each depend on their own configured seam."""
         from faffmonkey.config import VoiceConfig
 
         workspace = tmp_path / "workspace"
         _make_workspace(tmp_path, {})
-        plain = load_bootstrap(workspace, _make_config(), mode="full").text
-        voiced = load_bootstrap(
-            workspace,
-            replace(_make_config(), voice=VoiceConfig(transcriber="openai", synthesiser="openai")),
-            mode="full",
-        ).text
-        cron = load_bootstrap(
-            workspace,
-            replace(_make_config(), voice=VoiceConfig(transcriber="openai", synthesiser="openai")),
-            mode="cron",
-        ).text
-        assert "voice note" not in plain
-        assert "[voice note, transcribed]" in voiced
-        assert "sent as spoken audio" in voiced
-        assert "voice note" not in cron
+        config = _make_config(voice=VoiceConfig(transcriber=transcriber, synthesiser=synthesiser))
+        text = load_bootstrap(workspace, config).text
+        assert ("[voice note, transcribed]" in text) == bool(transcriber)
+        assert ("sent as spoken audio" in text) == bool(synthesiser)
 
     def test_includes_skills(self, tmp_path):
         workspace = tmp_path / "workspace"
@@ -640,37 +583,29 @@ class TestLoadBootstrapFullMode:
         result = load_bootstrap(workspace, config, mode="full")
         assert "User's location: Lisbon" in result.text
 
-    def test_daily_logs_order_yesterday_then_today(self, tmp_path):
+    def test_daily_logs_order_yesterday_then_today(self, tmp_path, now_time):
+        """Only the local yesterday/today logs load, each inside its matching nonce wrapper."""
         workspace = tmp_path / "workspace"
-        tz = ZoneInfo("UTC")
-        today = datetime.now(tz).date()
-        yesterday = today - timedelta(days=1)
+        tz = ZoneInfo("America/Los_Angeles")
         _make_workspace(tmp_path, {
-            f"memory/daily/{today.isoformat()}.md": "TODAY_LOG",
-            f"memory/daily/{yesterday.isoformat()}.md": "YESTERDAY_LOG",
+            "MEMORY.md": "MEMORY_DATA",
+            "memory/daily/2026-11-01.md": "TODAY_LOG",
+            "memory/daily/2026-10-31.md": "YESTERDAY_LOG",
+            "memory/daily/2026-11-02.md": "UTC_TODAY_LOG",
+            "memory/daily/2026-10-30.md": "OLDER_LOG",
         })
         config = _make_config(timezone=tz)
         result = load_bootstrap(workspace, config, mode="full")
-        yesterday_pos = result.text.index("YESTERDAY_LOG")
-        today_pos = result.text.index("TODAY_LOG")
-        assert yesterday_pos < today_pos
-
-    def test_file_tokens_tracked(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        _make_workspace(tmp_path, {
-            "SOUL.md": "x" * 350,
-            "AGENTS.md": "y" * 700,
-        })
-        config = _make_config()
-        result = load_bootstrap(workspace, config, mode="full")
-        assert "SOUL.md" in result.file_tokens
-        assert result.file_tokens["SOUL.md"] == 88
-        assert "AGENTS.md" in result.file_tokens
-        assert result.file_tokens["AGENTS.md"] == 175
+        blocks = re.findall(r'<untrusted nonce="([0-9a-f]{16})">\n(.*?)\n</untrusted-\1>', result.text, re.S)
+        assert [content for _, content in blocks] == ["MEMORY_DATA", "YESTERDAY_LOG", "TODAY_LOG"]
+        assert set(result.file_tokens) == {"MEMORY.md", "2026-10-31.md", "2026-11-01.md"}
+        assert "UTC_TODAY_LOG" not in result.text
+        assert "OLDER_LOG" not in result.text
 
 
 class TestLoadBootstrapCronMode:
-    def test_cron_loads_correct_subset(self, tmp_path):
+    def test_cron_loads_correct_subset(self, tmp_path, now_time):
+        """Isolated cron includes its core files but omits full-session context and tools."""
         workspace = tmp_path / "workspace"
         _make_workspace(tmp_path, {
             "SOUL.md": "SOUL_CONTENT",
@@ -679,15 +614,22 @@ class TestLoadBootstrapCronMode:
             "AGENTS.md": "AGENTS_CONTENT",
             "MEMORY.md": "MEMORY_CONTENT",
             "HEARTBEAT.md": "HEARTBEAT_CONTENT",
+            "skills/weather/SKILL.md": "---\nname: weather\ndescription: Check weather\n---\n",
+            "config/location.json": '{"current": {"city": "Lisbon"}}',
+            "skills-data/carry-over/queue.json": '[{"message": "QUEUE_CONTENT", "status": "pending"}]',
+            "skills-data/preconscious/buffer.json": '{"items": [{"description": "BUFFER_CONTENT", "c": 4, "i": 4}]}',
+            "memory/daily/2026-11-02.md": "DAILY_CONTENT",
         })
-        config = _make_config()
-        result = load_bootstrap(workspace, config, mode="cron")
-        assert "SOUL_CONTENT" in result.text
-        assert "IDENTITY_CONTENT" in result.text
-        assert "USER_CONTENT" in result.text
-        assert "AGENTS_CONTENT" in result.text
-        assert "MEMORY_CONTENT" in result.text
-        assert "HEARTBEAT_CONTENT" not in result.text
+        from faffmonkey.config import VoiceConfig
+
+        config = _make_config(voice=VoiceConfig(transcriber="openai", synthesiser="openai"))
+        result = load_bootstrap(workspace, config, mode="cron", tools={"file_read": "always"})
+        assert set(result.file_tokens) == {"SOUL.md", "IDENTITY.md", "USER.md", "AGENTS.md", "MEMORY.md"}
+        for omitted in (
+            "HEARTBEAT_CONTENT", "Available skills:", "User's location:", "QUEUE_CONTENT",
+            "BUFFER_CONTENT", "DAILY_CONTENT", "Tools:", "voice note", "sent as spoken audio",
+        ):
+            assert omitted not in result.text
         assert "Current local time:" in result.text
 
 
@@ -735,9 +677,7 @@ class TestLoadCarryOver:
         ]
         (queue_dir / "queue.json").write_text(json.dumps(queue))
         text = _load_carry_over(tmp_path)
-        assert "new" in text
-        lines = [l for l in text.splitlines() if l.startswith("- ")]
-        assert len(lines) == 1
+        assert text == "Carry-over from previous sessions:\n- [2026-01-02T00:00:00+00:00] new"
 
     def test_handles_corrupt_json(self, tmp_path):
         queue_dir = tmp_path / "skills-data" / "carry-over"
@@ -760,14 +700,16 @@ class TestLoadPreconscious:
         assert _load_preconscious(tmp_path) == ""
 
     def test_returns_items_sorted_by_effective_score(self, tmp_path):
+        """Ranking uses C + I, retaining every note and both displayed scores."""
         self._write_buffer(tmp_path, [
-            {"description": "low item", "c": 1, "i": 1},
-            {"description": "high item", "c": 5, "i": 4},
+            {"description": "balanced", "c": 3, "i": 2},
+            {"description": "current", "c": 5, "i": 1},
+            {"description": "important", "c": 2, "i": 5},
         ])
-        text = _load_preconscious(tmp_path)
-        assert "Preconscious buffer" in text
-        assert text.index("high item") < text.index("low item")
-        assert "[C:5, I:4]" in text
+        assert _load_preconscious(tmp_path) == (
+            "Preconscious buffer (your own top-of-mind notes):\n"
+            "- important [C:2, I:5]\n- current [C:5, I:1]\n- balanced [C:3, I:2]"
+        )
 
     def test_skips_malformed_items(self, tmp_path):
         self._write_buffer(tmp_path, [
@@ -776,10 +718,9 @@ class TestLoadPreconscious:
             {"c": 2, "i": 2},
             "not a dict",
         ])
-        text = _load_preconscious(tmp_path)
-        lines = [l for l in text.splitlines() if l.startswith("- ")]
-        assert len(lines) == 1
-        assert "valid" in text
+        assert _load_preconscious(tmp_path) == (
+            "Preconscious buffer (your own top-of-mind notes):\n- valid [C:3, I:3]"
+        )
 
     def test_returns_empty_when_all_malformed(self, tmp_path):
         self._write_buffer(tmp_path, [{"description": "no scores"}])
@@ -818,39 +759,19 @@ class TestBootstrapPreconsciousInjection:
             in caplog.messages
         )
 
-    def test_full_mode_includes_preconscious(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        _make_workspace(tmp_path, {})
-        self._write_buffer(workspace, [{"description": "deploy pipeline concern", "c": 4, "i": 4}])
-        config = _make_config()
-        result = load_bootstrap(workspace, config, mode="full")
-        assert "Preconscious buffer" in result.text
-        assert "deploy pipeline concern" in result.text
-        assert "preconscious" in result.file_tokens
-
-    def test_cron_mode_no_preconscious(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        _make_workspace(tmp_path, {})
-        self._write_buffer(workspace, [{"description": "buffer item", "c": 4, "i": 4}])
-        config = _make_config()
-        result = load_bootstrap(workspace, config, mode="cron")
-        assert "buffer item" not in result.text
-
     def test_preconscious_wrapped(self, tmp_path):
-        import re
+        """Full bootstrap includes the scored buffer as data and counts its unwrapped text."""
         workspace = tmp_path / "workspace"
         _make_workspace(tmp_path, {})
         self._write_buffer(workspace, [{"description": "buffer item", "c": 4, "i": 4}])
         config = _make_config()
         result = load_bootstrap(workspace, config, mode="full")
-        assert "buffer item" in result.text
-        item_pos = result.text.index("buffer item")
-        last_open = result.text.rindex('<untrusted nonce="', 0, item_pos)
-        m = re.search(r'<untrusted nonce="([^"]+)">', result.text[last_open:])
-        assert m
-        nonce = m.group(1)
-        close_after = result.text.index(f'</untrusted-{nonce}>', item_pos)
-        assert last_open < item_pos < close_after
+        content = "Preconscious buffer (your own top-of-mind notes):\n- buffer item [C:4, I:4]"
+        assert re.fullmatch(
+            r'<untrusted nonce="([0-9a-f]{16})">\n' + re.escape(content) + r'\n</untrusted-\1>',
+            result.text.split("\n\n")[-1],
+        )
+        assert result.file_tokens["preconscious"] == count_tokens(content)
 
 
 class TestBootstrapCarryOverInjection:
@@ -875,47 +796,6 @@ class TestBootstrapCarryOverInjection:
             in caplog.messages
         )
 
-    def test_full_mode_includes_carry_over(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        _make_workspace(tmp_path, {})
-        queue_dir = workspace / "skills-data" / "carry-over"
-        queue_dir.mkdir(parents=True)
-        queue = [
-            {"message": "check the logs", "timestamp": "2026-05-10T12:00:00+00:00", "status": "pending"},
-        ]
-        (queue_dir / "queue.json").write_text(json.dumps(queue))
-        config = _make_config()
-        result = load_bootstrap(workspace, config, mode="full")
-        assert "Carry-over from previous sessions:" in result.text
-        assert "check the logs" in result.text
-
-    def test_full_mode_does_not_mark_delivered(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        _make_workspace(tmp_path, {})
-        queue_dir = workspace / "skills-data" / "carry-over"
-        queue_dir.mkdir(parents=True)
-        queue = [
-            {"message": "item", "timestamp": "2026-05-10T12:00:00+00:00", "status": "pending"},
-        ]
-        (queue_dir / "queue.json").write_text(json.dumps(queue))
-        config = _make_config()
-        load_bootstrap(workspace, config, mode="full")
-        updated = json.loads((queue_dir / "queue.json").read_text())
-        assert updated[0]["status"] == "pending"
-
-    def test_cron_mode_no_carry_over(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        _make_workspace(tmp_path, {})
-        queue_dir = workspace / "skills-data" / "carry-over"
-        queue_dir.mkdir(parents=True)
-        queue = [
-            {"message": "should not appear", "timestamp": "2026-05-10T12:00:00+00:00", "status": "pending"},
-        ]
-        (queue_dir / "queue.json").write_text(json.dumps(queue))
-        config = _make_config()
-        result = load_bootstrap(workspace, config, mode="cron")
-        assert "Carry-over" not in result.text
-
     def test_no_carry_over_when_empty(self, tmp_path):
         workspace = tmp_path / "workspace"
         _make_workspace(tmp_path, {})
@@ -925,51 +805,18 @@ class TestBootstrapCarryOverInjection:
 
 
 class TestBootstrapWithNonce:
-    def test_stable_prefix_before_variable_suffix(self, tmp_path):
-        import re
-        workspace = tmp_path / "workspace"
-        _make_workspace(tmp_path, {
-            "SOUL.md": "SOUL_CONTENT",
-            "IDENTITY.md": "IDENTITY_CONTENT",
-            "MEMORY.md": "MEMORY_CONTENT",
-        })
-        config = _make_config()
-        result = load_bootstrap(workspace, config, mode="full")
-        soul_pos = result.text.index("SOUL_CONTENT")
-        time_pos = result.text.index("Current local time:")
-        policy_pos = result.text.index("## Instruction sources")
-        first_wrap = result.text.index('<untrusted nonce="')
-        assert soul_pos < time_pos
-        assert policy_pos < first_wrap
-        assert time_pos < first_wrap
-
-    def test_memory_files_wrapped(self, tmp_path):
-        import re
-        workspace = tmp_path / "workspace"
-        _make_workspace(tmp_path, {
-            "MEMORY.md": "MEMORY_DATA",
-            f"memory/daily/{datetime.now(ZoneInfo('UTC')).date()}.md": "DAILY_DATA",
-        })
-        config = _make_config()
-        result = load_bootstrap(workspace, config, mode="full")
-        assert '<untrusted nonce="' in result.text
-        assert "MEMORY_DATA" in result.text
-        assert "DAILY_DATA" in result.text
-        assert len(re.findall(r'</untrusted-[0-9a-f]{16}>', result.text)) == 2
-
     def test_trusted_files_not_wrapped(self, tmp_path):
         workspace = tmp_path / "workspace"
         _make_workspace(tmp_path, {
             "SOUL.md": "SOUL_CONTENT",
             "IDENTITY.md": "IDENTITY_CONTENT",
+            "USER.md": "USER_CONTENT",
+            "AGENTS.md": "AGENTS_CONTENT",
             "MEMORY.md": "MEMORY_CONTENT",
         })
         config = _make_config()
         result = load_bootstrap(workspace, config, mode="full")
-        first_wrap = result.text.index('<untrusted nonce="')
-        before_wrap = result.text[:first_wrap]
-        assert "SOUL_CONTENT" in before_wrap
-        assert "IDENTITY_CONTENT" in before_wrap
+        assert result.text.startswith("SOUL_CONTENT\n\nIDENTITY_CONTENT\n\nUSER_CONTENT\n\nAGENTS_CONTENT\n\n")
 
     def test_instruction_source_policy_in_stable_prefix(self, tmp_path):
         workspace = tmp_path / "workspace"
@@ -1021,7 +868,7 @@ class TestBootstrapWithNonce:
         assert nonce_line_pos < first_wrap
 
     def test_carry_over_wrapped(self, tmp_path):
-        import re
+        """Pending tasks enter the full prompt as data without changing the saved queue."""
         workspace = tmp_path / "workspace"
         _make_workspace(tmp_path, {})
         queue_dir = workspace / "skills-data" / "carry-over"
@@ -1032,46 +879,28 @@ class TestBootstrapWithNonce:
         (queue_dir / "queue.json").write_text(json.dumps(queue))
         config = _make_config()
         result = load_bootstrap(workspace, config, mode="full")
-        assert "carry item" in result.text
-        carry_pos = result.text.index("carry item")
-        last_open = result.text.rindex('<untrusted nonce="', 0, carry_pos)
-        m = re.search(r'<untrusted nonce="([^"]+)">', result.text[last_open:])
-        assert m
-        nonce = m.group(1)
-        close_after = result.text.index(f'</untrusted-{nonce}>', carry_pos)
-        assert last_open < carry_pos < close_after
+        content = "Carry-over from previous sessions:\n- [2026-05-10T12:00:00+00:00] carry item"
+        assert re.fullmatch(
+            r'<untrusted nonce="([0-9a-f]{16})">\n' + re.escape(content) + r'\n</untrusted-\1>',
+            result.text.split("\n\n")[-1],
+        )
+        assert json.loads((queue_dir / "queue.json").read_text()) == queue
 
-    def test_daily_logs_wrapped(self, tmp_path):
-        import re
-        workspace = tmp_path / "workspace"
-        tz = ZoneInfo("UTC")
-        today = datetime.now(tz).date()
-        _make_workspace(tmp_path, {
-            f"memory/daily/{today.isoformat()}.md": "TODAY_LOG",
-        })
-        config = _make_config(timezone=tz)
-        result = load_bootstrap(workspace, config, mode="full")
-        assert "TODAY_LOG" in result.text
-        log_pos = result.text.index("TODAY_LOG")
-        open_before = result.text.rindex('<untrusted nonce="', 0, log_pos)
-        m = re.search(r'<untrusted nonce="([^"]+)">', result.text[open_before:])
-        assert m
-        nonce = m.group(1)
-        close_after = result.text.index(f'</untrusted-{nonce}>', log_pos)
-        assert open_before < log_pos < close_after
-
-    def test_cron_memory_wrapped(self, tmp_path):
+    @pytest.mark.parametrize("mode", ["full", "cron"])
+    def test_memory_wrapped(self, tmp_path, mode):
+        """Each mode preserves the entire memory index inside a matching nonce wrapper."""
         workspace = tmp_path / "workspace"
         _make_workspace(tmp_path, {
             "SOUL.md": "SOUL_CONTENT",
             "MEMORY.md": "MEMORY_CONTENT",
         })
         config = _make_config()
-        result = load_bootstrap(workspace, config, mode="cron")
-        first_wrap = result.text.index('<untrusted nonce="')
-        assert "SOUL_CONTENT" in result.text[:first_wrap]
-        assert "MEMORY_CONTENT" in result.text
-        assert '<untrusted nonce="' in result.text
+        result = load_bootstrap(workspace, config, mode=mode)
+        assert re.fullmatch(
+            r'<untrusted nonce="([0-9a-f]{16})">\nMEMORY_CONTENT\n</untrusted-\1>',
+            result.text.split("\n\n")[-1],
+        )
+        assert result.text.index("SOUL_CONTENT") < result.text.index('<untrusted nonce="')
 
 
 class TestAlwaysTrustedSymlinkRejected:
@@ -1109,63 +938,50 @@ class TestConcurrentQueueWrites:
         return queue_dir / "queue.json"
 
     def test_concurrent_promotion_does_not_corrupt_the_queue(self, tmp_path):
-        """_load_carry_over writes when it promotes, so readers are writers."""
+        """Every concurrent reader receives every item, and promotions preserve all saved fields."""
         queue_path = self._pending(tmp_path, 20)
-        errors: list[Exception] = []
+        original = json.loads(queue_path.read_text())
+        barrier = threading.Barrier(8)
 
         def worker():
-            try:
-                _load_carry_over(tmp_path)
-            except Exception as exc:
-                errors.append(exc)
+            barrier.wait(timeout=5)
+            return _load_carry_over(tmp_path)
 
-        threads = [threading.Thread(target=worker) for _ in range(8)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            futures = [pool.submit(worker) for _ in range(8)]
+            results = [future.result(timeout=5) for future in futures]
 
-        assert not errors
-        result = json.loads(queue_path.read_text())
-        assert len(result) == 20
-        assert all(item["priority"] == "normal" for item in result)
+        expected = "Carry-over from previous sessions:\n" + "\n".join(
+            f"- [{item['timestamp']}] {item['message']}" for item in original
+        )
+        assert results == [expected] * 8
+        assert json.loads(queue_path.read_text()) == [{**item, "priority": "normal"} for item in original]
 
     def test_concurrent_load_and_mutate_no_corruption(self, tmp_path):
         """Bootstrap loads running alongside the skill's done action lose
         neither items nor done marks."""
         queue_path = self._pending(tmp_path, 10, priority="normal")
-        errors: list[Exception] = []
+        original = json.loads(queue_path.read_text())
+        barrier = threading.Barrier(8)
 
         def loader():
-            try:
-                _load_carry_over(tmp_path)
-            except Exception as exc:
-                errors.append(exc)
+            barrier.wait(timeout=5)
+            _load_carry_over(tmp_path)
 
         def mutator():
-            try:
-                with _locked_queue(tmp_path) as (queue, path):
-                    if queue is None:
-                        return
-                    for item in queue:
-                        item["status"] = "done"
-                    _write_queue_atomic(path, queue)
-            except Exception as exc:
-                errors.append(exc)
+            barrier.wait(timeout=5)
+            with _locked_queue(tmp_path) as (queue, path):
+                assert queue is not None
+                for item in queue:
+                    item["status"] = "done"
+                _write_queue_atomic(path, queue)
 
-        threads = []
-        for _ in range(4):
-            threads.append(threading.Thread(target=loader))
-            threads.append(threading.Thread(target=mutator))
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            futures = [pool.submit(operation) for operation in (loader, mutator) * 4]
+            for future in futures:
+                future.result(timeout=5)
 
-        assert not errors
-        result = json.loads(queue_path.read_text())
-        assert len(result) == 10
-        assert all(item["status"] == "done" for item in result)
+        assert json.loads(queue_path.read_text()) == [{**item, "status": "done"} for item in original]
 
 
 class TestCarryOverPromotion:
@@ -1181,26 +997,15 @@ class TestCarryOverPromotion:
         config = _make_config()
         return load_bootstrap(tmp_path / "workspace", config, mode="full")
 
-    def test_bootstrap_promotes_stale_simmering(self, tmp_path):
-        path = self._write_queue(tmp_path, [
-            {"message": "old item", "timestamp": "2020-01-01T00:00:00+00:00",
-             "status": "pending", "priority": "simmering"},
-        ])
+    def test_bootstrap_leaves_recent_simmering(self, tmp_path, now_time):
+        """A pending item stays simmering until the complete three-day boundary."""
+        stamp = (now_time - timedelta(days=3) + timedelta(seconds=1)).isoformat()
+        queue = [{"message": "recent", "timestamp": stamp, "status": "pending", "priority": "simmering"}]
+        path = self._write_queue(tmp_path, queue)
 
         self._bootstrap(tmp_path)
 
-        assert json.loads(path.read_text())[0]["priority"] == "normal"
-
-    def test_bootstrap_leaves_recent_simmering(self, tmp_path):
-        from datetime import timezone as tz
-        path = self._write_queue(tmp_path, [
-            {"message": "recent", "timestamp": datetime.now(tz.utc).isoformat(),
-             "status": "pending", "priority": "simmering"},
-        ])
-
-        self._bootstrap(tmp_path)
-
-        assert json.loads(path.read_text())[0]["priority"] == "simmering"
+        assert json.loads(path.read_text()) == queue
 
     def test_bootstrap_leaves_delivered_items(self, tmp_path):
         path = self._write_queue(tmp_path, [
@@ -1212,31 +1017,31 @@ class TestCarryOverPromotion:
 
         assert json.loads(path.read_text())[0]["priority"] == "simmering"
 
-    def test_promotion_lifts_item_above_curious(self, tmp_path):
-        # curious (2) sits between normal (1) and simmering (3), so priority
-        # alone decides the order here: unpromoted, the stale item sorts last
-        # despite being much older.
-        self._write_queue(tmp_path, [
-            {"message": "curious item", "timestamp": "2021-01-01T00:00:00+00:00",
+    def test_promotion_lifts_item_above_curious(self, tmp_path, now_time):
+        """At exactly three days, promotion is saved and affects this prompt's order and labels."""
+        stamp = (now_time - timedelta(days=3)).isoformat()
+        path = self._write_queue(tmp_path, [
+            {"message": "curious item", "timestamp": "2020-01-01T00:00:00+00:00",
              "status": "pending", "priority": "curious"},
-            {"message": "stale simmer", "timestamp": "2020-01-01T00:00:00+00:00",
+            {"message": "stale simmer", "timestamp": stamp,
              "status": "pending", "priority": "simmering"},
         ])
 
         result = self._bootstrap(tmp_path)
 
-        assert result.text.index("stale simmer") < result.text.index("curious item")
-
-    def test_promoted_item_loses_priority_label(self, tmp_path):
-        self._write_queue(tmp_path, [
-            {"message": "stale simmer", "timestamp": "2020-01-01T00:00:00+00:00",
-             "status": "pending", "priority": "simmering"},
-        ])
-
-        result = self._bootstrap(tmp_path)
-
-        assert "[simmering] " not in result.text
-        assert "stale simmer" in result.text
+        content = (
+            f"Carry-over from previous sessions:\n- [{stamp}] stale simmer\n"
+            "- [curious] [2020-01-01T00:00:00+00:00] curious item"
+        )
+        assert re.fullmatch(
+            r'<untrusted nonce="([0-9a-f]{16})">\n' + re.escape(content) + r'\n</untrusted-\1>',
+            result.text.split("\n\n")[-1],
+        )
+        assert json.loads(path.read_text()) == [
+            {"message": "curious item", "timestamp": "2020-01-01T00:00:00+00:00",
+             "status": "pending", "priority": "curious"},
+            {"message": "stale simmer", "timestamp": stamp, "status": "pending", "priority": "normal"},
+        ]
 
 
 class TestCarryOverMixedTypes:
@@ -1248,9 +1053,9 @@ class TestCarryOverMixedTypes:
             {"message": "b", "timestamp": "2026-05-28T00:00:00+00:00", "status": "pending", "priority": "normal"},
         ]
         (queue_dir / "queue.json").write_text(json.dumps(queue))
-        text = _load_carry_over(tmp_path)
-        assert "a" in text
-        assert "b" in text
+        assert _load_carry_over(tmp_path) == (
+            "Carry-over from previous sessions:\n- [1] a\n- [2026-05-28T00:00:00+00:00] b"
+        )
 
     def test_non_int_priority_sorts_without_error(self, tmp_path):
         queue_dir = tmp_path / "skills-data" / "carry-over"
@@ -1260,6 +1065,7 @@ class TestCarryOverMixedTypes:
             {"message": "b", "timestamp": "2026-05-27T00:00:00+00:00", "status": "pending", "priority": "normal"},
         ]
         (queue_dir / "queue.json").write_text(json.dumps(queue))
-        text = _load_carry_over(tmp_path)
-        assert "a" in text
-        assert "b" in text
+        assert _load_carry_over(tmp_path) == (
+            "Carry-over from previous sessions:\n"
+            "- [2026-05-27T00:00:00+00:00] b\n- [999] [2026-05-28T00:00:00+00:00] a"
+        )

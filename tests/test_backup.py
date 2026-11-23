@@ -27,9 +27,11 @@ class TestBackup:
         assert len(tarballs) == 1
         assert tarballs[0].name == "20260514T123456.123456Z.tar.gz"
 
+        assert list(backups_dir.iterdir()) == tarballs
+        assert stat.S_IMODE(backups_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE(tarballs[0].stat().st_mode) == 0o600
         with tarfile.open(tarballs[0], "r:gz") as tar:
-            names = tar.getnames()
-            assert "state/config.json" in names
+            assert tar.extractfile("state/config.json").read() == b'{"test": true}'
 
     def test_includes_sqlite_backup(self, tmp_path, capsys):
         state_dir = tmp_path / "state"
@@ -38,65 +40,33 @@ class TestBackup:
 
         db_path = state_dir / "sessions.db"
         conn = sqlite3.connect(str(db_path))
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("CREATE TABLE test_data (id INTEGER, value TEXT)")
         conn.execute("INSERT INTO test_data VALUES (1, 'hello')")
         conn.commit()
-        conn.close()
 
-        result = run_backup(tmp_path)
-        assert result == 0
+        try:
+            assert run_backup(tmp_path) == 0
 
-        tarballs = list((tmp_path / "backups").glob("*.tar.gz"))
-        with tarfile.open(tarballs[0], "r:gz") as tar:
-            assert "state/sessions.db" in tar.getnames()
-            tar.extractall(tmp_path / "extract")
+            tarballs = list((tmp_path / "backups").glob("*.tar.gz"))
+            assert len(tarballs) == 1
+            with tarfile.open(tarballs[0], "r:gz") as tar:
+                assert "state/sessions.db-wal" not in tar.getnames()
+                assert "state/sessions.db-shm" not in tar.getnames()
+                tar.extractall(tmp_path / "extract", filter="data")
 
-        restored = sqlite3.connect(str(tmp_path / "extract" / "state" / "sessions.db"))
-        row = restored.execute("SELECT value FROM test_data WHERE id = 1").fetchone()
-        restored.close()
-        assert row[0] == "hello"
-
-    def test_covers_the_whole_data_root(self, tmp_path, capsys):
-        """A backup of state/ alone restores config and history and none of
-        the agent's memory."""
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text("{}")
-        workspace = tmp_path / "workspace"
-        (workspace / "memory").mkdir(parents=True)
-        (workspace / "memory" / "note.md").write_text("irreplaceable")
-        (tmp_path / "extensions").mkdir()
-        (tmp_path / "extensions" / "channel_x.py").write_text("# ext")
-        (tmp_path / "requirements.extra.txt").write_text("somepkg==1\n")
-
-        assert run_backup(tmp_path) == 0
-
-        tarballs = list((tmp_path / "backups").glob("*.tar.gz"))
-        with tarfile.open(tarballs[0], "r:gz") as tar:
-            names = tar.getnames()
-        assert "workspace/memory/note.md" in names
-        assert "extensions/channel_x.py" in names
-        assert "requirements.extra.txt" in names
+            restored = sqlite3.connect(tmp_path / "extract" / "state" / "sessions.db")
+            try:
+                assert restored.execute("SELECT * FROM test_data").fetchall() == [(1, "hello")]
+                assert restored.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+            finally:
+                restored.close()
+        finally:
+            conn.close()
 
     def test_no_state_dir(self, tmp_path, capsys):
         result = run_backup(tmp_path)
         assert result == 1
-
-    def test_tarball_permissions(self, tmp_path, capsys):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text("{}")
-
-        run_backup(tmp_path)
-
-        backups_dir = tmp_path / "backups"
-        tarballs = list(backups_dir.glob("*.tar.gz"))
-        assert len(tarballs) == 1
-        mode = tarballs[0].stat().st_mode & 0o777
-        assert mode == 0o600
-
-        dir_mode = backups_dir.stat().st_mode & 0o777
-        assert dir_mode == 0o700
 
     def test_tarball_created_with_0600_no_window(self, tmp_path, capsys):
         state_dir = tmp_path / "state"
@@ -132,7 +102,7 @@ class TestBackup:
             original_mkdir(self, *args, **kwargs)
             backups_dir = tmp_path / "backups"
             if self.parent == backups_dir:
-                dirs_created.append((self, kwargs.get("mode", None)))
+                dirs_created.append((self, stat.S_IMODE(self.stat().st_mode)))
 
         with patch.object(Path, "mkdir", capturing_mkdir):
             tar_path = snapshot_data(tmp_path, tmp_path / "backups", prefix=prefix)
@@ -143,32 +113,20 @@ class TestBackup:
         assert staging.name == tar_path.name.removesuffix(".tar.gz")
         assert staging.name.startswith(prefix)
 
-    def test_no_staging_dir_left(self, tmp_path, capsys):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text("{}")
-
-        run_backup(tmp_path)
-
-        backups_dir = tmp_path / "backups"
-        entries = list(backups_dir.iterdir())
-        for entry in entries:
-            assert entry.suffix == ".gz"
-
 
 @pytest.mark.parametrize(
-    ("link_name", "target_kind"),
+    ("link_name", "target_name"),
     [
-        pytest.param("workspace/notes/deep/x", "file", id="workspace-file"),
-        pytest.param("workspace/notes/deep/x", "directory", id="workspace-directory"),
-        pytest.param("state/logs/deep/x", "file", id="state-file"),
-        pytest.param("extensions/package/deep/x", "file", id="extensions-file"),
-        pytest.param("workspace/notes/deep/x", "dangling", id="workspace-dangling"),
-        pytest.param("workspace/notes/deep/x", "loop", id="workspace-loop"),
+        pytest.param("workspace/notes/deep/x", "host-only/secret.txt", id="workspace-file"),
+        pytest.param("workspace/notes/deep/x", "host-only", id="workspace-directory"),
+        pytest.param("state/logs/deep/x", "host-only/secret.txt", id="state-file"),
+        pytest.param("extensions/package/deep/x", "host-only/secret.txt", id="extensions-file"),
+        pytest.param("workspace/notes/deep/x", "host-only/missing", id="workspace-dangling"),
+        pytest.param("workspace/notes/deep/x", "data/workspace/notes/deep", id="workspace-loop"),
     ],
 )
 def test_snapshot_skips_symlinks_and_restores(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], link_name: str, target_kind: str,
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], link_name: str, target_name: str,
 ) -> None:
     """Snapshots contain only files and directories inside the data root and restore."""
     root = tmp_path / "data"
@@ -185,31 +143,24 @@ def test_snapshot_skips_symlinks_and_restores(
     link.parent.mkdir(parents=True)
     regular = link.with_name("regular.txt")
     regular.write_text("inside the data root")
-    target = secret
-    if target_kind == "directory":
-        target = outside
-    elif target_kind == "dangling":
-        target = outside / "missing"
-    elif target_kind == "loop":
-        target = link.parent
-    link.symlink_to(target, target_is_directory=target_kind in {"directory", "loop"})
+    link.symlink_to(tmp_path / target_name)
 
     tar_path = snapshot_data(root, root / "backups")
 
     with tarfile.open(tar_path, "r:gz") as tar:
         members = tar.getmembers()
         assert all(member.isfile() or member.isdir() for member in members)
-        assert not any(member.issym() or member.islnk() for member in members)
         assert not any(
             member.name == link_name or member.name.startswith(f"{link_name}/")
             for member in members
         )
         assert regular.relative_to(root).as_posix() in tar.getnames()
         assert "state/config.json" in tar.getnames()
-        for member in members:
-            if member.isfile():
-                with tar.extractfile(member) as content:
-                    assert marker not in content.read()
+        files = [member for member in members if member.isfile()]
+        assert files
+        for member in files:
+            with tar.extractfile(member) as content:
+                assert marker not in content.read()
     assert f"  skipped symlink: {link_name}" in capsys.readouterr().out.splitlines()
 
     assert run_restore(root, tar_path.name) == 0
@@ -218,8 +169,10 @@ def test_snapshot_skips_symlinks_and_restores(
     assert secret.read_bytes() == marker
 
 
-@pytest.mark.parametrize("directory", ["state/logs", "workspace/notes", "extensions/package"])
-def test_snapshot_preserves_cache_exclusions(tmp_path: Path, directory: str) -> None:
+@pytest.mark.parametrize(("directory", "included"), [
+    ("state/logs", True), ("workspace/notes", False), ("extensions/package", False),
+])
+def test_snapshot_preserves_cache_exclusions(tmp_path: Path, directory: str, included: bool) -> None:
     """Only workspace and extension bytecode caches are excluded from snapshots."""
     (tmp_path / "state").mkdir()
     cache = tmp_path / directory / "__pycache__" / "module.pyc"
@@ -229,7 +182,7 @@ def test_snapshot_preserves_cache_exclusions(tmp_path: Path, directory: str) -> 
     tar_path = snapshot_data(tmp_path, tmp_path / "backups")
 
     with tarfile.open(tar_path, "r:gz") as tar:
-        assert (cache.relative_to(tmp_path).as_posix() in tar.getnames()) == directory.startswith("state/")
+        assert (cache.relative_to(tmp_path).as_posix() in tar.getnames()) is included
 
 
 class TestUnownedBackupsDir:
@@ -237,11 +190,8 @@ class TestUnownedBackupsDir:
     that has to surface as a message, not a traceback."""
 
     def test_explains_ownership_and_the_fix(self, tmp_path):
-        import pytest
-        if os.geteuid() == 0:
-            pytest.skip("root ignores directory modes")
         backups_dir = tmp_path / "backups"
-        backups_dir.mkdir(mode=0o500)
+        backups_dir.mkdir()
         # A mode we can change is not the failure; make chmod itself fail
         # the way it does on a directory another user owns.
         with patch("faffmonkey.cli.backup.os.chmod", side_effect=PermissionError(1, "Operation not permitted")):
@@ -261,21 +211,24 @@ class TestSnapshotCollision:
         (state_dir / "config.json").write_text("{}")
         backups_dir = tmp_path / "backups"
 
-        first = snapshot_data(tmp_path, backups_dir)
-        second = snapshot_data(tmp_path, backups_dir)
+        with patch("faffmonkey.cli.backup.datetime") as clock:
+            clock.now.side_effect = [
+                datetime(2026, 5, 14, 12, 0, 0, 1, tzinfo=timezone.utc),
+                datetime(2026, 5, 14, 12, 0, 0, 2, tzinfo=timezone.utc),
+            ]
+            first = snapshot_data(tmp_path, backups_dir)
+            (state_dir / "config.json").write_text('{"second": true}')
+            second = snapshot_data(tmp_path, backups_dir)
 
-        assert first != second
-        assert len(list(backups_dir.glob("*.tar.gz"))) == 2
+        assert set(backups_dir.iterdir()) == {first, second}
+        with tarfile.open(first, "r:gz") as tar:
+            assert tar.extractfile("state/config.json").read() == b"{}"
+        with tarfile.open(second, "r:gz") as tar:
+            assert tar.extractfile("state/config.json").read() == b'{"second": true}'
 
 
 class TestRestore:
-    """A restore has to return the data root to the backed-up point in time.
-
-    extractall over the existing tree would make it a merge: anything absent
-    from the tarball survives, so a pre-cron backup leaves cron-state.json
-    in place and the scheduler honours backoff for jobs the restored config
-    does not contain.
-    """
+    """Restore replaces current data with the snapshot and preserves safety copies."""
 
     def _snapshot(self, tmp_path) -> str:
         assert run_backup(tmp_path) == 0
@@ -301,17 +254,21 @@ class TestRestore:
         assert not (state_dir / "logs").exists()
 
     def test_workspace_round_trips(self, tmp_path, capsys):
-        """Memory files are the irreplaceable loss, so the backup must
-        contain them."""
+        """Workspace, extensions and extra requirements return to their saved state."""
         state_dir = tmp_path / "state"
         state_dir.mkdir()
         (state_dir / "config.json").write_text("{}")
         workspace = tmp_path / "workspace"
         (workspace / "memory").mkdir(parents=True)
         (workspace / "memory" / "note.md").write_text("irreplaceable")
+        (tmp_path / "extensions").mkdir()
+        extension = tmp_path / "extensions" / "channel_x.py"
+        extension.write_text("# saved extension\n")
         (tmp_path / "requirements.extra.txt").write_text("somepkg==1\n")
         name = self._snapshot(tmp_path)
 
+        extension.write_text("# changed extension\n")
+        (tmp_path / "extensions" / "stray.py").write_text("# extra\n")
         (workspace / "memory" / "note.md").unlink()
         (workspace / "stray.md").write_text("post-snapshot file")
         (tmp_path / "requirements.extra.txt").unlink()
@@ -320,6 +277,8 @@ class TestRestore:
 
         assert (workspace / "memory" / "note.md").read_text() == "irreplaceable"
         assert not (workspace / "stray.md").exists()
+        assert extension.read_text() == "# saved extension\n"
+        assert not (tmp_path / "extensions" / "stray.py").exists()
         assert (tmp_path / "requirements.extra.txt").read_text() == "somepkg==1\n"
 
     @pytest.mark.parametrize("prefix", ["", "update-", "pre-restore-"])
@@ -381,6 +340,7 @@ class TestRestore:
         assert run_restore(tmp_path, "hostile.tar.gz", force=True) == 1
         # The clear must not run before the archive is known good.
         assert (state_dir / "config.json").read_text() == '{"keep": true}'
+        assert not (tmp_path / "escaped.json").exists()
 
     def test_unexpected_top_level_member_rejected(self, tmp_path, capsys):
         state_dir = tmp_path / "state"

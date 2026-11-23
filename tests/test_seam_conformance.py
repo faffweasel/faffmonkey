@@ -4,10 +4,6 @@ Runtime Protocol checks inspect member presence rather than signatures,
 so a send() method with no arguments can still pass a Channel check.
 This module compares method parameters for built-in, noop and contrib
 implementations and the test fakes.
-
-Protocol checks use getattr_static, so a bare MagicMock's dynamically
-created attributes do not satisfy them. A mock with a suitable spec can
-pass member checks without proving signature compatibility.
 """
 
 from __future__ import annotations
@@ -30,7 +26,7 @@ from faffmonkey.seams.provider_openai_compat import OpenAICompatProvider
 from faffmonkey.seams.search_provider import NoopSearchProvider, SearchProvider
 from faffmonkey.seams.synthesiser import NoopSynthesiser, Synthesiser
 from faffmonkey.seams.transcriber import NoopTranscriber, Transcriber
-from faffmonkey.types import InboundMessage, OutboundMessage
+from faffmonkey.types import InboundMessage
 from faffmonkey.wiring import _import_class, _validate_protocol
 
 from tests.fakes import (
@@ -40,11 +36,6 @@ from tests.fakes import (
     FakeTranscriber,
 )
 from tests.faux_provider import FauxProvider
-
-_VAR_KINDS = (
-    inspect.Parameter.VAR_POSITIONAL,
-    inspect.Parameter.VAR_KEYWORD,
-)
 
 
 def protocol_methods(protocol: type) -> list[str]:
@@ -63,7 +54,7 @@ def _params(func: object) -> list[inspect.Parameter]:
 
 
 def signature_problems(protocol: type, impl: type) -> list[str]:
-    """Every way impl fails to be substitutable for protocol."""
+    """Check positional and keyword calls, including omitted Protocol defaults."""
     problems: list[str] = []
 
     for name in protocol_methods(protocol):
@@ -73,35 +64,18 @@ def signature_problems(protocol: type, impl: type) -> list[str]:
             continue
 
         want = _params(getattr(protocol, name))
-        got = _params(impl_attr)
-
-        # *args/**kwargs accept anything, so there is nothing to compare.
-        if any(p.kind in _VAR_KINDS for p in got):
-            continue
-
-        want_names = [p.name for p in want]
-        got_names = [p.name for p in got]
-        if got_names[:len(want_names)] != want_names:
-            problems.append(
-                f"{name}: expected parameters {want_names}, got {got_names}"
-            )
-            continue
-
-        for extra in got[len(want):]:
-            if extra.default is inspect.Parameter.empty:
-                problems.append(
-                    f"{name}: extra required parameter {extra.name!r}"
-                )
-
-        # A Protocol default is part of the contract: callers omit it.
-        for want_p, got_p in zip(want, got):
-            if (
-                want_p.default is not inspect.Parameter.empty
-                and got_p.default is inspect.Parameter.empty
-            ):
-                problems.append(
-                    f"{name}: {got_p.name!r} must keep its default"
-                )
+        got = inspect.Signature(_params(impl_attr))
+        for omit_defaults in (False, True):
+            params = [p for p in want if not omit_defaults or p.default is inspect.Parameter.empty]
+            for keywords in (False, True):
+                args = [None for p in params if p.kind is inspect.Parameter.POSITIONAL_ONLY
+                        or (p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD and not keywords)]
+                kwargs = {p.name: None for p in params if p.kind is inspect.Parameter.KEYWORD_ONLY
+                          or (p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD and keywords)}
+                try:
+                    got.bind(*args, **kwargs)
+                except TypeError as error:
+                    problems.append(f"{name}: {error}")
 
     return problems
 
@@ -154,17 +128,10 @@ class TestChannelCompatibility:
         channel = FakeChannel()
         assert not hasattr(channel, "poll")
         _validate_protocol(channel, Channel, "channel(custom)")
-        assert not signature_problems(Channel, type(channel))
 
     def test_channel_with_legacy_poll_is_accepted(self) -> None:
         """An extension may keep methods outside the current Protocol."""
-        class LegacyChannel:
-            def start(self) -> None: ...
-            def stop(self) -> None: ...
-            def receive(self) -> InboundMessage | None: ...
-            def send(self, message: OutboundMessage) -> None: ...
-            def is_allowed(self, sender_id: str) -> bool: ...
-            def is_closed(self) -> bool: ...
+        class LegacyChannel(FakeChannel):
             def poll(self) -> InboundMessage | None: ...
 
         _validate_protocol(LegacyChannel(), Channel, "channel(legacy)")
@@ -175,43 +142,38 @@ class TestTheCheckActuallyCatchesThings:
     """Guards the guard. Each of these must be caught by signature_problems."""
 
     def test_missing_method_is_caught(self):
-        class NoReceive:
-            def start(self) -> None: ...
-            def stop(self) -> None: ...
-            def send(self, message) -> None: ...
-            def is_allowed(self, sender_id: str) -> bool: ...
-            def is_closed(self) -> bool: ...
+        class NoReceive(FakeChannel):
+            receive = None
 
         assert any("receive" in p for p in signature_problems(Channel, NoReceive))
 
     def test_wrong_arity_is_caught(self):
-        class SendTakesNothing:
-            def start(self) -> None: ...
-            def stop(self) -> None: ...
-            def receive(self): ...
+        class SendTakesNothing(FakeChannel):
             def send(self) -> None: ...
-            def is_allowed(self, sender_id: str) -> bool: ...
-            def is_closed(self) -> bool: ...
-
-        assert isinstance(SendTakesNothing(), Channel), (
-            "precondition: runtime_checkable is blind to this"
-        )
         assert any("send" in p for p in signature_problems(Channel, SendTakesNothing))
 
-    def test_dropped_default_is_caught(self):
-        class SearchNeedsMaxResults:
-            def search(self, query: str, max_results: int) -> list: ...
+    @pytest.mark.parametrize("method", [
+        pytest.param(lambda self, query, max_results: [], id="dropped-default"),
+        pytest.param(lambda self, query, **kwargs: [], id="kwargs-without-second-positional"),
+        pytest.param(lambda self, *args: [], id="args-without-keywords"),
+        pytest.param(lambda self, query, *, max_results=5: [], id="keyword-only"),
+        pytest.param(lambda self, query, max_results=5, /: [], id="positional-only"),
+        pytest.param(lambda self, query, max_results=5, *, extra: [], id="extra-required"),
+    ])
+    def test_incompatible_calls_are_caught(self, method):
+        """An extension must accept every argument form its Protocol permits."""
+        class Search:
+            search = method
 
-        assert isinstance(SearchNeedsMaxResults(), SearchProvider)
-        problems = signature_problems(SearchProvider, SearchNeedsMaxResults)
-        assert any("default" in p for p in problems)
+        assert any("search:" in p for p in signature_problems(SearchProvider, Search))
 
-    def test_a_specced_mock_satisfies_isinstance_but_not_this_check(self):
-        """The reason these fakes exist rather than more MagicMocks.
+    @pytest.mark.parametrize("method", [
+        pytest.param(lambda self, *args, **kwargs: [], id="variadic"),
+        pytest.param(lambda self, query, max_results=5, extra=None: [], id="optional-extra"),
+    ])
+    def test_compatible_extra_arguments_are_accepted(self, method):
+        """Additional optional arguments do not make an extension incompatible."""
+        class Search:
+            search = method
 
-        A bare mock fails isinstance on 3.12+, but spec= passes it, and
-        spec= only copies names.
-        """
-        assert not isinstance(MagicMock(), Channel)
-        assert isinstance(MagicMock(spec=Channel), Channel)
-        assert signature_problems(Channel, MagicMock)
+        assert signature_problems(SearchProvider, Search) == []

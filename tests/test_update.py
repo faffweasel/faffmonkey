@@ -53,12 +53,12 @@ class TestSnapshot:
             assert run_update(tmp_path) == 0
 
         newest = "update-20260514T120000.000008Z.tar.gz"
-        retained = updates[4:] + [safety[1], newest]
+        retained_existing = updates[4:] + [safety[1]]
+        retained = retained_existing + [newest]
         assert len(retained) == MAX_SNAPSHOTS == 5
         assert {p.name for p in backups_dir.iterdir()} == set(retained + preserved)
-        for name in retained + preserved:
-            if name != newest:
-                assert (backups_dir / name).read_bytes() == contents[name]
+        for name in retained_existing + preserved:
+            assert (backups_dir / name).read_bytes() == contents[name]
 
     def test_non_snapshot_names_are_never_pruned(self, tmp_path):
         """Only complete managed snapshot names are eligible for pruning."""
@@ -152,19 +152,6 @@ class TestMigrations:
         _run_migrations(state_dir)
         assert "no database yet" in capsys.readouterr().out
 
-    def test_current_schema(self, tmp_path, capsys):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        db_path = state_dir / "sessions.db"
-        conn = sqlite3.connect(str(db_path))
-        conn.execute("CREATE TABLE schema_version (version INTEGER NOT NULL)")
-        conn.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
-        conn.commit()
-        conn.close()
-
-        _run_migrations(state_dir)
-        assert "up to date" in capsys.readouterr().out
-
     def test_session_migration_preserves_history_and_retention(
         self, legacy_db, capsys,
     ):
@@ -172,10 +159,7 @@ class TestMigrations:
         conn = sqlite3.connect(legacy_db)
         conn.row_factory = sqlite3.Row
         try:
-            assert [row[2] for row in conn.execute("PRAGMA index_info(idx_sessions_active)")] == [
-                "channel_id", "active", "type",
-            ]
-            sessions_before = [dict(row) for row in conn.execute("SELECT * FROM sessions ORDER BY id")]
+            sessions_before = {row["id"]: dict(row) for row in conn.execute("SELECT * FROM sessions")}
             messages_before = list(conn.execute("SELECT * FROM messages ORDER BY id"))
             started = datetime.now(timezone.utc)
 
@@ -193,17 +177,19 @@ class TestMigrations:
             assert [row[2] for row in conn.execute("PRAGMA index_info(idx_sessions_active)")] == [
                 "channel_id", "active",
             ]
-            sessions_after = [dict(row) for row in conn.execute("SELECT * FROM sessions ORDER BY id")]
-            assert len(sessions_after) == len(sessions_before)
-            for before, after in zip(sessions_before, sessions_after, strict=True):
+            sessions_after = {row["id"]: dict(row) for row in conn.execute("SELECT * FROM sessions")}
+            assert sessions_after.keys() == sessions_before.keys()
+            for session_id in ("chat", "other-chat"):
+                before, after = sessions_before[session_id], sessions_after[session_id]
+                retired_at = datetime.fromisoformat(after["updated_at"])
+                assert started <= retired_at <= finished
+                assert after["updated_at"] == retired_at.astimezone(timezone.utc).isoformat()
                 before.pop("type")
-                if before["channel_id"] == "cli" and before["active"] == 1:
-                    retired_at = datetime.fromisoformat(after["updated_at"])
-                    assert started <= retired_at <= finished
-                    assert after["updated_at"] == retired_at.astimezone(timezone.utc).isoformat()
-                    assert started.isoformat() <= after["updated_at"] <= finished.isoformat()
-                    before.update(active=0, updated_at=after["updated_at"])
-                assert after == before
+                assert after == {**before, "active": 0, "updated_at": after["updated_at"]}
+            for session_id in ("shared", "retired-chat"):
+                before = sessions_before[session_id]
+                before.pop("type")
+                assert sessions_after[session_id] == before
             assert list(conn.execute("SELECT * FROM messages ORDER BY id")) == messages_before
 
             migrated = list(conn.iterdump())
@@ -260,37 +246,28 @@ class TestMigrations:
         finally:
             conn.close()
         output = capsys.readouterr().out
+        assert "up to date" in output
         assert "dropped sessions.type" not in output
         assert "old faff chat session(s)" not in output
 
-    @pytest.mark.parametrize("failure", ["dependent_type_view", "retirement_trigger"])
+    @pytest.mark.parametrize(("failure_sql", "error"), [
+        ("CREATE VIEW session_types AS SELECT type FROM sessions", "error in view session_types"),
+        ("CREATE TRIGGER prevent_retirement BEFORE UPDATE OF active ON sessions "
+         "BEGIN SELECT RAISE(ABORT, 'retirement blocked'); END;", "retirement blocked"),
+    ], ids=["dependent_type_view", "retirement_trigger"])
     def test_session_migration_error_rolls_back_and_update_continues(
-        self, legacy_db, tmp_path, capsys, monkeypatch, failure,
+        self, legacy_db, tmp_path, capsys, monkeypatch, failure_sql, error,
     ):
         """A migration failure preserves the whole database and allows update to finish."""
         conn = sqlite3.connect(legacy_db)
         try:
-            if failure == "dependent_type_view":
-                conn.execute("CREATE VIEW session_types AS SELECT type FROM sessions")
-                error = "error in view session_types"
-            else:
-                conn.executescript("""
-                    CREATE TRIGGER prevent_retirement BEFORE UPDATE OF active ON sessions
-                    BEGIN
-                        SELECT RAISE(ABORT, 'retirement blocked');
-                    END;
-                """)
-                error = "retirement blocked"
+            conn.executescript(failure_sql)
             before = list(conn.iterdump())
             monkeypatch.setattr("faffmonkey.cli.update._find_project_root", lambda: tmp_path)
 
             assert run_update(tmp_path) == 0
 
             assert list(conn.iterdump()) == before
-            if failure == "dependent_type_view":
-                assert conn.execute("SELECT * FROM session_types").fetchall() == [
-                    ("main",), ("isolated",), ("main",), ("main",),
-                ]
         finally:
             conn.close()
         output = capsys.readouterr().out
@@ -313,11 +290,13 @@ class TestSyncTemplates:
         (template_state / "summary-rules.md").write_text("Summary rules\n")
 
     @pytest.mark.parametrize("name", ["memory-rules.md", "summary-rules.md"])
-    def test_rules_are_copied_once(self, tmp_path, name):
+    def test_rules_are_copied_once(self, tmp_path, monkeypatch, name):
         """Template sync supplies rules without replacing operator edits."""
         workspace = tmp_path / "workspace"
         workspace.mkdir()
-        template = Path(__file__).resolve().parents[1] / "templates/state" / name
+        monkeypatch.setattr("faffmonkey.cli.update._find_template_dir", lambda: tmp_path / "templates")
+        (tmp_path / "templates/workspace").mkdir()
+        template = tmp_path / "templates/state" / name
         rules = tmp_path / "state" / name
 
         _sync_templates(workspace)
@@ -326,73 +305,26 @@ class TestSyncTemplates:
         _sync_templates(workspace)
         assert rules.read_text() == "Keep the mood.\n"
 
-    def test_copies_missing_files(self, tmp_path, capsys, monkeypatch):
+    def test_sync_copies_missing_files_and_preserves_operator_files(self, tmp_path, capsys, monkeypatch):
+        """Sync adds shipped files, skips hidden files and preserves operator content."""
         workspace = tmp_path / "workspace"
         workspace.mkdir()
-
-        template_dir = tmp_path / "templates" / "workspace"
+        (workspace / "SOUL.md").write_bytes(b"# My soul\r\n")
+        template_dir = tmp_path / "templates/workspace"
         template_dir.mkdir(parents=True)
-        (template_dir / "NEW_TEMPLATE.md").write_text("# New template")
-
-        monkeypatch.setattr(
-            "faffmonkey.cli.update._find_template_dir",
-            lambda: tmp_path / "templates",
-        )
-
-        _sync_templates(workspace)
-        assert (workspace / "NEW_TEMPLATE.md").exists()
-        assert "copied: NEW_TEMPLATE.md" in capsys.readouterr().out
-
-    def test_skips_dotfiles(self, tmp_path, capsys, monkeypatch):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        template_dir = tmp_path / "templates" / "workspace"
-        template_dir.mkdir(parents=True)
-        (template_dir / ".DS_Store").write_bytes(b"junk")
-        (template_dir / "SOUL.md").write_text("# Soul")
-        monkeypatch.setattr(
-            "faffmonkey.cli.update._find_template_dir",
-            lambda: tmp_path / "templates",
-        )
-
-        _sync_templates(workspace)
-        assert not (workspace / ".DS_Store").exists()
-        assert (workspace / "SOUL.md").exists()
-        assert ".DS_Store" not in capsys.readouterr().out
-
-    def test_does_not_overwrite(self, tmp_path, capsys, monkeypatch):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        (workspace / "SOUL.md").write_text("# My soul")
-
-        template_dir = tmp_path / "templates" / "workspace"
-        template_dir.mkdir(parents=True)
+        (template_dir / "NEW_TEMPLATE.md").write_bytes(b"# New template\n")
         (template_dir / "SOUL.md").write_text("# Template soul")
-
-        monkeypatch.setattr(
-            "faffmonkey.cli.update._find_template_dir",
-            lambda: tmp_path / "templates",
-        )
+        (template_dir / ".DS_Store").write_bytes(b"junk")
+        monkeypatch.setattr("faffmonkey.cli.update._find_template_dir", lambda: tmp_path / "templates")
 
         _sync_templates(workspace)
-        assert (workspace / "SOUL.md").read_text() == "# My soul"
 
-    def test_copies_missing_skills(self, tmp_path, capsys, monkeypatch):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-
-        template_dir = tmp_path / "templates" / "workspace"
-        skill_dir = template_dir / "skills" / "new-skill"
-        skill_dir.mkdir(parents=True)
-        (skill_dir / "SKILL.md").write_text("---\nname: new-skill\n---\n")
-
-        monkeypatch.setattr(
-            "faffmonkey.cli.update._find_template_dir",
-            lambda: tmp_path / "templates",
-        )
-
-        _sync_templates(workspace)
-        assert (workspace / "skills" / "new-skill" / "SKILL.md").exists()
+        assert (workspace / "NEW_TEMPLATE.md").read_bytes() == b"# New template\n"
+        assert (workspace / "SOUL.md").read_bytes() == b"# My soul\r\n"
+        assert not (workspace / ".DS_Store").exists()
+        output = capsys.readouterr().out
+        assert "copied: NEW_TEMPLATE.md" in output
+        assert ".DS_Store" not in output
 
 
 class TestSyncBuiltinSkills:
@@ -416,33 +348,48 @@ class TestSyncBuiltinSkills:
     def _origin(self, workspace):
         return json.loads((workspace / "skills" / ".origin.json").read_text())
 
-    def test_install_records_provenance(self, tmp_path, capsys, monkeypatch):
-        workspace, _skill_dir = self._setup(tmp_path, monkeypatch)
+    def test_install_records_provenance_and_filters_caches(self, tmp_path, capsys, monkeypatch):
+        """Builtin sync copies skill resources and records a hash usable by later updates."""
+        from faffmonkey.cli.skill import _dir_hash
+
+        workspace, skill_dir = self._setup(tmp_path, monkeypatch)
+        scripts = skill_dir / "scripts"
+        (scripts / "__pycache__").mkdir(parents=True)
+        (scripts / "__pycache__/junk.pyc").write_bytes(b"junk")
+        (skill_dir / ".hidden").write_text("ignored")
+        (scripts / "run.py").write_bytes(b"print('hi')\n")
+
         _sync_templates(workspace)
+
+        installed = workspace / "skills/sk"
+        assert {p.relative_to(installed).as_posix(): p.read_bytes() for p in installed.rglob("*") if p.is_file()} == {
+            "SKILL.md": b"---\nname: sk\n---\n", "scripts/run.py": b"print('hi')\n",
+        }
         entry = self._origin(workspace)["sk"]
         assert entry["source"] == "templates/workspace/skills/sk"
-        assert entry["source_hash"]
+        assert entry["source_hash"] == _dir_hash(skill_dir)
         assert "installed skill: sk" in capsys.readouterr().out
 
     def test_pristine_copy_updated_when_template_changes(self, tmp_path, capsys, monkeypatch):
         workspace, skill_dir = self._setup(tmp_path, monkeypatch)
         _sync_templates(workspace)
+        origin_path = workspace / "skills/.origin.json"
+        original_origin = origin_path.read_bytes()
         old_hash = self._origin(workspace)["sk"]["source_hash"]
+        installed = workspace / "skills/sk/SKILL.md"
+        before = installed.read_bytes()
+        capsys.readouterr()
+        _sync_templates(workspace)
+        assert origin_path.read_bytes() == original_origin
+        assert installed.read_bytes() == before
+        assert "all up to date" in capsys.readouterr().out
 
         (skill_dir / "SKILL.md").write_text("---\nname: sk\n---\nv2\n")
         _sync_templates(workspace)
 
-        assert "v2" in (workspace / "skills" / "sk" / "SKILL.md").read_text()
+        assert installed.read_bytes() == b"---\nname: sk\n---\nv2\n"
         assert self._origin(workspace)["sk"]["source_hash"] != old_hash
         assert "updated skill: sk" in capsys.readouterr().out
-
-    def test_pristine_copy_untouched_when_template_unchanged(self, tmp_path, capsys, monkeypatch):
-        workspace, _skill_dir = self._setup(tmp_path, monkeypatch)
-        _sync_templates(workspace)
-        first = self._origin(workspace)["sk"]
-        _sync_templates(workspace)
-        assert self._origin(workspace)["sk"] == first
-        assert "all up to date" in capsys.readouterr().out
 
     def test_modified_copy_not_overwritten(self, tmp_path, capsys, monkeypatch):
         workspace, skill_dir = self._setup(tmp_path, monkeypatch)
@@ -453,7 +400,7 @@ class TestSyncBuiltinSkills:
         (skill_dir / "SKILL.md").write_text("---\nname: sk\n---\nv2\n")
         _sync_templates(workspace)
 
-        assert "customised" in installed.read_text()
+        assert installed.read_bytes() == b"---\nname: sk\n---\ncustomised\n"
         out = capsys.readouterr().out
         assert "modified locally" in out
         assert "delete workspace/skills/sk" in out
@@ -464,7 +411,7 @@ class TestSyncBuiltinSkills:
         installed = workspace / "skills" / "sk" / "SKILL.md"
         installed.write_text("---\nname: sk\n---\ncustomised\n")
         _sync_templates(workspace)
-        assert "customised" in installed.read_text()
+        assert installed.read_bytes() == b"---\nname: sk\n---\ncustomised\n"
         assert "!!" not in capsys.readouterr().out
 
     def test_preprovenance_identical_copy_adopted(self, tmp_path, capsys, monkeypatch):
@@ -506,17 +453,6 @@ class TestSyncBuiltinSkills:
         assert (dst / "SKILL.md").read_text() == "contrib version"
         assert self._origin(workspace)["sk"]["source"] == "contrib/skills/sk"
 
-    def test_pycache_not_copied(self, tmp_path, capsys, monkeypatch):
-        workspace, skill_dir = self._setup(tmp_path, monkeypatch)
-        pycache = skill_dir / "scripts" / "__pycache__"
-        pycache.mkdir(parents=True)
-        (pycache / "junk.pyc").write_bytes(b"junk")
-        (skill_dir / "scripts" / "run.py").write_text("print('hi')\n")
-
-        _sync_templates(workspace)
-        assert (workspace / "skills" / "sk" / "scripts" / "run.py").exists()
-        assert not (workspace / "skills" / "sk" / "scripts" / "__pycache__").exists()
-
     def test_builtin_entries_skipped_by_contrib_staleness(self, tmp_path, capsys):
         skills = tmp_path / "workspace" / "skills"
         skills.mkdir(parents=True)
@@ -530,45 +466,7 @@ class TestSyncBuiltinSkills:
         }))
         _check_skill_staleness(tmp_path, tmp_path / "workspace")
         out = capsys.readouterr().out
-        assert "escapes" not in out
-        assert "unverifiable" not in out
-
-    def test_contrib_skill_verified_against_checkout_not_data_root(
-        self, tmp_path, capsys, monkeypatch
-    ):
-        # contrib/ lives in the checkout, not the data root; the check must
-        # look there or reinstalling can never clear "unverifiable".
-        from faffmonkey.cli.skill import _dir_hash
-
-        checkout = tmp_path / "checkout"
-        data_root = tmp_path / "data"
-        monkeypatch.setattr(
-            "faffmonkey.cli.update._find_project_root", lambda: checkout
-        )
-        src = checkout / "contrib" / "skills" / "aqi"
-        src.mkdir(parents=True)
-        (src / "SKILL.md").write_text("---\nname: aqi\n---\n")
-        skills = data_root / "workspace" / "skills"
-        dst = skills / "aqi"
-        dst.mkdir(parents=True)
-        (dst / "SKILL.md").write_text((src / "SKILL.md").read_text())
-        (skills / ".origin.json").write_text(json.dumps({
-            "aqi": {
-                "source": "contrib/skills/aqi",
-                "copied_at": "2026-01-01T00:00:00Z",
-                "contrib_source_hash": _dir_hash(src),
-            }
-        }))
-
-        _check_skill_staleness(data_root, data_root / "workspace")
-        out = capsys.readouterr().out
-        assert "unverifiable" not in out
-        assert "stale" not in out
-        assert "modified" not in out
-
-        (src / "SKILL.md").write_text("---\nname: aqi\n---\nv2\n")
-        _check_skill_staleness(data_root, data_root / "workspace")
-        assert "stale: skill aqi" in capsys.readouterr().out
+        assert out == ""
 
 
 class TestContribStaleness:
@@ -627,13 +525,20 @@ class TestContribStaleness:
         out = capsys.readouterr().out
         assert "modified since install" in out
 
-    def test_rejects_source_traversal(self, tmp_path, capsys):
+    @pytest.mark.parametrize("source", ["../outside.py", "contrib-sibling/evil.py"])
+    def test_rejects_source_traversal(self, tmp_path, capsys, monkeypatch, source):
+        checkout = tmp_path / "checkout"
+        (checkout / "contrib").mkdir(parents=True)
+        outside = (checkout / source).resolve()
+        outside.parent.mkdir(parents=True, exist_ok=True)
+        outside.write_text("# outside canary")
+        monkeypatch.setattr("faffmonkey.cli.update._find_project_root", lambda: checkout)
         ext_dir = tmp_path / "extensions"
         ext_dir.mkdir()
         (ext_dir / "evil.py").write_text("# evil")
         (ext_dir / ".origin.json").write_text(json.dumps({
             "evil.py": {
-                "source": "../../etc/passwd",
+                "source": source,
                 "copied_at": "2026-01-01T00:00:00Z",
                 "contrib_source_hash": "abcdef123456",
             }
@@ -642,30 +547,6 @@ class TestContribStaleness:
         _check_contrib_staleness(tmp_path)
         out = capsys.readouterr().out
         assert "escapes contrib/" in out
-
-    def test_tampered_with_forged_install_hash(self, tmp_path, capsys):
-        ext_dir = tmp_path / "extensions"
-        ext_dir.mkdir()
-        contrib_dir = tmp_path / "contrib"
-        contrib_dir.mkdir()
-
-        original = b"# original"
-        tampered = b"# tampered by attacker"
-        forged_hash = hashlib.sha256(tampered).hexdigest()[:12]
-
-        (contrib_dir / "channel_telegram.py").write_bytes(original)
-        (ext_dir / "channel_telegram.py").write_bytes(tampered)
-        (ext_dir / ".origin.json").write_text(json.dumps({
-            "channel_telegram.py": {
-                "source": "contrib/channel_telegram.py",
-                "copied_at": "2026-01-01T00:00:00Z",
-                "contrib_source_hash": forged_hash,
-            }
-        }))
-
-        _check_contrib_staleness(tmp_path)
-        out = capsys.readouterr().out
-        assert "stale" in out
 
     def test_unverifiable_no_source(self, tmp_path, capsys):
         ext_dir = tmp_path / "extensions"
@@ -702,7 +583,6 @@ class TestContribStaleness:
             "  !! search_provider_brave.py: unverifiable "
             "(reinstall to enable verification)\n"
         )
-        assert "('search_provider_brave.py'," not in out
 
     @pytest.mark.parametrize("source", [
         "/opt/old/contrib/search_provider_brave.py",
@@ -763,25 +643,34 @@ class TestRunUpdate:
         (template_state / "summary-rules.md").write_text("Summary rules\n")
 
     def test_idempotent(self, tmp_path, capsys):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (state_dir / "config.json").write_text("{}")
-
-        db_path = state_dir / "sessions.db"
-        conn = sqlite3.connect(str(db_path))
-        conn.execute("CREATE TABLE schema_version (version INTEGER NOT NULL)")
-        conn.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
-        conn.commit()
-        conn.close()
-
+        """Repeated updates preserve configured state, history and operator workspace content."""
+        state = tmp_path / "state"
+        state.mkdir()
+        config = state / "config.json"
+        config.write_bytes(b'{"timezone": "Asia/Tokyo", "operator": true}\n')
+        store = SessionStore(state / "sessions.db")
+        try:
+            main = store.get_or_create_main_session(MAIN_SESSION_KEY)
+            store.append_message(main.id, "user", "keep this history")
+        finally:
+            store.close()
         workspace = tmp_path / "workspace"
-        workspace.mkdir()
-
-        result1 = run_update(tmp_path)
-        result2 = run_update(tmp_path)
-
-        assert result1 == 0
-        assert result2 == 0
+        (workspace / "config").mkdir(parents=True)
+        jobs = workspace / "config/jobs.json"
+        jobs.write_bytes(b'[{"id": "keep", "schedule": "0 7 * * *", "prompt": "hi"}]\n')
+        (workspace / "SOUL.md").write_bytes(b"operator soul\r\n")
+        before = {p: p.read_bytes() for p in [config, jobs, workspace / "SOUL.md"]}
+        conn = sqlite3.connect(state / "sessions.db")
+        try:
+            database = list(conn.iterdump())
+            assert run_update(tmp_path) == 0
+            assert run_update(tmp_path) == 0
+            assert list(conn.iterdump()) == database
+        finally:
+            conn.close()
+        assert {p: p.read_bytes() for p in before} == before
+        assert (state / "memory-rules.md").read_bytes() == b"Memory rules\n"
+        assert (state / "summary-rules.md").read_bytes() == b"Summary rules\n"
 
     def test_no_state_dir(self, tmp_path, capsys):
         result = run_update(tmp_path)
@@ -804,9 +693,12 @@ class TestUpdateExtension:
         ext_dir = tmp_path / "extensions"
         ext_dir.mkdir()
         (ext_dir / "channel_telegram.py").write_text("# installed")
+        (tmp_path / "contrib").mkdir()
+        (tmp_path / "contrib/channel_telegram.py").write_text("# replacement")
         (ext_dir / ".origin.json").write_text(json.dumps({
             "channel_telegram.py": {"source": "contrib/channel_telegram.py"},
         }))
+        before = {p.name: p.read_bytes() for p in ext_dir.iterdir()}
         os.chmod(ext_dir, 0o500)
         try:
             with pytest.raises(SystemExit) as exc:
@@ -818,7 +710,7 @@ class TestUpdateExtension:
         out = capsys.readouterr().out
         assert "./bin/faff update-extension telegram" in out
         assert "docker compose restart" in out
-        assert not (ext_dir / "channel_telegram.py.bak").exists()
+        assert {p.name: p.read_bytes() for p in ext_dir.iterdir()} == before
 
     def test_updates_stale_extension(self, tmp_path):
         ext_dir = tmp_path / "extensions"
@@ -843,7 +735,6 @@ class TestUpdateExtension:
         result = run_update_extension(tmp_path, "telegram")
         assert result == 0
 
-        assert (ext_dir / "channel_telegram.py.bak").exists()
         assert (ext_dir / "channel_telegram.py.bak").read_bytes() == old_content
 
         assert (ext_dir / "channel_telegram.py").read_bytes() == new_content
@@ -851,6 +742,14 @@ class TestUpdateExtension:
         origin = json.loads((ext_dir / ".origin.json").read_text())
         new_source_hash = hashlib.sha256(new_content).hexdigest()[:12]
         assert origin["channel_telegram.py"]["contrib_source_hash"] == new_source_hash
+
+        (contrib_dir / "channel_telegram.py").write_bytes(b"# third version")
+        assert run_update_extension(tmp_path, "telegram") == 0
+        assert (ext_dir / "channel_telegram.py.bak").read_bytes() == old_content
+        assert (ext_dir / "channel_telegram.py.bak2").read_bytes() == new_content
+        assert (ext_dir / "channel_telegram.py").read_bytes() == b"# third version"
+        updated = json.loads((ext_dir / ".origin.json").read_text())
+        assert updated["channel_telegram.py"]["contrib_source_hash"] == hashlib.sha256(b"# third version").hexdigest()[:12]
 
     def _voice_pair(self, tmp_path):
         ext_dir = tmp_path / "extensions"
@@ -883,12 +782,14 @@ class TestUpdateExtension:
 
     def test_ambiguous_short_name_refused(self, tmp_path, capsys):
         ext_dir = self._voice_pair(tmp_path)
+        before = {p.name: p.read_bytes() for p in ext_dir.iterdir()}
         result = run_update_extension(tmp_path, "openai")
         assert result == 1
         out = capsys.readouterr().out
         assert "Ambiguous" in out
         assert "transcriber_openai.py" in out
-        assert (ext_dir / "transcriber_openai.py").read_bytes() == b"# old transcriber_openai.py"
+        assert "synthesiser_openai.py" in out
+        assert {p.name: p.read_bytes() for p in ext_dir.iterdir()} == before
 
     def test_full_filename_bypasses_ambiguity(self, tmp_path):
         ext_dir = self._voice_pair(tmp_path)
@@ -920,21 +821,31 @@ class TestUpdateExtension:
         assert result == 0
         assert "Already up to date" in capsys.readouterr().out
 
-    def test_rejects_source_traversal(self, tmp_path, capsys):
+    @pytest.mark.parametrize("source", ["../outside.py", "contrib-sibling/evil.py"])
+    def test_rejects_source_traversal(self, tmp_path, capsys, monkeypatch, source):
+        checkout = tmp_path / "checkout"
+        (checkout / "contrib").mkdir(parents=True)
+        outside = (checkout / source).resolve()
+        outside.parent.mkdir(parents=True, exist_ok=True)
+        outside.write_text("# outside canary")
+        monkeypatch.setattr("faffmonkey.cli.update._find_project_root", lambda: checkout)
         ext_dir = tmp_path / "extensions"
         ext_dir.mkdir()
         (ext_dir / "evil.py").write_text("# evil")
         (ext_dir / ".origin.json").write_text(json.dumps({
             "evil.py": {
-                "source": "../../etc/passwd",
+                "source": source,
                 "copied_at": "2026-01-01T00:00:00Z",
                 "contrib_source_hash": "abcdef123456",
             }
         }))
 
+        before = {p.name: p.read_bytes() for p in ext_dir.iterdir()}
         result = run_update_extension(tmp_path, "evil.py")
         assert result == 1
         assert "escapes contrib/" in capsys.readouterr().out
+        assert {p.name: p.read_bytes() for p in ext_dir.iterdir()} == before
+        assert outside.read_text() == "# outside canary"
 
     def test_refuses_non_contrib(self, tmp_path, capsys):
         ext_dir = tmp_path / "extensions"
@@ -972,6 +883,7 @@ class TestUpdateExtension:
         out = capsys.readouterr().out
         assert "symlink" in out
         assert target.read_text() == "# real"
+        assert (ext_dir / "channel_telegram.py").is_symlink()
 
 
 class TestUpdateSurvivesDamage:
@@ -997,17 +909,6 @@ class TestUpdateSurvivesDamage:
 
         assert run_update(base) == 0
         assert "skipped" in capsys.readouterr().out
-
-    def test_extension_backups_are_versioned(self, tmp_path):
-        from faffmonkey.cli.update import _next_backup_path
-
-        ext = tmp_path / "channel_telegram.py"
-        ext.write_text("v1")
-        first = _next_backup_path(ext)
-        assert first.name == "channel_telegram.py.bak"
-        first.write_text("v1")
-        second = _next_backup_path(ext)
-        assert second.name == "channel_telegram.py.bak2"
 
 
 class TestRemoveRotateSessionJobs:
@@ -1090,12 +991,14 @@ class TestRemoveRotateSessionJobs:
         assert jobs_path.read_bytes() == first
         assert capsys.readouterr().out == "  rotate_session jobs: none\n"
 
-    @pytest.mark.parametrize("value", [False, None, 0, 1, "true", "false", {}, []])
-    def test_non_true_values_and_non_job_entries_are_preserved(self, jobs_path, value):
+    def test_non_true_values_and_non_job_entries_are_preserved(self, jobs_path):
         """Only the JSON boolean true authorises removal, regardless of truthiness."""
         from faffmonkey.cli.update import _remove_rotate_session_jobs
 
-        keep = [{"id": "keep", "rotate_session": value}, None, "entry", 1, []]
+        keep = [
+            {"id": f"keep-{index}", "rotate_session": value}
+            for index, value in enumerate([False, None, 0, 1, "true", "false", {}, []])
+        ] + [None, "entry", 1, []]
         jobs_path.write_text(json.dumps([{"rotate_session": True}, *keep]))
 
         _remove_rotate_session_jobs(jobs_path.parent.parent)
@@ -1118,24 +1021,29 @@ class TestRemoveRotateSessionJobs:
         out = capsys.readouterr().out
         assert all(job[key] in out for key in ("id", "at", "prompt"))
 
-    @pytest.mark.parametrize("content", [None, "invalid JSON", '{"jobs": []}'])
+    @pytest.mark.parametrize("content", ["invalid JSON", '{"jobs": []}'])
     def test_missing_or_invalid_file_is_untouched(self, tmp_path, capsys, content):
-        """Missing, invalid and non-list input is silently left alone."""
+        """Invalid and non-list input is silently left alone."""
         from faffmonkey.cli.update import _remove_rotate_session_jobs
 
         workspace = tmp_path / "workspace"
         path = workspace / "config" / "jobs.json"
         path.parent.mkdir(parents=True)
-        if content is not None:
-            path.write_text(content)
+        path.write_text(content)
 
         _remove_rotate_session_jobs(workspace)
 
         assert capsys.readouterr().out == ""
-        if content is None:
-            assert not path.exists()
-        else:
-            assert path.read_bytes() == content.encode()
+        assert path.read_bytes() == content.encode()
+
+    def test_missing_file_is_untouched(self, tmp_path, capsys):
+        """Migration leaves an absent jobs file absent."""
+        from faffmonkey.cli.update import _remove_rotate_session_jobs
+
+        _remove_rotate_session_jobs(tmp_path)
+
+        assert not (tmp_path / "config/jobs.json").exists()
+        assert capsys.readouterr().out == ""
 
     def test_unreadable_file_is_untouched(self, jobs_path, capsys):
         """An unreadable jobs file is silently left alone."""

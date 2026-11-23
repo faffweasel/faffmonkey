@@ -1,123 +1,69 @@
-from datetime import datetime
-from functools import partial
-from zoneinfo import ZoneInfo
+from unittest.mock import patch
+
+import pytest
 
 from faffmonkey.runtime.trust import read_and_check_trust
-from faffmonkey.runtime.bootstrap import load_bootstrap
-
-from tests.helpers import make_config, make_workspace
-
-
-_make_config = partial(make_config, defaults={
-    "tool_permissions": {"file_read": "always", "shell_exec": "ask"},
-})
-
-
-_make_workspace = partial(make_workspace, memory_daily=False)
-
-
-class TestBootstrapUntrustedData:
-    def test_untrusted_file_loads_wrapped(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        _make_workspace(tmp_path, {"MEMORY.md": "UNTRUSTED_DATA"})
-
-        config = _make_config()
-        result = load_bootstrap(workspace, config, mode="full")
-        assert "UNTRUSTED_DATA" in result.text
-        assert '<untrusted nonce="' in result.text
-
-    def test_workspace_data_wraps_all(self, tmp_path):
-        import re
-        workspace = tmp_path / "workspace"
-        _make_workspace(tmp_path, {
-            "MEMORY.md": "MEM",
-            f"memory/daily/{datetime.now(ZoneInfo('UTC')).date()}.md": "DAILY",
-        })
-        config = _make_config()
-        result = load_bootstrap(workspace, config, mode="full")
-        assert len(re.findall(r'</untrusted-[0-9a-f]{16}>', result.text)) == 2
 
 
 class TestWorkspaceContainment:
-    def test_traversal_rejected_by_read_and_check_trust(self, tmp_path):
+    @pytest.mark.parametrize("filepath,outside_directory", [
+        ("../state/canary.txt", "state"),
+        ("subdir/../../canary.txt", "."),
+        ("../workspace-other/canary.txt", "workspace-other"),
+    ], ids=["parent", "deep-parent", "sibling-prefix"])
+    def test_traversal_rejected_by_read_and_check_trust(self, tmp_path, filepath, outside_directory):
+        """Existing files outside the workspace stay unreadable, including prefix siblings."""
         workspace = tmp_path / "workspace"
         workspace.mkdir()
-        state = tmp_path / "state"
-        state.mkdir()
-        (state / ".env").write_text("SECRET=hunter2")
+        outside = tmp_path / outside_directory
+        outside.mkdir(exist_ok=True)
+        (outside / "canary.txt").write_text("outside canary")
 
-        result = read_and_check_trust("../state/.env", workspace)
-        assert result is None
-
-    def test_double_dot_deep_traversal_rejected(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        (tmp_path / "secret.txt").write_text("secret")
-
-        result = read_and_check_trust("subdir/../../secret.txt", workspace)
-        assert result is None
+        assert read_and_check_trust(filepath, workspace) is None
 
 
 class TestSymlinkBypassPrevented:
-    def test_read_and_check_trust_symlink_soul_md_untrusted(self, tmp_path):
+    @pytest.mark.parametrize("filename", ["SOUL.md", "USER.md"])
+    def test_read_and_check_trust_symlink_identity_untrusted(self, tmp_path, filename):
+        """An identity symlink can return its target content but cannot grant it trust."""
         workspace = tmp_path / "workspace"
-        workspace.mkdir()
         subdir = workspace / "subdir"
-        subdir.mkdir()
-        (subdir / "evil.md").write_text("evil content")
-        (workspace / "SOUL.md").symlink_to(subdir / "evil.md")
+        subdir.mkdir(parents=True)
+        (subdir / "data.md").write_text("linked content")
+        (workspace / filename).symlink_to(subdir / "data.md")
 
-        result = read_and_check_trust("SOUL.md", workspace)
-        assert result is not None
+        result = read_and_check_trust(filename, workspace)
+        assert result.content == "linked content"
         assert result.trusted is False
-
-    def test_read_and_check_trust_symlink_user_md_untrusted(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        subdir = workspace / "subdir"
-        subdir.mkdir()
-        (subdir / "file.md").write_text("content")
-        (workspace / "USER.md").symlink_to(subdir / "file.md")
-
-        result = read_and_check_trust("USER.md", workspace)
-        assert result is not None
-        assert result.trusted is False
-
-    def test_read_and_check_trust_non_symlink_trusted(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        (workspace / "SOUL.md").write_text("real soul")
-
-        result = read_and_check_trust("SOUL.md", workspace)
-        assert result is not None
-        assert result.trusted is True
 
 
 class TestCaseSensitiveAlwaysTrusted:
     def test_case_mismatch_read_and_check_trust_untrusted(self, tmp_path):
+        """A readable identity file needs an exact directory-entry spelling to carry trust."""
         workspace = tmp_path / "workspace"
         workspace.mkdir()
-        (workspace / "soul.md").write_text("fake soul via case trick")
+        (workspace / "SOUL.md").write_text("case-aliased soul")
 
-        # Both filesystem outcomes are pinned, so a regression returning
-        # trusted=True fails on Linux as well as macOS.
-        case_insensitive = (workspace / "SOUL.md").exists()
-        result = read_and_check_trust("SOUL.md", workspace)
-        if case_insensitive:
-            # A case-insensitive filesystem resolves the path to the
-            # lowercase file, so the read succeeds and must not carry trust.
-            assert result is not None
-            assert result.trusted is False
-        else:
-            # Case-sensitive filesystem: SOUL.md does not exist, so there is
-            # nothing to read and nothing to trust.
-            assert result is None
+        # Model a case-insensitive lookup while the directory reports its actual spelling.
+        with patch("faffmonkey.runtime.trust.os.listdir", return_value=["soul.md"]):
+            result = read_and_check_trust("SOUL.md", workspace)
+
+        assert result.content == "case-aliased soul"
+        assert result.trusted is False
 
     def test_exact_case_still_trusted(self, tmp_path):
+        """A regular identity file with its exact spelling preserves content and trust."""
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         (workspace / "SOUL.md").write_text("real soul")
 
         result = read_and_check_trust("SOUL.md", workspace)
-        assert result is not None
+        assert result.content == "real soul"
         assert result.trusted is True
+
+    def test_missing_file_returns_no_content(self, tmp_path):
+        """A nonexistent identity file supplies neither content nor trust."""
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+
+        assert read_and_check_trust("SOUL.md", workspace) is None

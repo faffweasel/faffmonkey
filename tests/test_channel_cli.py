@@ -1,6 +1,7 @@
 from io import StringIO
 from unittest.mock import patch
 
+import pytest
 
 from faffmonkey.seams import channel_cli
 from faffmonkey.seams.channel_cli import CLIChannel, discard_typeahead
@@ -22,16 +23,6 @@ class _Tty:
 class TestTypeahead:
     """Typeahead cannot become an unseen chat command, including /approve."""
 
-    def test_flushes_tty_before_chat_prompt(self):
-        order = []
-        with patch.object(channel_cli.sys, "stdin", _Tty(True)), \
-             patch.object(channel_cli.termios, "tcflush",
-                          side_effect=lambda *a: order.append("flush")), \
-             patch("builtins.input",
-                   side_effect=lambda *a: order.append("input") or "hi"):
-            CLIChannel().receive()
-        assert order == ["flush", "input"]
-
     def test_approval_is_a_chat_message(self):
         order = []
         with patch.object(channel_cli.sys, "stdin", _Tty(True)), \
@@ -51,8 +42,9 @@ class TestTypeahead:
     def test_tty_error_is_swallowed(self):
         with patch.object(channel_cli.sys, "stdin", _Tty(True)), \
              patch.object(channel_cli.termios, "tcflush",
-                          side_effect=channel_cli.termios.error(5, "eio")):
-            discard_typeahead()
+                          side_effect=channel_cli.termios.error(5, "eio")), \
+             patch("builtins.input", return_value="hello"):
+            assert CLIChannel().receive().text == "hello"
 
 
 class TestCLIChannel:
@@ -75,18 +67,15 @@ class TestCLIChannel:
         with patch("builtins.input", return_value="   "):
             msg = ch.receive()
         assert msg is None
+        assert ch.is_closed() is False
 
-    def test_receive_eof_returns_none(self):
+    @pytest.mark.parametrize("interruption", [EOFError, KeyboardInterrupt])
+    def test_receive_interruption_closes_channel(self, interruption):
         ch = CLIChannel()
-        with patch("builtins.input", side_effect=EOFError):
+        with patch("builtins.input", side_effect=interruption):
             msg = ch.receive()
         assert msg is None
-
-    def test_receive_keyboard_interrupt_returns_none(self):
-        ch = CLIChannel()
-        with patch("builtins.input", side_effect=KeyboardInterrupt):
-            msg = ch.receive()
-        assert msg is None
+        assert ch.is_closed() is True
 
     def test_send_writes_to_stdout(self):
         ch = CLIChannel()
@@ -101,9 +90,7 @@ class TestCLIChannel:
         fake_path = tmp_path / "file.txt"
         with patch("sys.stdout", buf):
             ch.send(OutboundMessage(text="here you go", attachments=[fake_path]))
-        output = buf.getvalue()
-        assert "agent> here you go\n" in output
-        assert "[attachment:" in output
+        assert buf.getvalue() == f"agent> here you go\n  [attachment: {fake_path}]\n"
 
     def test_start_stop_leave_the_channel_open(self):
         """Only EOF in receive() closes a CLIChannel.

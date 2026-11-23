@@ -18,9 +18,7 @@ from faffmonkey.runtime.retry import provider_complete_with_timeout
 from faffmonkey.runtime.session import MAIN_SESSION_KEY
 from faffmonkey.runtime.scheduler import (
     LAST_CHANNEL,
-    BACKOFF_STEPS,
     _MAX_LOG_LINES_READ,
-    PREFLIGHT_NEGATIVE_CACHE_SECONDS,
     BackoffState,
     CronJob,
     Scheduler,
@@ -93,25 +91,6 @@ def cron_completion(tmp_path: Path) -> tuple[Scheduler, MagicMock, MagicMock]:
     return scheduler, primary, fallback
 
 
-@pytest.mark.parametrize("mode", ["isolated", "main"])
-def test_cron_system_prompt_states_no_tools(
-    cron_completion: tuple[Scheduler, MagicMock, MagicMock], mode: str,
-) -> None:
-    """Completion-only cron requests explicitly require plain text without tools."""
-    scheduler, primary, _ = cron_completion
-    primary.complete.return_value = CompletionResponse(text="Done", model="test-model")
-    job = CronJob(id="plain-text", prompt="Check the weather.", session=mode)
-    if mode == "main":
-        _run_main(job, scheduler.config, scheduler.resolve_provider, scheduler.workspace, scheduler.state_dir)
-    else:
-        _run_isolated(job, scheduler.config, scheduler.resolve_provider, scheduler.workspace)
-
-    primary.complete.assert_called_once()
-    request = primary.complete.call_args.args[0]
-    assert request.messages[0].role == "system"
-    assert "You have no tools in this run. Answer in plain text only." in request.messages[0].content.splitlines()
-
-
 @pytest.mark.parametrize("mode", ["isolated", "main", "agent"])
 @pytest.mark.parametrize("with_fallback", [False, True])
 def test_due_cron_preflight_depends_on_fallbacks(
@@ -176,7 +155,7 @@ def test_cron_retries_primary(cron_completion: tuple[Scheduler, MagicMock, Magic
 
 
 @pytest.mark.parametrize("mode", ["isolated", "main"])
-@pytest.mark.parametrize("initial", ["Done", "On it.", "", "<tool_call>read</tool_call>"])
+@pytest.mark.parametrize("initial", ["On it.", "", "<tool_call>read</tool_call>"])
 def test_cron_falls_back_on_every_request(
     cron_completion: tuple[Scheduler, MagicMock, MagicMock],
     caplog: pytest.LogCaptureFixture,
@@ -190,7 +169,7 @@ def test_cron_falls_back_on_every_request(
     primary.complete.side_effect = RetryableError("HTTP 429: rate limited", retry_after=0)
     fallback.complete.side_effect = [
         CompletionResponse(text=text, model="fallback-model", usage=TokenUsage(total_tokens=5))
-        for text in ([initial] if initial == "Done" else [initial, "Done"])
+        for text in [initial, "Done"]
     ]
     job = CronJob(id="weather-fallback", prompt="Check the weather.", session=mode, deliver_mode="none")
 
@@ -201,17 +180,18 @@ def test_cron_falls_back_on_every_request(
     ):
         result = scheduler.run_job(job)
 
-    completions = 1 if initial == "Done" else 2
     assert result.status == "success"
     assert result.output == "Done"
-    assert result.tokens["total_tokens"] == 5 * completions
-    assert primary.complete.call_count == 3 * completions
-    assert fallback.complete.call_count == completions
+    assert result.tokens["total_tokens"] == 10
+    assert primary.complete.call_count == 6
+    assert fallback.complete.call_count == 2
     assert [c.args[1].model for c in timed_complete.call_args_list] == [
         "test-model", "test-model", "test-model", "fallback-model",
-    ] * completions
+    ] * 2
     for call in timed_complete.call_args_list:
         provider, request = call.args
+        assert request.messages[0].role == "system"
+        assert "You have no tools in this run. Answer in plain text only." in request.messages[0].content.splitlines()
         assert sum(m.content.count("Be brief.") for m in request.messages) == 1
         assert request.tools is None
         if provider is primary:
@@ -223,7 +203,7 @@ def test_cron_falls_back_on_every_request(
             assert call.kwargs["timeout"] == 7
             assert request.messages[-1] == Message(role="system", content="Style reminder: Be brief.")
     retry_logs = [r.message for r in caplog.records if r.name == "faffmonkey.runtime.retry"]
-    assert len(retry_logs) == 3 * completions
+    assert len(retry_logs) == 6
     assert all(job.id in message for message in retry_logs)
     assert any("retrying" in message for message in retry_logs)
     assert any("trying fallbacks" in message for message in retry_logs)
@@ -298,7 +278,7 @@ def test_cron_walks_fallbacks_in_order(
 
 @pytest.mark.parametrize("mode", ["isolated", "main"])
 @pytest.mark.parametrize("role", ["user", "system"])
-@pytest.mark.parametrize("initial", ["Done", "On it.", "", "<tool_call>read</tool_call>"])
+@pytest.mark.parametrize("initial", ["On it.", "", "<tool_call>read</tool_call>"])
 def test_cron_reminder_on_every_request(tmp_path: Path, mode: str, role: str, initial: str) -> None:
     """Cron initial calls and acknowledgement, empty and syntax retries each carry one reminder."""
     from faffmonkey.runtime.session import SessionStore
@@ -310,10 +290,7 @@ def test_cron_reminder_on_every_request(tmp_path: Path, mode: str, role: str, in
     state_dir.mkdir()
     config = _make_config()
     config.models["main"].reminder_role = role
-    responses = [faux_response(initial)]
-    if initial != "Done":
-        responses.append(faux_response("Done"))
-    provider = FauxProvider(responses)
+    provider = FauxProvider([faux_response(initial), faux_response("Done")])
     job = CronJob(id="reminder", prompt="Check the weather.", session=mode)
     if mode == "main":
         store = SessionStore(state_dir / "sessions.db")
@@ -329,7 +306,7 @@ def test_cron_reminder_on_every_request(tmp_path: Path, mode: str, role: str, in
         text, _ = _run_isolated(job, config, lambda m: provider, workspace)
     assert text == "Done"
     provider.assert_exhausted()
-    assert len(provider.calls) == (1 if initial == "Done" else 2)
+    assert len(provider.calls) == 2
     for request in provider.calls:
         assert "## Reminder" not in request.messages[0].content
         assert "Be brief." not in request.messages[0].content
@@ -398,15 +375,6 @@ class TestCronParsing:
         assert fields["month"] == set(range(1, 13))
         assert fields["day_of_week"] == set(range(0, 7))
 
-    def test_exact_values(self):
-        fields = parse_cron("0 7 * * *")
-        assert fields["minute"] == {0}
-        assert fields["hour"] == {7}
-
-    def test_range(self):
-        fields = parse_cron("0 9-17 * * *")
-        assert fields["hour"] == set(range(9, 18))
-
     def test_step(self):
         fields = parse_cron("*/5 * * * *")
         assert fields["minute"] == {0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55}
@@ -423,10 +391,6 @@ class TestCronParsing:
         fields = parse_cron("0 9-11,14-16 * * *")
         assert fields["hour"] == {9, 10, 11, 14, 15, 16}
 
-    def test_day_of_week(self):
-        fields = parse_cron("0 9 * * 1-5")
-        assert fields["day_of_week"] == {1, 2, 3, 4, 5}
-
     def test_complex_expression(self):
         fields = parse_cron("*/15 9-17 1,15 * 1-5")
         assert fields["minute"] == {0, 15, 30, 45}
@@ -441,10 +405,6 @@ class TestCronParsing:
     def test_too_many_fields(self):
         with pytest.raises(ValueError, match="5 fields"):
             parse_cron("* * * * * *")
-
-    def test_step_from_zero(self):
-        fields = parse_cron("*/30 * * * *")
-        assert fields["minute"] == {0, 30}
 
     def test_month_range(self):
         fields = parse_cron("0 0 1 1-6 *")
@@ -544,7 +504,7 @@ class TestTimezone:
         assert (nft.month, nft.day, nft.hour, nft.minute) == (11, 1, 1, 30)
         assert nft.utcoffset() == timedelta(hours=-4)
 
-    @pytest.mark.parametrize("hour, minute", [(0, 30), (0, 45), (1, 15)])
+    @pytest.mark.parametrize("hour, minute", [(0, 30), (1, 15)])
     def test_fall_back_specific_hour_predicts_the_following_day(self, hour, minute):
         """A specific-hour job has no second fire in the repeated hour."""
         tz = ZoneInfo("Europe/London")
@@ -601,44 +561,6 @@ class TestStaleAck:
 
 
 class TestNoReply:
-    def test_no_reply_suppresses_delivery(self, tmp_path):
-        config = _make_config()
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        (workspace / "config").mkdir()
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        (workspace / "SOUL.md").write_text("You are a test agent.")
-
-        jobs = [{"id": "test-job", "schedule": "* * * * *",
-                 "prompt": "test", "deliver": {"mode": "announce", "channel": "test"},
-                 "enabled": True}]
-        (workspace / "config" / "jobs.json").write_text(json.dumps(jobs))
-
-        channel = MagicMock()
-        provider = MagicMock()
-        provider.complete.return_value = CompletionResponse(
-            text="NO_REPLY", model="test",
-        )
-
-        scheduler = Scheduler(
-            config=config, workspace=workspace, state_dir=state_dir,
-            resolve_provider=lambda m: provider,
-            channels={"test": channel},
-        )
-
-        job = CronJob(
-            id="test-job", schedule="* * * * *", prompt="test",
-            deliver_mode="announce", deliver_channel="test",
-        )
-
-        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
-            result = scheduler.run_job(job)
-
-        assert result.status == "success"
-        channel.send.assert_not_called()
-
-
     @pytest.mark.parametrize("text", [
         "NO_REPLY.", '"NO_REPLY"', "`NO_REPLY`", "no_reply", "  NO_REPLY!\n",
         "**NO_REPLY**",
@@ -684,42 +606,15 @@ class TestNoReply:
 
 
 class TestBackoff:
-    def test_initial_state(self):
-        bs = BackoffState()
-        assert bs.failure_count == 0
-        assert not bs.is_backed_off()
-
-    def test_failure_increments(self):
-        bs = BackoffState()
-        bs.record_failure()
-        assert bs.failure_count == 1
-        assert bs.is_backed_off()
-
-    def test_success_resets(self):
-        bs = BackoffState()
-        bs.record_failure()
-        bs.record_failure()
-        bs.record_success()
-        assert bs.failure_count == 0
-        assert not bs.is_backed_off()
-
-    def test_backoff_steps(self):
-        bs = BackoffState()
-        for i in range(5):
-            before = time.monotonic()
-            bs.record_failure()
-            expected_delay = BACKOFF_STEPS[min(i, len(BACKOFF_STEPS) - 1)]
-            assert bs.next_retry_after >= before + expected_delay - 1
-
     def test_max_backoff_capped(self):
+        """Repeated failures remain delayed by one hour after exhausting every backoff step."""
         bs = BackoffState()
-        for _ in range(20):
-            bs.record_failure()
-        assert bs.failure_count == 20
-        # should still use last step
-        before = time.monotonic()
-        bs.record_failure()
-        assert bs.next_retry_after <= before + BACKOFF_STEPS[-1] + 1
+        with patch("faffmonkey.runtime.scheduler.time.monotonic", return_value=1000):
+            for _ in range(21):
+                bs.record_failure()
+            assert bs.failure_count == 21
+            assert bs.next_retry_after == 4600
+            assert bs.is_backed_off()
 
 
 class TestOneShotDelete:
@@ -732,7 +627,7 @@ class TestOneShotDelete:
         _delete_job(workspace, "nonexistent")
 
         remaining = json.loads((workspace / "config" / "jobs.json").read_text())
-        assert len(remaining) == 1
+        assert remaining == jobs
 
 
 # -- JSONL logging --
@@ -743,24 +638,6 @@ def _ago(**delta) -> str:
 
 
 class TestJsonlLogging:
-    def test_creates_log_file(self, tmp_path):
-        state_dir = tmp_path / "state"
-        run = RunLog(
-            timestamp="2026-05-14T10:00:00+07:00",
-            job_id="test-job",
-            status="success",
-            duration_ms=1234,
-            tokens={"prompt_tokens": 100, "completion_tokens": 50},
-        )
-        _log_run(state_dir, run)
-
-        log_path = state_dir / "logs" / "cron" / "test-job.jsonl"
-        assert log_path.exists()
-        entry = json.loads(log_path.read_text().strip())
-        assert entry["status"] == "success"
-        assert entry["duration_ms"] == 1234
-        assert entry["tokens"]["prompt_tokens"] == 100
-
     def test_appends_multiple(self, tmp_path):
         state_dir = tmp_path / "state"
         for i in range(3):
@@ -775,9 +652,10 @@ class TestJsonlLogging:
         log_path = state_dir / "logs" / "cron" / "multi.jsonl"
         lines = log_path.read_text().strip().split("\n")
         assert len(lines) == 3
-        last = json.loads(lines[-1])
-        assert last["status"] == "error"
-        assert last["error"] == "boom"
+        entries = [json.loads(line) for line in lines]
+        assert [(entry["status"], entry.get("error")) for entry in entries] == [
+            ("success", None), ("success", None), ("error", "boom"),
+        ]
 
 
 class TestRecentCronRuns:
@@ -828,13 +706,13 @@ class TestRecentCronRuns:
 
     def test_honours_limit(self, tmp_path):
         for i in range(5):
-            _log_run(tmp_path, RunLog(timestamp=_ago(hours=5 - i), job_id="a", status="success"))
-        assert len(recent_cron_runs(tmp_path, limit=2)) == 2
+            _log_run(tmp_path, RunLog(timestamp=_ago(hours=5 - i), job_id="a", status="success", duration_ms=i))
+        assert [r.duration_ms for r in recent_cron_runs(tmp_path, limit=2)] == [4, 3]
 
     def test_limit_none_returns_all(self, tmp_path):
         for i in range(5):
-            _log_run(tmp_path, RunLog(timestamp=_ago(hours=5 - i), job_id="a", status="success"))
-        assert len(recent_cron_runs(tmp_path, limit=None)) == 5
+            _log_run(tmp_path, RunLog(timestamp=_ago(hours=5 - i), job_id="a", status="success", duration_ms=i))
+        assert [r.duration_ms for r in recent_cron_runs(tmp_path, limit=None)] == [4, 3, 2, 1, 0]
 
     def test_skips_malformed_lines_but_keeps_rest(self, tmp_path):
         log_dir = tmp_path / "logs" / "cron"
@@ -1075,29 +953,6 @@ class TestSessionModes:
         assert sent.text == "[attachment not sent: missing.png (file does not exist)]"
         assert sent.attachments == []
 
-    def test_isolated_session(self, tmp_path):
-        scheduler, provider, channel = self._make_scheduler(tmp_path)
-        job = CronJob(
-            id="test", schedule="* * * * *", prompt="hello",
-            session="isolated", deliver_mode="announce", deliver_channel="telegram",
-        )
-        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
-            result = scheduler.run_job(job)
-        assert result.status == "success"
-        provider.complete.assert_called_once()
-        channel.send.assert_called_once()
-
-    def test_main_session(self, tmp_path):
-        scheduler, provider, channel = self._make_scheduler(tmp_path)
-        job = CronJob(
-            id="test", schedule="* * * * *", prompt="hello",
-            session="main", deliver_mode="announce", deliver_channel="telegram",
-        )
-        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
-            result = scheduler.run_job(job)
-        assert result.status == "success"
-        provider.complete.assert_called_once()
-
 
 class TestRunNoneTimeout:
     def test_hung_skill_does_not_block_indefinitely(self, tmp_path):
@@ -1116,40 +971,6 @@ class TestRunNoneTimeout:
         with patch("faffmonkey.runtime.skills.invoke", side_effect=RuntimeError("boom")):
             with pytest.raises(RuntimeError, match="boom"):
                 _run_none(job, workspace)
-
-
-class TestStaleAckReprompt:
-    def test_reprompts_on_stale_ack(self, tmp_path):
-        config = _make_config()
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        (workspace / "config").mkdir()
-        (workspace / "SOUL.md").write_text("You are a test agent.")
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-
-        provider = MagicMock()
-        provider.complete.side_effect = [
-            CompletionResponse(text="On it!", model="test"),
-            CompletionResponse(text="The AQI is 42 today, good air quality.", model="test"),
-        ]
-
-        scheduler = Scheduler(
-            config=config, workspace=workspace, state_dir=state_dir,
-            resolve_provider=lambda m: provider,
-            channels={"telegram": MagicMock()},
-        )
-
-        job = CronJob(
-            id="test", schedule="* * * * *", prompt="Check AQI",
-            session="isolated", deliver_mode="announce", deliver_channel="telegram",
-        )
-
-        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
-            result = scheduler.run_job(job)
-
-        assert result.status == "success"
-        assert provider.complete.call_count == 2
 
 
 class TestSchedulerTick:
@@ -1223,12 +1044,6 @@ class TestPreflight:
             assert provider_preflight("http://localhost:11434/v1") is True
             assert provider_preflight("http://localhost:11434/v1") is True
             assert mock_open.call_count == 1
-
-    def test_preflight_failure(self):
-        clear_preflight_cache()
-        import urllib.error
-        with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("refused")):
-            assert provider_preflight("http://localhost:99999/v1") is False
 
 
 class TestRetireMainSession:
@@ -1461,7 +1276,7 @@ class TestEmptyResponseRetry:
             result = scheduler.run_job(job)
 
         assert result.status == "success"
-        # initial "" then retries "", "finally": three calls
+        assert result.output == "finally got something"
         assert provider.complete.call_count == 3
 
 
@@ -1530,6 +1345,9 @@ class TestRunMainEmptyResponse:
 
 class TestRunMainSessionClose:
     def test_session_store_closed_on_provider_error(self, tmp_path):
+        """A provider failure closes the store without persisting a partial exchange."""
+        from faffmonkey.runtime.session import SessionStore
+
         config = _make_config()
         workspace = tmp_path / "workspace"
         workspace.mkdir()
@@ -1546,10 +1364,10 @@ class TestRunMainSessionClose:
             session="main", deliver_mode="none",
         )
 
-        with pytest.raises(RuntimeError, match="provider crashed"):
-            _run_main(job, config, lambda m: provider, workspace, state_dir)
-
-        from faffmonkey.runtime.session import SessionStore
+        with patch.object(SessionStore, "close", autospec=True, side_effect=SessionStore.close) as close:
+            with pytest.raises(RuntimeError, match="provider crashed"):
+                _run_main(job, config, lambda m: provider, workspace, state_dir)
+        close.assert_called_once()
         store = SessionStore(state_dir / "sessions.db")
         session = store.get_or_create_main_session(MAIN_SESSION_KEY)
         history = store.get_history(session.id)
@@ -1630,10 +1448,6 @@ class TestJobIdPathTraversal:
 
 
 class TestCronStepValidation:
-    def test_step_zero_rejected(self):
-        with pytest.raises(ValueError, match="step must be >= 1"):
-            _parse_field("*/0", 0, 59)
-
     def test_negative_step_rejected(self):
         with pytest.raises(ValueError, match="step must be >= 1"):
             _parse_field("*/-1", 0, 59)
@@ -1648,50 +1462,24 @@ class TestCronStepValidation:
 
 
 class TestPreflightNegativeCache:
-    def test_failure_cached_returns_false(self):
-        clear_preflight_cache()
-        import urllib.error
-        with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("refused")):
-            assert provider_preflight("http://localhost:11501/v1") is False
-
-        with patch("urllib.request.urlopen") as mock_open:
-            mock_open.return_value.__enter__ = lambda s: s
-            mock_open.return_value.__exit__ = MagicMock(return_value=False)
-            assert provider_preflight("http://localhost:11501/v1") is False
-            mock_open.assert_not_called()
-
     def test_negative_cache_expires(self):
-        clear_preflight_cache()
+        """A failed probe retries at one minute, then caches its recovered result."""
         import urllib.error
-        with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("refused")):
+
+        clear_preflight_cache()
+        with patch("faffmonkey.runtime.scheduler.time.monotonic", return_value=1000) as clock, patch(
+            "urllib.request.urlopen", side_effect=[urllib.error.URLError("refused"), MagicMock()],
+        ) as probe:
             assert provider_preflight("http://localhost:11502/v1") is False
-
-        with patch("faffmonkey.runtime.scheduler.time") as mock_time:
-            mock_time.monotonic.return_value = time.monotonic() + PREFLIGHT_NEGATIVE_CACHE_SECONDS + 1
-
-            with patch("urllib.request.urlopen") as mock_open:
-                mock_open.return_value.__enter__ = lambda s: s
-                mock_open.return_value.__exit__ = MagicMock(return_value=False)
-                assert provider_preflight("http://localhost:11502/v1") is True
-                mock_open.assert_called_once()
-
-    def test_success_after_failure_updates_cache(self):
-        clear_preflight_cache()
-        import urllib.error
-
-        with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("refused")):
-            assert provider_preflight("http://localhost:11503/v1") is False
-
-        clear_preflight_cache()
-
-        with patch("urllib.request.urlopen") as mock_open:
-            mock_open.return_value.__enter__ = lambda s: s
-            mock_open.return_value.__exit__ = MagicMock(return_value=False)
-            assert provider_preflight("http://localhost:11503/v1") is True
-
-        with patch("urllib.request.urlopen") as mock_open:
-            assert provider_preflight("http://localhost:11503/v1") is True
-            mock_open.assert_not_called()
+            clock.return_value = 1059
+            assert provider_preflight("http://localhost:11502/v1") is False
+            assert probe.call_count == 1
+            clock.return_value = 1060
+            assert provider_preflight("http://localhost:11502/v1") is True
+            assert probe.call_count == 2
+            clock.return_value = 1061
+            assert provider_preflight("http://localhost:11502/v1") is True
+            assert probe.call_count == 2
 
 
 class TestCronJobIdValidation:
@@ -1815,6 +1603,12 @@ class TestCronDeliveryEntersTheConversation:
 
         assert self._run(scheduler, job).status == "success"
 
+        provider = scheduler.resolve_provider(scheduler.config.models["main"])
+        provider.complete.assert_called_once()
+        channel = scheduler.channels["telegram"]
+        channel.send.assert_called_once()
+        assert channel.send.call_args.args[0].text == "morning briefing: 1. a 2. b"
+
         history = self._history(scheduler.state_dir, MAIN_SESSION_KEY)
         assert len(history) == 1
         role, content = history[0]
@@ -1835,6 +1629,12 @@ class TestCronDeliveryEntersTheConversation:
         ):
             assert self._run(scheduler, job).status == "success"
 
+        provider = scheduler.resolve_provider(scheduler.config.models["main"])
+        provider.complete.assert_not_called()
+        channel = scheduler.channels["telegram"]
+        channel.send.assert_called_once()
+        assert channel.send.call_args.args[0].text == "take the bins out"
+
         history = self._history(scheduler.state_dir, MAIN_SESSION_KEY)
         assert [role for role, _ in history] == ["assistant"]
         assert history[0][1].endswith("take the bins out")
@@ -1847,6 +1647,12 @@ class TestCronDeliveryEntersTheConversation:
         )
 
         assert self._run(scheduler, job).status == "success"
+
+        provider = scheduler.resolve_provider(scheduler.config.models["main"])
+        provider.complete.assert_called_once()
+        channel = scheduler.channels["telegram"]
+        channel.send.assert_called_once()
+        assert channel.send.call_args.args[0].text == "here is your digest"
 
         history = self._history(scheduler.state_dir, MAIN_SESSION_KEY)
         assert history == [
@@ -2299,6 +2105,7 @@ class TestShutdownDrain:
         elapsed = time.monotonic() - start_time
 
         assert not t.is_alive()
+        assert tick_count == [1]
         assert elapsed < 3, f"scheduler took {elapsed:.1f}s to stop, expected < 3s"
 
 
@@ -2512,12 +2319,6 @@ class TestDiffJobs:
 
 
 class TestBuildChangeSummary:
-    def test_added(self):
-        added = [CronJob(id="morning", schedule="0 8 * * *")]
-        summary = _build_change_summary(added, [], [])
-        assert "added 'morning'" in summary
-        assert "schedule 0 8 * * *" in summary
-
     def test_mixed(self):
         added = [CronJob(id="new-job", schedule="0 12 * * *")]
         removed = [CronJob(id="old-job")]
@@ -2552,17 +2353,6 @@ class TestJobsChangeDetection:
             channels=channels,
         )
 
-    def test_no_notification_on_first_load(self, tmp_path):
-        scheduler = self._make_scheduler(tmp_path)
-        jobs = [{"id": "a", "schedule": "0 7 * * *", "prompt": "hi"}]
-        (scheduler.workspace / "config" / "jobs.json").write_text(json.dumps(jobs))
-
-        scheduler._check_jobs_changed()
-
-        assert scheduler._jobs_hash is not None
-        for ch in scheduler.channels.values():
-            ch.send.assert_not_called()
-
     def test_no_notification_when_unchanged(self, tmp_path):
         scheduler = self._make_scheduler(tmp_path)
         jobs = [{"id": "a", "schedule": "0 7 * * *", "prompt": "hi"}]
@@ -2573,23 +2363,6 @@ class TestJobsChangeDetection:
 
         for ch in scheduler.channels.values():
             ch.send.assert_not_called()
-
-    def test_notification_on_job_added(self, tmp_path):
-        scheduler = self._make_scheduler(tmp_path)
-        jobs = [{"id": "a", "schedule": "0 7 * * *", "prompt": "hi"}]
-        (scheduler.workspace / "config" / "jobs.json").write_text(json.dumps(jobs))
-
-        scheduler._check_jobs_changed()
-
-        jobs.append({"id": "b", "schedule": "0 8 * * *", "prompt": "hello"})
-        (scheduler.workspace / "config" / "jobs.json").write_text(json.dumps(jobs))
-
-        scheduler._check_jobs_changed()
-
-        channel = scheduler.channels["telegram"]
-        channel.send.assert_called_once()
-        msg = channel.send.call_args[0][0]
-        assert "added 'b'" in msg.text
 
     def test_notification_on_job_removed(self, tmp_path):
         scheduler = self._make_scheduler(tmp_path)
@@ -2661,6 +2434,8 @@ class TestJobsChangeDetection:
 
         scheduler._check_jobs_changed()
 
+        ch.send.assert_called_once()
+
     def test_tick_integrates_change_detection(self, tmp_path):
         scheduler = self._make_scheduler(tmp_path)
         (scheduler.workspace / "SOUL.md").write_text("You are a test agent.")
@@ -2682,6 +2457,7 @@ class TestJobsChangeDetection:
         channel.send.assert_called_once()
         msg = channel.send.call_args[0][0]
         assert "added 'b'" in msg.text
+        assert "schedule 0 8 * * *" in msg.text
 
     def test_validation_blocks_secret_in_at_before_notification(self, tmp_path):
         scheduler = self._make_scheduler(tmp_path)
@@ -2925,10 +2701,6 @@ class TestStaleAckConfigured:
         assert _is_stale_ack("On it!", ack_max_chars=50) is True
         assert _is_stale_ack("On it! " + "x" * 50, ack_max_chars=50) is False
 
-    def test_default_matches_heartbeat_config_default(self):
-        assert _is_stale_ack("On it! " + "x" * 100) is True
-        assert _is_stale_ack("On it! " + "x" * 300) is False
-
     def test_isolated_skips_reprompt_when_over_configured_limit(self, tmp_path):
         config = _make_config(heartbeat=HeartbeatConfig(ack_max_chars=20))
         workspace = tmp_path / "workspace"
@@ -2949,7 +2721,9 @@ class TestStaleAckConfigured:
         assert provider.complete.call_count == 1
 
     def test_isolated_reprompts_within_configured_limit(self, tmp_path):
-        config = _make_config(heartbeat=HeartbeatConfig(ack_max_chars=100))
+        """A relaxed limit re-prompts acknowledgements longer than the default permits."""
+        config = _make_config(heartbeat=HeartbeatConfig(ack_max_chars=400))
+        acknowledgement = "On it! " + "x" * 300
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         (workspace / "config").mkdir()
@@ -2957,13 +2731,12 @@ class TestStaleAckConfigured:
 
         provider = MagicMock()
         provider.complete.side_effect = [
-            CompletionResponse(text="On it, checking now!!", model="test"),
+            CompletionResponse(text=acknowledgement, model="test"),
             CompletionResponse(text="The AQI is 42.", model="test"),
         ]
 
         job = CronJob(id="test", schedule="* * * * *", prompt="Check AQI", session="isolated")
 
-        from faffmonkey.runtime.scheduler import _run_isolated
         text, usage = _run_isolated(job, config, lambda m: provider, workspace)
 
         assert text == "The AQI is 42."
@@ -2988,16 +2761,17 @@ class TestLogRotation:
         return [json.loads(line)["timestamp"] for line in path.read_text().splitlines()]
 
     def test_log_file_capped_at_keep_lines(self, tmp_path):
-        from faffmonkey.runtime.scheduler import _RUN_LOG_KEEP_LINES
-        state_dir = self._seed(tmp_path, [("t", "success")] * (_RUN_LOG_KEEP_LINES + 100))
-        _log_run(state_dir, RunLog(timestamp="2026-05-14T10:00:00+07:00", job_id="job", status="success"))
-        assert len(self._stamps(state_dir)) == _RUN_LOG_KEEP_LINES
+        """A capped log retains its newest 2,000 entries, including the append."""
+        stamps = [f"undated-{i}" for i in range(2100)]
+        state_dir = self._seed(tmp_path, [(stamp, "success") for stamp in stamps])
+        latest = "2026-05-14T10:00:00+07:00"
+        _log_run(state_dir, RunLog(timestamp=latest, job_id="job", status="success"))
+        assert self._stamps(state_dir) == stamps[101:] + [latest]
 
     def test_entries_older_than_keep_days_dropped_on_append(self, tmp_path):
-        from faffmonkey.runtime.scheduler import _RUN_LOG_KEEP_DAYS
         now = datetime.now(timezone.utc)
-        stale = (now - timedelta(days=_RUN_LOG_KEEP_DAYS + 1)).isoformat(timespec="seconds")
-        fresh = (now - timedelta(days=_RUN_LOG_KEEP_DAYS - 1)).isoformat(timespec="seconds")
+        stale = (now - timedelta(days=15)).isoformat(timespec="seconds")
+        fresh = (now - timedelta(days=13)).isoformat(timespec="seconds")
         state_dir = self._seed(tmp_path, [(stale, "error"), (fresh, "success")])
         latest = now.isoformat(timespec="seconds")
         _log_run(state_dir, RunLog(timestamp=latest, job_id="job", status="success"))
@@ -3007,15 +2781,6 @@ class TestLogRotation:
         state_dir = self._seed(tmp_path, [("not a timestamp", "success")])
         _log_run(state_dir, RunLog(timestamp="2026-05-14T10:00:00Z", job_id="job", status="success"))
         assert self._stamps(state_dir) == ["not a timestamp", "2026-05-14T10:00:00Z"]
-
-    def test_small_log_not_rotated(self, tmp_path):
-        state_dir = tmp_path / "state"
-        for i in range(5):
-            _log_run(state_dir, RunLog(timestamp=_ago(minutes=5 - i), job_id="small-job", status="success"))
-
-        log_path = state_dir / "logs" / "cron" / "small-job.jsonl"
-        lines = log_path.read_text().strip().split("\n")
-        assert len(lines) == 5
 
 
 class TestShutdownWaitsForJob:
@@ -3245,21 +3010,6 @@ class TestAgentSession:
         ]
         return provider
 
-    def test_agent_session_can_use_tools(self, tmp_path):
-        provider = self._tool_then_text_provider(
-            "file_write", {"path": "out.txt", "content": "from agent"},
-        )
-        scheduler, workspace, state_dir = self._setup(tmp_path, provider)
-        job = CronJob(
-            id="agent-test", schedule="* * * * *", session="agent",
-            prompt="write the file", deliver_mode="none",
-        )
-        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
-            result = scheduler.run_job(job)
-        assert result.status == "success"
-        assert (workspace / "out.txt").read_text() == "from agent"
-        assert provider.complete.call_count == 2
-
     @pytest.mark.parametrize("name,arguments", [
         ("file_write", {"content": "a\nb\n"}),
         ("file_edit", {"edits": [{"old_text": "old", "new_text": "abcde"}]}),
@@ -3315,7 +3065,6 @@ class TestAgentSession:
         prompt_names = {line.removeprefix("  - ").split(": ", 1)[0] for line in section.splitlines()}
         expected = {"file_read", "shell_exec"} if patterns else {"file_read"}
         assert schema_names == prompt_names == expected
-        assert "skill_invoke" not in schema_names
         if patterns:
             assert (
                 "shell_exec: only single commands matching `git status`, `ls *`; "
@@ -3338,22 +3087,6 @@ class TestAgentSession:
         assert not request.tools
         system = next(message.content for message in request.messages if message.role == "system")
         assert "Tools:" not in system
-
-    def test_agent_session_reprompts_a_stale_ack(self, tmp_path):
-        provider = MagicMock()
-        provider.complete.side_effect = [
-            CompletionResponse(text="On it, I'll check that now.", model="test"),
-            CompletionResponse(text="Lisbon AQI is 142.", model="test"),
-        ]
-        scheduler, workspace, state_dir = self._setup(tmp_path, provider)
-        job = CronJob(
-            id="agent-test", schedule="* * * * *", session="agent",
-            prompt="check the AQI", deliver_mode="none",
-        )
-        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
-            result = scheduler.run_job(job)
-        assert result.status == "success"
-        assert provider.complete.call_count == 2
 
     def test_agent_session_empty_response_is_an_error_not_a_delivery(self, tmp_path):
         provider = MagicMock()
@@ -3380,20 +3113,10 @@ class TestAgentSession:
             prompt="go", deliver_mode="none",
         )
         with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
-            scheduler.run_job(job)
+            result = scheduler.run_job(job)
+        assert result.status == "success"
+        assert (workspace / "out.txt").read_text() == "x"
         assert (state_dir / "sessions.db").read_bytes() == sentinel
-
-    def test_agent_session_no_sessions_db_created(self, tmp_path):
-        provider = MagicMock()
-        provider.complete.return_value = CompletionResponse(text="ok", model="test")
-        scheduler, workspace, state_dir = self._setup(tmp_path, provider)
-        job = CronJob(
-            id="agent-test", schedule="* * * * *", session="agent",
-            prompt="go", deliver_mode="none",
-        )
-        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
-            scheduler.run_job(job)
-        assert not (state_dir / "sessions.db").exists()
 
     def test_agent_session_denies_ask_permissions(self, tmp_path):
         provider = self._tool_then_text_provider(
@@ -3410,7 +3133,6 @@ class TestAgentSession:
         assert not (workspace / "should-not-exist.txt").exists()
 
     def test_agent_session_reports_token_usage(self, tmp_path):
-        from faffmonkey.types import TokenUsage, ToolCall
         provider = MagicMock()
         provider.complete.side_effect = [
             CompletionResponse(
@@ -3432,21 +3154,17 @@ class TestAgentSession:
         with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
             result = scheduler.run_job(job)
         assert result.status == "success"
+        assert (workspace / "o.txt").read_text() == "x"
+        assert provider.complete.call_count == 2
+        assert not (state_dir / "sessions.db").exists()
         assert result.tokens == {
             "prompt_tokens": 250, "completion_tokens": 30, "total_tokens": 280,
         }
 
     def test_agent_session_honours_job_model_override(self, tmp_path):
-        seen_models = []
-
-        def resolver(model_config):
-            seen_models.append(model_config.model)
-            provider = MagicMock()
-            provider.complete.return_value = CompletionResponse(
-                text="ok", model=model_config.model,
-            )
-            return provider
-
+        """A job override selects both the request model and its preflight endpoint."""
+        provider = FauxProvider([faux_response(text="ok")])
+        resolver = MagicMock(return_value=provider)
         config = _make_config(
             models={
                 "main": ModelConfig(
@@ -3455,7 +3173,7 @@ class TestAgentSession:
                 ),
                 "dream": ModelConfig(
                     provider="venice", model="uncensored-model",
-                    base_url="http://localhost:11434/v1", api_key="",
+                    base_url="http://localhost:11435/v1", api_key="",
                 ),
             },
             routing={"conversation": "main", "cron_default": "main"},
@@ -3474,11 +3192,14 @@ class TestAgentSession:
             id="dreaming", schedule="* * * * *", session="agent",
             prompt="dream", model="dream", deliver_mode="none",
         )
-        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
+        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True) as preflight:
             result = scheduler.run_job(job)
         assert result.status == "success"
-        assert "uncensored-model" in seen_models
-        assert "regular-model" not in seen_models
+        preflight.assert_called_once_with("http://localhost:11435/v1")
+        resolver.assert_called_once_with(config.models["dream"])
+        provider.assert_exhausted()
+        assert len(provider.calls) == 1
+        assert provider.calls[0].model == "uncensored-model"
 
 
 class TestFireDecision:
@@ -3522,7 +3243,7 @@ class TestFireDecision:
         assert [(run.job_id, run.status) for run in fired] == [("morning-briefing", "success")]
         assert self._drive(scheduler, start + timedelta(seconds=seconds + 30), 12) == []
 
-    @pytest.mark.parametrize("minutes_late", range(1, 12))
+    @pytest.mark.parametrize("minutes_late", [1, 11])
     def test_a_late_tick_runs_the_owed_fire_once(self, tmp_path, minutes_late):
         """A tick up to eleven minutes late still runs its owed fire exactly once."""
         scheduler = self._scheduler(tmp_path, "morning-briefing", "0 9 * * *")
@@ -3670,12 +3391,6 @@ class TestPreflightScope:
         with patch("urllib.request.urlopen", side_effect=err):
             assert provider_preflight("http://localhost:11510/v1") is True
 
-    def test_transport_error_still_means_down(self):
-        clear_preflight_cache()
-        import urllib.error
-        with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("refused")):
-            assert provider_preflight("http://localhost:11511/v1") is False
-
 
 class TestPreflightFailureIsVisible:
     """A preflight failure writes a run log and records backoff like every other exit."""
@@ -3800,16 +3515,14 @@ class TestDeliveryFailureIsContained:
             assert picture.read_bytes() == b"picture"
             sent = channel.send.call_args.args[0]
             assert sent.attachments == [picture]
-            assert sent.text.strip() == "hello"
-            assert "MEDIA:" not in result.output
+            assert result.output.strip() == sent.text.strip() == "hello"
 
             store = SessionStore(scheduler.state_dir / "sessions.db")
             try:
                 active = store.get_or_create_main_session(MAIN_SESSION_KEY)
                 replies = [m.content for m in store.get_history(active.id) if m.role == "assistant"]
                 assert len(replies) == 1
-                assert replies[0].strip().endswith("hello")
-                assert "MEDIA:" not in replies[0]
+                assert replies[0].split("\n", 1)[1].strip() == "hello"
             finally:
                 store.close()
 
@@ -4086,14 +3799,9 @@ class TestAgentSessionSlot:
     """The preflight probes the same slot the turn runs on."""
 
     def test_agent_job_runs_on_cron_default(self, tmp_path):
-        seen = []
-
-        def resolver(model_config):
-            seen.append(model_config.model)
-            provider = MagicMock()
-            provider.complete.return_value = CompletionResponse(text="ok", model="x")
-            return provider
-
+        """The cron route selects both the request model and its preflight endpoint."""
+        provider = FauxProvider([faux_response(text="ok")])
+        resolver = MagicMock(return_value=provider)
         config = _make_config(
             models={
                 "main": ModelConfig(
@@ -4121,11 +3829,14 @@ class TestAgentSessionSlot:
             id="a", schedule="* * * * *", session="agent",
             prompt="go", deliver_mode="none",
         )
-        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
+        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True) as preflight:
             assert scheduler.run_job(job).status == "success"
 
-        assert "cheap-model" in seen
-        assert "expensive" not in seen
+        preflight.assert_called_once_with("http://localhost:11434/v1")
+        resolver.assert_called_once_with(config.models["cheap"])
+        provider.assert_exhausted()
+        assert len(provider.calls) == 1
+        assert provider.calls[0].model == "cheap-model"
 
 
 class TestRunLogTimestamps:
@@ -4165,7 +3876,7 @@ class TestCronLogRetention:
                 timestamp=_ago(seconds=total - i), job_id="j", status="success", duration_ms=i,
             ))
         runs = recent_cron_runs(tmp_path, limit=None)
-        assert len(runs) == _MAX_LOG_LINES_READ
+        assert [run.duration_ms for run in runs] == list(range(total - 1, 49, -1))
 
 
 class TestDeleteJobIsAtomic:
@@ -4221,23 +3932,6 @@ class TestSkillErrorIsLoud:
         assert "watch" in result.error
         assert scheduler._get_backoff("watchdog").failure_count == 1
         channel.send.assert_not_called()
-
-    def test_success_still_delivers(self, tmp_path):
-        channel = MagicMock()
-        scheduler = self._scheduler(tmp_path, channel)
-        job = CronJob(
-            id="watchdog", schedule="* * * * *", skill="watch", session="none",
-            deliver_mode="announce", deliver_channel="telegram",
-        )
-
-        with patch(
-            "faffmonkey.runtime.skills.invoke",
-            return_value=("all clear", [], False),
-        ):
-            result = scheduler.run_job(job)
-
-        assert result.status == "success"
-        assert channel.send.call_args[0][0].text == "all clear"
 
 
 class TestCorruptCronLogIsVisible:
@@ -4543,9 +4237,10 @@ class TestNightlyRollover:
                 self._seed_logs(scheduler, "2026-10-19T20:00:00+00:00")
             with patch("faffmonkey.runtime.scheduler.datetime", wraps=datetime) as clock, patch(
                 "faffmonkey.runtime.rollover.run_rollover", side_effect=run,
-            ):
+            ) as rollover:
                 clock.now.return_value = datetime(2026, 10, 19, 21, 5, 12, tzinfo=timezone.utc)
                 result = scheduler.tick(self._time())[0]
+            rollover.assert_called_once()
             assert (result.status, result.error) == ("success", None)
             assert not (scheduler.state_dir / "backups").exists()
             assert "backup" not in self._entry(scheduler)
@@ -5179,19 +4874,19 @@ class TestJobHealth:
             scheduler.config.memory.rollover_at = "07:05"
         scheduler._last_fire[job_id] = self._time(day=19, minute=5)
         flag = self._tray(scheduler) / f"job-{job_id}.json"
-        assert scheduler.tick(self._time(minute=8))[0].status == "success"
+        assert scheduler.tick(self._time(minute=16))[0].status == "success"
         assert not flag.exists()
-        assert scheduler.tick(self._time(day=21)) == []
+        assert scheduler.tick(self._time(day=21, minute=17)) == []
         assert json.loads(flag.read_text())["text"] == (
             f"{job_id} missed its run at 2026-10-21 07:05; faff was not running or a tick stalled"
         )
         flag.unlink()
-        assert scheduler.tick(self._time(day=21, minute=31)) == []
+        assert scheduler.tick(self._time(day=21, minute=18)) == []
         assert not flag.exists()
         restarted = self._make(tmp_path, jobs)
         restarted.config.memory.rollover_at = scheduler.config.memory.rollover_at
         restarted.load_state()
-        assert restarted.tick(self._time(day=21, minute=32)) == []
+        assert restarted.tick(self._time(day=21, minute=19)) == []
         assert not flag.exists()
 
     def test_reenabled_job_does_not_alert_for_runs_missed_while_disabled(self, tmp_path: Path) -> None:

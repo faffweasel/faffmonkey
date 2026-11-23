@@ -34,13 +34,6 @@ def install(install_factory):
             yield inst
 
 
-def _wired(install):
-    """Parse and wire exactly as `faff run` does."""
-    from faffmonkey.wiring import wire
-    load_config(install.config_path)
-    return wire(install.state, workspace=install.base)
-
-
 class TestProviderWizard:
     def test_the_config_it_writes_loads_and_wires(self, install, monkeypatch):
         (install.state / ".env").write_text("OPENROUTER_API_KEY=test-key\n")
@@ -64,7 +57,7 @@ class TestProviderWizard:
         config = load_config(install.config_path)
         assert config.models["main"].model == "some-model"
         assert config.resolve_model("conversation").model == "some-model"
-        _wired(install)
+        install.runtime()
 
 
 class TestSearchWizard:
@@ -85,7 +78,7 @@ class TestSearchWizard:
         monkeypatch.setenv(
             "BRAVE_API_KEY", read_compose_env(install.state / ".env", "BRAVE_API_KEY"),
         )
-        runtime = _wired(install)
+        runtime = install.runtime()
         # The wizard's module string has to name a class that exists.
         from faffmonkey.seams.search_provider import SearchProvider
         assert isinstance(runtime.search_provider, SearchProvider)
@@ -106,7 +99,7 @@ class TestVoiceWizard:
         monkeypatch.setenv(
             "OPENAI_API_KEY", read_compose_env(install.state / ".env", "OPENAI_API_KEY"),
         )
-        runtime = _wired(install)
+        runtime = install.runtime()
         assert type(runtime.transcriber).__name__ == "OpenAITranscriber"
         assert type(runtime.synthesiser).__name__ == "OpenAISynthesiser"
 
@@ -125,13 +118,6 @@ class TestChannelWizards:
                 __import__(module, fromlist=["run"]), f"run_setup_{channel}",
             )
             run(install.state, base_dir=install.base)
-
-    def test_the_config_it_writes_loads(self, channel, install):
-        self._run(channel, install)
-
-        config = load_config(install.config_path)
-        assert config.channels[channel].enabled is True
-        assert config.channels[channel].allowed_users == ["12345"]
 
     def test_the_channel_resolves_to_a_real_class(self, channel, install, monkeypatch):
         """A wizard's installed extension builds a channel accepted by startup."""
@@ -152,19 +138,26 @@ class TestChannelWizards:
 
             assert (install.base / "extensions" / f"channel_{channel}.py").is_file()
             config = load_config(install.config_path)
-            assert config.channels[channel].module in ("", None)
+            assert config.channels[channel].enabled is True
+            assert config.channels[channel].allowed_users == ["12345"]
             channels = _build_channels(config, install.workspace, install.base)
             assert len(channels) == 1
             name, instance = channels[0]
             assert name == channel
             assert isinstance(instance, Channel)
+            assert instance.channel_id == channel
+            assert instance.is_allowed("12345") is True
+            assert instance.is_allowed("stranger") is False
 
     def test_it_refuses_to_write_over_a_broken_config(self, channel, install):
-        """Every wizard runs the schema check before writing; the channel wizards are not exempt."""
+        """A schema error leaves the existing config bytes intact."""
         install.write_config({"models": {"main": {"provider": "p"}}, "tool_permisions": {}})
+        before = install.config_path.read_bytes()
 
-        with pytest.raises(SystemExit):
+        with pytest.raises(SystemExit) as exc:
             self._run(channel, install)
+        assert exc.value.code == 1
+        assert install.config_path.read_bytes() == before
 
     def test_a_non_numeric_user_id_is_reprompted(self, channel, install):
         module = f"faffmonkey.cli.setup_{channel}"
@@ -180,7 +173,7 @@ class TestChannelWizards:
         config = load_config(install.config_path)
         assert config.channels[channel].allowed_users == ["999"]
 
-    def test_a_bad_token_aborts_before_anything_is_written(
+    def test_a_bad_token_preserves_config_and_secrets(
         self, channel, install,
     ):
         env_path = install.state / ".env"

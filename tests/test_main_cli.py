@@ -3,7 +3,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -16,7 +16,6 @@ from faffmonkey.cli.__main__ import (
     cmd_run,
 )
 from faffmonkey.config import apply_compose_env, data_root, load_config
-from faffmonkey.runtime.bootstrap import load_bootstrap
 from faffmonkey.runtime.scheduler import main_session_lock
 from faffmonkey.runtime.session import MAIN_SESSION_KEY
 from faffmonkey.types import ToolCall
@@ -166,8 +165,8 @@ def test_chat_joins_main_session_under_main_session_lock(tmp_path: Path) -> None
     assert "shell_exec: ask" in kwargs["system_prompt"]
 
 
-@pytest.mark.parametrize("command", [cmd_chat, cmd_run])
-def test_chat_and_channels_enforce_configured_memory_limits(tmp_path, command):
+@pytest.mark.parametrize(("command", "loop_count"), [(cmd_chat, 1), (cmd_run, 2)])
+def test_chat_and_channels_enforce_configured_memory_limits(tmp_path, command, loop_count):
     """Terminal chat and every channel enforce the operator's memory limits."""
     state = tmp_path / "state"
     workspace = tmp_path / "workspace"
@@ -181,12 +180,12 @@ def test_chat_and_channels_enforce_configured_memory_limits(tmp_path, command):
     }))
     (workspace / "MEMORY.md").write_bytes(b"old\r\n")
     args = argparse.Namespace(state_dir=str(state), workspace_dir=str(workspace), allow_overflow=False, debug=False)
-    channels = [("telegram", MagicMock()), ("discord", MagicMock())]
+    channels = [("telegram", FakeChannel()), ("discord", FakeChannel())]
     with patch("faffmonkey.runtime.loop.AgentLoop") as loops, patch(
         "faffmonkey.cli.__main__._build_channels", return_value=channels,
     ), patch("faffmonkey.runtime.scheduler.Scheduler"), patch("threading.Thread"), patch("signal.signal"):
         command(args)
-    assert loops.call_count == (1 if command is cmd_chat else 2)
+    assert loops.call_count == loop_count
     for call in loops.call_args_list:
         registry = call.kwargs["tool_registry"]
         for name, arguments in [
@@ -250,7 +249,6 @@ def test_run_reports_when_every_enabled_channel_fails_to_build(
     assert exc.value.code == 1
     captured = capsys.readouterr()
     assert captured.out == "No channel started. The warnings above say why.\n"
-    assert "No channels configured" not in captured.out
     assert "channel 'telegram' failed to start: missing telegram package" in captured.err
 
 
@@ -279,9 +277,14 @@ def test_run_reports_no_channels_configured_when_none_enabled(
     )
 
 
-@pytest.mark.parametrize("level", [None, "INFO", "DEBUG", "WARNING"])
+@pytest.mark.parametrize(("log_config", "info_count", "debug_messages"), [
+    ({}, 2, []),
+    ({"log_level": "INFO"}, 2, []),
+    ({"log_level": "DEBUG"}, 2, ["debug enabled"]),
+    ({"log_level": "WARNING"}, 0, []),
+], ids=["default", "info", "debug", "warning"])
 def test_run_logs_startup_and_channel_warnings_to_stderr(
-    tmp_path: Path, conversation_runtime: Runtime, capsys, level: str | None,
+    tmp_path: Path, conversation_runtime: Runtime, capsys, log_config, info_count, debug_messages,
 ) -> None:
     """Run timestamps startup and warnings, honours verbosity and suppresses HTTP polling."""
     state = tmp_path / "state"
@@ -292,9 +295,14 @@ def test_run_logs_startup_and_channel_warnings_to_stderr(
         "discord": {"enabled": True},
         "unknown": {"enabled": True},
     }
-    if level is not None:
-        raw["log_level"] = level
+    raw.update(log_config)
     config_path.write_text(json.dumps(raw))
+    jobs_path = tmp_path / "workspace/config/jobs.json"
+    jobs_path.parent.mkdir()
+    jobs_path.write_text(json.dumps([
+        {"id": "active", "schedule": "0 7 * * *", "prompt": "hello"},
+        {"id": "disabled", "schedule": "0 8 * * *", "prompt": "later", "enabled": False},
+    ]))
     args = argparse.Namespace(
         state_dir=str(state), workspace_dir=str(tmp_path / "workspace"), allow_overflow=False,
     )
@@ -306,14 +314,12 @@ def test_run_logs_startup_and_channel_warnings_to_stderr(
     with (
         patch("faffmonkey.wiring._import_class", side_effect=[FakeChannel, RuntimeError("test failure")]),
         patch("faffmonkey.cli.__main__._build_agent_loop"),
-        patch("faffmonkey.runtime.scheduler.load_jobs", return_value=[MagicMock(enabled=True)]),
         patch("faffmonkey.runtime.scheduler.Scheduler"),
         patch("threading.Thread"),
         patch("signal.signal"),
     ):
         cmd_run(args)
-    assert len(root.handlers) == 1
-    assert http_logger.level == logging.WARNING
+    logging.getLogger("faffmonkey.cli.__main__").debug("debug enabled")
     http_logger.info("polling request")
     http_logger.debug("polling details")
     http_logger.warning("HTTP warning")
@@ -323,15 +329,14 @@ def test_run_logs_startup_and_channel_warnings_to_stderr(
     lines = captured.err.splitlines()
     for line in lines:
         assert re.fullmatch(
-            r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} (INFO|WARNING) [\w.]+: .+", line,
+            r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} (DEBUG|INFO|WARNING) [\w.]+: .+", line,
         ), line
     info = [line for line in lines if " INFO " in line]
-    if level == "WARNING":
-        assert info == []
-    else:
-        assert len(info) == 2
-        assert info[0].endswith("INFO faffmonkey.cli.__main__: Cron scheduler: 1 active job(s)")
-        assert info[1].endswith("INFO faffmonkey.cli.__main__: Starting channel: telegram")
+    assert [line.split("INFO ", 1)[1] for line in info] == [
+        "faffmonkey.cli.__main__: Cron scheduler: 1 active job(s)",
+        "faffmonkey.cli.__main__: Starting channel: telegram",
+    ][:info_count]
+    assert [line.split(": ", 1)[1] for line in lines if " DEBUG " in line] == debug_messages
     warnings = [line for line in lines if " WARNING " in line]
     assert len(warnings) == 3
     assert warnings[0].endswith("WARNING faffmonkey.cli.__main__: channel 'discord' failed to start: test failure")
@@ -353,7 +358,6 @@ def test_run_bootstrap_uses_each_channels_own_live_registry(
         patch("faffmonkey.wiring.wire", return_value=conversation_runtime),
         patch("faffmonkey.cli.__main__._build_channels", return_value=channels),
         patch("faffmonkey.runtime.loop.AgentLoop") as loops,
-        patch("faffmonkey.runtime.bootstrap.load_bootstrap", wraps=load_bootstrap) as bootstrap,
         patch("faffmonkey.runtime.scheduler.Scheduler"),
         patch("threading.Thread"), patch("signal.signal"),
     ):
@@ -361,15 +365,16 @@ def test_run_bootstrap_uses_each_channels_own_live_registry(
         assert loops.call_count == 2
         first, second = [call.kwargs for call in loops.call_args_list]
         assert first["tool_registry"] is not second["tool_registry"]
+        assert first["session_key"] == second["session_key"] == MAIN_SESSION_KEY
+        assert first["session_lock"] is second["session_lock"] is main_session_lock(tmp_path / "state")
         with (
             patch.object(first["tool_registry"], "offered", return_value={"file_read": "ask"}),
             patch.object(second["tool_registry"], "offered", return_value={"file_write": "always"}),
         ):
-            for kwargs, tools in [
-                (first, {"file_read": "ask"}), (second, {"file_write": "always"}),
-            ]:
-                result = kwargs["system_prompt_fn"]()
-                assert bootstrap.call_args.kwargs["tools"] == tools
-                for name, permission in tools.items():
-                    assert f"{name}: {permission}" in result.text
-                assert result.reminder == "Be brief."
+            first_prompt = first["system_prompt_fn"]()
+            second_prompt = second["system_prompt_fn"]()
+        assert "file_read: ask" in first_prompt.text
+        assert "file_write: always" not in first_prompt.text
+        assert "file_write: always" in second_prompt.text
+        assert "file_read: ask" not in second_prompt.text
+        assert first_prompt.reminder == second_prompt.reminder == "Be brief."

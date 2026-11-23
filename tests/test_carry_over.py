@@ -1,8 +1,10 @@
+import importlib.util
 import json
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -18,7 +20,7 @@ def _run_script(skill_data, script_name, args=None):
         "SKILL_DATA": str(skill_data),
         "TZ": "UTC",
     }
-    cmd = [sys.executable, str(SCRIPTS_DIR / script_name)]
+    cmd = [sys.executable, "-B", str(SCRIPTS_DIR / script_name)]
     if args:
         cmd.extend(args)
     return subprocess.run(cmd, capture_output=True, text=True, env=env)
@@ -100,16 +102,6 @@ class TestAdd:
 
 
 class TestList:
-    def test_skips_delivered(self, skill_data):
-        queue = [
-            {"message": "delivered", "timestamp": "2026-01-01T00:00:00+00:00", "status": "delivered", "priority": "normal"},
-            {"message": "still pending", "timestamp": "2026-01-02T00:00:00+00:00", "status": "pending", "priority": "normal"},
-        ]
-        (skill_data / "queue.json").write_text(json.dumps(queue))
-        result = _run_script(skill_data, "list.py")
-        assert "1 pending" in result.stdout
-        assert "still pending" in result.stdout
-
     def test_empty_queue(self, skill_data):
         result = _run_script(skill_data, "list.py")
         assert result.returncode == 0
@@ -124,16 +116,19 @@ class TestList:
         assert "No pending" in result.stdout
 
     def test_does_not_consume(self, skill_data):
-        _run_script(skill_data, "add.py", ["persist test"])
-        _run_script(skill_data, "list.py")
-        _run_script(skill_data, "list.py")
-        queue = json.loads((skill_data / "queue.json").read_text())
-        assert queue[0]["status"] == "pending"
-
-    def test_shows_priority(self, skill_data):
-        _run_script(skill_data, "add.py", ["--priority", "urgent", "fix this"])
-        result = _run_script(skill_data, "list.py")
-        assert "[urgent]" in result.stdout
+        """Listing is read-only, even for a simmering item eligible for promotion."""
+        queue = [
+            {"message": "old idea", "timestamp": "2020-01-01T00:00:00+00:00",
+             "status": "pending", "priority": "simmering"},
+            {"message": "settled", "status": "done", "priority": "urgent"},
+        ]
+        queue_path = skill_data / "queue.json"
+        queue_path.write_text(json.dumps(queue))
+        for _ in range(2):
+            result = _run_script(skill_data, "list.py")
+            assert result.returncode == 0
+            assert "1 pending" in result.stdout
+            assert json.loads(queue_path.read_text()) == queue
 
 
 class TestGet:
@@ -148,62 +143,37 @@ class TestGet:
         ]
         (skill_data / "queue.json").write_text(json.dumps(queue))
         result = _run_script(skill_data, "get.py")
+        assert result.returncode == 0
         assert result.stdout.strip() == ""
-
-    def test_get_only_pending(self, skill_data):
-        queue = [
-            {"message": "old", "timestamp": "2026-01-01T00:00:00+00:00", "status": "delivered", "priority": "normal"},
-            {"message": "new", "timestamp": "2026-01-02T00:00:00+00:00", "status": "pending", "priority": "normal"},
-        ]
-        (skill_data / "queue.json").write_text(json.dumps(queue))
-        result = _run_script(skill_data, "get.py")
-        assert "new" in result.stdout
-        lines = [l for l in result.stdout.splitlines() if l.startswith("- ")]
-        assert len(lines) == 1
-
-    def test_urgent_label_in_output(self, skill_data):
-        queue = [
-            {"message": "fix it", "timestamp": "2026-01-01T00:00:00+00:00", "status": "pending", "priority": "urgent"},
-        ]
-        (skill_data / "queue.json").write_text(json.dumps(queue))
-        result = _run_script(skill_data, "get.py")
-        assert "[urgent]" in result.stdout
 
 
 class TestSimmering:
-    def test_simmering_promotes_after_3_days(self, skill_data):
-        old_ts = (datetime.now(timezone.utc) - timedelta(days=4)).isoformat()
-        queue = [
-            {"message": "old idea", "timestamp": old_ts, "status": "pending", "priority": "simmering"},
-        ]
-        (skill_data / "queue.json").write_text(json.dumps(queue))
-        result = _run_script(skill_data, "get.py")
-        assert result.returncode == 0
+    @pytest.mark.parametrize(("age", "priority"), [
+        (timedelta(days=3) - timedelta(seconds=1), "simmering"),
+        (timedelta(days=3), "normal"),
+    ], ids=["one-second-before", "exact-boundary"])
+    def test_promotion_boundary(self, skill_data, monkeypatch, age, priority):
+        """Get saves a promotion only once three complete days have elapsed."""
+        monkeypatch.syspath_prepend(str(SCRIPTS_DIR))
+        spec = importlib.util.spec_from_file_location("carry_get", SCRIPTS_DIR / "get.py")
+        module = importlib.util.module_from_spec(spec)
+        # The skill helper shares a name with Python's queue extension.
+        with patch.dict(sys.modules):
+            sys.modules.pop("_queue", None)
+            spec.loader.exec_module(module)
+        monkeypatch.setenv("SKILL_DATA", str(skill_data))
+        now = datetime(2026, 11, 23, 12, tzinfo=timezone.utc)
+        queue = [{"message": "idea", "timestamp": (now - age).isoformat(),
+                  "status": "pending", "priority": "simmering"}]
+        queue_path = skill_data / "queue.json"
+        queue_path.write_text(json.dumps(queue))
 
-        queue = json.loads((skill_data / "queue.json").read_text())
-        assert queue[0]["priority"] == "normal"
+        with patch.object(module, "datetime") as clock:
+            clock.now.return_value = now
+            clock.fromisoformat.side_effect = datetime.fromisoformat
+            module.main()
 
-    def test_simmering_does_not_promote_before_3_days(self, skill_data):
-        recent_ts = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
-        queue = [
-            {"message": "fresh idea", "timestamp": recent_ts, "status": "pending", "priority": "simmering"},
-        ]
-        (skill_data / "queue.json").write_text(json.dumps(queue))
-        _run_script(skill_data, "get.py")
-
-        queue = json.loads((skill_data / "queue.json").read_text())
-        assert queue[0]["priority"] == "simmering"
-
-    def test_simmering_exactly_3_days(self, skill_data):
-        ts_3_days = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
-        queue = [
-            {"message": "boundary", "timestamp": ts_3_days, "status": "pending", "priority": "simmering"},
-        ]
-        (skill_data / "queue.json").write_text(json.dumps(queue))
-        _run_script(skill_data, "get.py")
-
-        queue = json.loads((skill_data / "queue.json").read_text())
-        assert queue[0]["priority"] == "normal"
+        assert json.loads(queue_path.read_text()) == [{**queue[0], "priority": priority}]
 
     def test_promoted_simmering_sorts_as_normal(self, skill_data):
         old_ts = (datetime.now(timezone.utc) - timedelta(days=4)).isoformat()
@@ -258,7 +228,6 @@ class TestClear:
         (skill_data / "queue.json").write_text(json.dumps(queue))
         _run_script(skill_data, "clear.py")
         queue = json.loads((skill_data / "queue.json").read_text())
-        assert len(queue) == 2
         # The legacy status still counts as resolved: only "pending" shows.
         assert [item["status"] for item in queue] == ["delivered", "done"]
 
@@ -308,6 +277,8 @@ class TestDone:
              "status": "pending", "priority": "normal"},
             {"message": "resolved item", "timestamp": older_ts,
              "status": "done", "priority": "urgent"},
+            {"message": "legacy resolved item", "timestamp": older_ts,
+             "status": "delivered", "priority": "urgent"},
         ]
         queue_path = skill_data / "queue.json"
         queue_path.write_text(json.dumps(queue))
@@ -324,9 +295,12 @@ class TestDone:
         for number, line in enumerate(lines, 1):
             assert line.startswith(f"  {number}. ")
 
+        assert "[urgent]" in lines[0]
+
         fetched = _run_script(skill_data, "get.py")
         assert fetched.returncode == 0
         assert fetched.stderr == ""
+        assert fetched.stdout.splitlines()[1].startswith("- [urgent] ")
         assert fetched.stdout.splitlines()[0] == "Carry-over from previous sessions:"
         assert [line.rsplit("] ", 1)[1] for line in fetched.stdout.splitlines()[1:]] == messages
 
@@ -336,10 +310,9 @@ class TestDone:
             assert result.returncode == 0
             assert result.stderr == ""
             assert result.stdout == f"Done: {message}\n5 pending item(s) left.\n"
-            assert self._statuses(skill_data) == {
-                item["message"]: "done" if item["message"] == message else item["status"]
-                for item in queue
-            }
+            expected = {item["message"]: item["status"] for item in queue}
+            expected[message] = "done"
+            assert self._statuses(skill_data) == expected
 
     def test_an_out_of_range_number_changes_nothing(self, skill_data):
         """Partial application would be worse than refusing the whole request."""
@@ -371,6 +344,7 @@ class TestDone:
         result = _run_script(skill_data, "done.py")
         assert result.returncode != 0
         assert "at least one item number" in result.stderr
+        assert self._statuses(skill_data) == {"first": "pending"}
 
     def test_repeated_number_is_not_counted_twice(self, skill_data):
         self._queue(skill_data, ["first", "second"])
@@ -402,10 +376,13 @@ class TestItemsPersistUntilDone:
         _run_script(skill_data, "add.py", ["chase the invoice"])
         for _ in range(3):
             result = _run_script(skill_data, "get.py")
+            assert result.returncode == 0
             assert "chase the invoice" in result.stdout
 
-        _run_script(skill_data, "done.py", ["1"])
-        assert "chase the invoice" not in _run_script(skill_data, "get.py").stdout
+        assert _run_script(skill_data, "done.py", ["1"]).returncode == 0
+        result = _run_script(skill_data, "get.py")
+        assert result.returncode == 0
+        assert result.stdout == ""
 
 
 class TestLifecycle:
@@ -421,7 +398,9 @@ class TestLifecycle:
         assert "message two" in get_result.stdout
 
         queue = json.loads((skill_data / "queue.json").read_text())
-        assert all(item["status"] == "pending" for item in queue)
+        assert [(item["message"], item["status"]) for item in queue] == [
+            ("message one", "pending"), ("message two", "pending"),
+        ]
 
         clear_result = _run_script(skill_data, "clear.py")
         assert "Marked all 2 pending item(s) done." in clear_result.stdout

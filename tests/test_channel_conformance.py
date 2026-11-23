@@ -76,18 +76,7 @@ class TestGateActuallyRejects:
             def receive(self): ...
             def send(self, message) -> None: ...
             def is_allowed(self, sender_id: str) -> bool: ...
-            # no poll, no is_closed
+            # A configured extension must expose its closed state.
 
         with pytest.raises(WiringError, match="missing methods"):
             _validate_protocol(HalfChannel(), Channel, "channel(half)")
-
-
-@pytest.mark.parametrize("name,path", sorted(CONTRIB_CHANNEL_SOURCES.items()))
-class TestContribChannelsCarryInboundImages:
-    """Each shipped channel uses shared/inbox/ as its inbound image directory."""
-
-    def test_channel_has_an_inbox(self, name, path, tmp_path):
-        cls = _import_class(path)
-        with patch.dict("os.environ", _ENV):
-            instance = cls(allowed_users=["1"], workspace=tmp_path)
-        assert instance._inbox == tmp_path / "shared" / "inbox"

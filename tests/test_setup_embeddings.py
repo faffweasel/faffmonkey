@@ -19,7 +19,7 @@ import pytest
 
 from faffmonkey.cli import setup_embeddings
 from faffmonkey.cli.__main__ import build_parser, cmd_setup
-from faffmonkey.config import ConfigError, read_compose_env
+from faffmonkey.config import ConfigError
 
 SKILL = Path(__file__).resolve().parents[1] / "templates/workspace/skills/memory-search"
 
@@ -90,9 +90,11 @@ def test_cli_dispatches_embeddings(state, monkeypatch, server, scripts, capsys):
     parser = build_parser()
     args = parser.parse_args(["setup", "embeddings", "--state-dir", str(state)])
     cmd_setup(args)
-    setup_help = parser._subparsers._group_actions[0].choices["setup"].format_help()
-    assert "embeddings" in setup_help
-    assert "Embeddings off" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="0"):
+        parser.parse_args(["setup", "--help"])
+    output = capsys.readouterr().out
+    assert "embeddings" in output
+    assert "Embeddings off" in output
     scripts.assert_not_called()
     server.assert_not_called()
 
@@ -142,8 +144,13 @@ def test_local_model_tests_before_saving_and_fills_all_chunks(state, monkeypatch
     assert not (state / ".env").exists()
 
 
-@pytest.mark.parametrize("failure", ["test", "missing", "unreachable", "empty"])
-def test_local_failure_writes_nothing(state, monkeypatch, server, capsys, failure):
+@pytest.mark.parametrize("failure, message, calls", [
+    ("test", "embedding server returned HTTP 503", 2),
+    ("missing", "OLLAMA_HOST=172.18.0.1:11434 ollama pull nomic-embed-text", 1),
+    ("unreachable", 'Ollama did not answer. See docs/configuration.md, "Local Ollama"', 1),
+    ("empty", "OLLAMA_HOST=172.18.0.1:11434 ollama pull nomic-embed-text", 1),
+])
+def test_local_failure_writes_nothing(state, monkeypatch, server, capsys, failure, message, calls):
     """An unavailable server, missing model or failed probe preserves operator state."""
     monkeypatch.setattr("builtins.input", lambda prompt: "")
     config_path = state / "config.json"
@@ -170,20 +177,13 @@ def test_local_failure_writes_nothing(state, monkeypatch, server, capsys, failur
     assert not (state / ".env").exists()
     assert not (state.parent / "workspace/skills-data").exists()
     output = capsys.readouterr().out
-    if failure in ("missing", "empty"):
-        assert "OLLAMA_HOST=172.18.0.1:11434 ollama pull nomic-embed-text" in output
-    elif failure == "unreachable":
-        assert 'docs/configuration.md, "Local Ollama"' in output
-        assert "did not answer" in output
-    else:
-        assert "embedding server returned HTTP 503" in output
+    assert message in output
     assert "do not echo server text" not in output
-    assert server.call_count == (2 if failure == "test" else 1)
+    assert server.call_count == calls
 
 
-@pytest.mark.parametrize("passes", [True, False])
-def test_key_is_saved_only_after_success(state, monkeypatch, server, capsys, passes):
-    """A hidden key authenticates the probe but is persisted only after success."""
+def test_failed_key_probe_preserves_state(state, monkeypatch, server, capsys):
+    """A key used by a failed probe is neither saved nor exposed in its diagnostic."""
     monkeypatch.setenv("EMBEDDING_API_KEY", "")
     answers = iter(["2", "https://embed.example/v1/embeddings", "chosen-model", "EMBEDDING_API_KEY"])
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
@@ -191,38 +191,26 @@ def test_key_is_saved_only_after_success(state, monkeypatch, server, capsys, pas
     env_path = state / ".env"
     env_path.write_text("EXISTING_API_KEY=keep-existing-value\n")
     config_before = (state / "config.json").read_bytes()
-    answer = server.side_effect
     calls = []
 
     def check_key(req, **kwargs):
         calls.append(req)
         assert req.get_header("Authorization") == "Bearer new-test-key"
         assert req.full_url == "https://embed.example/v1/embeddings"
-        if len(calls) == 1:
-            assert env_path.read_text() == "EXISTING_API_KEY=keep-existing-value\n"
-            assert (state / "config.json").read_bytes() == config_before
-            if not passes:
-                raise TimeoutError("new-test-key")
-        return answer(req, **kwargs)
+        assert env_path.read_text() == "EXISTING_API_KEY=keep-existing-value\n"
+        assert (state / "config.json").read_bytes() == config_before
+        raise TimeoutError("new-test-key")
 
     server.side_effect = check_key
-    if passes:
+    with pytest.raises(SystemExit, match="1"):
         setup_embeddings.run_setup_embeddings(state)
-        assert env_path.read_text() == "EXISTING_API_KEY=keep-existing-value\nEMBEDDING_API_KEY=new-test-key\n"
-        config = json.loads((state / "config.json").read_text())
-        assert config["embedding"]["api_key_env"] == "EMBEDDING_API_KEY"
-        assert config["embedding"]["model"] == "chosen-model"
-        assert config["embedding"]["format"] == "openai"
-        assert "docker compose up -d" in capsys.readouterr().out
-    else:
-        with pytest.raises(SystemExit, match="1"):
-            setup_embeddings.run_setup_embeddings(state)
-        assert (state / "config.json").read_bytes() == config_before
-        assert env_path.read_text() == "EXISTING_API_KEY=keep-existing-value\n"
-        output = capsys.readouterr().out
-        assert "embedding server timed out" in output
-        assert "new-test-key" not in output
-        assert not os.environ.get("EMBEDDING_API_KEY")
+    assert len(calls) == 1
+    assert (state / "config.json").read_bytes() == config_before
+    assert env_path.read_text() == "EXISTING_API_KEY=keep-existing-value\n"
+    output = capsys.readouterr().out
+    assert "embedding server timed out" in output
+    assert "new-test-key" not in output
+    assert not os.environ.get("EMBEDDING_API_KEY")
 
 
 @pytest.mark.parametrize("endpoint", [
@@ -240,27 +228,27 @@ def test_invalid_endpoint_is_refused_before_network_or_writes(state, monkeypatch
     server.assert_not_called()
 
 
-@pytest.mark.parametrize(("file_value", "process_value"), [
-    (None, "abc"),
-    ("abc", None),
-    ('""', "abc"),
-    ("abc", "stale-key"),
-])
+@pytest.mark.parametrize(("contents", "process_value", "expected_key", "expected_contents", "hidden_calls"), [
+    ("EXISTING_API_KEY=keep\n", "abc", "entered-key",
+     "EXISTING_API_KEY=keep\nEMBEDDING_API_KEY=entered-key\n", 1),
+    ("EXISTING_API_KEY=keep\nEMBEDDING_API_KEY=abc\n", "", "abc",
+     "EXISTING_API_KEY=keep\nEMBEDDING_API_KEY=abc\n", 0),
+    ('EXISTING_API_KEY=keep\nEMBEDDING_API_KEY=""\n', "abc", "entered-key",
+     "EXISTING_API_KEY=keep\nEMBEDDING_API_KEY=entered-key\n", 1),
+    ("EXISTING_API_KEY=keep\nEMBEDDING_API_KEY=abc\n", "stale-key", "abc",
+     "EXISTING_API_KEY=keep\nEMBEDDING_API_KEY=abc\n", 0),
+], ids=["process-only", "saved-only", "saved-empty", "saved-over-process"])
 def test_wizard_uses_only_persisted_keys(
     state: Path, monkeypatch: pytest.MonkeyPatch, server: MagicMock,
-    scripts: MagicMock, file_value: str | None, process_value: str | None,
+    scripts: MagicMock, capsys, contents: str, process_value: str,
+    expected_key: str, expected_contents: str, hidden_calls: int,
 ) -> None:
     """Only a non-empty saved key skips input and authenticates the test embedding."""
     env_path = state / ".env"
-    contents = "EXISTING_API_KEY=keep\n"
-    if file_value is not None:
-        contents += f"EMBEDDING_API_KEY={file_value}\n"
     env_path.write_text(contents)
-    monkeypatch.delenv("EMBEDDING_API_KEY", raising=False)
-    if process_value is not None:
-        monkeypatch.setenv("EMBEDDING_API_KEY", process_value)
-    saved_key = file_value == "abc"
-    expected_key = "abc" if saved_key else "entered-key"
+    monkeypatch.setenv("EMBEDDING_API_KEY", process_value)
+    config_path = state / "config.json"
+    config_before = json.loads(config_path.read_text())
     answers = ["2", "https://embed.example/v1/embeddings", "chosen-model", "EMBEDDING_API_KEY"]
     answer = server.side_effect
 
@@ -276,17 +264,19 @@ def test_wizard_uses_only_persisted_keys(
     ) as hidden:
         setup_embeddings.run_setup_embeddings(state)
 
-    if saved_key:
-        hidden.assert_not_called()
-        assert env_path.read_text() == contents
-    else:
-        hidden.assert_called_once_with("API key (EMBEDDING_API_KEY): ")
+    assert hidden.call_count == hidden_calls
     probe = scripts.call_args_list[0]
     assert probe.args[0][-1] == "--test-embedding"
     assert probe.kwargs["env"]["EMBEDDING_API_KEY"] == expected_key
     assert server.call_count == 4
-    assert read_compose_env(env_path, "EMBEDDING_API_KEY") == expected_key
-    assert read_compose_env(env_path, "EXISTING_API_KEY") == "keep"
+    assert env_path.read_text() == expected_contents
+    assert json.loads(config_path.read_text()) == config_before | {"embedding": {
+        "endpoint": "https://embed.example/v1/embeddings", "model": "chosen-model",
+        "format": "openai", "api_key_env": "EMBEDDING_API_KEY",
+    }}
+    output = capsys.readouterr().out
+    assert expected_key not in output
+    assert ("docker compose up -d" in output) == bool(hidden_calls)
 
 
 def test_keyless_openai_server_needs_no_key(state: Path, server: MagicMock) -> None:
@@ -324,11 +314,17 @@ def test_off_removes_only_embedding(state, monkeypatch, server, scripts):
     expected = json.loads(config_path.read_text())
     config_path.write_text(json.dumps({**expected, "embedding": {"model": "old"}}))
     (state / ".env").write_text("EMBEDDING_API_KEY=leave-this-key\n")
+    db_path = state.parent / "workspace/skills-data/memory-search/index.sqlite"
+    db_path.parent.mkdir(parents=True)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE embeddings (embedding BLOB)")
+        conn.execute("INSERT INTO embeddings VALUES (?)", (struct.pack("<2f", 0.25, 0.75),))
+    index_before = db_path.read_bytes()
     monkeypatch.setattr("builtins.input", lambda prompt: "3")
     setup_embeddings.run_setup_embeddings(state)
     assert json.loads(config_path.read_text()) == expected
     assert (state / ".env").read_text() == "EMBEDDING_API_KEY=leave-this-key\n"
-    assert not (state.parent / "workspace/skills-data").exists()
+    assert db_path.read_bytes() == index_before
     server.assert_not_called()
     scripts.assert_not_called()
 

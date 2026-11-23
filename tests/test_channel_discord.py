@@ -7,13 +7,12 @@ if "discord" not in sys.modules:
     _mock_discord.DMChannel = type("DMChannel", (), {})
     sys.modules["discord"] = _mock_discord
 
-from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from faffmonkey.types import InboundMessage, OutboundMessage
+from faffmonkey.types import OutboundMessage
 from contrib.channel_discord import DiscordChannel, _split_message, DISCORD_MAX_LENGTH
 
 
@@ -36,17 +35,9 @@ class TestIsAllowed:
         assert ch.is_allowed("123") is True
         assert ch.is_allowed("456") is True
 
-    def test_unknown_user_rejected(self):
-        ch = _make_channel(allowed_users=["123"])
-        assert ch.is_allowed("789") is False
-
-    def test_empty_list_rejects_all(self):
-        ch = _make_channel(allowed_users=[])
-        assert ch.is_allowed("123") is False
-
 
 @pytest.mark.parametrize("allowed_users", [["123"], []])
-@pytest.mark.parametrize("is_dm,is_mentioned", [(True, False), (False, False), (False, True)])
+@pytest.mark.parametrize("is_dm,is_mentioned", [(True, False), (False, True)])
 def test_dropped_sender_is_logged_once_at_info(allowed_users, is_dm, is_mentioned, caplog):
     """A refused sender is named once at INFO in both DMs and guild channels."""
     ch = _make_channel(allowed_users=allowed_users)
@@ -59,43 +50,19 @@ def test_dropped_sender_is_logged_once_at_info(allowed_users, is_dm, is_mentione
     assert "999" in record.getMessage()
 
 
-class TestGroupPolicyMention:
-    def test_responds_when_mentioned(self):
-        ch = _make_channel(allowed_users=["123"], group_policy="mention")
-        assert ch._should_respond(is_dm=False, is_mentioned=True, sender_id="123") is True
-
-    def test_ignores_without_mention(self):
-        ch = _make_channel(allowed_users=["123"], group_policy="mention")
-        assert ch._should_respond(is_dm=False, is_mentioned=False, sender_id="123") is False
-
-    def test_rejects_disallowed_user_even_when_mentioned(self):
-        ch = _make_channel(allowed_users=["123"], group_policy="mention")
-        assert ch._should_respond(is_dm=False, is_mentioned=True, sender_id="999") is False
-
-
-class TestGroupPolicyOpen:
-    def test_responds_without_mention(self):
-        ch = _make_channel(allowed_users=["123"], group_policy="open")
-        assert ch._should_respond(is_dm=False, is_mentioned=False, sender_id="123") is True
-
-    def test_rejects_disallowed_user(self):
-        ch = _make_channel(allowed_users=["123"], group_policy="open")
-        assert ch._should_respond(is_dm=False, is_mentioned=False, sender_id="999") is False
-
-
-class TestDMAlwaysResponds:
-    def test_dm_responds_for_allowed_user(self):
-        ch = _make_channel(allowed_users=["123"], group_policy="mention")
-        assert ch._should_respond(is_dm=True, is_mentioned=False, sender_id="123") is True
-
-    def test_dm_responds_regardless_of_group_policy(self):
-        for policy in ("mention", "open"):
-            ch = _make_channel(allowed_users=["123"], group_policy=policy)
-            assert ch._should_respond(is_dm=True, is_mentioned=False, sender_id="123") is True
-
-    def test_dm_rejects_disallowed_user(self):
-        ch = _make_channel(allowed_users=["123"])
-        assert ch._should_respond(is_dm=True, is_mentioned=False, sender_id="999") is False
+@pytest.mark.parametrize("policy,is_dm,is_mentioned,sender,expected", [
+    pytest.param("mention", False, True, "123", True, id="mentioned-guild"),
+    pytest.param("mention", False, False, "123", False, id="unmentioned-guild"),
+    pytest.param("open", False, False, "123", True, id="open-guild"),
+    pytest.param("open", False, False, "999", False, id="open-stranger"),
+    pytest.param("mention", True, False, "123", True, id="mention-dm"),
+    pytest.param("open", True, False, "123", True, id="open-dm"),
+    pytest.param("dm_only", True, False, "123", True, id="dm-only-dm"),
+    pytest.param("dm_only", False, True, "123", False, id="dm-only-guild"),
+])
+def test_response_policy(policy, is_dm, is_mentioned, sender, expected):
+    ch = _make_channel(group_policy=policy)
+    assert ch._should_respond(is_dm, is_mentioned, sender) is expected
 
 
 class TestSplitMessage:
@@ -106,36 +73,22 @@ class TestSplitMessage:
         text = "a" * DISCORD_MAX_LENGTH
         assert _split_message(text) == [text]
 
-    def test_splits_at_newline(self):
-        line1 = "a" * 1000
-        line2 = "b" * 1500
-        chunks = _split_message(f"{line1}\n{line2}")
-        assert len(chunks) == 2
-        assert chunks[0] == line1
-        assert chunks[1] == line2
-
     def test_splits_at_space_when_no_newline(self):
         word1 = "a" * 1000
         word2 = "b" * 1500
         chunks = _split_message(f"{word1} {word2}")
-        assert len(chunks) == 2
-        assert chunks[0] == word1
-        assert chunks[1] == word2
+        assert chunks == [word1, word2]
 
     def test_prefers_newline_over_space(self):
         part1 = "a" * 500 + " " + "b" * 498
         text = f"{part1}\n" + "c" * 1500
         chunks = _split_message(text)
-        assert chunks[0] == part1
-        assert chunks[1] == "c" * 1500
+        assert chunks == [part1, "c" * 1500]
 
     def test_multiple_splits(self):
         text = "a" * 5000
         chunks = _split_message(text)
-        assert len(chunks) == 3
-        assert chunks[0] == "a" * 2000
-        assert chunks[1] == "a" * 2000
-        assert chunks[2] == "a" * 1000
+        assert chunks == ["a" * 2000, "a" * 2000, "a" * 1000]
 
 
 class TestMissingToken:
@@ -151,21 +104,6 @@ class TestMissingToken:
 
 
 class TestReceive:
-    def test_returns_queued_message(self):
-        ch = _make_channel(allowed_users=["123"])
-        msg = InboundMessage(
-            sender_id="123",
-            text="hello",
-            channel_id="discord",
-            timestamp=datetime.now(timezone.utc),
-        )
-        ch._queue.put(msg)
-        result = ch.receive()
-        assert result is not None
-        assert result.text == "hello"
-        assert result.sender_id == "123"
-        assert result.channel_id == "discord"
-
     def test_returns_none_on_empty_queue(self):
         ch = _make_channel(allowed_users=["123"])
         result = ch.receive()
@@ -173,19 +111,6 @@ class TestReceive:
 
 
 class TestSend:
-    def test_raises_without_setup(self):
-        """send() before the client connects reports failed delivery."""
-        ch = _make_channel(allowed_users=["123"])
-        with patch(
-            "contrib.channel_discord.asyncio.run_coroutine_threadsafe",
-        ) as mock_rcts:
-            with pytest.raises(RuntimeError, match="not connected"):
-                ch.send(OutboundMessage(text="hello"))
-        mock_rcts.assert_not_called()
-        assert ch._client is None
-        assert ch._reply_channel is None
-        assert ch._loop is None
-
     @pytest.mark.parametrize("missing", ["_client", "_loop"])
     def test_raises_when_connection_missing(self, missing):
         ch = _make_channel(allowed_users=["123"])
@@ -214,24 +139,6 @@ class TestSend:
         ):
             with pytest.raises(TimeoutError):
                 ch.send(OutboundMessage(text="hello"))
-
-    def test_a_failed_attachment_raises_after_the_text_went(self):
-        """A message whose attachment fails is still reported as failed,
-        even though its text part was delivered."""
-        ch = _make_channel(allowed_users=["123"])
-        delivered = MagicMock()
-        delivered.result.return_value = None
-        failed = MagicMock()
-        failed.result.side_effect = RuntimeError("upload rejected")
-        ch._client = MagicMock()
-        ch._reply_channel = MagicMock()
-        ch._loop = MagicMock()
-        with patch(
-            "contrib.channel_discord.asyncio.run_coroutine_threadsafe",
-            side_effect=[delivered, failed],
-        ):
-            with pytest.raises(RuntimeError, match="upload rejected"):
-                ch.send(OutboundMessage(text="here", attachments=[Path("/tmp/f.txt")]))
 
     @pytest.mark.parametrize("failure,split", [
         ("text", "hard-cut"), ("text", "newline"), ("file", "hard-cut"),
@@ -324,12 +231,6 @@ class TestAnnouncementsNeverGoToAGuild:
             ch.send(OutboundMessage(text="hi", group_id="4242"))
         ch._client.fetch_channel.assert_called_once_with(4242)
         room.send.assert_called_once_with("hi")
-
-
-class TestChannelId:
-    def test_channel_id_is_discord(self):
-        ch = _make_channel(allowed_users=["123"])
-        assert ch.channel_id == "discord"
 
 
 class TestReplyChannelSurvivesRestart:
@@ -427,25 +328,47 @@ class TestNonMediaAttachmentsAreKept:
 
     def test_attachment_saved_to_inbox(self, tmp_path):
         import asyncio
+        import contrib.channel_discord as channel_module
 
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         ch = _make_channel(allowed_users=["1"], workspace=workspace)
 
-        saved = {}
-
         async def fake_save(dest):
-            saved["dest"] = dest
             Path(dest).write_text("pdf bytes")
 
         attachment = MagicMock()
         attachment.filename = "report.pdf"
         attachment.id = 77
+        attachment.content_type = "application/pdf"
         attachment.save = fake_save
 
-        dest = asyncio.run(ch._save_attachment(attachment, "file"))
-        assert dest == workspace / "shared" / "inbox" / "discord_77_report.pdf"
+        callbacks = {}
+        client = MagicMock()
+        client.user.id = 456
+        client.event.side_effect = lambda callback: callbacks.setdefault(callback.__name__, callback)
+        message = MagicMock()
+        message.author.id = 1
+        message.channel.id = 88
+        message.mentions = [client.user]
+        message.content = "<@456>"
+        message.attachments = [attachment]
+        with patch.object(channel_module.discord, "Client", return_value=client), \
+             patch.object(channel_module.discord, "DMChannel", type("DMChannel", (), {})), \
+             patch.object(channel_module.threading, "Thread"), \
+             patch.object(ch._ready, "wait", return_value=True):
+            ch.start()
+            asyncio.run(callbacks["on_message"](message))
+
+        received = ch.receive()
+        dest = workspace / "shared" / "inbox" / "discord_77_report.pdf"
+        assert received is not None
+        assert (received.sender_id, received.channel_id, received.group_id) == ("1", "discord", "88")
+        assert received.text == "(sent a file: discord_77_report.pdf)"
+        assert received.attachments == [dest]
+        assert received.images == []
         assert dest.read_text() == "pdf bytes"
+        assert ch._reply_channel_id is None
 
     def test_traversal_in_the_filename_is_stripped(self, tmp_path):
         import asyncio

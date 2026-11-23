@@ -68,14 +68,17 @@ class TestExportOpenaiFormat:
         ])
         conn.close()
 
-        run_export(state_dir, "sess-1", "openai", None)
+        assert run_export(state_dir, "sess-1", "openai", None) == 0
         captured = capsys.readouterr()
         data = json.loads(captured.out)
 
-        assert isinstance(data, list)
-        assert len(data) == 2
-        assert data[0] == {"role": "user", "content": "hello"}
-        assert data[1] == {"role": "assistant", "content": "hi there"}
+        assert data == [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "hi there"},
+        ]
+        assert captured.err == ""
+        assert captured.out.startswith('[\n  {\n    "role":')
+        assert captured.out.endswith("\n")
 
     def test_openai_format_includes_tool_calls(self, tmp_path, capsys):
         state_dir = tmp_path / "state"
@@ -116,38 +119,30 @@ class TestExportJsonFormat:
         state_dir.mkdir()
         conn = _init_db(state_dir / "sessions.db")
         _seed_session(conn)
+        calls = [{"id": "tc-1", "name": "shell_exec", "arguments": {"command": "ls"}}]
         _seed_messages(conn, "sess-1", [
-            {"role": "user", "content": "hello"},
-            {"role": "assistant", "content": "hi"},
+            {"role": "user", "content": "photo",
+             "images": ["shared/inbox/photo.png"]},
+            {"role": "assistant", "tool_calls": calls},
+            {"role": "tool", "content": "file.txt", "tool_call_id": "tc-1"},
         ])
         conn.close()
 
         run_export(state_dir, "sess-1", "json", None)
         data = json.loads(capsys.readouterr().out)
 
-        assert isinstance(data, list)
-        assert len(data) == 2
-        assert data[0]["role"] == "user"
-        assert data[0]["content"] == "hello"
-        assert data[0]["timestamp"] is not None
-
-    def test_json_format_includes_null_fields(self, tmp_path, capsys):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        conn = _init_db(state_dir / "sessions.db")
-        _seed_session(conn)
-        _seed_messages(conn, "sess-1", [
-            {"role": "user", "content": "hello"},
-        ])
-        conn.close()
-
-        run_export(state_dir, "sess-1", "json", None)
-        data = json.loads(capsys.readouterr().out)
-
-        assert "tool_calls" in data[0]
-        assert data[0]["tool_calls"] is None
-        assert "tool_call_id" in data[0]
-        assert data[0]["tool_call_id"] is None
+        assert data == [
+            {"role": "user", "content": "photo", "tool_calls": None,
+             "tool_call_id": None, "timestamp": "2026-01-01T00:00:00Z",
+             "images": ["shared/inbox/photo.png"], "compacted": False},
+            {"role": "assistant", "content": None, "tool_calls": calls,
+             "tool_call_id": None, "timestamp": "2026-01-01T00:00:01Z",
+             "images": None, "compacted": False},
+            {"role": "tool", "content": "file.txt", "tool_calls": None,
+             "tool_call_id": "tc-1", "timestamp": "2026-01-01T00:00:02Z",
+             "images": None, "compacted": False},
+        ]
+        assert all(type(msg["compacted"]) is bool for msg in data)
 
 
 class TestExportSessionSelection:
@@ -275,48 +270,13 @@ class TestExportOutput:
         out_file = tmp_path / "out" / "export.json"
         result = run_export(state_dir, "sess-1", "openai", str(out_file))
         assert result == 0
-        assert out_file.exists()
 
         data = json.loads(out_file.read_text())
-        assert len(data) == 1
-        assert data[0]["content"] == "hello"
-
-        stderr = capsys.readouterr().err
-        assert "Exported 1 messages" in stderr
-
-    def test_stdout_when_no_output(self, tmp_path, capsys):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        conn = _init_db(state_dir / "sessions.db")
-        _seed_session(conn)
-        _seed_messages(conn, "sess-1", [
-            {"role": "user", "content": "hello"},
-        ])
-        conn.close()
-
-        result = run_export(state_dir, "sess-1", "openai", None)
-        assert result == 0
+        assert data == [{"role": "user", "content": "hello"}]
 
         captured = capsys.readouterr()
-        data = json.loads(captured.out)
-        assert len(data) == 1
-        assert captured.err == ""
-
-    def test_output_is_valid_indented_json(self, tmp_path, capsys):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        conn = _init_db(state_dir / "sessions.db")
-        _seed_session(conn)
-        _seed_messages(conn, "sess-1", [
-            {"role": "user", "content": "hello"},
-        ])
-        conn.close()
-
-        run_export(state_dir, "sess-1", "openai", None)
-        raw = capsys.readouterr().out
-        assert "  " in raw
-        assert raw.endswith("\n")
-        json.loads(raw)
+        assert captured.out == ""
+        assert captured.err == f"Exported 1 messages to {out_file}\n"
 
 
 def test_list_sessions_with_config_timezone_and_retention(tmp_path, capsys):
@@ -408,8 +368,11 @@ def test_list_and_session_are_mutually_exclusive(capsys):
     assert "--list" in error
 
 
-@pytest.mark.parametrize("fmt", ["json", "openai"])
-def test_export_includes_compacted_messages(tmp_path, capsys, fmt):
+@pytest.mark.parametrize(("fmt", "compacted_flags"), [
+    ("json", [True, True, True, False, False, False]),
+    ("openai", []),
+])
+def test_export_includes_compacted_messages(tmp_path, capsys, fmt, compacted_flags):
     """Both formats preserve every row; only json exposes boolean compaction flags."""
     conn = _init_db(tmp_path / "sessions.db")
     _seed_session(conn, active=0)
@@ -430,11 +393,8 @@ def test_export_includes_compacted_messages(tmp_path, capsys, fmt):
         "current summary", "later question", "remaining text",
     ]
     assert [msg["role"] for msg in data] == ["system", "user", "tool", "system", "user", "assistant"]
-    if fmt == "json":
-        for msg, compacted in zip(data, (True, True, True, False, False, False), strict=True):
-            assert msg["compacted"] is compacted
-    else:
-        assert all("compacted" not in msg for msg in data)
+    assert [msg["compacted"] for msg in data if "compacted" in msg] == compacted_flags
+    assert [type(msg["compacted"]) for msg in data if "compacted" in msg] == [bool] * len(compacted_flags)
 
 
 def test_plain_export_needs_no_config(tmp_path, capsys):

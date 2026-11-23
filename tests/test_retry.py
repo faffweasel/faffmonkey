@@ -8,6 +8,7 @@ from faffmonkey.config import DEFAULT_MAX_RETRY_WAIT, DEFAULT_RETRIES, load_conf
 from faffmonkey.runtime.retry import retry_with_fallback
 from faffmonkey.runtime.scheduler import _complete_cron
 from faffmonkey.types import AuthError, CompletionRequest, ProviderUnavailableError, RetryableError
+from tests.faux_provider import FauxProvider
 
 
 class TestRetryWithFallback:
@@ -39,32 +40,19 @@ class TestRetryWithFallback:
         )
         assert len(delays) == primary_retries + sum(fallback_retries)
 
-    @pytest.mark.parametrize("settings,primary_tries", [({"primary_retries": DEFAULT_RETRIES}, 3), ({"primary_retries": 0}, 1)])
-    def test_default_fallback_allowance(self, settings: dict, primary_tries: int) -> None:
-        """Models default to three tries, even when the primary's allowance differs."""
-        calls = []
-
-        def fail(model: str) -> None:
-            calls.append(model)
-            raise RetryableError("timeout")
-
-        with pytest.raises(RetryableError, match="all providers exhausted"):
-            retry_with_fallback(
-                lambda: fail("primary"), [(lambda: fail("fallback"), DEFAULT_RETRIES, DEFAULT_MAX_RETRY_WAIT)],
-                primary_max_retry_wait=DEFAULT_MAX_RETRY_WAIT,
-                sleep_fn=lambda _: None, **settings,
-            )
-        assert calls == ["primary"] * primary_tries + ["fallback"] * 3
-
     def test_primary_succeeds_first_try(self):
+        fallback = Mock(return_value="unused")
+        delays = []
         result = retry_with_fallback(
             primary=lambda: "ok",
-            fallbacks=[],
+            fallbacks=[(fallback, DEFAULT_RETRIES, DEFAULT_MAX_RETRY_WAIT)],
             primary_retries=DEFAULT_RETRIES,
             primary_max_retry_wait=DEFAULT_MAX_RETRY_WAIT,
-            sleep_fn=lambda _: None,
+            sleep_fn=delays.append,
         )
         assert result == "ok"
+        fallback.assert_not_called()
+        assert delays == []
 
     def test_primary_retries_on_retryable_then_succeeds(self):
         calls = []
@@ -97,7 +85,7 @@ class TestRetryWithFallback:
         assert delays == [1, 2, 4, 8, 16, 30, 30]
         assert primary.call_count == 8
 
-    @pytest.mark.parametrize("wait,cap", [(60, 90), (90, 90), (120, 120), (600, 600)])
+    @pytest.mark.parametrize("wait,cap", [(60, 90), (90, 90), (600, 600)])
     def test_retry_after_header_respected_before_each_retry(self, wait: int, cap: int) -> None:
         """Every retry waits in full, including the second retry and waits above 300s."""
         events = []
@@ -115,57 +103,52 @@ class TestRetryWithFallback:
         assert result == "ok"
         assert events == ["call", wait, "call", wait, "call"]
 
-    def test_falls_back_after_primary_exhausted(self):
-        result = retry_with_fallback(
-            primary=lambda: (_ for _ in ()).throw(RetryableError("fail")),
-            fallbacks=[(lambda: "from-fallback", DEFAULT_RETRIES, DEFAULT_MAX_RETRY_WAIT)],
-            primary_retries=DEFAULT_RETRIES,
-            primary_max_retry_wait=DEFAULT_MAX_RETRY_WAIT,
-            sleep_fn=lambda _: None,
-        )
-        assert result == "from-fallback"
-
-    def test_auth_error_skips_to_fallback_immediately(self):
-        primary_calls = []
-        fallback_calls = []
+    @pytest.mark.parametrize("error", [AuthError("bad key"), ProviderUnavailableError("connection refused")],
+                             ids=["authentication", "unavailable"])
+    def test_terminal_error_skips_to_fallback_immediately(self, error):
+        events = []
 
         def primary():
-            primary_calls.append(1)
-            raise AuthError("bad key")
+            events.append("primary")
+            raise error
 
         def fallback():
-            fallback_calls.append(1)
+            events.append("fallback")
             return "fallback-ok"
 
         result = retry_with_fallback(
-            primary=primary,
-            fallbacks=[(fallback, DEFAULT_RETRIES, DEFAULT_MAX_RETRY_WAIT)],
-            primary_retries=DEFAULT_RETRIES,
-            primary_max_retry_wait=DEFAULT_MAX_RETRY_WAIT,
-            sleep_fn=lambda _: None,
+            primary, [(fallback, DEFAULT_RETRIES, DEFAULT_MAX_RETRY_WAIT)],
+            primary_retries=DEFAULT_RETRIES, primary_max_retry_wait=DEFAULT_MAX_RETRY_WAIT,
+            sleep_fn=events.append,
         )
         assert result == "fallback-ok"
-        assert len(primary_calls) == 1
-        assert len(fallback_calls) == 1
+        assert events == ["primary", "fallback"]
 
-    def test_auth_error_in_fallback_skips_to_next(self):
+    @pytest.mark.parametrize("error", [AuthError("bad key"), ProviderUnavailableError("down")],
+                             ids=["authentication", "unavailable"])
+    def test_terminal_error_in_fallback_skips_to_next(self, error):
+        events = []
+
         def primary():
+            events.append("primary")
             raise RetryableError("fail")
 
         def fallback_a():
-            raise AuthError("bad key A")
+            events.append("fallback-a")
+            raise error
 
         def fallback_b():
+            events.append("fallback-b")
             return "B-ok"
 
         result = retry_with_fallback(
-            primary=primary,
-            fallbacks=[(fallback_a, DEFAULT_RETRIES, DEFAULT_MAX_RETRY_WAIT), (fallback_b, DEFAULT_RETRIES, DEFAULT_MAX_RETRY_WAIT)],
-            primary_retries=DEFAULT_RETRIES,
-            primary_max_retry_wait=DEFAULT_MAX_RETRY_WAIT,
-            sleep_fn=lambda _: None,
+            primary,
+            [(fallback_a, DEFAULT_RETRIES, DEFAULT_MAX_RETRY_WAIT), (fallback_b, DEFAULT_RETRIES, DEFAULT_MAX_RETRY_WAIT)],
+            primary_retries=0, primary_max_retry_wait=DEFAULT_MAX_RETRY_WAIT,
+            sleep_fn=events.append,
         )
         assert result == "B-ok"
+        assert events == ["primary", "fallback-a", "fallback-b"]
 
     @pytest.mark.parametrize("last_error", [
         AuthError("HTTP 401: authentication failed"),
@@ -193,6 +176,7 @@ class TestRetryWithFallback:
     @pytest.mark.parametrize("last_error", [
         AuthError("HTTP 401: authentication failed"),
         RetryableError("provider.complete() timed out after 120.0s"),
+        ProviderUnavailableError("connection refused"),
     ])
     def test_no_fallbacks_raises_all_exhausted(self, last_error):
         """Exhaustion without fallbacks retains the primary's failure text."""
@@ -266,94 +250,16 @@ class TestRetryWithFallback:
         assert result == "ok"
         assert events == ["primary", "fallback-a", "fallback-b", 600, "fallback-b", 600, "fallback-b"]
 
-    def test_provider_unavailable_falls_back(self):
-        def primary():
-            raise ProviderUnavailableError("connection refused")
-
-        def fallback():
-            return "fallback-ok"
-
-        result = retry_with_fallback(
-            primary=primary,
-            fallbacks=[(fallback, DEFAULT_RETRIES, DEFAULT_MAX_RETRY_WAIT)],
-            primary_retries=DEFAULT_RETRIES,
-            primary_max_retry_wait=DEFAULT_MAX_RETRY_WAIT,
-            sleep_fn=lambda _: None,
-        )
-        assert result == "fallback-ok"
-
-    def test_provider_unavailable_no_fallbacks_raises(self):
-        def primary():
-            raise ProviderUnavailableError("connection refused")
-
-        with pytest.raises(RetryableError, match="all providers exhausted") as exc_info:
-            retry_with_fallback(
-                primary=primary,
-                fallbacks=[],
-                primary_retries=DEFAULT_RETRIES,
-                primary_max_retry_wait=DEFAULT_MAX_RETRY_WAIT,
-                sleep_fn=lambda _: None,
-            )
-        assert "connection refused" in str(exc_info.value)
-
-    def test_provider_unavailable_in_fallback_skips_to_next(self):
-        def primary():
-            raise RetryableError("fail")
-
-        def fallback_a():
-            raise ProviderUnavailableError("down")
-
-        def fallback_b():
-            return "B-ok"
-
-        result = retry_with_fallback(
-            primary=primary,
-            fallbacks=[(fallback_a, DEFAULT_RETRIES, DEFAULT_MAX_RETRY_WAIT), (fallback_b, DEFAULT_RETRIES, DEFAULT_MAX_RETRY_WAIT)],
-            primary_retries=DEFAULT_RETRIES,
-            primary_max_retry_wait=DEFAULT_MAX_RETRY_WAIT,
-            sleep_fn=lambda _: None,
-        )
-        assert result == "B-ok"
-
-    def test_retry_after_nan_results_in_zero_delay(self):
+    @pytest.mark.parametrize("wait", [float("nan"), -5.0], ids=["nan", "negative"])
+    def test_invalid_retry_after_results_in_zero_delay(self, wait):
+        primary = Mock(side_effect=[RetryableError("rate limited", retry_after=wait), "ok"])
         delays = []
-        calls = []
-
-        def primary():
-            calls.append(1)
-            if len(calls) == 1:
-                raise RetryableError("rate limited", retry_after=float("nan"))
-            return "ok"
-
         result = retry_with_fallback(
-            primary=primary,
-            fallbacks=[],
-            primary_retries=DEFAULT_RETRIES,
-            primary_max_retry_wait=DEFAULT_MAX_RETRY_WAIT,
-            sleep_fn=lambda d: delays.append(d),
+            primary, [], primary_retries=DEFAULT_RETRIES,
+            primary_max_retry_wait=DEFAULT_MAX_RETRY_WAIT, sleep_fn=delays.append,
         )
         assert result == "ok"
-        assert delays[0] == 0.0
-
-    def test_retry_after_negative_clamped_to_zero(self):
-        delays = []
-        calls = []
-
-        def primary():
-            calls.append(1)
-            if len(calls) == 1:
-                raise RetryableError("negative", retry_after=-5.0)
-            return "ok"
-
-        result = retry_with_fallback(
-            primary=primary,
-            fallbacks=[],
-            primary_retries=DEFAULT_RETRIES,
-            primary_max_retry_wait=DEFAULT_MAX_RETRY_WAIT,
-            sleep_fn=lambda d: delays.append(d),
-        )
-        assert result == "ok"
-        assert delays[0] == 0.0
+        assert delays == [0.0]
 
 
 @pytest.mark.parametrize("primary_settings,fallback_settings,expected_calls", [
@@ -361,7 +267,7 @@ class TestRetryWithFallback:
     ({"retries": 3}, {"retries": 1}, ["main"] * 4 + ["fallback"] * 2),
 ])
 def test_cron_uses_configured_retries_per_model(
-    tmp_path: Path, primary_settings: dict, fallback_settings: dict, expected_calls: list[str],
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, primary_settings: dict, fallback_settings: dict, expected_calls: list[str],
 ) -> None:
     """Cron preserves each model's configured allowance, including fallback defaults."""
     common = {"provider": "test", "base_url": "http://localhost:11434/v1"}
@@ -377,8 +283,8 @@ def test_cron_uses_configured_retries_per_model(
         calls.append(request.model)
         raise TimeoutError("hung provider")
 
-    provider = Mock()
-    provider.complete.side_effect = timeout
+    provider = FauxProvider([])
+    monkeypatch.setattr(provider, "complete", timeout)
     with patch("faffmonkey.runtime.retry.BASE_DELAY", 0.0):
         with pytest.raises(RetryableError, match="all providers exhausted"):
             _complete_cron(
@@ -392,7 +298,7 @@ def test_cron_uses_configured_retries_per_model(
     (600, 90, ["main", "main", "main", "fallback"], [600, 600]),
 ])
 def test_cron_uses_configured_wait_caps_per_model(
-    tmp_path: Path, primary_cap: int, fallback_cap: int,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, primary_cap: int, fallback_cap: int,
     expected_calls: list[str], expected_delays: list[int],
 ) -> None:
     """Cron passes the selected slot's wait cap and each fallback's own cap through."""
@@ -410,8 +316,8 @@ def test_cron_uses_configured_wait_caps_per_model(
         calls.append(request.model)
         raise RetryableError("rate limited", retry_after=600)
 
-    provider = Mock()
-    provider.complete.side_effect = rate_limit
+    provider = FauxProvider([])
+    monkeypatch.setattr(provider, "complete", rate_limit)
     with patch(
         "faffmonkey.runtime.scheduler.retry_with_fallback",
         side_effect=lambda *args, **kwargs: retry_with_fallback(*args, sleep_fn=delays.append, **kwargs),

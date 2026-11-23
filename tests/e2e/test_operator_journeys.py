@@ -7,21 +7,13 @@ went out to the channel.
 
 from __future__ import annotations
 
+import json
+
 from tests.e2e.scripted_provider import message, tool_call
 from tests.fakes import FakeChannel, inbound
 
 
 class TestATurnWorksAtAll:
-    def test_a_reply_reaches_the_user_and_the_history(self, install_factory):
-        with install_factory([message("Lisbon is 21 degrees.")]) as install:
-            loop = install.loop()
-            reply = loop.handle_message("what is the weather")
-
-            assert reply == "Lisbon is 21 degrees."
-            assert "Lisbon is 21 degrees." in install.history_text()
-            assert "what is the weather" in install.history_text()
-            install.script.assert_exhausted()
-
     def test_the_system_prompt_carries_every_load_bearing_section(
         self, install_factory,
     ):
@@ -72,7 +64,7 @@ class TestCronDeliveryEntersTheConversation:
             result = scheduler.run_job(job)
             assert result.status == "success"
 
-            assert any("visa appointment" in m.text for m in channel.sent)
+            assert channel.sent_text == ["Morning. One thing today: the visa appointment."]
 
             # And so did the conversation they are about to reply into: the
             # one main session every channel loop under faff run shares.
@@ -86,9 +78,11 @@ class TestCronDeliveryEntersTheConversation:
             # The briefing was actually in the request, not merely in the db.
             sent = install.script.requests[-1]["messages"]
             assert any(
-                "visa appointment" in (m.get("content") or "")
+                m["role"] == "assistant" and
+                "Morning. One thing today: the visa appointment." in (m.get("content") or "")
                 for m in sent
             )
+            install.script.assert_exhausted()
 
 
 class TestCompactionIsWiredToTheLoop:
@@ -96,16 +90,16 @@ class TestCompactionIsWiredToTheLoop:
     bounding history and retaining a summary."""
 
     def test_a_long_conversation_gets_compacted(self, install_factory):
-        turns = 60
+        turns = 5
         with install_factory(
-            [message(f"reply {i}") for i in range(turns)]
-            + [message("SUMMARY: the user asked many things.")] * 5
+            [message(f"reply {i}") for i in range(4)]
+            + [message("SUMMARY: the user asked many things."), message("reply 4")]
         ) as install:
             config = install.read_config()
             config["compaction"] = {
                 "threshold": 0.8,
-                "hard_message_limit": 20,
-                "protect_last_n": 4,
+                "hard_message_limit": 8,
+                "protect_last_n": 2,
             }
             install.write_config(config)
 
@@ -114,10 +108,13 @@ class TestCompactionIsWiredToTheLoop:
                 loop.handle_message(f"question {i}")
 
             history = install.history()
-            assert len(history) < turns, (
-                f"history grew to {len(history)} messages, compaction never ran"
-            )
-            assert any(m.role == "system" for m in history)
+            assert [(m.role, m.content) for m in history] == [
+                ("system", "SUMMARY: the user asked many things."),
+                ("user", "question 3"), ("assistant", "reply 3"),
+                ("user", "question 4"), ("assistant", "reply 4"),
+            ]
+            assert "SUMMARY: the user asked many things." in install.script.requests[-1]["messages"][0]["content"]
+            install.script.assert_exhausted()
 
 
 class TestToolsActuallyRun:
@@ -160,17 +157,25 @@ class TestToolsActuallyRun:
     def test_a_skill_runs_as_a_real_subprocess(self, install_factory):
         """A skill installed by init can be invoked, and its result reaches the history."""
         with install_factory([
-            tool_call("skill_invoke", {"skill_name": "carry-over", "action": "get"}),
-            message("Nothing queued."),
+            tool_call("skill_invoke", {
+                "name": "carry-over", "args": ["add", "renew passport"],
+            }),
+            message("Queued."),
         ]) as install:
-            assert (install.workspace / "skills" / "carry-over").is_dir()
-
-            reply = install.loop().handle_message("anything waiting for me?")
-            assert reply == "Nothing queued."
+            reply = install.loop().handle_message("remember to renew my passport")
+            assert reply == "Queued."
 
             history = install.history()
             tool_results = [m for m in history if m.role == "tool"]
-            assert tool_results, "the skill result never reached the history"
+            assert len(tool_results) == 1
+            assert "Queued carry-over item" in tool_results[0].content
+            queue = json.loads((install.workspace / "skills-data" / "carry-over" / "queue.json").read_text())
+            assert [(item["message"], item["status"]) for item in queue] == [("renew passport", "pending")]
+            assert any(
+                m["role"] == "tool" and "Queued carry-over item" in (m.get("content") or "")
+                for m in install.script.requests[-1]["messages"]
+            )
+            install.script.assert_exhausted()
 
 
 class TestRestart:
@@ -186,9 +191,13 @@ class TestRestart:
 
             assert reply == "I said the 16th."
             sent = install.script.requests[-1]["messages"]
-            assert any(
-                "16th" in (m.get("content") or "") for m in sent
-            ), "the earlier answer was not resent after restart"
+            conversation = [m for m in sent if m["role"] != "system"]
+            assert [m["role"] for m in conversation] == ["user", "assistant", "user"]
+            assert [m["content"] for m in conversation[:2]] == [
+                "when is my visa appointment?", "Your visa is on the 16th.",
+            ]
+            assert conversation[-1]["content"].startswith("what date did you say?")
+            install.script.assert_exhausted()
 
 
 class TestAccessControl:
@@ -218,5 +227,7 @@ class TestAccessControl:
             install.loop(channel=channel).run()
 
             assert install.script.call_count == 1
-            assert "what can you do" in install.history_text()
+            assert [(m.role, m.content) for m in install.history()] == [
+                ("user", "what can you do"), ("assistant", "Nothing deleted."),
+            ]
             assert channel.sent_text == ["Nothing deleted."]

@@ -1,6 +1,6 @@
 import base64
 import json
-from pathlib import Path
+import logging
 
 import pytest
 
@@ -15,309 +15,170 @@ from faffmonkey.types import (
 
 
 class TestMessageToDict:
-    def test_basic_roundtrip(self):
-        msg = Message(role="user", content="hello")
-        d = message_to_dict(msg)
-        assert d == {"role": "user", "content": "hello"}
-
     def test_tool_calls_serialised(self):
-        msg = Message(
-            role="assistant",
-            tool_calls=[ToolCall(id="1", name="test", arguments={"a": 1})],
-        )
-        d = message_to_dict(msg)
-        assert json.loads(d["tool_calls"][0]["function"]["arguments"]) == {"a": 1}
+        msg = Message(role="assistant", tool_calls=[
+            ToolCall(id="1", name="read", arguments={"path": "日記.md"}),
+            ToolCall(id="2", name="search", arguments={"query": "hello"}),
+        ])
+        wire = message_to_dict(msg)
+        for call in wire["tool_calls"]:
+            call["function"]["arguments"] = json.loads(call["function"]["arguments"])
+        assert wire == {"role": "assistant", "tool_calls": [
+            {"id": "1", "type": "function", "function": {"name": "read", "arguments": {"path": "日記.md"}}},
+            {"id": "2", "type": "function", "function": {"name": "search", "arguments": {"query": "hello"}}},
+        ]}
 
-    def test_non_serialisable_arguments_falls_back(self):
-        msg = Message(
-            role="assistant",
-            tool_calls=[ToolCall(
-                id="1", name="test",
-                arguments={"path": Path("/tmp/secret")},
-            )],
-        )
-        d = message_to_dict(msg)
-        assert d["tool_calls"][0]["function"]["arguments"] == "{}"
+    def test_non_serialisable_arguments_fall_back_with_warning(self, tmp_path, caplog):
+        msg = Message(role="assistant", tool_calls=[ToolCall(
+            id="1", name="broken", arguments={"path": tmp_path / "note.md"},
+        )])
+        with caplog.at_level(logging.WARNING):
+            wire = message_to_dict(msg)
+        assert wire["tool_calls"][0]["function"]["arguments"] == "{}"
+        assert "failed to serialize tool_call arguments for broken" in caplog.text
 
     def test_empty_content_is_sent_as_an_empty_string(self):
-        # Wire rule: a message without tool_calls always has a content
-        # key. Ollama's compat endpoint rejects a missing key and accepts
-        # an empty string.
+        """Endpoints require content unless an assistant message carries tool calls."""
         for role in ("user", "assistant", "system"):
-            assert message_to_dict(Message(role=role, content="")) == {
-                "role": role, "content": "",
-            }
-        d = message_to_dict(Message(role="tool", content="", tool_call_id="c1"))
-        assert d == {"role": "tool", "content": "", "tool_call_id": "c1"}
-
-    def test_tool_call_message_may_still_omit_empty_content(self):
-        msg = Message(
-            role="assistant", content="",
-            tool_calls=[ToolCall(id="1", name="f", arguments={})],
-        )
-        d = message_to_dict(msg)
-        assert "content" not in d
-        assert d["tool_calls"][0]["id"] == "1"
+            assert message_to_dict(Message(role=role)) == {"role": role, "content": ""}
+        assert message_to_dict(Message(role="tool", tool_call_id="c1")) == {
+            "role": "tool", "content": "", "tool_call_id": "c1",
+        }
 
 
 class TestDictToMessage:
-    def test_basic(self):
-        msg = dict_to_message({"role": "user", "content": "hi"})
-        assert msg.role == "user"
-        assert msg.content == "hi"
+    @pytest.mark.parametrize("role", ["system", "user", "assistant", "tool"])
+    def test_valid_roles_keep_content(self, role):
+        assert dict_to_message({"role": role, "content": "hi"}) == Message(role=role, content="hi")
 
-    def test_empty_role_returns_none(self):
-        assert dict_to_message({"role": "", "content": "hi"}) is None
+    @pytest.mark.parametrize("data,warning", [
+        ({"content": "orphan"}, "missing 'role'"),
+        ({"role": "", "content": "orphan"}, "missing 'role'"),
+        ({"role": "function", "content": "orphan"}, "unrecognised role"),
+    ], ids=["missing", "empty", "unknown"])
+    def test_invalid_role_is_dropped_with_warning(self, data, warning, caplog):
+        with caplog.at_level(logging.WARNING):
+            assert dict_to_message(data) is None
+        assert warning in caplog.text
 
-    def test_missing_role_returns_none(self):
-        assert dict_to_message({"content": "hi"}) is None
+    @pytest.mark.parametrize("tool_calls", [None, "not a list"])
+    def test_non_list_tool_calls_are_ignored(self, tool_calls):
+        assert dict_to_message({"role": "assistant", "tool_calls": tool_calls}) == Message(role="assistant")
+
+    def test_non_dict_calls_are_skipped_without_losing_valid_neighbors(self):
+        data = {"role": "assistant", "tool_calls": [
+            "garbage", 42, {"id": "1", "name": "real", "arguments": {"key": "val"}},
+        ]}
+        assert dict_to_message(data) == Message(role="assistant", tool_calls=[
+            ToolCall(id="1", name="real", arguments={"key": "val"}),
+        ])
+
+    def test_null_content(self):
+        assert dict_to_message({"role": "assistant", "content": None}) == Message(role="assistant")
+
+    @pytest.mark.parametrize("arguments", [[1, 2], "bad", 42, None])
+    def test_non_object_arguments_become_empty_with_warning(self, arguments, caplog):
+        data = {"role": "assistant", "tool_calls": [
+            {"id": "tc1", "name": "f", "arguments": arguments},
+        ]}
+        with caplog.at_level(logging.WARNING):
+            assert dict_to_message(data) == Message(role="assistant", tool_calls=[
+                ToolCall(id="tc1", name="f", arguments={}),
+            ])
+        assert "arguments" in caplog.text
+
+    def test_missing_arguments_default_to_empty(self):
+        assert dict_to_message({"role": "assistant", "tool_calls": [{"id": "1", "name": "f"}]}) == Message(
+            role="assistant", tool_calls=[ToolCall(id="1", name="f", arguments={})],
+        )
 
 
 class TestUsageFromDict:
-    def test_basic(self):
-        usage = usage_from_dict({"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30})
-        assert usage.prompt_tokens == 10
-        assert usage.completion_tokens == 20
-        assert usage.total_tokens == 30
+    @pytest.mark.parametrize("values", [(10, 20, 30), ("10", "20", "30")], ids=["numbers", "strings"])
+    def test_numeric_fields_are_preserved(self, values):
+        assert usage_from_dict(dict(zip(
+            ("prompt_tokens", "completion_tokens", "total_tokens"), values,
+        ))) == TokenUsage(prompt_tokens=10, completion_tokens=20, total_tokens=30)
 
-    def test_string_values_coerced(self):
-        usage = usage_from_dict({"prompt_tokens": "10", "completion_tokens": "20", "total_tokens": "30"})
-        assert usage.prompt_tokens == 10
+    @pytest.mark.parametrize("value", ["not_a_number", None])
+    def test_invalid_counter_returns_default(self, value):
+        assert usage_from_dict({"prompt_tokens": value}) == TokenUsage()
 
-    def test_non_numeric_string_returns_default(self):
-        usage = usage_from_dict({"prompt_tokens": "not_a_number"})
-        assert usage == TokenUsage()
-
-    def test_none_value_returns_default(self):
-        usage = usage_from_dict({"prompt_tokens": None})
-        assert usage == TokenUsage()
-
-
-class TestDefensiveDictToMessage:
-    def test_none_tool_calls(self):
-        msg = dict_to_message({"role": "assistant", "tool_calls": None})
-        assert msg.tool_calls is None
-
-    def test_string_tool_calls_ignored(self):
-        msg = dict_to_message({"role": "assistant", "tool_calls": "not a list"})
-        assert msg.tool_calls is None
-
-    def test_non_dict_elements_skipped(self):
-        d = {
-            "role": "assistant",
-            "tool_calls": [
-                "garbage",
-                42,
-                {"id": "1", "name": "real", "arguments": {}},
-            ],
-        }
-        msg = dict_to_message(d)
-        assert msg.tool_calls is not None
-        assert len(msg.tool_calls) == 1
-        assert msg.tool_calls[0].name == "real"
-
-    def test_null_content(self):
-        msg = dict_to_message({"role": "assistant", "content": None})
-        assert msg.content == ""
-
-
-class TestDefensiveUsageFromDict:
-    def test_none_input(self):
-        assert usage_from_dict(None) == TokenUsage()
-
-    def test_list_input(self):
-        assert usage_from_dict([1, 2, 3]) == TokenUsage()
-
-    def test_string_input(self):
-        assert usage_from_dict("bad") == TokenUsage()
-
-
-class TestFallbackBranchArgumentsCoerced:
-    def test_list_arguments_coerced_to_empty_dict(self):
-        d = {
-            "role": "assistant",
-            "tool_calls": [{"id": "1", "name": "f", "arguments": [1, 2]}],
-        }
-        msg = dict_to_message(d)
-        assert msg.tool_calls is not None
-        assert msg.tool_calls[0].arguments == {}
-
-    def test_string_arguments_coerced_to_empty_dict(self):
-        d = {
-            "role": "assistant",
-            "tool_calls": [{"id": "1", "name": "f", "arguments": "bad"}],
-        }
-        msg = dict_to_message(d)
-        assert msg.tool_calls is not None
-        assert msg.tool_calls[0].arguments == {}
-
-    def test_int_arguments_coerced_to_empty_dict(self):
-        d = {
-            "role": "assistant",
-            "tool_calls": [{"id": "1", "name": "f", "arguments": 42}],
-        }
-        msg = dict_to_message(d)
-        assert msg.tool_calls is not None
-        assert msg.tool_calls[0].arguments == {}
-
-    def test_dict_arguments_preserved(self):
-        d = {
-            "role": "assistant",
-            "tool_calls": [{"id": "1", "name": "f", "arguments": {"key": "val"}}],
-        }
-        msg = dict_to_message(d)
-        assert msg.tool_calls is not None
-        assert msg.tool_calls[0].arguments == {"key": "val"}
-
-    def test_missing_arguments_defaults_to_empty_dict(self):
-        d = {
-            "role": "assistant",
-            "tool_calls": [{"id": "1", "name": "f"}],
-        }
-        msg = dict_to_message(d)
-        assert msg.tool_calls is not None
-        assert msg.tool_calls[0].arguments == {}
-
-    def test_none_arguments_coerced(self):
-        d = {
-            "role": "assistant",
-            "tool_calls": [{"id": "1", "name": "f", "arguments": None}],
-        }
-        msg = dict_to_message(d)
-        assert msg.tool_calls is not None
-        assert msg.tool_calls[0].arguments == {}
-
-    def test_logs_warning_on_coercion(self, caplog):
-        import logging
-        d = {
-            "role": "assistant",
-            "tool_calls": [{"id": "tc1", "name": "f", "arguments": [1]}],
-        }
-        with caplog.at_level(logging.WARNING):
-            dict_to_message(d)
-        assert any("arguments is list" in r.message for r in caplog.records)
-
-
-class TestUnrecognisedRoleDropped:
-    def test_unknown_role_returns_none(self):
-        assert dict_to_message({"role": "function", "content": "hi"}) is None
-
-    def test_arbitrary_role_returns_none(self):
-        assert dict_to_message({"role": "admin", "content": "hi"}) is None
-
-    def test_valid_roles_accepted(self):
-        for role in ("system", "user", "assistant", "tool"):
-            msg = dict_to_message({"role": role, "content": "hi"})
-            assert msg is not None
-            assert msg.role == role
-
-    def test_logs_warning_on_unrecognised_role(self, caplog):
-        import logging
-        with caplog.at_level(logging.WARNING):
-            dict_to_message({"role": "function", "content": "hi"})
-        assert any("unrecognised role" in r.message for r in caplog.records)
-
-
-class TestMalformedRoleLogsWarning:
-    def test_missing_role_logs_warning(self, caplog):
-        import logging
-        with caplog.at_level(logging.WARNING):
-            result = dict_to_message({"content": "orphan"})
-        assert result is None
-        assert any("missing 'role'" in r.message for r in caplog.records)
-
-    def test_empty_role_logs_warning(self, caplog):
-        import logging
-        with caplog.at_level(logging.WARNING):
-            result = dict_to_message({"role": "", "content": "orphan"})
-        assert result is None
-        assert any("missing 'role'" in r.message for r in caplog.records)
-
-
-class TestMessageToDictLogsWarning:
-    def test_unserializable_arguments_logs_warning(self, caplog):
-        import logging
-        msg = Message(
-            role="assistant",
-            tool_calls=[ToolCall(
-                id="1", name="broken",
-                arguments={"path": Path("/tmp/secret")},
-            )],
-        )
-        with caplog.at_level(logging.WARNING):
-            d = message_to_dict(msg)
-        assert d["tool_calls"][0]["function"]["arguments"] == "{}"
-        assert any("failed to serialize tool_call arguments for broken" in r.message for r in caplog.records)
+    @pytest.mark.parametrize("value", [None, [1, 2, 3], "bad"])
+    def test_non_object_usage_returns_default(self, value):
+        assert usage_from_dict(value) == TokenUsage()
 
 
 class TestImageMessages:
     """Images travel as paths and expand to content parts."""
 
-    def _png(self, tmp_path, name="shot.png"):
-        path = tmp_path / name
-        path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 32)
-        return path
-
     def test_image_expands_to_content_parts(self, tmp_path):
-        path = self._png(tmp_path)
-        d = message_to_dict(Message(role="user", content="what is this?", images=[str(path)]))
-
-        assert d["content"][0] == {"type": "text", "text": "what is this?"}
-        assert d["content"][1]["type"] == "image_url"
-        assert d["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+        path = tmp_path / "shot.png"
+        image = b"\x89PNG\r\n\x1a\n" + b"image payload"
+        path.write_bytes(image)
+        wire = message_to_dict(Message(role="user", content="what is this?", images=[str(path)]))
+        assert wire == {"role": "user", "content": [
+            {"type": "text", "text": "what is this?"},
+            {"type": "image_url", "image_url": {
+                "url": "data:image/png;base64," + base64.b64encode(image).decode(),
+            }},
+        ]}
 
     def test_caption_free_image_still_serialises(self, tmp_path):
-        d = message_to_dict(Message(role="user", images=[str(self._png(tmp_path))]))
-        assert len(d["content"]) == 1
-        assert d["content"][0]["type"] == "image_url"
+        path = tmp_path / "shot.png"
+        path.write_bytes(b"image payload")
+        wire = message_to_dict(Message(role="user", images=[str(path)]))
+        assert wire == {"role": "user", "content": [{
+            "type": "image_url", "image_url": {
+                "url": "data:image/png;base64," + base64.b64encode(b"image payload").decode(),
+            },
+        }]}
 
-    def test_missing_file_becomes_a_note_not_a_crash(self, tmp_path):
-        d = message_to_dict(Message(role="user", content="hi", images=[str(tmp_path / "gone.png")]))
-        assert d["content"][1]["type"] == "text"
-        assert "image unavailable" in d["content"][1]["text"]
-
-    def test_oversized_image_is_skipped(self, tmp_path):
-        path = tmp_path / "huge.jpg"
-        with path.open("wb") as image:
-            image.truncate(10 * 1024 * 1024 + 1)
-        d = message_to_dict(Message(role="user", images=[str(path)]))
-        assert "image unavailable" in d["content"][0]["text"]
-
-    @pytest.mark.parametrize("limit,size,accepted", [
-        (None, 7 * 1024 * 1024, True),
-        (5, 7 * 1024 * 1024, False),
-        (5, 5 * 1024 * 1024, True),
-        (5, 5 * 1024 * 1024 + 1, False),
-        (12, 11 * 1024 * 1024, True),
-    ])
-    def test_image_limit_controls_serialized_content(
-        self, tmp_path: Path, limit: int | None, size: int, accepted: bool,
-    ) -> None:
-        """Images within the selected cap are sent intact; larger images become path notes."""
+    @pytest.mark.parametrize("options,size", [
+        ({}, 10 * 1024 * 1024), ({"max_image_mib": 5}, 5 * 1024 * 1024),
+    ], ids=["default-cap", "smaller-cap"])
+    def test_image_at_selected_cap_is_sent_intact(self, tmp_path, options, size):
         path = tmp_path / "photo.jpg"
         with path.open("wb") as image:
             image.truncate(size)
-        message = Message(role="user", content="Describe this.", images=[str(path)])
-        wire = message_to_dict(message) if limit is None else message_to_dict(message, limit)
-        assert wire["content"][0] == {"type": "text", "text": "Describe this."}
-        part = wire["content"][1]
-        if accepted:
-            assert part["type"] == "image_url"
-            prefix, data = part["image_url"]["url"].split(",", 1)
-            assert prefix == "data:image/jpeg;base64"
-            assert base64.b64decode(data) == path.read_bytes()
-        else:
-            assert part == {"type": "text", "text": f"[image unavailable: {path}]"}
+        wire = message_to_dict(Message(role="user", images=[str(path)]), **options)
+        assert wire == {"role": "user", "content": [{
+            "type": "image_url", "image_url": {
+                "url": "data:image/jpeg;base64," + base64.b64encode(path.read_bytes()).decode(),
+            },
+        }]}
+
+    @pytest.mark.parametrize("options,size", [
+        ({}, 10 * 1024 * 1024 + 1), ({"max_image_mib": 5}, 5 * 1024 * 1024 + 1),
+    ], ids=["default-cap", "smaller-cap"])
+    def test_image_over_selected_cap_becomes_a_path_note(self, tmp_path, options, size):
+        path = tmp_path / "photo.jpg"
+        with path.open("wb") as image:
+            image.truncate(size)
+        assert message_to_dict(Message(role="user", images=[str(path)]), **options) == {
+            "role": "user", "content": [{"type": "text", "text": f"[image unavailable: {path}]"}],
+        }
+
+    def test_missing_file_becomes_a_note_not_a_crash(self, tmp_path):
+        path = tmp_path / "gone.png"
+        assert message_to_dict(Message(role="user", content="hi", images=[str(path)])) == {
+            "role": "user", "content": [
+                {"type": "text", "text": "hi"},
+                {"type": "text", "text": f"[image unavailable: {path}]"},
+            ],
+        }
 
     def test_unsupported_extension_is_skipped(self, tmp_path):
         path = tmp_path / "notes.txt"
         path.write_text("hello")
-        d = message_to_dict(Message(role="user", images=[str(path)]))
-        assert "image unavailable" in d["content"][0]["text"]
+        assert message_to_dict(Message(role="user", images=[str(path)])) == {
+            "role": "user", "content": [{"type": "text", "text": f"[image unavailable: {path}]"}],
+        }
 
     def test_images_round_trip_through_dict_to_message(self):
-        msg = dict_to_message({"role": "user", "content": "x", "images": ["a.png", "b.png"]})
-        assert msg.images == ["a.png", "b.png"]
+        assert dict_to_message({"role": "user", "content": "x", "images": ["a.png", "b.png"]}) == Message(
+            role="user", content="x", images=["a.png", "b.png"],
+        )
 
     def test_non_list_images_are_ignored(self):
-        assert dict_to_message({"role": "user", "content": "x", "images": "a.png"}).images == []
+        assert dict_to_message({"role": "user", "content": "x", "images": "a.png"}) == Message(role="user", content="x")

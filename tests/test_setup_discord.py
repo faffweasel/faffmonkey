@@ -1,4 +1,3 @@
-import hashlib
 import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -7,20 +6,6 @@ import pytest
 
 from faffmonkey.cli.setup_discord import _validate_token, run_setup_discord
 
-
-def _file_hash(path: Path) -> str:
-    """The provenance hash install_extension records, recomputed here."""
-    return hashlib.sha256(path.read_bytes()).hexdigest()[:12]
-
-
-@pytest.fixture(autouse=True)
-def _no_requirements_mirror(monkeypatch):
-    """install_extension mirrors requirements.extra.txt into the real
-    checkout; tests must not write outside tmp_path."""
-    monkeypatch.setattr(
-        "faffmonkey.cli.setup_provider._mirror_requirements",
-        lambda *a, **k: None,
-    )
 
 class TestValidateToken:
     @patch("faffmonkey.cli.setup_discord.urllib.request.urlopen")
@@ -58,6 +43,9 @@ class TestSetupDiscordAbort:
         with pytest.raises(SystemExit) as exc:
             run_setup_discord(state_dir, base_dir=tmp_path)
         assert exc.value.code == 0
+        assert (state_dir / "config.json").read_text() == "{}"
+        assert not (tmp_path / "extensions").exists()
+        assert not (tmp_path / "requirements.extra.txt").exists()
 
 
 class TestSetupDiscordEmptyToken:
@@ -85,17 +73,14 @@ class TestSetupDiscordEmptyToken:
         base_dir.mkdir()
         (base_dir / "extensions").mkdir()
 
-        with pytest.raises(SystemExit):
+        with pytest.raises(SystemExit) as exc:
             run_setup_discord(state_dir, base_dir=base_dir)
 
-        mock_input.assert_called_once_with(
-            "Discord requires the discord.py package. "
-            "This will copy the extension from contrib/ and add the "
-            "dependency to requirements.extra.txt. Continue? [Y/n] "
-        )
+        assert exc.value.code == 1
+        assert not (state_dir / ".env").exists()
+        assert (state_dir / "config.json").read_text() == "{}"
         assert (base_dir / "extensions" / "channel_discord.py").read_text() == "# stub"
         assert "discord.py>=2,<3" in (base_dir / "requirements.extra.txt").read_text()
-
 
 
 class TestSetupDiscordExtensionExists:
@@ -193,8 +178,6 @@ class TestSetupDiscordDispatcher:
 
         parser = build_parser()
         args = parser.parse_args(["setup", "discord", "--state-dir", str(state_dir)])
-        assert args.setup_command == "discord"
-
         with patch("faffmonkey.cli.setup_discord.run_setup_discord") as mock_run:
             cmd_setup(args)
-            mock_run.assert_called_once()
+            mock_run.assert_called_once_with(state_dir)

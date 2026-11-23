@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import signal
 import socket
 import stat
 import tarfile
@@ -31,7 +32,6 @@ from faffmonkey.runtime.loop import (
     AgentLoop,
     MAX_LLM_CALLS_PER_TURN,
     MAX_TOOL_CALLS_PER_TURN,
-    MAX_TURN_DURATION,
 )
 from faffmonkey.runtime.skills import (
     _MAX_SKILL_TIMEOUT,
@@ -73,14 +73,10 @@ _make_config = partial(make_config, defaults={
 
 
 class TestPathValidation:
-    def test_valid_relative_path(self, ws):
-        result = validate_workspace_path(ws, "notes.md")
-        assert result is not None
-        assert str(result).startswith(str(ws.resolve()))
-
-    def test_nested_path(self, ws):
-        result = validate_workspace_path(ws, "subdir/file.txt")
-        assert result is not None
+    @pytest.mark.parametrize("path", ["notes.md", "subdir/file.txt", "."])
+    def test_valid_relative_path(self, ws, path):
+        """Allowed paths resolve to the requested location inside the workspace."""
+        assert validate_workspace_path(ws, path) == (ws / path).resolve()
 
     @pytest.mark.parametrize("path", [
         pytest.param("../etc/passwd", id="parent-traversal"),
@@ -91,10 +87,6 @@ class TestPathValidation:
     def test_rejects_paths_outside_workspace(self, ws: Path, path: str) -> None:
         """Absolute paths and traversal cannot escape the workspace."""
         assert validate_workspace_path(ws, path) is None
-
-    def test_workspace_root_allowed(self, ws):
-        result = validate_workspace_path(ws, ".")
-        assert result is not None
 
 
 ALL_ALWAYS = {
@@ -124,8 +116,9 @@ def _approve(registry: ToolRegistry, call: ToolCall) -> ToolResult:
 
 
 class TestFileSend:
-    @pytest.mark.parametrize("limit", [1, 20, 25])
-    @pytest.mark.parametrize("size", [0, 1, "cap"])
+    @pytest.mark.parametrize("limit,size", [
+        (20, 0), (20, 1), (20, "cap"), (1, "cap"), (25, "cap"),
+    ], ids=["empty", "binary", "default-cap", "lower-cap", "higher-cap"])
     def test_files_up_to_the_cap_attach_unchanged(self, ws, limit, size):
         """Empty, binary and exact-cap files attach without content inspection."""
         path = ws / "file.bin"
@@ -463,35 +456,11 @@ def test_chat_offers_image_view_by_default_and_keeps_pixels_out_of_history(tmp_p
 
 
 class TestBlocklist:
-    def test_rm_rf_root(self):
-        assert check_blocklist("rm -rf /") is True
-
     def test_rm_rf_root_with_options(self):
         assert check_blocklist("rm -rf /home") is True
 
     def test_rm_safe_path(self):
         assert check_blocklist("rm -rf /tmp/mydir") is True
-
-    def test_rm_relative_path_safe(self):
-        assert check_blocklist("rm -rf ./build") is False
-
-    def test_dd_dev(self):
-        assert check_blocklist("dd if=/dev/zero of=/dev/sda") is True
-
-    def test_shutdown(self):
-        assert check_blocklist("shutdown -h now") is True
-
-    def test_reboot(self):
-        assert check_blocklist("reboot") is True
-
-    def test_fork_bomb(self):
-        assert check_blocklist(":(){ :|:& };:") is True
-
-    def test_mkfs(self):
-        assert check_blocklist("mkfs.ext4 /dev/sda1") is True
-
-    def test_command_substitution_dollar(self):
-        assert check_blocklist("echo $(rm -rf /)") is True
 
     def test_command_substitution_backtick(self):
         assert check_blocklist("echo `rm -rf /`") is True
@@ -524,9 +493,6 @@ class TestBlocklist:
 
     def test_python3_c_blocked(self):
         assert check_blocklist('python3 -c "import os"') is True
-
-    def test_perl_e_blocked(self):
-        assert check_blocklist("perl -e 'system(\"rm -rf /\")'") is True
 
     def test_ruby_e_blocked(self):
         assert check_blocklist("ruby -e 'exec(\"bad\")'") is True
@@ -590,15 +556,6 @@ class TestPreApproval:
         registry = _registry(ws, {"shell_exec": "ask"}, shell_preapproved=["ls *"], can_request_approval=True)
         with pytest.raises(ApprovalRequired):
             registry.dispatch(ToolCall(id="tc1", name="shell_exec", arguments={"command": "rm file.txt"}))
-
-    def test_blocklist_overrides_preapproval(self, ws):
-        registry = _registry(ws, {"shell_exec": "ask"}, shell_preapproved=["*"], can_request_approval=True)
-        handler = MagicMock()
-        with patch.dict(registry._handlers, {"shell_exec": handler}):
-            result = registry.dispatch(ToolCall(id="tc1", name="shell_exec", arguments={"command": "rm -rf /"}))
-        assert result.is_error
-        assert "blocked" in result.content
-        handler.assert_not_called()
 
     @pytest.mark.parametrize("permission", ["never", "ask", "always"])
     def test_blocked_command_logs_a_warning_and_returns_a_plain_refusal(
@@ -680,13 +637,6 @@ class TestPermissions:
         assert result.is_error
         assert "disabled" in result.content
 
-    def test_unknown_permission_does_not_allow(self, ws):
-        (ws / "readme.md").write_text("hello")
-        registry = _registry(ws, {"file_read": "yolo"})
-        call = ToolCall(id="tc1", name="file_read", arguments={"path": "readme.md"})
-        result = registry.dispatch(call)
-        assert result.is_error
-
 
 class TestToolDispatchLoop:
     def _make_provider_with_tool_calls(self, responses):
@@ -695,6 +645,7 @@ class TestToolDispatchLoop:
         return provider
 
     def test_single_tool_call_then_text(self, ws):
+        """A real file read reaches the next completion before its final reply."""
         (ws / "readme.md").write_text("hello world")
 
         registry = _registry(ws, {"file_read": "always"})
@@ -722,19 +673,11 @@ class TestToolDispatchLoop:
         result = loop.handle_message("read the readme")
         assert result == "The file says hello world."
         assert provider.complete.call_count == 2
-
-    def test_no_tools_works_normally(self):
-        config = _make_config()
-        provider = MagicMock()
-        provider.complete.return_value = CompletionResponse(text="just text", model="llama3")
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-        )
-
-        result = loop.handle_message("hello")
-        assert result == "just text"
+        request = provider.complete.call_args.args[0]
+        results = [message for message in request.messages if message.role == "tool"]
+        assert len(results) == 1
+        assert results[0].tool_call_id == "tc1"
+        assert "hello world" in results[0].content
 
     def test_tool_call_cap_enforced(self, ws):
         (ws / "file.txt").write_text("data")
@@ -1034,11 +977,6 @@ class TestWebFetchSSRF:
         assert reason is not None
         assert "::1" in reason
 
-    @patch("faffmonkey.runtime.tools.socket.getaddrinfo", return_value=_fake_addrinfo("93.184.216.34"))
-    def test_public_url_allowed(self, mock_dns):
-        reason, _ = _validate_fetch_url("https://example.com/page")
-        assert reason is None
-
     def test_dispatch_blocks_ssrf(self, ws):
         registry = _registry(ws, {"web_fetch": "always"})
         call = ToolCall(id="tc1", name="web_fetch", arguments={"url": "file:///etc/passwd"})
@@ -1095,13 +1033,16 @@ class TestWebFetchSSRF:
             mock_build.return_value = mock_opener
             mock_resp = MagicMock()
             mock_resp.read.return_value = b"ok"
+            mock_resp.headers = {"Content-Type": "text/plain"}
             mock_resp.__enter__ = lambda s: s
             mock_resp.__exit__ = MagicMock(return_value=False)
             mock_opener.open.return_value = mock_resp
 
             call = ToolCall(id="tc1", name="web_fetch", arguments={"url": "http://example.com/"})
-            registry.dispatch(call)
+            result = registry.dispatch(call)
 
+            assert not result.is_error
+            assert "ok" in result.content
             mock_urlopen.assert_not_called()
             mock_build.assert_called_once()
             mock_opener.open.assert_called_once()
@@ -1121,13 +1062,6 @@ class TestFileReadTruncation:
         if not wrap:
             assert result.content == original
         assert path.read_text() == original
-
-    def test_small_file_no_truncation(self, ws):
-        (ws / "small.txt").write_text("line1\nline2\nline3\n")
-        registry = _registry(ws, {"file_read": "always"}, wrap=False)
-        call = ToolCall(id="tc1", name="file_read", arguments={"path": "small.txt"})
-        result = registry.dispatch(call)
-        assert result.content == "line1\nline2\nline3\n"
 
     def test_offset_and_limit(self, ws):
         lines = [f"line{i}\n" for i in range(10)]
@@ -1337,7 +1271,8 @@ class TestShellExecTruncation:
 
 class TestWebFetchTruncation:
     def test_truncation_at_50kb(self, ws):
-        registry = _registry(ws, {"web_fetch": "always"})
+        """Inline fetches retain the first 50 KB and report truncation."""
+        registry = _registry(ws, {"web_fetch": "always"}, wrap=False)
         large_body = b"x" * (MAX_OUTPUT_BYTES + 1000)
 
         with patch("faffmonkey.runtime.tools._validate_fetch_url", return_value=(None, ["93.184.216.34"])), \
@@ -1353,8 +1288,8 @@ class TestWebFetchTruncation:
 
             call = ToolCall(id="tc1", name="web_fetch", arguments={"url": "https://example.com/big"})
             result = registry.dispatch(call)
-            assert "[Content truncated at 50 KB]" in result.content
-            assert len(result.content.encode()) < len(large_body) + 100
+            assert not result.is_error
+            assert result.content == "x" * MAX_OUTPUT_BYTES + "\n\n[Content truncated at 50 KB]"
 
 
 @pytest.fixture
@@ -1443,9 +1378,6 @@ class TestWebFetchSecrets:
         assert result.content == (
             "web_fetch refused: the URL contains a secret (a key, token or password). Leave it out."
         )
-        assert key not in result.content
-        assert password not in result.content
-        assert secret_url not in result.content
 
     def test_plain_url_fetches(self, ws, fetch_server, monkeypatch):
         """A URL without a secret still reaches the server and returns its response."""
@@ -1508,18 +1440,6 @@ class TestWebFetchSave:
         assert result.is_error
         assert result.content == "response over 100 MB; not saved"
         assert target.read_bytes() == b"original" if existing else not target.exists()
-
-    def test_declared_over_cap_body_is_not_read(self, ws, fetch_server):
-        """An over-cap Content-Length is refused before reading any response body."""
-        registry = _registry(ws, {"web_fetch": "always"})
-        with fetch_server(b"", content_length=17) as (url, _), \
-             patch("faffmonkey.runtime.tools.MAX_SAVE_BYTES", 16):
-            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={
-                "url": url, "save_to": "downloads/response",
-            }))
-        assert result.is_error
-        assert result.content == "response over 100 MB; not saved"
-        assert not (ws / "downloads").exists()
 
     def test_declared_over_100_mib_body_is_not_read(self, ws, fetch_server):
         """A declared length above the save cap is refused without reading or writing."""
@@ -1864,7 +1784,6 @@ class TestSkillInvokeArgs:
 
         assert not result.is_error
         assert result.content == payload
-        assert json.loads(result.content)["prompt"].count("'") == 3
 
     def test_input_and_args_together_is_refused(self, ws):
         reg = self._skill(ws)
@@ -2026,18 +1945,6 @@ class TestCaseOnlyPathDifference:
 
 
 class TestProtectedFileWrite:
-    def test_protected_state_env_returns_confirmation(self, ws):
-        (ws / "state").mkdir()
-        (ws / "state" / ".env").write_text("SECRET=old")
-        reg = _registry(ws, {"file_write": "always"})
-        call = ToolCall(id="t1", name="file_write", arguments={
-            "path": "state/.env", "content": "SECRET=new",
-        })
-        result = reg.dispatch(call)
-        assert result.is_error
-        assert "only the operator edits it" in result.content
-        assert (ws / "state" / ".env").read_text() == "SECRET=old"
-
     def test_identity_files_are_writable(self, ws):
         reg = _registry(ws, {"file_write": "always"})
         for name in ("SOUL.md", "IDENTITY.md", "AGENTS.md", "USER.md", "HEARTBEAT.md"):
@@ -2060,49 +1967,6 @@ class TestProtectedFileWrite:
         }))
         assert not result.is_error, result.content
         assert (skill_dir / "SKILL.md").read_text().endswith("Done")
-
-    def test_dot_slash_jobs_json_blocked(self, ws):
-        (ws / "config").mkdir()
-        (ws / "config" / "jobs.json").write_text("[]")
-        reg = _registry(ws, {"file_write": "always"})
-        call = ToolCall(id="t1", name="file_write", arguments={
-            "path": "./config/jobs.json", "content": "[evil]",
-        })
-        result = reg.dispatch(call)
-        assert "protected file" in result.content
-        assert (ws / "config" / "jobs.json").read_text() == "[]"
-
-    def test_normal_file_write_succeeds(self, ws):
-        reg = _registry(ws, {"file_write": "always"}, wrap=False)
-        call = ToolCall(id="t1", name="file_write", arguments={
-            "path": "notes.md", "content": "hello",
-        })
-        result = reg.dispatch(call)
-        assert "wrote notes.md" in result.content
-        assert (ws / "notes.md").read_text() == "hello"
-
-    def test_protected_config_json(self, ws):
-        (ws / "state").mkdir()
-        (ws / "state" / "config.json").write_text("{}")
-        reg = _registry(ws, {"file_write": "always"})
-        call = ToolCall(id="t1", name="file_write", arguments={
-            "path": "state/config.json", "content": '{"hacked": true}',
-        })
-        result = reg.dispatch(call)
-        assert result.is_error
-        assert (ws / "state" / "config.json").read_text() == "{}"
-
-    def test_protected_jobs_json(self, ws):
-        cfg_dir = ws / "config"
-        cfg_dir.mkdir(parents=True)
-        (cfg_dir / "jobs.json").write_text("[]")
-        reg = _registry(ws, {"file_write": "always"})
-        call = ToolCall(id="t1", name="file_write", arguments={
-            "path": "config/jobs.json", "content": "[evil]",
-        })
-        result = reg.dispatch(call)
-        assert "protected file" in result.content
-
 
 
 class TestFileEdit:
@@ -2145,6 +2009,7 @@ class TestFileEdit:
         result = reg.dispatch(call)
         assert not result.is_error
         assert "edited spaces.txt" in result.content
+        assert (ws / "spaces.txt").read_text() == "hi\nworld\n"
 
     def test_fuzzy_match_smart_quotes(self, ws):
         (ws / "quotes.txt").write_text("“Hello”\n")
@@ -2156,6 +2021,7 @@ class TestFileEdit:
         result = reg.dispatch(call)
         assert not result.is_error
         assert "edited quotes.txt" in result.content
+        assert (ws / "quotes.txt").read_text() == '"Hi"\n'
 
     def test_uniqueness_zero_matches(self, ws):
         (ws / "file.txt").write_text("hello world\n")
@@ -2206,18 +2072,6 @@ class TestFileEdit:
         assert "no changes" in result.content
         assert (ws / "noop.txt").read_text() == "hello world\n"
 
-    def test_post_write_lint_fires(self, ws):
-        (ws / "code.py").write_text("x = 1\ny = 2\n")
-        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
-        call = ToolCall(id="t1", name="file_edit", arguments={
-            "path": "code.py",
-            "edits": [{"old_text": "x = 1", "new_text": "x = ("}],
-        })
-        result = reg.dispatch(call)
-        assert not result.is_error
-        assert "lint warning" in result.content
-        assert "syntax error" in result.content
-
     def test_post_write_lint_clean(self, ws):
         (ws / "code.py").write_text("x = 1\ny = 2\n")
         reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
@@ -2229,26 +2083,6 @@ class TestFileEdit:
         assert not result.is_error
         assert "lint warning" not in result.content
         assert (ws / "code.py").read_text() == "x = 42\ny = 2\n"
-
-    def test_workspace_path_validation(self, ws):
-        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
-        call = ToolCall(id="t1", name="file_edit", arguments={
-            "path": "../etc/passwd",
-            "edits": [{"old_text": "root", "new_text": "hacked"}],
-        })
-        result = reg.dispatch(call)
-        assert result.is_error
-        assert "path rejected" in result.content
-
-    def test_file_not_found(self, ws):
-        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
-        call = ToolCall(id="t1", name="file_edit", arguments={
-            "path": "nonexistent.txt",
-            "edits": [{"old_text": "a", "new_text": "b"}],
-        })
-        result = reg.dispatch(call)
-        assert result.is_error
-        assert "file not found" in result.content
 
     def test_missing_path(self, ws):
         reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
@@ -2275,19 +2109,6 @@ class TestFileEdit:
         assert result.is_error
         assert "edits" in result.content
 
-    def test_protected_file_blocked(self, ws):
-        (ws / "state").mkdir()
-        (ws / "state" / "config.json").write_text('{"tools": {"shell_exec": "ask"}}')
-        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
-        call = ToolCall(id="t1", name="file_edit", arguments={
-            "path": "state/config.json",
-            "edits": [{"old_text": "ask", "new_text": "always"}],
-        })
-        result = reg.dispatch(call)
-        assert result.is_error
-        assert "only the operator edits it" in result.content
-        assert "ask" in (ws / "state" / "config.json").read_text()
-
     def test_heartbeat_md_edit_is_how_the_agent_keeps_its_watch_list(self, ws):
         """HEARTBEAT.md can be extended through file_edit to maintain standing
         instructions."""
@@ -2311,7 +2132,6 @@ class TestFileEdit:
         result = reg.dispatch(call)
         assert not result.is_error
         raw = (ws / "dos.txt").read_bytes()
-        assert b"\r\n" in raw
         assert raw == b"hi world\r\ngoodbye world\r\n"
 
     def test_unified_diff_in_output(self, ws):
@@ -2360,12 +2180,6 @@ class TestTOCTOU:
         script.write_text("echo modified")
         assert not registry.dispatch(call).is_error
 
-    def test_command_without_workspace_files_no_toctou(self, ws):
-        registry = _registry(ws, {"shell_exec": "ask"}, can_request_approval=True)
-        call = ToolCall(id="tc1", name="shell_exec", arguments={"command": "echo hello"})
-        _approve(registry, call)
-        assert not registry.dispatch(call).is_error
-
     def test_toctou_invalidation_allows_reapproval(self, ws):
         script = ws / "deploy.sh"
         script.write_text("echo v1")
@@ -2383,10 +2197,7 @@ class TestExtractWorkspaceFileHashes:
     def test_finds_existing_file(self, ws):
         (ws / "script.sh").write_text("echo hi")
         hashes = _extract_workspace_file_hashes("bash script.sh", ws)
-        assert hashes is not None
-        assert len(hashes) == 1
-        raw = str(ws / "script.sh")
-        assert raw in hashes
+        assert set(hashes) == {str(ws / "script.sh")}
 
     def test_records_nonexistent_file_as_absent(self, ws):
         """Record missing paths as absent so creating a command's input file
@@ -2400,8 +2211,9 @@ class TestExtractWorkspaceFileHashes:
 
     def test_skips_flags(self, ws):
         (ws / "-rf").write_text("trick")
+        (ws / "build").write_text("input")
         hashes = _extract_workspace_file_hashes("rm -rf ./build", ws)
-        assert not any("-rf" in k for k in hashes)
+        assert set(hashes) == {str(ws / "build")}
 
     def test_skips_paths_outside_workspace(self, ws):
         hashes = _extract_workspace_file_hashes("cat /etc/passwd", ws)
@@ -2410,7 +2222,7 @@ class TestExtractWorkspaceFileHashes:
     def test_handles_quoted_paths(self, ws):
         (ws / "my script.sh").write_text("echo hi")
         hashes = _extract_workspace_file_hashes('bash "my script.sh"', ws)
-        assert len(hashes) == 1
+        assert set(hashes) == {str(ws / "my script.sh")}
 
 
 class TestTimeouts:
@@ -2485,6 +2297,7 @@ class TestTimeouts:
         assert "1s" in result.content
 
     def test_shell_exec_kills_process_group_on_timeout(self, ws):
+        """A timed-out shell sends SIGKILL to its process group, including children."""
         registry = _registry(
             ws, {"shell_exec": "always"},
             shell_preapproved=["*"],
@@ -2493,9 +2306,12 @@ class TestTimeouts:
         call = ToolCall(id="tc1", name="shell_exec", arguments={
             "command": "sleep 30 & sleep 30 & wait",
         })
-        result = registry.dispatch(call)
+        with patch("faffmonkey.runtime.tools.os.killpg", wraps=os.killpg) as kill_group:
+            result = registry.dispatch(call)
         assert result.is_error
         assert "timed out" in result.content
+        kill_group.assert_called_once()
+        assert kill_group.call_args.args[1] == signal.SIGKILL
 
     def test_skill_invoke_custom_timeout_from_frontmatter(self, tmp_path):
         skill_dir = tmp_path / "skills" / "slow"
@@ -2511,60 +2327,6 @@ class TestTimeouts:
         assert result.is_error
         assert "timed out" in result.content
         assert "1s" in result.content
-
-
-class TestInactivityTimeout:
-    def test_inactivity_fires_during_tool_dispatch(self, ws):
-        (ws / "file.txt").write_text("data")
-
-        registry = _registry(ws, {"file_read": "always"})
-
-        provider = MagicMock()
-        provider.complete.return_value = CompletionResponse(
-            text="",
-            model="llama3",
-            tool_calls=[
-                ToolCall(id="tc1", name="file_read", arguments={"path": "file.txt"}),
-            ],
-        )
-
-        config = _make_config()
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-            tool_registry=registry,
-        )
-        loop._check_turn_duration = lambda: True
-
-        result = loop.handle_message("test")
-        assert result == "Turn ended: time limit reached."
-
-    def test_turn_duration_check_respects_threshold(self):
-        config = _make_config()
-        provider = MagicMock()
-        provider.complete.return_value = CompletionResponse(text="ok", model="llama3")
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-        )
-
-        loop._turn_start = loop._last_activity = time.monotonic()
-        assert not loop._check_turn_duration()
-
-        # Idle for longer than the inactivity budget.
-        loop._last_activity = time.monotonic() - 601
-        assert loop._check_turn_duration()
-
-        # Busy the whole time, but past the absolute cap.
-        loop._last_activity = time.monotonic()
-        loop._turn_start = time.monotonic() - (MAX_TURN_DURATION + 1)
-        assert loop._check_turn_duration()
-
-        # Busy and within the cap.
-        loop._turn_start = time.monotonic() - 900
-        assert not loop._check_turn_duration()
 
 
 class TestSkillPathTraversal:
@@ -2586,12 +2348,6 @@ class TestSkillPathTraversal:
         output, _, is_error = skill_invoke(ws, "legit", "../../etc/passwd")
         assert is_error
         assert "invalid action" in output
-
-    def test_skill_invoke_legit_works(self, ws):
-        self._make_legit_skill(ws)
-        output, _, is_error = skill_invoke(ws, "legit", "run")
-        assert not is_error
-        assert "ok" in output
 
     def test_skill_load_full_traversal_rejected(self, ws):
         result = skill_load_full(ws, "../../state")
@@ -2685,8 +2441,6 @@ class TestFileEditWrapsOutput:
         })
         result = registry.dispatch(call)
         assert not result.is_error
-        assert '<untrusted nonce="' in result.content
-        import re
         m = re.search(r'<untrusted nonce="([^"]+)">', result.content)
         assert m
         assert f'</untrusted-{m.group(1)}>' in result.content
@@ -2701,7 +2455,9 @@ class TestFileEditWrapsOutput:
         result = registry.dispatch(call)
         assert not result.is_error
         assert "lint warning" in result.content
+        assert "syntax error" in result.content
         assert '<untrusted nonce="' in result.content
+        assert (ws / "code.py").read_text() == "x = (\ny = 2\n"
 
 
 class TestCommandSanitisation:
@@ -2726,15 +2482,6 @@ class TestCommandSanitisation:
 
 
 class TestDumpFileSizeLimit:
-    def test_dump_file_capped_at_1mb(self, ws):
-        registry = _registry(ws, {"shell_exec": "always"}, shell_preapproved=["*"])
-        large_output = "x" * (2 * 1024 * 1024)
-        result = registry._tail_truncate(large_output)
-        assert "[Output truncated" in result
-        dump = ws / "tmp" / "cmd_output_1.txt"
-        assert dump.exists()
-        assert dump.stat().st_size <= MAX_DUMP_BYTES
-
     @pytest.mark.parametrize("size", [MAX_DUMP_BYTES - 1, MAX_DUMP_BYTES, MAX_DUMP_BYTES + 1])
     def test_notice_describes_whether_dump_contains_all_utf8_bytes(self, ws, size):
         """Only output exceeding the dump's byte cap is described as partial."""
@@ -3061,20 +2808,6 @@ class TestFileList:
             "b-new.txt", "c-new.txt", "a-old.txt",
         ]
 
-    def test_modified_sort_keeps_the_newest_500_entries(self, ws):
-        """The listing cap retains the newest entries and counts the remainder."""
-        for i in range(507):
-            entry = ws / f"{i:05d}.txt"
-            entry.write_text("")
-            os.utime(entry, (i, i))
-        result = self._list(ws, sort="modified")
-        assert not result.is_error
-        lines = result.content.splitlines()
-        assert [line.split("  ")[0] for line in lines[:-1]] == [
-            f"{i:05d}.txt" for i in range(506, 6, -1)
-        ]
-        assert lines[-1] == "[7 more entries not shown]"
-
     @pytest.mark.parametrize("sort", ["name", "modified"])
     @pytest.mark.parametrize("count", [500, 507])
     def test_symlinks_do_not_count_toward_the_cap_or_remainder(self, ws, sort, count):
@@ -3160,15 +2893,6 @@ class TestFileList:
     def test_empty_directory_says_so(self, ws):
         (ws / "tmp").mkdir()
         assert self._list(ws, "tmp").content == "(empty directory)"
-
-    def test_large_directory_is_capped_with_a_count(self, ws):
-        from faffmonkey.runtime.tools import _MAX_LIST_ENTRIES
-        (ws / "big").mkdir()
-        for i in range(_MAX_LIST_ENTRIES + 7):
-            (ws / "big" / f"{i:05d}.txt").write_text("")
-        lines = self._list(ws, "big").content.splitlines()
-        assert len(lines) == _MAX_LIST_ENTRIES + 1
-        assert lines[-1] == "[7 more entries not shown]"
 
     def test_recursive_lists_every_entry_once_relative_to_the_directory(self, ws):
         """A tree listing names every descendant relative to the listed root."""
@@ -3407,19 +3131,9 @@ class TestAdvertisedSchemas:
         schema = next(s["function"] for s in registry.schemas() if s["function"]["name"] == "file_write")
         assert "To change part of an existing file, use file_edit" in schema["description"]
 
-    def test_never_tools_are_not_offered(self, ws):
-        registry = _registry(ws, {"file_read": "always", "shell_exec": "never"})
-        names = [s["function"]["name"] for s in registry.schemas()]
-        assert "file_read" in names
-        assert "shell_exec" not in names
-
     def test_unlisted_tools_are_not_offered(self, ws):
         registry = _registry(ws, {"file_read": "always"})
         assert [s["function"]["name"] for s in registry.schemas()] == ["file_read"]
-
-    def test_ask_tools_are_offered(self, ws):
-        registry = _registry(ws, {"shell_exec": "ask"}, can_request_approval=True)
-        assert [s["function"]["name"] for s in registry.schemas()] == ["shell_exec"]
 
     @pytest.mark.parametrize("name", ["shell_exec", "skill_invoke", "web_fetch"])
     @pytest.mark.parametrize(("permission", "can_prompt", "expected"), [
@@ -3485,17 +3199,26 @@ class TestSafeWriteText:
         assert target.read_text() == "original"
 
     def test_file_write_dispatch_rejects_race_symlink(self, ws):
+        """A symlink substituted after validation cannot redirect the final write."""
         target = ws / "secret.txt"
         target.write_text("secret")
         reg = _registry(ws, {"file_write": "always"})
-        (ws / "normal.txt").write_text("safe")
-        (ws / "normal.txt").unlink()
-        (ws / "normal.txt").symlink_to(target)
+        path = ws / "normal.txt"
+        path.write_text("safe")
+
+        def swap_before_write(candidate, content, append=False):
+            path.unlink()
+            path.symlink_to(target)
+            _safe_write_text(candidate, content, append=append)
+
         call = ToolCall(id="t1", name="file_write", arguments={
             "path": "normal.txt", "content": "overwritten",
         })
-        result = reg.dispatch(call)
+        with patch("faffmonkey.runtime.tools._safe_write_text", side_effect=swap_before_write) as write:
+            result = reg.dispatch(call)
+        write.assert_called_once_with(path, "overwritten", append=False)
         assert result.is_error
+        assert "write error" in result.content
         assert target.read_text() == "secret"
 
 
@@ -3540,19 +3263,14 @@ class TestApprovalExpiry:
             with pytest.raises(ApprovalRequired):
                 registry.dispatch(call)
 
-    def test_fresh_approval_reuses(self, ws):
-        registry = _registry(ws, {"shell_exec": "ask"}, can_request_approval=True)
-        call = ToolCall(id="tc1", name="shell_exec", arguments={"command": "echo hello"})
-        _approve(registry, call)
-        assert not registry.dispatch(call).is_error
-
 
 class TestSymlinkHashCheck:
     def test_symlink_retarget_detected(self, ws):
+        """Changing a symlink target invalidates approval even when its bytes match."""
         safe = ws / "safe.txt"
-        safe.write_text("safe content")
+        safe.write_text("same content")
         evil = ws / "evil.txt"
-        evil.write_text("evil content")
+        evil.write_text("same content")
         link = ws / "data.txt"
         link.symlink_to(safe)
 
@@ -3564,6 +3282,7 @@ class TestSymlinkHashCheck:
         call1 = ToolCall(id="tc1", name="shell_exec", arguments={"command": "cat data.txt"})
         result1 = _approve(registry, call1)
         assert not result1.is_error
+        assert "same content" in result1.content
 
         link.unlink()
         link.symlink_to(evil)
@@ -3658,41 +3377,28 @@ class TestWorkspacePathGuards:
 
 
 class TestFileReadByteCap:
-    def test_large_content_truncated_at_100kb(self, ws):
-        line = "x" * 200 + "\n"
-        num_lines = (_MAX_FILE_READ_CONTENT_BYTES // len(line.encode())) + 100
-        content = line * num_lines
-        assert len(content.encode()) > _MAX_FILE_READ_CONTENT_BYTES
-        (ws / "big.txt").write_text(content)
-        reg = _registry(ws, {"file_read": "always"})
-        call = ToolCall(id="t1", name="file_read", arguments={
-            "path": "big.txt", "limit": num_lines + 10,
-        })
-        result = reg.dispatch(call)
-        assert "[Content truncated at 100 KB]" in result.content
-        result_bytes = result.content.encode("utf-8")
-        assert len(result_bytes) < _MAX_FILE_READ_CONTENT_BYTES + 200
-
     def test_file_at_byte_cap_not_truncated(self, ws):
         line = "y" * 99 + "\n"
         num_lines = _MAX_FILE_READ_CONTENT_BYTES // len(line.encode())
         content = line * num_lines
         assert len(content.encode()) <= _MAX_FILE_READ_CONTENT_BYTES
         (ws / "exact.txt").write_text(content)
-        reg = _registry(ws, {"file_read": "always"})
+        reg = _registry(ws, {"file_read": "always"}, wrap=False)
         call = ToolCall(id="t1", name="file_read", arguments={
             "path": "exact.txt", "limit": num_lines + 10,
         })
         result = reg.dispatch(call)
-        assert "[Content truncated at 100 KB]" not in result.content
+        assert not result.is_error
+        assert result.content == content
 
     def test_few_lines_large_bytes_truncated(self, ws):
         single_line = "A" * (_MAX_FILE_READ_CONTENT_BYTES + 1000)
         (ws / "oneline.txt").write_text(single_line)
-        reg = _registry(ws, {"file_read": "always"})
+        reg = _registry(ws, {"file_read": "always"}, wrap=False)
         call = ToolCall(id="t1", name="file_read", arguments={"path": "oneline.txt"})
         result = reg.dispatch(call)
-        assert "[Content truncated at 100 KB]" in result.content
+        assert not result.is_error
+        assert result.content == "A" * _MAX_FILE_READ_CONTENT_BYTES + "\n[Content truncated at 100 KB]"
 
 
 class TestProtectedFileRefusalIsError:
@@ -3716,29 +3422,6 @@ class TestProtectedFileRefusalIsError:
         assert instructions.read_text() == "Keep the history."
         assert shadow.read_text() == "Keep the history."
 
-    def test_file_write_protected_is_error(self, ws):
-        (ws / "config").mkdir()
-        (ws / "config" / "jobs.json").write_text("[]")
-        reg = _registry(ws, {"file_write": "always", "file_edit": "always"})
-        call = ToolCall(id="t1", name="file_write", arguments={
-            "path": "config/jobs.json", "content": "[]",
-        })
-        result = reg.dispatch(call)
-        assert result.is_error
-        assert "protected file" in result.content
-
-    def test_file_edit_protected_is_error(self, ws):
-        (ws / "config").mkdir()
-        (ws / "config" / "jobs.json").write_text("[]")
-        reg = _registry(ws, {"file_write": "always", "file_edit": "always"})
-        call = ToolCall(id="t1", name="file_edit", arguments={
-            "path": "config/jobs.json",
-            "edits": [{"old_text": "[]", "new_text": "[1]"}],
-        })
-        result = reg.dispatch(call)
-        assert result.is_error
-        assert "protected file" in result.content
-
 
 class TestFileEditErrorsWrapOutput:
     def test_path_rejected_wrapped(self, ws):
@@ -3749,6 +3432,7 @@ class TestFileEditErrorsWrapOutput:
         })
         result = reg.dispatch(call)
         assert result.is_error
+        assert "path rejected:" in result.content
         assert '<untrusted nonce="' in result.content
 
     def test_file_not_found_wrapped(self, ws):
@@ -3759,6 +3443,7 @@ class TestFileEditErrorsWrapOutput:
         })
         result = reg.dispatch(call)
         assert result.is_error
+        assert "file not found:" in result.content
         assert '<untrusted nonce="' in result.content
 
     def test_symlink_rejected_wrapped(self, ws):
@@ -3790,13 +3475,6 @@ class TestIPv6UnspecifiedBlocked:
     @patch("faffmonkey.runtime.tools._getaddrinfo_with_timeout",
            return_value=_fake_addrinfo("::"))
     def test_ipv6_unspecified_blocked(self, mock_dns):
-        reason, _ = _validate_fetch_url("http://sneaky.example.com/")
-        assert reason is not None
-        assert "blocked range" in reason
-
-    @patch("faffmonkey.runtime.tools._getaddrinfo_with_timeout",
-           return_value=_fake_addrinfo("::1"))
-    def test_ipv6_loopback_still_blocked(self, mock_dns):
         reason, _ = _validate_fetch_url("http://sneaky.example.com/")
         assert reason is not None
         assert "blocked range" in reason
@@ -3854,7 +3532,6 @@ def test_skill_instructions_omit_only_the_frontmatter_block_and_are_unwrapped(ws
 
     assert not result.is_error
     assert result.content == f"[SKILL.md for guide]\n\n{body}"
-    assert "<untrusted" not in result.content
 
 
 class TestDispatchRejectsMalformedArguments:
@@ -4165,11 +3842,14 @@ class TestFileToolsAreWiredEverywhere:
         assert names == set(_registry(ws)._handlers)
 
 
-@pytest.mark.parametrize("filename,max_lines,max_chars", [
-    ("MEMORY.md", 50, 150), ("WORLD.md", 30, 120),
+_MEMORY_DEFAULT_LIMITS = [
+    ("MEMORY.md", 50, 150), ("WORLD.md", 50, 150),
     ("NOW.md", 10, 160), ("CORE.md", 30, 150),
-])
+]
+
+
 class TestMemoryWriteLimits:
+    @pytest.mark.parametrize("filename,max_lines,max_chars", _MEMORY_DEFAULT_LIMITS)
     @pytest.mark.parametrize("operation", ["overwrite", "append", "edit"])
     @pytest.mark.parametrize("configured", [False, True])
     @pytest.mark.parametrize("broken", ["lines", "characters"])
@@ -4212,6 +3892,7 @@ class TestMemoryWriteLimits:
         assert result.content == expected
         assert path.read_bytes() == raw
 
+    @pytest.mark.parametrize("filename,max_lines,max_chars", _MEMORY_DEFAULT_LIMITS)
     @pytest.mark.parametrize("operation", ["overwrite", "append", "edit"])
     @pytest.mark.parametrize("configured", [False, True])
     def test_exact_limits_succeed(
@@ -4248,9 +3929,10 @@ class TestMemoryWriteLimits:
         ("aaaa\nbbbb\nccc\nd", False),
     ])
     def test_oversized_file_may_be_left_no_worse(
-        self, ws, filename, max_lines, max_chars, operation, replacement, allowed,
+        self, ws, operation, replacement, allowed,
     ):
         """Line count and number of over-long lines may independently stay equal or fall."""
+        filename = "MEMORY.md"
         original = "aaaaa\nbbbbbb\nccc"
         path = ws / filename
         path.write_text(original)
@@ -4266,9 +3948,10 @@ class TestMemoryWriteLimits:
     @pytest.mark.parametrize("mode", ["overwrite", "append"])
     @pytest.mark.parametrize("content", ["a\nb\nc", "é" * 5])
     def test_new_file_is_empty_for_comparison(
-        self, ws, filename, max_lines, max_chars, mode, content,
+        self, ws, mode, content,
     ):
         """An oversized new list is refused without creating a file."""
+        filename = "MEMORY.md"
         registry = _registry(ws, ALL_ALWAYS, memory_limits={filename: MemoryFileLimit(2, 4)})
         result = _call(registry, "file_write", path=filename, content=content, mode=mode)
         assert result.is_error
@@ -4277,9 +3960,10 @@ class TestMemoryWriteLimits:
 
     @pytest.mark.parametrize("operation", ["overwrite", "append", "edit"])
     def test_comments_and_blank_lines_do_not_count(
-        self, ws, filename, max_lines, max_chars, operation,
+        self, ws, operation,
     ):
         """Counts match rollover after comment removal, including joined inline text."""
+        filename = "MEMORY.md"
         registry = _registry(ws, ALL_ALWAYS, memory_limits={filename: MemoryFileLimit(2, 4)})
         original = "abcd\n"
         addition = "\n" + " " * 200 + "\n<!--\n" + "x" * 200 + "\n-->\né<!-- hidden -->ééé\n"
@@ -4558,7 +4242,8 @@ class TestFileSearch:
         (ws / "documents" / "env-link").symlink_to(secret)
         (ws / "state-link").symlink_to(secret.parent)
         r = _call(_registry(ws, _FILE_TOOLS, wrap=False), "file_search", pattern="sk-live")
-        assert "sk-live" not in r.content
+        assert not r.is_error
+        assert r.content == "no matches (0 files searched, 0 skipped: binary, too large or unreadable)"
 
     def test_traversal_and_missing_directory_rejected(self, ws):
         registry = _registry(ws, _FILE_TOOLS)

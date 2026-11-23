@@ -19,15 +19,16 @@ from faffmonkey.types import (
     Message,
     ProviderError,
     ProviderUnavailableError,
+    TokenUsage,
+    ToolCall,
     RetryableError,
 )
 
 
-def _make_response(body: dict, status: int = 200) -> MagicMock:
+def _make_response(body: dict) -> MagicMock:
     raw = json.dumps(body).encode()
     mock = MagicMock()
     mock.read.return_value = raw
-    mock.status = status
     mock.__enter__ = lambda s: s
     mock.__exit__ = MagicMock(return_value=False)
     return mock
@@ -66,17 +67,22 @@ class TestComplete:
         with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", return_value=mock_resp) as mock_open:
             result = provider.complete(_make_request())
 
-        assert isinstance(result, CompletionResponse)
-        assert result.text == "hello world"
-        assert result.model == "test-model"
-        assert result.tool_calls is None
-        assert result.usage.total_tokens == 15
+        assert result == CompletionResponse(
+            text="hello world", model="test-model",
+            usage=TokenUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+        )
 
+        mock_open.assert_called_once()
+        assert mock_open.call_args.kwargs == {"timeout": 120}
         call_args = mock_open.call_args
         req = call_args[0][0]
         assert req.full_url == "http://localhost:8080/v1/chat/completions"
         assert req.get_header("Authorization") == "Bearer test-key"
         assert req.get_header("Content-type") == "application/json"
+        assert req.get_method() == "POST"
+        assert json.loads(req.data) == {
+            "model": "test-model", "messages": [{"role": "user", "content": "hi"}],
+        }
 
     def test_tool_calls_parsed(self):
         provider = OpenAICompatProvider("http://localhost:8080/v1")
@@ -96,63 +102,29 @@ class TestComplete:
         with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", return_value=mock_resp):
             result = provider.complete(_make_request())
 
-        assert result.tool_calls is not None
-        assert len(result.tool_calls) == 1
-        assert result.tool_calls[0].id == "call_123"
-        assert result.tool_calls[0].name == "file_read"
-        assert result.tool_calls[0].arguments == {"path": "workspace/test.md"}
+        assert result.tool_calls == [ToolCall(
+            id="call_123", name="file_read", arguments={"path": "workspace/test.md"},
+        )]
 
-    def test_sends_tools_and_tool_choice(self):
+    def test_sends_optional_fields(self):
         provider = OpenAICompatProvider("http://localhost:8080/v1")
         tools = [{"type": "function", "function": {"name": "test"}}]
-        req = _make_request(tools=tools, tool_choice="auto")
-        body = _make_completion_body()
-        mock_resp = _make_response(body)
-
-        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", return_value=mock_resp) as mock_open:
+        req = _make_request(tools=tools, tool_choice="auto", temperature=0.0, max_tokens=100)
+        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", return_value=_make_response(_make_completion_body())) as send:
             provider.complete(req)
+        assert json.loads(send.call_args.args[0].data) == {
+            "model": "test-model", "messages": [{"role": "user", "content": "hi"}],
+            "tools": tools, "tool_choice": "auto", "temperature": 0.0, "max_tokens": 100,
+        }
 
-        sent = json.loads(mock_open.call_args[0][0].data)
-        assert sent["tools"] == tools
-        assert sent["tool_choice"] == "auto"
-
-    def test_sends_temperature_and_max_tokens(self):
+    def test_omits_none_optional_fields_and_empty_auth(self):
         provider = OpenAICompatProvider("http://localhost:8080/v1")
-        req = _make_request(temperature=0.7, max_tokens=100)
-        body = _make_completion_body()
-        mock_resp = _make_response(body)
-
-        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", return_value=mock_resp) as mock_open:
-            provider.complete(req)
-
-        sent = json.loads(mock_open.call_args[0][0].data)
-        assert sent["temperature"] == 0.7
-        assert sent["max_tokens"] == 100
-
-    def test_omits_none_optional_fields(self):
-        provider = OpenAICompatProvider("http://localhost:8080/v1")
-        req = _make_request()
-        body = _make_completion_body()
-        mock_resp = _make_response(body)
-
-        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", return_value=mock_resp) as mock_open:
-            provider.complete(req)
-
-        sent = json.loads(mock_open.call_args[0][0].data)
-        assert "tools" not in sent
-        assert "tool_choice" not in sent
-        assert "temperature" not in sent
-        assert "max_tokens" not in sent
-
-    def test_no_api_key_skips_auth_header(self):
-        provider = OpenAICompatProvider("http://localhost:8080/v1")
-        body = _make_completion_body()
-        mock_resp = _make_response(body)
-
-        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", return_value=mock_resp) as mock_open:
+        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", return_value=_make_response(_make_completion_body())) as send:
             provider.complete(_make_request())
-
-        req = mock_open.call_args[0][0]
+        req = send.call_args.args[0]
+        assert json.loads(req.data) == {
+            "model": "test-model", "messages": [{"role": "user", "content": "hi"}],
+        }
         assert req.get_header("Authorization") is None
 
     def test_empty_choices(self):
@@ -168,69 +140,39 @@ class TestComplete:
 
 class TestErrorHandling:
     def _make_http_error(self, code: int, headers: dict | None = None) -> urllib.error.HTTPError:
-        mock_headers = MagicMock()
-        mock_headers.get = lambda key, default=None: (headers or {}).get(key, default)
         err = urllib.error.HTTPError(
             url="http://test/v1/chat/completions",
             code=code,
             msg=f"HTTP {code}",
-            hdrs=mock_headers,
+            hdrs=headers or {},
             fp=BytesIO(b"error"),
         )
         return err
 
-    def test_401_raises_auth_error(self):
+    @pytest.mark.parametrize("status", [401, 403])
+    def test_auth_status_raises_auth_error(self, status):
         provider = OpenAICompatProvider("http://localhost:8080/v1", "bad-key")
-        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", side_effect=self._make_http_error(401)):
-            with pytest.raises(AuthError, match="401"):
+        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", side_effect=self._make_http_error(status)):
+            with pytest.raises(AuthError, match=str(status)):
                 provider.complete(_make_request())
 
-    def test_403_raises_auth_error(self):
-        provider = OpenAICompatProvider("http://localhost:8080/v1", "bad-key")
-        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", side_effect=self._make_http_error(403)):
-            with pytest.raises(AuthError, match="403"):
-                provider.complete(_make_request())
-
-    def test_429_raises_retryable_with_retry_after(self):
+    @pytest.mark.parametrize("headers,expected", [
+        pytest.param({}, None, id="absent"),
+        pytest.param({"retry-after": "5"}, 5.0, id="seconds"),
+        pytest.param({"retry-after": "-10"}, 0.0, id="negative"),
+        pytest.param({"retry-after": "9999"}, 9999.0, id="large"),
+        pytest.param({"retry-after": "nan"}, 0.0, id="nan"),
+        pytest.param({"retry-after": "inf"}, 0.0, id="infinite"),
+        pytest.param({"retry-after": "not-a-number"}, None, id="invalid-number"),
+        pytest.param({"retry-after": "Thu, 99 Nov 2026 12:10:00 GMT"}, None, id="invalid-date"),
+    ])
+    def test_429_retry_after(self, headers, expected):
         provider = OpenAICompatProvider("http://localhost:8080/v1")
-        err = self._make_http_error(429, headers={"retry-after": "5"})
+        err = self._make_http_error(429, headers=headers)
         with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", side_effect=err):
             with pytest.raises(RetryableError) as exc_info:
                 provider.complete(_make_request())
-        assert exc_info.value.retry_after == 5.0
-
-    def test_429_without_retry_after(self):
-        provider = OpenAICompatProvider("http://localhost:8080/v1")
-        err = self._make_http_error(429)
-        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", side_effect=err):
-            with pytest.raises(RetryableError) as exc_info:
-                provider.complete(_make_request())
-        assert exc_info.value.retry_after is None
-
-    @pytest.mark.parametrize("header", ["not-a-number", "Thu, 99 Nov 2026 12:10:00 GMT"])
-    def test_429_invalid_retry_after_falls_back(self, header: str) -> None:
-        provider = OpenAICompatProvider("http://localhost:8080/v1")
-        err = self._make_http_error(429, headers={"retry-after": header})
-        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", side_effect=err):
-            with pytest.raises(RetryableError) as exc_info:
-                provider.complete(_make_request())
-        assert exc_info.value.retry_after is None
-
-    def test_429_negative_retry_after_clamped_to_zero(self):
-        provider = OpenAICompatProvider("http://localhost:8080/v1")
-        err = self._make_http_error(429, headers={"retry-after": "-10"})
-        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", side_effect=err):
-            with pytest.raises(RetryableError) as exc_info:
-                provider.complete(_make_request())
-        assert exc_info.value.retry_after == 0.0
-
-    def test_429_large_retry_after_preserved(self):
-        provider = OpenAICompatProvider("http://localhost:8080/v1")
-        err = self._make_http_error(429, headers={"retry-after": "9999"})
-        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", side_effect=err):
-            with pytest.raises(RetryableError) as exc_info:
-                provider.complete(_make_request())
-        assert exc_info.value.retry_after == 9999.0
+        assert exc_info.value.retry_after == expected
 
     @pytest.mark.parametrize("header,expected", [
         ("Thu, 12 Nov 2026 12:10:00 GMT", 600.0),
@@ -252,22 +194,11 @@ class TestErrorHandling:
                 provider.complete(_make_request())
         assert exc_info.value.retry_after == expected
 
-    def test_500_raises_retryable(self):
+    @pytest.mark.parametrize("status", [500, 502, 503])
+    def test_server_status_raises_retryable(self, status):
         provider = OpenAICompatProvider("http://localhost:8080/v1")
-        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", side_effect=self._make_http_error(500)):
-            with pytest.raises(RetryableError, match="500"):
-                provider.complete(_make_request())
-
-    def test_502_raises_retryable(self):
-        provider = OpenAICompatProvider("http://localhost:8080/v1")
-        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", side_effect=self._make_http_error(502)):
-            with pytest.raises(RetryableError, match="502"):
-                provider.complete(_make_request())
-
-    def test_503_raises_retryable(self):
-        provider = OpenAICompatProvider("http://localhost:8080/v1")
-        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", side_effect=self._make_http_error(503)):
-            with pytest.raises(RetryableError, match="503"):
+        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", side_effect=self._make_http_error(status)):
+            with pytest.raises(RetryableError, match=str(status)):
                 provider.complete(_make_request())
 
     def test_timeout_raises_retryable(self):
@@ -302,21 +233,18 @@ class TestCleartextBearerRejection:
         with pytest.raises(ConfigError, match="refusing to send Bearer token over http://"):
             OpenAICompatProvider("http://example.com/v1", api_key="sk-test")
 
-    def test_http_localhost_with_bearer_allowed(self):
-        p = OpenAICompatProvider("http://localhost:11434/v1", api_key="sk-test")
-        assert p.api_key == "sk-test"
-
-    def test_http_127_with_bearer_allowed(self):
-        p = OpenAICompatProvider("http://127.0.0.1:11434/v1", api_key="sk-test")
-        assert p.api_key == "sk-test"
-
-    def test_http_ipv6_loopback_with_bearer_allowed(self):
-        p = OpenAICompatProvider("http://[::1]:11434/v1", api_key="sk-test")
-        assert p.api_key == "sk-test"
-
-    def test_https_remote_with_bearer_allowed(self):
-        p = OpenAICompatProvider("https://api.openai.com/v1", api_key="sk-test")
-        assert p.api_key == "sk-test"
+    @pytest.mark.parametrize("base_url", [
+        "http://localhost:11434/v1", "http://127.0.0.1:11434/v1",
+        "http://[::1]:11434/v1", "http://host.docker.internal:11434/v1",
+        "https://api.example.com/v1",
+    ])
+    def test_allowed_bearer_endpoints(self, base_url):
+        provider = OpenAICompatProvider(base_url, api_key="sk-test")
+        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", return_value=_make_response(_make_completion_body())) as send:
+            provider.complete(_make_request())
+        req = send.call_args.args[0]
+        assert req.full_url == f"{base_url}/chat/completions"
+        assert req.get_header("Authorization") == "Bearer sk-test"
 
     def test_http_remote_without_bearer_allowed(self):
         p = OpenAICompatProvider("http://example.com/v1")
@@ -324,11 +252,21 @@ class TestCleartextBearerRejection:
 
 
 class TestResponseSizeLimit:
+    def test_exact_limit_response_is_accepted(self):
+        """A response at the cap is accepted, and reading is bounded to one extra byte."""
+        provider = OpenAICompatProvider("http://localhost:8080/v1")
+        raw = json.dumps(_make_completion_body()).encode().ljust(_MAX_RESPONSE_BYTES, b" ")
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = raw
+        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", return_value=response):
+            result = provider.complete(_make_request())
+        assert result.text == "hello"
+        response.__enter__.return_value.read.assert_called_once_with(_MAX_RESPONSE_BYTES + 1)
+
     def test_success_path_oversized_raises_provider_error(self):
         provider = OpenAICompatProvider("http://localhost:8080/v1")
         mock = MagicMock()
-        mock.read.return_value = b"x" * (_MAX_RESPONSE_BYTES + 2)
-        mock.status = 200
+        mock.read.return_value = b"x" * (_MAX_RESPONSE_BYTES + 1)
         mock.__enter__ = lambda s: s
         mock.__exit__ = MagicMock(return_value=False)
 
@@ -338,48 +276,17 @@ class TestResponseSizeLimit:
 
     def test_error_path_oversized_raises_provider_error(self):
         provider = OpenAICompatProvider("http://localhost:8080/v1")
-        mock_headers = MagicMock()
-        mock_headers.get = lambda key, default=None: None
         err = urllib.error.HTTPError(
             url="http://test/v1/chat/completions",
             code=400,
             msg="HTTP 400",
-            hdrs=mock_headers,
-            fp=BytesIO(b"x" * (_MAX_RESPONSE_BYTES + 2)),
+            hdrs={},
+            fp=BytesIO(b"x" * (_MAX_RESPONSE_BYTES + 1)),
         )
 
         with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", side_effect=err):
             with pytest.raises(ProviderError, match="byte limit"):
                 provider.complete(_make_request())
-
-
-class TestRetryAfterNonFinite:
-    def _make_http_error(self, code: int, headers: dict | None = None) -> urllib.error.HTTPError:
-        mock_headers = MagicMock()
-        mock_headers.get = lambda key, default=None: (headers or {}).get(key, default)
-        return urllib.error.HTTPError(
-            url="http://test/v1/chat/completions",
-            code=code,
-            msg=f"HTTP {code}",
-            hdrs=mock_headers,
-            fp=BytesIO(b"error"),
-        )
-
-    def test_429_nan_retry_after_becomes_zero(self):
-        provider = OpenAICompatProvider("http://localhost:8080/v1")
-        err = self._make_http_error(429, headers={"retry-after": "nan"})
-        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", side_effect=err):
-            with pytest.raises(RetryableError) as exc_info:
-                provider.complete(_make_request())
-        assert exc_info.value.retry_after == 0.0
-
-    def test_429_inf_retry_after_becomes_zero(self):
-        provider = OpenAICompatProvider("http://localhost:8080/v1")
-        err = self._make_http_error(429, headers={"retry-after": "inf"})
-        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", side_effect=err):
-            with pytest.raises(RetryableError) as exc_info:
-                provider.complete(_make_request())
-        assert exc_info.value.retry_after == 0.0
 
 
 class TestContentPartsArray:
@@ -451,14 +358,6 @@ class TestSchemeAllowlist:
         with pytest.raises(ConfigError, match="unsupported URL scheme"):
             OpenAICompatProvider("ftp://evil.example.com/v1")
 
-    def test_http_scheme_allowed(self):
-        p = OpenAICompatProvider("http://localhost:8080/v1")
-        assert p.base_url == "http://localhost:8080/v1"
-
-    def test_https_scheme_allowed(self):
-        p = OpenAICompatProvider("https://api.example.com/v1")
-        assert p.base_url == "https://api.example.com/v1"
-
 
 class TestMalformedToolCalls:
     """Tool-call arguments that are not a dict become {} and the call is
@@ -472,25 +371,25 @@ class TestMalformedToolCalls:
             "choices": [{"message": {"content": "", "tool_calls": tool_calls}}],
         })
 
-    def test_null_arguments_coerce_to_empty_dict(self):
-        resp = self._parse([{"id": "a", "function": {"name": "file_read", "arguments": "null"}}])
-        assert resp.tool_calls[0].arguments == {}
+    @pytest.mark.parametrize("arguments", ["null", "[1, 2]", '"hello"', "{not json"],
+                             ids=["null", "array", "string", "malformed-json"])
+    def test_non_object_arguments_keep_the_call(self, arguments):
+        resp = self._parse([{"id": "a", "function": {"name": "file_read", "arguments": arguments}}])
+        assert resp.tool_calls == [ToolCall(id="a", name="file_read", arguments={})]
 
-    def test_array_arguments_coerce_to_empty_dict(self):
-        resp = self._parse([{"id": "a", "function": {"name": "f", "arguments": "[1, 2]"}}])
-        assert resp.tool_calls[0].arguments == {}
-
-    def test_bare_string_arguments_coerce_to_empty_dict(self):
-        resp = self._parse([{"id": "a", "function": {"name": "f", "arguments": '"hello"'}}])
-        assert resp.tool_calls[0].arguments == {}
-
-    def test_unparseable_arguments_coerce_to_empty_dict(self):
-        resp = self._parse([{"id": "a", "function": {"name": "f", "arguments": "{not json"}}])
-        assert resp.tool_calls[0].arguments == {}
-
-    def test_non_object_tool_call_is_dropped(self):
-        resp = self._parse(["nonsense", {"id": "a", "function": {"name": "f", "arguments": "{}"}}])
-        assert [tc.id for tc in resp.tool_calls] == ["a"]
+    @pytest.mark.parametrize("bad_call", ["nonsense", {"id": "missing"}, {"function": "not an object"}],
+                             ids=["non-object", "missing-function", "non-object-function"])
+    def test_malformed_call_keeps_valid_neighbors(self, bad_call):
+        """A malformed call cannot discard valid calls before or after it."""
+        resp = self._parse([
+            {"id": "a", "function": {"name": "first", "arguments": '{"path": "a"}'}},
+            bad_call,
+            {"id": "b", "function": {"name": "second", "arguments": '{"path": "b"}'}},
+        ])
+        assert resp.tool_calls == [
+            ToolCall(id="a", name="first", arguments={"path": "a"}),
+            ToolCall(id="b", name="second", arguments={"path": "b"}),
+        ]
 
     def test_tool_call_without_a_function_object_is_dropped(self):
         assert self._parse([{"id": "a"}]).tool_calls is None
@@ -501,11 +400,9 @@ class TestReasoningFieldFallback:
     reasoning field with empty content; the parser falls back to it, or a
     cron job delivers nothing."""
 
-    def _parse(self, message, finish_reason=None):
+    def _parse(self, message):
         provider = OpenAICompatProvider("http://localhost:11434/v1")
         choice = {"message": message}
-        if finish_reason is not None:
-            choice["finish_reason"] = finish_reason
         return provider._parse_response({"model": "test", "choices": [choice]})
 
     def test_empty_content_falls_back_to_reasoning(self):
@@ -529,10 +426,6 @@ class TestReasoningFieldFallback:
         resp = self._parse({"content": "hello", "reasoning": "hidden thoughts"})
         assert resp.text == "hello"
 
-    def test_empty_everything_stays_empty(self):
-        resp = self._parse({"content": ""}, finish_reason="length")
-        assert resp.text == ""
-
 
 class TestErrorBodySurfaced:
     """A rejected request must say why: the error body reaches the log,
@@ -543,7 +436,7 @@ class TestErrorBodySurfaced:
             url="http://test/v1/chat/completions",
             code=code,
             msg="Bad Request",
-            hdrs=MagicMock(),
+            hdrs={},
             fp=BytesIO(body),
         )
 

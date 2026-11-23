@@ -4,11 +4,9 @@ import stat
 import urllib.error
 import urllib.request
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
-
-from unittest.mock import MagicMock
 
 from faffmonkey.cli.setup_provider import (
     _append_env_var,
@@ -16,7 +14,6 @@ from faffmonkey.cli.setup_provider import (
     _safe_url,
     _test_connection,
     _update_config_models,
-    _validate_env_value,
     detect_context_window,
     run_setup_provider,
 )
@@ -78,47 +75,28 @@ def provider_dir(tmp_path):
 
 
 class TestAppendEnvVar:
-    def test_append_to_empty_file(self, tmp_path):
+    @pytest.mark.parametrize("existing,expected", [
+        ("", "MY_KEY=new_value\n"),
+        ("# MY_KEY=old\nOTHER=keep\nMY_KEY=first\nMY_KEY=second\n", "OTHER=keep\nMY_KEY=new_value\n"),
+    ], ids=["empty", "replace-duplicates"])
+    def test_append_or_replace_preserves_other_lines(self, tmp_path, existing, expected):
         env = tmp_path / ".env"
-        env.write_text("")
-        _append_env_var(env, "MY_KEY", "my_value")
-        assert "MY_KEY=my_value" in env.read_text()
+        env.write_text(existing)
+        _append_env_var(env, "MY_KEY", "new_value")
+        assert env.read_text() == expected
+        assert stat.S_IMODE(env.stat().st_mode) == 0o600
 
     def test_append_to_nonexistent_file(self, tmp_path):
         env = tmp_path / ".env"
         _append_env_var(env, "MY_KEY", "my_value")
-        assert "MY_KEY=my_value" in env.read_text()
-
-    def test_update_existing_commented_key(self, tmp_path):
-        env = tmp_path / ".env"
-        env.write_text("# MY_KEY=old_placeholder\nOTHER=val\n")
-        _append_env_var(env, "MY_KEY", "new_value")
-        content = env.read_text()
-        assert "MY_KEY=new_value" in content
-        assert "OTHER=val" in content
-        assert "# MY_KEY" not in content
-
-    def test_update_existing_active_key(self, tmp_path):
-        env = tmp_path / ".env"
-        env.write_text("MY_KEY=old_value\n")
-        _append_env_var(env, "MY_KEY", "new_value")
-        content = env.read_text()
-        assert "MY_KEY=new_value" in content
-        assert "old_value" not in content
-
-    def test_removes_all_duplicate_keys(self, tmp_path):
-        env = tmp_path / ".env"
-        env.write_text("MY_KEY=first\nOTHER=x\nMY_KEY=second\n")
-        _append_env_var(env, "MY_KEY", "new_value")
-        content = env.read_text()
-        assert content.count("MY_KEY=") == 1
-        assert "MY_KEY=new_value" in content
-        assert "OTHER=x" in content
+        assert env.read_text() == "MY_KEY=my_value\n"
+        assert stat.S_IMODE(env.stat().st_mode) == 0o600
 
     @pytest.mark.parametrize(("value", "expected_line"), [
         ("ab$cd1234", "KEY='ab$cd1234'\n"),
         ("${HOME}x", "KEY='${HOME}x'\n"),
         ("abc123==", "KEY='abc123=='\n"),
+        ("foo=bar", "KEY='foo=bar'\n"),
         ("a#b", "KEY='a#b'\n"),
         ("a #b", "KEY='a #b'\n"),
         ("a b", "KEY='a b'\n"),
@@ -158,21 +136,14 @@ class TestLoadProviders:
         assert preset["base_url"] == "http://host.docker.internal:11434/v1"
         assert validate_base_url(preset["base_url"]) is None
 
-    def test_loads_from_json_files(self, provider_dir):
+    def test_loads_sorted_presets_then_custom(self, provider_dir):
+        (provider_dir / "ollama-local.json").rename(provider_dir / "z-ollama.json")
         providers = _load_providers(provider_dir)
-        names = [p["name"] for p in providers]
-        assert "Ollama (local)" in names
-        assert "OpenRouter" in names
-
-    def test_sorted_by_filename(self, provider_dir):
-        providers = _load_providers(provider_dir)
-        assert providers[0]["provider_key"] == "ollama-local"
-        assert providers[1]["provider_key"] == "openrouter"
-
-    def test_custom_option_always_last(self, provider_dir):
-        providers = _load_providers(provider_dir)
-        assert providers[-1]["provider_key"] == "custom"
-        assert providers[-1]["name"] == "Custom OpenAI-compatible"
+        assert [(p["provider_key"], p["name"]) for p in providers] == [
+            ("openrouter", "OpenRouter"),
+            ("ollama-local", "Ollama (local)"),
+            ("custom", "Custom OpenAI-compatible"),
+        ]
 
     def test_empty_directory(self, tmp_path):
         empty_dir = tmp_path / "empty"
@@ -186,7 +157,7 @@ class TestDetectContextWindow:
     """Shapes come from the providers' own responses, not from the parser."""
 
     def test_openrouter_model_list(self):
-        opener = _fake_opener({"/models": {"data": [{
+        opener = _fake_opener({"/models": {"data": [{"id": "other-model", "context_length": 4096}, {
             "id": "moonshotai/kimi-k3",
             "context_length": 1048576,
             "top_provider": {"context_length": 1048576, "max_completion_tokens": 943718},
@@ -196,6 +167,9 @@ class TestDetectContextWindow:
                 "https://openrouter.ai/api/v1", "key", "moonshotai/kimi-k3",
             ) == 1048576
         assert opener.urls == ["https://openrouter.ai/api/v1/models"]
+        req = opener.open.call_args.args[0]
+        assert req.get_method() == "GET"
+        assert req.get_header("Authorization") == "Bearer key"
 
     def test_venice_model_spec(self):
         opener = _fake_opener({"/models": {"data": [{
@@ -225,6 +199,11 @@ class TestDetectContextWindow:
             ) == 1048576
         # The native API sits above the /v1 prefix.
         assert "https://ollama.example/api/show" in opener.urls
+        req = opener.open.call_args.args[0]
+        assert req.full_url == "https://ollama.example/api/show"
+        assert req.get_method() == "POST"
+        assert req.get_header("Authorization") == "Bearer key"
+        assert json.loads(req.data) == {"model": "kimi-k3:cloud"}
 
     def test_ollama_cloud_answers_show_but_not_ps(self):
         """ollama.com returns 401 for /api/ps; /api/show still has to be asked."""
@@ -305,26 +284,23 @@ class TestUpdateConfigModels:
         )
         return json.loads(config_path.read_text())
 
-    def test_other_slots_survive(self, tmp_path):
+    def test_other_slots_survive_and_wizard_slots_are_replaced(self, tmp_path):
         dream = {"provider": "venice", "model": "dreamer", "base_url": "https://v/api/v1",
                  "api_key_env": "VENICE_API_KEY", "context_window": 32768}
         config = self._run(self._write(tmp_path, {
-            "main": {"provider": "old", "model": "old", "base_url": "http://old/v1"},
-            "dream": dream,
-        }))
-        assert config["models"]["dream"] == dream
-        assert config["models"]["main"]["model"] == "llama"
-        assert config["models"]["main"]["context_window"] == 32000
-        assert config["models"]["vision"]["model"] == "llava"
-        assert config["routing"] == {"cron_default": "main"}
-
-    def test_wizard_slots_are_replaced_not_merged(self, tmp_path):
-        config = self._run(self._write(tmp_path, {
             "main": {"provider": "old", "model": "old", "base_url": "http://old/v1",
                      "api_key_env": "OLD_KEY", "timeout": 300},
+            "dream": dream,
         }))
-        assert "api_key_env" not in config["models"]["main"]
-        assert "timeout" not in config["models"]["main"]
+        assert config == {
+            "timezone": "UTC", "routing": {"cron_default": "main"},
+            "models": {
+                "dream": dream,
+                "main": {"provider": "ollama-local", "model": "llama", "base_url": "http://localhost:11434/v1", "context_window": 32000},
+                "cheap": {"provider": "ollama-local", "model": "llama", "base_url": "http://localhost:11434/v1", "context_window": 32000},
+                "vision": {"provider": "ollama-local", "model": "llava", "base_url": "http://localhost:11434/v1", "context_window": 32000},
+            },
+        }
 
     def test_no_models_section_yet(self, tmp_path):
         config_path = tmp_path / "config.json"
@@ -554,8 +530,6 @@ class TestOllamaModelListing:
         assert config["models"]["main"]["provider"] == "ollama-local"
 
 
-
-
 class TestBaseUrlValidation:
     def test_rejects_http_remote_url(self, tmp_path, provider_dir, monkeypatch, capsys):
         state_dir = tmp_path / "state"
@@ -572,75 +546,42 @@ class TestBaseUrlValidation:
         ])
         monkeypatch.setattr("builtins.input", lambda prompt: next(inputs))
 
-        with pytest.raises(SystemExit):
+        with patch("faffmonkey.cli.setup_provider._test_connection", side_effect=AssertionError("unsafe request sent")), pytest.raises(SystemExit):
             run_setup_provider(state_dir, provider_dir=provider_dir)
 
         out = capsys.readouterr().out
         assert "Invalid base URL" in out
+        assert json.loads((state_dir / "config.json").read_text()) == {"timezone": "UTC"}
+        assert (state_dir / ".env").read_bytes() == b""
 
 
 class TestEnvValueValidation:
-    def test_rejects_newline(self, tmp_path):
+    @pytest.mark.parametrize("value", ["bad\nvalue", "bad\rvalue", "bad\x00value"],
+                             ids=["newline", "carriage-return", "null"])
+    def test_invalid_value_preserves_existing_file(self, tmp_path, value):
         env = tmp_path / ".env"
-        env.write_text("")
+        original = "KEY=old\nOTHER=keep\n"
+        env.write_text(original)
         with pytest.raises(ValueError, match="non-printable"):
-            _append_env_var(env, "KEY", "bad\nvalue")
+            _append_env_var(env, "KEY", value)
+        assert env.read_text() == original
 
-    def test_rejects_carriage_return(self, tmp_path):
+    def test_strips_surrounding_whitespace(self, tmp_path):
         env = tmp_path / ".env"
-        env.write_text("")
-        with pytest.raises(ValueError, match="non-printable"):
-            _append_env_var(env, "KEY", "bad\rvalue")
-
-    def test_rejects_null_byte(self, tmp_path):
-        env = tmp_path / ".env"
-        env.write_text("")
-        with pytest.raises(ValueError, match="non-printable"):
-            _append_env_var(env, "KEY", "bad\x00value")
-
-    def test_allows_tab(self):
-        _validate_env_value("K", "value\twith\ttabs")
-
-    def test_allows_normal_value(self):
-        _validate_env_value("K", "sk-or-v1-abc123")
-
-    def test_allows_equals_in_value(self, tmp_path):
-        env = tmp_path / ".env"
-        env.write_text("")
-        _append_env_var(env, "KEY", "foo=bar")
-        assert read_compose_env(env, "KEY") == "foo=bar"
-
-    def test_strips_trailing_whitespace(self, tmp_path):
-        env = tmp_path / ".env"
-        env.write_text("")
         _append_env_var(env, "KEY", "  value  ")
-        assert "KEY=value\n" in env.read_text()
-
-
-class TestEnvFilePermissions:
-    def test_env_mode_0600_after_append(self, tmp_path):
-        env = tmp_path / ".env"
-        env.write_text("")
-        _append_env_var(env, "KEY", "value")
-        mode = stat.S_IMODE(os.stat(env).st_mode)
-        assert mode == 0o600
-
-    def test_env_mode_0600_after_update(self, tmp_path):
-        env = tmp_path / ".env"
-        env.write_text("KEY=old\n")
-        _append_env_var(env, "KEY", "new")
-        mode = stat.S_IMODE(os.stat(env).st_mode)
-        assert mode == 0o600
+        assert env.read_text() == "KEY=value\n"
 
 
 class TestSymlinkRefusal:
     def test_refuses_symlinked_env(self, tmp_path):
         real = tmp_path / "real.env"
-        real.write_text("")
+        real.write_text("OTHER=keep\n")
         link = tmp_path / ".env"
         link.symlink_to(real)
         with pytest.raises(ValueError, match="symlink"):
             _append_env_var(link, "KEY", "value")
+        assert link.is_symlink()
+        assert real.read_text() == "OTHER=keep\n"
 
 
 class TestSafeUrl:
@@ -666,8 +607,7 @@ class TestProviderResponseTruncated:
 
         assert result is True
         out = capsys.readouterr().out
-        assert "x" * 1025 not in out
-        assert "x" * 100 in out
+        assert out == "  Response: " + "x" * 1024 + "\n"
 
     def test_response_with_secret_redacted(self, capsys):
         text = "Hello sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaa world"
@@ -682,8 +622,7 @@ class TestProviderResponseTruncated:
             _test_connection("http://localhost/v1", "", "model")
 
         out = capsys.readouterr().out
-        assert "sk-aaaaaa" not in out
-        assert "[REDACTED]" in out
+        assert out == "  Response: Hello [REDACTED] world\n"
 
 
 class TestNoRedirectOnTestConnection:
@@ -742,12 +681,6 @@ class TestNoRedirectOnTestConnection:
 
 
 class TestTmpFilePermissions:
-    def test_tmp_file_created_with_0600(self, tmp_path):
-        env = tmp_path / ".env"
-        _append_env_var(env, "SECRET_KEY", "s3cret")
-        mode = stat.S_IMODE(os.stat(env).st_mode)
-        assert mode == 0o600
-
     def test_tmp_not_world_readable_during_write(self, tmp_path):
         env = tmp_path / ".env"
         observed_modes: list[int] = []
@@ -760,9 +693,7 @@ class TestTmpFilePermissions:
         with patch("faffmonkey.cli.setup_provider.os.replace", side_effect=spy_replace):
             _append_env_var(env, "KEY", "value")
 
-        assert observed_modes
-        for mode in observed_modes:
-            assert mode & 0o077 == 0
+        assert observed_modes == [0o600]
 
 
 class TestEnsureDefaultJobs:
@@ -791,16 +722,9 @@ class TestEnsureDefaultJobs:
         assert jobs["morning"].session == "agent"
         assert jobs["morning"].deliver_channel == LAST_CHANNEL
         assert "heartbeat, morning, preconscious-decay" in capsys.readouterr().out
-
-    def test_never_adds_a_second_one(self, tmp_path):
-        from faffmonkey.cli.setup_provider import ensure_default_jobs
-
-        workspace = tmp_path / "workspace"
+        before = (workspace / "config" / "jobs.json").read_bytes()
         ensure_default_jobs(workspace)
-        ensure_default_jobs(workspace)
-
-        jobs = json.loads((workspace / "config" / "jobs.json").read_text())
-        assert [j["id"] for j in jobs] == ["heartbeat", "morning", "preconscious-decay"]
+        assert (workspace / "config" / "jobs.json").read_bytes() == before
 
     def test_operator_jobs_are_left_alone_and_the_rest_filled_in(self, tmp_path, capsys):
         from faffmonkey.cli.setup_provider import ensure_default_jobs

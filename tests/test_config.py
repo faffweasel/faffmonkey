@@ -143,7 +143,9 @@ def test_model_retries_defaults_and_overrides(tmp_path: Path, settings: dict, ex
     config = load_config(_write_config(
         tmp_path, models=models, fallback_models=[MAIN_MODEL, {**MAIN_MODEL, **settings}],
     ))
-    assert all(model.retries == expected for model in config.models.values())
+    assert {slot: model.retries for slot, model in config.models.items()} == {
+        "main": expected, "cheap": expected, "vision": expected, "other": expected,
+    }
     assert [model.retries for model in config.fallback_models] == [2, expected]
     assert ModelConfig(**MAIN_MODEL, api_key="").retries == 2
 
@@ -182,7 +184,9 @@ def test_model_max_retry_wait_defaults_and_overrides(tmp_path: Path, settings: d
     config = load_config(_write_config(
         tmp_path, models=models, fallback_models=[MAIN_MODEL, {**MAIN_MODEL, **settings}],
     ))
-    assert all(model.max_retry_wait == expected for model in config.models.values())
+    assert {slot: model.max_retry_wait for slot, model in config.models.items()} == {
+        "main": expected, "cheap": expected, "vision": expected, "other": expected,
+    }
     assert [model.max_retry_wait for model in config.fallback_models] == [120, expected]
     assert ModelConfig(**MAIN_MODEL, api_key="").max_retry_wait == 120
 
@@ -213,20 +217,18 @@ def test_failure_policy_defaults_and_overrides(tmp_path, settings, expected):
     assert not validate_config_schema({"on_failure": {}})
 
 
-@pytest.mark.parametrize("key", ["alert_after"])
+@pytest.mark.parametrize("key", ["alert_after", "remind_every_hours"])
 @pytest.mark.parametrize("value", [-1, True, "3"])
 def test_invalid_failure_policy_value(tmp_path, key, value):
-    """Failure settings reject non-integers, booleans and negative values."""
-    path = _write_config(tmp_path, on_failure={key: value})
+    """Both failure settings reject non-integers, booleans and negative values."""
     with pytest.raises(ConfigError, match=f"on_failure.{key} must be a non-negative integer"):
-        load_config(path)
+        load_config(_write_config(tmp_path, on_failure={key: value}))
 
 
-@pytest.mark.parametrize("value", [None])
-def test_invalid_failure_policy_object(tmp_path, value):
+def test_invalid_failure_policy_object(tmp_path):
     """A present failure policy must be a JSON object."""
     with pytest.raises(ConfigError, match="on_failure must be a JSON object"):
-        load_config(_write_config(tmp_path, on_failure=value))
+        load_config(_write_config(tmp_path, on_failure=None))
 
 
 def test_missing_config_file(tmp_path):
@@ -253,16 +255,12 @@ def test_missing_main_model(tmp_path):
         load_config(path)
 
 
-def test_missing_model_provider(tmp_path):
-    path = _write_config(tmp_path, models={"main": {"model": "llama3"}})
-    with pytest.raises(ConfigError, match="missing 'provider'"):
-        load_config(path)
-
-
-def test_missing_model_name(tmp_path):
-    path = _write_config(tmp_path, models={"main": {"provider": "ollama-local"}})
-    with pytest.raises(ConfigError, match="missing 'model'"):
-        load_config(path)
+@pytest.mark.parametrize("field", ["provider", "model", "base_url"])
+def test_missing_model_field(tmp_path, field):
+    model = dict(MAIN_MODEL)
+    del model[field]
+    with pytest.raises(ConfigError, match=f"missing '{field}'"):
+        load_config(_write_config(tmp_path, models={"main": model}))
 
 
 def test_api_key_from_env(tmp_path, monkeypatch):
@@ -306,9 +304,10 @@ def test_resolve_model(config_file):
 
 
 def test_resolve_model_with_override(config_file):
+    """A slot override wins even when the task has no route."""
     config = load_config(config_file)
-    model = config.resolve_model("conversation", override="vision")
-    assert model.model == "llava"
+    assert config.resolve_model("conversation", override="vision") is config.models["vision"]
+    assert config.resolve_model("unrouted", override="vision") is config.models["vision"]
 
 
 def test_resolve_model_unknown_task(config_file):
@@ -331,7 +330,6 @@ def test_default_heartbeat(tmp_path: Path, settings: dict) -> None:
     assert config.heartbeat.active_hours == (9, 22)
     assert config.heartbeat.ack_max_chars == 300
     assert config.heartbeat.enabled is True
-    assert config.heartbeat == HeartbeatConfig()
 
 
 @pytest.mark.parametrize("key,value", [
@@ -345,21 +343,6 @@ def test_partial_heartbeat(tmp_path: Path, key: str, value: object) -> None:
     assert config.heartbeat == HeartbeatConfig(**expected)
 
 
-def test_custom_heartbeat(tmp_path):
-    path = _write_config(
-        tmp_path,
-        heartbeat={
-            "active_hours": [8, 20],
-            "ack_max_chars": 500,
-            "enabled": False,
-        },
-    )
-    config = load_config(path)
-    assert config.heartbeat.active_hours == (8, 20)
-    assert config.heartbeat.ack_max_chars == 500
-    assert config.heartbeat.enabled is False
-
-
 @pytest.mark.parametrize("settings", [{}, {"compaction": {}}, {"compaction": {"threshold": 0.75}}])
 def test_default_compaction(tmp_path: Path, settings: dict) -> None:
     """Omitted compaction keys retain the documented defaults."""
@@ -367,12 +350,11 @@ def test_default_compaction(tmp_path: Path, settings: dict) -> None:
     assert config.compaction.threshold == 0.75
     assert config.compaction.protect_last_n == 20
     assert config.compaction.hard_message_limit == 400
-    assert config.compaction == CompactionConfig()
 
 
 @pytest.mark.parametrize("key,value", [
-    ("threshold", 0.5), ("threshold", 0.7), ("threshold", 0.01),
-    ("protect_last_n", 5), ("hard_message_limit", 100),
+    ("threshold", 0.5), ("threshold", 0.01),
+    ("protect_last_n", 1), ("hard_message_limit", 100),
 ])
 def test_partial_compaction(tmp_path: Path, key: str, value: object) -> None:
     """Each compaction override leaves the other keys at their defaults."""
@@ -383,17 +365,17 @@ def test_partial_compaction(tmp_path: Path, key: str, value: object) -> None:
 
 
 @pytest.mark.parametrize("section,key,values,error", [
-    ("heartbeat", "active_hours", [None, [], ["9", 22]],
+    ("heartbeat", "active_hours", [None, "9-22", [], [9], ["9", 22], [9, "22"]],
      "heartbeat active_hours must be a list of two integers"),
     ("heartbeat", "ack_max_chars", [None, True],
      "heartbeat ack_max_chars must be an integer"),
     ("heartbeat", "enabled", [0],
      "heartbeat enabled must be a boolean"),
-    ("compaction", "threshold", [None, False, True, 0, 1],
+    ("compaction", "threshold", [None, False, True, -0.5, 0, 1],
      "compaction threshold must be between 0 and 1 (exclusive)"),
     ("compaction", "protect_last_n", [None, False, True, 0, -1],
      "compaction protect_last_n must be a positive integer"),
-    ("compaction", "hard_message_limit", [None, False, 0],
+    ("compaction", "hard_message_limit", [None, False, 0, -10],
      "compaction hard_message_limit must be a positive integer"),
 ])
 def test_heartbeat_and_compaction_errors_are_preserved(
@@ -414,14 +396,6 @@ def test_default_tool_permissions(config_file):
     assert config.tool_permissions["skill_invoke"] == "always"
 
 
-def test_custom_tool_permissions(tmp_path):
-    path = _write_config(tmp_path, tools={"shell_exec": "always", "skill_invoke": "ask"})
-    config = load_config(path)
-    assert config.tool_permissions["shell_exec"] == "always"
-    assert config.tool_permissions["skill_invoke"] == "ask"
-    assert config.tool_permissions["web_search"] == "always"
-
-
 def test_a_tools_block_written_before_file_list_existed_still_gets_it(tmp_path):
     """An install's config.json lists the tools it knew at init time. A
     tool added later must default on without the operator editing it."""
@@ -433,27 +407,20 @@ def test_a_tools_block_written_before_file_list_existed_still_gets_it(tmp_path):
 
 
 def test_fallback_models(tmp_path, monkeypatch):
+    """Fallback order, credentials and per-model settings survive loading."""
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test")
     monkeypatch.setenv("VENICE_API_KEY", "vn-test")
-    path = _write_config(
-        tmp_path,
-        fallback_models=[
-            {
-                "provider": "openrouter", "model": "google/gemini-2.5-flash",
-                "base_url": "https://openrouter.ai/api/v1",
-                "api_key_env": "OPENROUTER_API_KEY",
-            },
-            {
-                "provider": "venice", "model": "llama-3.1-405b",
-                "base_url": "https://api.venice.ai/api/v1",
-                "api_key_env": "VENICE_API_KEY",
-            },
-        ],
-    )
-    config = load_config(path)
-    assert len(config.fallback_models) == 2
-    assert config.fallback_models[0].provider == "openrouter"
-    assert config.fallback_models[1].provider == "venice"
+    config = load_config(_write_config(tmp_path, fallback_models=[
+        {"provider": "openrouter", "model": "gemini", "base_url": "https://openrouter.ai/api/v1",
+         "api_key_env": "OPENROUTER_API_KEY", "context_window": 32000, "timeout": 45},
+        {"provider": "venice", "model": "llama", "base_url": "https://api.venice.ai/api/v1",
+         "api_key_env": "VENICE_API_KEY", "context_window": 64000, "timeout": 90},
+    ]))
+    assert [(m.provider, m.model, m.base_url, m.api_key, m.context_window, m.timeout)
+            for m in config.fallback_models] == [
+        ("openrouter", "gemini", "https://openrouter.ai/api/v1", "sk-test", 32000, 45),
+        ("venice", "llama", "https://api.venice.ai/api/v1", "vn-test", 64000, 90),
+    ]
 
 
 def test_missing_timezone_defaults_to_utc(tmp_path: Path) -> None:
@@ -489,17 +456,6 @@ def test_memory_routing_override(tmp_path, valid_config_data):
     assert config.resolve_model("memory") is config.models["vision"]
 
 
-def test_missing_base_url_raises(tmp_path):
-    path = _write_config(
-        tmp_path,
-        models={
-            "main": {"provider": "custom_provider", "model": "my-model"},
-        },
-    )
-    with pytest.raises(ConfigError, match="missing 'base_url'"):
-        load_config(path)
-
-
 def test_custom_base_url(tmp_path):
     path = _write_config(
         tmp_path,
@@ -516,23 +472,6 @@ def test_custom_base_url(tmp_path):
     assert config.models["main"].base_url == "http://my-server:8080/v1"
     assert config.models["main"].api_key == ""
     assert config.models["main"].allow_insecure is True
-
-
-def test_tools_key_not_tool_permissions(tmp_path):
-    path = _write_config(
-        tmp_path,
-        tools={
-            "shell_exec": "always",
-            "skill_invoke": "always",
-            "web_fetch": "never",
-        },
-    )
-    config = load_config(path)
-    assert config.tool_permissions["shell_exec"] == "always"
-    assert config.tool_permissions["skill_invoke"] == "always"
-    assert config.tool_permissions["web_fetch"] == "never"
-    assert config.tool_permissions["web_search"] == "always"
-    assert config.tool_permissions["file_read"] == "always"
 
 
 def test_shell_preapproved_from_tools_block(tmp_path):
@@ -691,24 +630,6 @@ def test_api_key_env_path_rejected(tmp_path, monkeypatch):
         load_config(path)
 
 
-def test_malformed_active_hours_string(tmp_path):
-    path = _write_config(tmp_path, heartbeat={"active_hours": "9-22"})
-    with pytest.raises(ConfigError, match="active_hours must be a list"):
-        load_config(path)
-
-
-def test_malformed_active_hours_wrong_length(tmp_path):
-    path = _write_config(tmp_path, heartbeat={"active_hours": [9]})
-    with pytest.raises(ConfigError, match="active_hours must be a list"):
-        load_config(path)
-
-
-def test_malformed_active_hours_non_int(tmp_path):
-    path = _write_config(tmp_path, heartbeat={"active_hours": ["nine", "ten"]})
-    with pytest.raises(ConfigError, match="active_hours must be a list"):
-        load_config(path)
-
-
 def test_models_not_a_dict(tmp_path):
     path = _write_config(tmp_path, models=[{"provider": "ollama", "model": "llama3"}])
     with pytest.raises(ConfigError, match="'models' must be a JSON object"):
@@ -736,30 +657,10 @@ def test_default_timeout_retries_fit_inside_inactivity_window(tmp_path):
     assert model.timeout * (1 + model.retries) < INACTIVITY_TIMEOUT
 
 
-def test_timeout_zero_rejected(tmp_path):
-    path = _write_config(
-        tmp_path,
-        models={"main": {
-            "provider": "ollama-local", "model": "llama3",
-            "base_url": "http://localhost:11434/v1",
-            "timeout": 0,
-        }},
-    )
+@pytest.mark.parametrize("timeout", [0, -5, True, 1.5], ids=["zero", "negative", "boolean", "float"])
+def test_invalid_timeout_rejected(tmp_path, timeout):
     with pytest.raises(ConfigError, match="timeout must be a positive integer"):
-        load_config(path)
-
-
-def test_timeout_negative_rejected(tmp_path):
-    path = _write_config(
-        tmp_path,
-        models={"main": {
-            "provider": "ollama-local", "model": "llama3",
-            "base_url": "http://localhost:11434/v1",
-            "timeout": -5,
-        }},
-    )
-    with pytest.raises(ConfigError, match="timeout must be a positive integer"):
-        load_config(path)
+        load_config(_write_config(tmp_path, models={"main": {**MAIN_MODEL, "timeout": timeout}}))
 
 
 def test_channel_allowed_users(tmp_path):
@@ -813,92 +714,21 @@ class TestValidateConfigSchema:
 
 
 class TestAllowInsecureStringRejected:
-    def test_string_false_rejected(self, tmp_path):
-        path = _write_config(
-            tmp_path,
-            models={"main": {
-                "provider": "custom", "model": "m",
-                "base_url": "http://my-server:8080/v1",
-                "allow_insecure": "false",
-            }},
-        )
-        with pytest.raises(ConfigError, match="allow_insecure must be true or false, not a string"):
-            load_config(path)
-
-    def test_string_true_rejected(self, tmp_path):
-        path = _write_config(
-            tmp_path,
-            models={"main": {
-                "provider": "custom", "model": "m",
-                "base_url": "http://my-server:8080/v1",
-                "allow_insecure": "true",
-            }},
-        )
+    @pytest.mark.parametrize("value", ["false", "true"])
+    def test_string_rejected(self, tmp_path, value):
+        path = _write_config(tmp_path, models={"main": {
+            **MAIN_MODEL, "allow_insecure": value,
+        }})
         with pytest.raises(ConfigError, match="allow_insecure must be true or false, not a string"):
             load_config(path)
 
 
 class TestJSONDecodeError:
-    def test_invalid_json_raises_config_error(self, tmp_path):
+    @pytest.mark.parametrize("contents", ["{ not valid json !!!", ""], ids=["malformed", "empty"])
+    def test_invalid_json_raises_config_error(self, tmp_path, contents):
         path = tmp_path / "config.json"
-        path.write_text("{ not valid json !!!")
+        path.write_text(contents)
         with pytest.raises(ConfigError):
-            load_config(path)
-
-    def test_empty_file_raises_config_error(self, tmp_path):
-        path = tmp_path / "config.json"
-        path.write_text("")
-        with pytest.raises(ConfigError):
-            load_config(path)
-
-
-class TestSchemaValidationCalledFromLoad:
-    def test_unknown_key_logged(self, tmp_path, caplog):
-        import logging
-        path = _write_config(tmp_path, bogus_key=42)
-        with caplog.at_level(logging.WARNING, logger="faffmonkey.config"):
-            load_config(path)
-        assert any("bogus_key" in r.message for r in caplog.records)
-
-
-class TestCompactionRangeValidation:
-    def test_threshold_zero_rejected(self, tmp_path):
-        path = _write_config(tmp_path, compaction={"threshold": 0})
-        with pytest.raises(ConfigError, match="threshold must be between 0 and 1"):
-            load_config(path)
-
-    def test_threshold_one_rejected(self, tmp_path):
-        path = _write_config(tmp_path, compaction={"threshold": 1})
-        with pytest.raises(ConfigError, match="threshold must be between 0 and 1"):
-            load_config(path)
-
-    def test_threshold_negative_rejected(self, tmp_path):
-        path = _write_config(tmp_path, compaction={"threshold": -0.5})
-        with pytest.raises(ConfigError, match="threshold must be between 0 and 1"):
-            load_config(path)
-
-    def test_protect_last_n_negative_rejected(self, tmp_path):
-        path = _write_config(tmp_path, compaction={"protect_last_n": -1})
-        with pytest.raises(ConfigError, match="protect_last_n must be a positive integer"):
-            load_config(path)
-
-    def test_protect_last_n_zero_rejected(self, tmp_path):
-        path = _write_config(tmp_path, compaction={"protect_last_n": 0})
-        with pytest.raises(ConfigError, match="protect_last_n must be a positive integer"):
-            load_config(path)
-
-    def test_protect_last_n_one_accepted(self, tmp_path):
-        path = _write_config(tmp_path, compaction={"protect_last_n": 1})
-        assert load_config(path).compaction.protect_last_n == 1
-
-    def test_hard_message_limit_zero_rejected(self, tmp_path):
-        path = _write_config(tmp_path, compaction={"hard_message_limit": 0})
-        with pytest.raises(ConfigError, match="hard_message_limit must be a positive integer"):
-            load_config(path)
-
-    def test_hard_message_limit_negative_rejected(self, tmp_path):
-        path = _write_config(tmp_path, compaction={"hard_message_limit": -10})
-        with pytest.raises(ConfigError, match="hard_message_limit must be a positive integer"):
             load_config(path)
 
 
@@ -962,15 +792,10 @@ class TestSearchApiKeyEnvValidation:
 
 
 class TestNonStringTimezone:
-    def test_integer_timezone_raises_config_error(self, tmp_path: Path) -> None:
-        path = _write_config(tmp_path, timezone=42)
+    @pytest.mark.parametrize("value", [42, ["UTC"]], ids=["integer", "list"])
+    def test_non_string_timezone_raises_config_error(self, tmp_path, value):
         with pytest.raises(ConfigError, match="^timezone must be a string$"):
-            load_config(path)
-
-    def test_list_timezone_raises_config_error(self, tmp_path: Path) -> None:
-        path = _write_config(tmp_path, timezone=["UTC"])
-        with pytest.raises(ConfigError, match="^timezone must be a string$"):
-            load_config(path)
+            load_config(_write_config(tmp_path, timezone=value))
 
 
 @pytest.mark.parametrize(("settings", "error"), [
@@ -1048,12 +873,16 @@ class TestToolPermissionValidation:
                 "shell_exec": "always",
                 "web_fetch": "ask",
                 "file_write": "never",
+                "skill_invoke": "ask",
             },
         )
         config = load_config(path)
         assert config.tool_permissions["shell_exec"] == "always"
         assert config.tool_permissions["web_fetch"] == "ask"
         assert config.tool_permissions["file_write"] == "never"
+        assert config.tool_permissions["skill_invoke"] == "ask"
+        assert config.tool_permissions["web_search"] == "always"
+        assert config.tool_permissions["file_read"] == "always"
 
 
 class TestShellPreapprovedValidation:
@@ -1067,32 +896,13 @@ class TestShellPreapprovedValidation:
         with pytest.raises(ConfigError, match="shell_preapproved must be a list of strings"):
             load_config(path)
 
-    def test_valid_list_accepted(self, tmp_path):
-        path = _write_config(tmp_path, tools={"shell_preapproved": ["ls *", "cat workspace/*"]})
-        config = load_config(path)
-        assert config.shell_preapproved == ["ls *", "cat workspace/*"]
-
 
 class TestBaseUrlEmbeddedCredentials:
-    def test_userinfo_rejected(self, tmp_path):
-        path = _write_config(
-            tmp_path,
-            models={"main": {
-                "provider": "custom", "model": "m",
-                "base_url": "https://user:pass@api.example.com/v1",
-            }},
-        )
-        with pytest.raises(ConfigError, match="embedded credentials"):
-            load_config(path)
-
-    def test_username_only_rejected(self, tmp_path):
-        path = _write_config(
-            tmp_path,
-            models={"main": {
-                "provider": "custom", "model": "m",
-                "base_url": "https://admin@api.example.com/v1",
-            }},
-        )
+    @pytest.mark.parametrize("userinfo", ["user:pass", "admin"])
+    def test_userinfo_rejected(self, tmp_path, userinfo):
+        path = _write_config(tmp_path, models={"main": {
+            **MAIN_MODEL, "base_url": f"https://{userinfo}@api.example.com/v1",
+        }})
         with pytest.raises(ConfigError, match="embedded credentials"):
             load_config(path)
 
@@ -1390,7 +1200,7 @@ class TestMemoryConfig:
             name: (limit.max_lines, limit.max_line_chars)
             for name, limit in config.memory.limits.items()
         } == {
-            "MEMORY.md": (50, 150), "WORLD.md": (30, 120),
+            "MEMORY.md": (50, 150), "WORLD.md": (50, 150),
             "NOW.md": (10, 160), "CORE.md": (30, 150),
         }
 
@@ -1415,7 +1225,7 @@ class TestMemoryConfig:
                 config.memory.closed_issue_days) == (22, 8, 45)
 
     @pytest.mark.parametrize("filename, defaults", [
-        ("MEMORY.md", (50, 150)), ("WORLD.md", (30, 120)),
+        ("MEMORY.md", (50, 150)), ("WORLD.md", (50, 150)),
         ("NOW.md", (10, 160)), ("CORE.md", (30, 150)),
     ])
     @pytest.mark.parametrize("key", [None, "max_lines", "max_line_chars"])

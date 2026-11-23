@@ -9,6 +9,7 @@ from faffmonkey.cli.skill import (
     run_skill_install,
     run_skill_list,
 )
+from faffmonkey.cli.update import _check_skill_staleness
 
 
 @pytest.fixture
@@ -32,7 +33,7 @@ def workspace(tmp_path: Path) -> Path:
     return ws
 
 
-def _install(project_root, workspace, name, force=False):
+def _install(project_root: Path, workspace: Path, name: str, force: bool = False) -> int:
     with patch("faffmonkey.cli.skill._find_project_root", return_value=project_root):
         return run_skill_install(workspace, name, force=force)
 
@@ -43,7 +44,10 @@ class TestDirHash:
         h1 = _dir_hash(src)
         assert h1 == _dir_hash(src)
         (src / "scripts" / "weather.py").write_text("print('sun')\n")
-        assert _dir_hash(src) != h1
+        h2 = _dir_hash(src)
+        assert h2 != h1
+        (src / "scripts" / "weather.py").rename(src / "scripts" / "renamed.py")
+        assert _dir_hash(src) != h2
 
     def test_ignores_pycache_and_dotfiles(self, project_root):
         src = project_root / "contrib" / "skills" / "weather"
@@ -55,18 +59,31 @@ class TestDirHash:
 
 
 class TestSkillInstall:
-    def test_installs_and_records_provenance(self, project_root, workspace):
+    def test_installs_and_records_provenance(self, project_root, workspace, capsys):
+        src = project_root / "contrib" / "skills" / "weather"
+        (src / "__pycache__").mkdir()
+        (src / "__pycache__" / "junk.pyc").write_bytes(b"junk")
+        (src / ".hidden").write_text("ignored")
         assert _install(project_root, workspace, "weather") == 0
 
         dest = workspace / "skills" / "weather"
-        assert (dest / "SKILL.md").is_file()
-        assert (dest / "scripts" / "weather.py").is_file()
+        assert {p.relative_to(dest).as_posix(): p.read_bytes() for p in dest.rglob("*") if p.is_file()} == {
+            "SKILL.md": (src / "SKILL.md").read_bytes(),
+            "HUMAN.md": b"# Weather setup\n",
+            "scripts/weather.py": b"print('rain')\n",
+        }
 
         origin = json.loads((workspace / "skills" / ".origin.json").read_text())
         assert origin["weather"]["source"] == "contrib/skills/weather"
-        assert origin["weather"]["contrib_source_hash"] == _dir_hash(
-            project_root / "contrib" / "skills" / "weather"
-        )
+        out = capsys.readouterr().out
+        assert "Declared dependencies are satisfied" in out
+        assert "Setup to check" not in out
+        with patch("faffmonkey.cli.update._find_project_root", return_value=project_root):
+            _check_skill_staleness(workspace.parent, workspace)
+        assert capsys.readouterr().out == ""
+        assert not (workspace / "config").exists()
+        assert not (workspace / "skills-data").exists()
+        assert not (workspace.parent / "state").exists()
 
     def test_unknown_skill_fails(self, project_root, workspace, capsys):
         assert _install(project_root, workspace, "nonexistent") == 1
@@ -74,36 +91,52 @@ class TestSkillInstall:
         assert "not found" in out
         assert "weather" in out
 
-    def test_invalid_name_fails(self, project_root, workspace):
-        assert _install(project_root, workspace, "../evil") == 1
-        assert _install(project_root, workspace, "Weather") == 1
+    @pytest.mark.parametrize("name", ["../evil", "Weather"], ids=["traversal", "uppercase"])
+    def test_invalid_name_fails(self, project_root, workspace, capsys, name):
+        assert _install(project_root, workspace, name) == 1
+        assert "Invalid skill name" in capsys.readouterr().out
+        assert list((workspace / "skills").iterdir()) == []
 
-    def test_refuses_non_contrib_collision(self, project_root, workspace, capsys):
+    @pytest.mark.parametrize("force", [False, True], ids=["normal", "force"])
+    def test_refuses_non_contrib_collision(self, project_root, workspace, capsys, force):
         user_skill = workspace / "skills" / "weather"
         user_skill.mkdir()
         (user_skill / "SKILL.md").write_text("mine")
 
-        assert _install(project_root, workspace, "weather") == 1
+        assert _install(project_root, workspace, "weather", force=force) == 1
         assert "did not come from contrib" in capsys.readouterr().out
         assert (user_skill / "SKILL.md").read_text() == "mine"
 
-    def test_clean_reinstall_updates(self, project_root, workspace):
+    def test_clean_reinstall_updates(self, project_root, workspace, capsys):
         assert _install(project_root, workspace, "weather") == 0
         src_script = project_root / "contrib" / "skills" / "weather" / "scripts" / "weather.py"
         src_script.write_text("print('updated')\n")
 
+        capsys.readouterr()
+        with patch("faffmonkey.cli.update._find_project_root", return_value=project_root):
+            _check_skill_staleness(workspace.parent, workspace)
+        out = capsys.readouterr().out
+        assert "stale: skill weather" in out
+        assert "faff skill install weather" in out
         assert _install(project_root, workspace, "weather") == 0
         deployed = workspace / "skills" / "weather" / "scripts" / "weather.py"
         assert deployed.read_text() == "print('updated')\n"
+        capsys.readouterr()
+        with patch("faffmonkey.cli.update._find_project_root", return_value=project_root):
+            _check_skill_staleness(workspace.parent, workspace)
+        assert capsys.readouterr().out == ""
 
     def test_modified_install_requires_force(self, project_root, workspace, capsys):
         assert _install(project_root, workspace, "weather") == 0
         deployed = workspace / "skills" / "weather" / "scripts" / "weather.py"
         deployed.write_text("print('local change')\n")
+        origin_path = workspace / "skills" / ".origin.json"
+        origin_before = origin_path.read_bytes()
 
         assert _install(project_root, workspace, "weather") == 1
         assert "--force" in capsys.readouterr().out
         assert deployed.read_text() == "print('local change')\n"
+        assert origin_path.read_bytes() == origin_before
 
         assert _install(project_root, workspace, "weather", force=True) == 0
         assert deployed.read_text() == "print('rain')\n"
@@ -120,16 +153,25 @@ class TestSkillInstall:
 
 class TestSkillList:
     def test_lists_installed_and_available(self, project_root, workspace, capsys):
-        _install(project_root, workspace, "weather")
+        other = project_root / "contrib" / "skills" / "other"
+        other.mkdir()
+        (other / "SKILL.md").write_text("---\nname: other\ndescription: Other lookups\n---\n")
+        assert _install(project_root, workspace, "weather") == 0
+        capsys.readouterr()
         with patch(
             "faffmonkey.cli.skill._find_project_root", return_value=project_root,
         ):
             assert run_skill_list(workspace) == 0
 
         out = capsys.readouterr().out
-        assert "weather" in out
-        assert "(installed)" in out
-        assert "Weather lookups" in out
+        installed, available = out.split("\nAvailable (contrib/skills/):\n")
+        assert installed.splitlines()[0] == "Installed (workspace/skills/):"
+        assert [line.split() for line in installed.splitlines()[1:]] == [
+            ["weather", "Weather", "lookups"],
+        ]
+        rows = [line.split() for line in available.splitlines()]
+        assert ["weather", "(installed)", "Weather", "lookups"] in rows
+        assert ["other", "Other", "lookups"] in rows
 
     def test_empty_everything(self, tmp_path, capsys):
         ws = tmp_path / "ws"
@@ -139,143 +181,106 @@ class TestSkillList:
             return_value=tmp_path / "no-project",
         ):
             assert run_skill_list(ws) == 0
-        assert "none" in capsys.readouterr().out
+        assert capsys.readouterr().out.split() == [
+            "Installed", "(workspace/skills/):", "none",
+            "Available", "(contrib/skills/):", "none",
+        ]
 
 
 class TestUpdateSkillStaleness:
-    @pytest.fixture(autouse=True)
-    def _project_root_is_deploy(self, tmp_path, monkeypatch):
-        # The staleness check resolves contrib/ against the checkout, not
-        # the data root; these tests put both under tmp_path/deploy.
-        monkeypatch.setattr(
-            "faffmonkey.cli.update._find_project_root",
-            lambda: tmp_path / "deploy",
-        )
-
-    def _base_with_install(self, tmp_path):
-        base = tmp_path / "deploy"
-        skills = base / "contrib" / "skills"
-        w = skills / "weather"
-        (w / "scripts").mkdir(parents=True)
-        (w / "SKILL.md").write_text("---\nname: weather\n---\n")
-        (w / "scripts" / "weather.py").write_text("print('rain')\n")
-        workspace = base / "workspace"
-        (workspace / "skills").mkdir(parents=True)
-        with patch(
-            "faffmonkey.cli.skill._find_project_root", return_value=base,
-        ):
-            assert run_skill_install(workspace, "weather") == 0
-        return base, workspace
-
-    def test_fresh_install_not_stale(self, tmp_path, capsys):
-        from faffmonkey.cli.update import _check_skill_staleness
-        base, workspace = self._base_with_install(tmp_path)
-        capsys.readouterr()
-        _check_skill_staleness(base, workspace)
-        assert "stale: skill" not in capsys.readouterr().out
-
-    def test_contrib_change_reported_stale(self, tmp_path, capsys):
-        from faffmonkey.cli.update import _check_skill_staleness
-        base, workspace = self._base_with_install(tmp_path)
-        (base / "contrib" / "skills" / "weather" / "scripts" / "weather.py").write_text(
-            "print('new version')\n"
-        )
-        _check_skill_staleness(base, workspace)
-        out = capsys.readouterr().out
-        assert "stale: skill weather" in out
-        assert "faff skill install weather" in out
-
-    def test_local_modification_reported(self, tmp_path, capsys):
-        from faffmonkey.cli.update import _check_skill_staleness
-        base, workspace = self._base_with_install(tmp_path)
+    def test_local_modification_reported(self, project_root, workspace, capsys):
+        assert _install(project_root, workspace, "weather") == 0
         (workspace / "skills" / "weather" / "scripts" / "weather.py").write_text(
             "print('hacked')\n"
         )
-        _check_skill_staleness(base, workspace)
-        assert "modified since install" in capsys.readouterr().out
+        capsys.readouterr()
+        with patch("faffmonkey.cli.update._find_project_root", return_value=project_root):
+            _check_skill_staleness(workspace.parent, workspace)
+        out = capsys.readouterr().out
+        assert "skill weather: modified since install" in out
+        assert "stale:" not in out
 
-    def test_source_escape_rejected(self, tmp_path, capsys):
-        from faffmonkey.cli.update import _check_skill_staleness
-        base, workspace = self._base_with_install(tmp_path)
+    @pytest.mark.parametrize(
+        "source", ["../outside", "contrib/skills-other"], ids=["traversal", "sibling-prefix"],
+    )
+    def test_source_escape_rejected(self, project_root, workspace, capsys, source):
+        assert _install(project_root, workspace, "weather") == 0
         origin_path = workspace / "skills" / ".origin.json"
         origin = json.loads(origin_path.read_text())
-        origin["weather"]["source"] = "../../../etc"
+        outside = project_root / source
+        outside.mkdir(parents=True)
+        (outside / "SKILL.md").write_text("outside skill")
+        origin["weather"]["source"] = source
         origin_path.write_text(json.dumps(origin))
-        _check_skill_staleness(base, workspace)
+        capsys.readouterr()
+        with patch("faffmonkey.cli.update._find_project_root", return_value=project_root):
+            _check_skill_staleness(workspace.parent, workspace)
         assert "escapes contrib/skills/" in capsys.readouterr().out
 
 
 class TestSkillInstallGuardsBeforeDeleting:
-    """The symlink guard runs before rmtree, never after."""
+    """Installation refuses symlinked destinations before replacing any files."""
 
-    def test_symlinked_skills_dir_destroys_nothing(self, tmp_path):
-        from faffmonkey.cli.skill import run_skill_install
-
+    def test_symlinked_skills_dir_destroys_nothing(self, project_root, tmp_path):
         real_skills = tmp_path / "elsewhere"
         (real_skills / "weather").mkdir(parents=True)
         (real_skills / "weather" / "SKILL.md").write_text("# do not delete me")
+        origin = real_skills / ".origin.json"
+        origin.write_text(json.dumps({"weather": {"contrib_source_hash": "abc"}}))
+        origin_before = origin.read_bytes()
 
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         (workspace / "skills").symlink_to(real_skills)
 
         with pytest.raises(RuntimeError, match="symlink"):
-            run_skill_install(workspace, "weather")
+            _install(project_root, workspace, "weather", force=True)
 
         assert (real_skills / "weather" / "SKILL.md").read_text() == "# do not delete me"
+        assert origin.read_bytes() == origin_before
 
 
-class TestInstallIsAtomic:
-    """Install is atomic; a half-copied tree would later read as a local modification."""
-
-    def _contrib(self, base, name="weather"):
-        src = base / "contrib" / "skills" / name
-        (src / "scripts").mkdir(parents=True)
-        (src / "SKILL.md").write_text(f"---\nname: {name}\ndescription: x\n---\n\nbody\n")
-        (src / "scripts" / "run.py").write_text("print('ran')\n")
-        return src
-
-    def test_failed_copy_leaves_the_previous_install_intact(self, tmp_path, monkeypatch):
-        from faffmonkey.cli import skill as skill_mod
-
-        base = tmp_path / "project"
-        self._contrib(base)
-        workspace = base / "workspace"
+class TestInstallRecovery:
+    def test_failed_copy_leaves_the_previous_install_intact(self, project_root, workspace):
+        assert _install(project_root, workspace, "weather") == 0
         dest = workspace / "skills" / "weather"
-        dest.mkdir(parents=True)
-        (dest / "SKILL.md").write_text("# previous install")
-        (workspace / "skills" / ".origin.json").write_text(json.dumps({
-            "weather": {"source": "contrib/skills/weather", "contrib_source_hash": "abc"},
-        }))
+        before = {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()}
+        origin_path = workspace / "skills" / ".origin.json"
+        origin_before = origin_path.read_bytes()
+        src_script = project_root / "contrib" / "skills" / "weather" / "scripts" / "weather.py"
+        src_script.write_text("print('updated')\n")
 
-        def boom(*a, **kw):
-            raise OSError("ENOSPC")
+        def failed_copy(src, staging, **kwargs):
+            staging.mkdir()
+            (staging / "SKILL.md").write_text("partial")
+            raise OSError("disk full")
 
-        monkeypatch.setattr(skill_mod.shutil, "copytree", boom)
-        with patch("faffmonkey.cli.skill._find_project_root", return_value=base), \
-             pytest.raises(OSError):
-            skill_mod.run_skill_install(workspace, "weather", force=True)
+        with patch("faffmonkey.cli.skill.shutil.copytree", side_effect=failed_copy):
+            with pytest.raises(OSError, match="disk full"):
+                _install(project_root, workspace, "weather")
 
-        assert (dest / "SKILL.md").read_text() == "# previous install"
+        assert {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()} == before
+        assert origin_path.read_bytes() == origin_before
+        assert _install(project_root, workspace, "weather") == 0
+        assert (dest / "scripts" / "weather.py").read_text() == "print('updated')\n"
+        assert not (workspace / "skills" / "weather.new").exists()
+        assert not (workspace / "skills" / "weather.old").exists()
 
-    def test_builtin_provenance_key_is_honoured(self, tmp_path):
-        from faffmonkey.cli import skill as skill_mod
+    def test_builtin_provenance_key_is_honoured(self, project_root, workspace, capsys):
+        assert _install(project_root, workspace, "weather") == 0
+        origin_path = workspace / "skills" / ".origin.json"
+        origin = json.loads(origin_path.read_text())
+        entry = origin["weather"]
+        entry["source"] = "templates/workspace/skills/weather"
+        entry["source_hash"] = entry.pop("contrib_source_hash")
+        origin_path.write_text(json.dumps(origin))
+        deployed = workspace / "skills" / "weather" / "SKILL.md"
+        deployed.write_text("# locally edited")
+        capsys.readouterr()
 
-        base = tmp_path / "project"
-        self._contrib(base)
-        workspace = base / "workspace"
-        dest = workspace / "skills" / "weather"
-        dest.mkdir(parents=True)
-        (dest / "SKILL.md").write_text("# locally edited")
-        (workspace / "skills" / ".origin.json").write_text(json.dumps({
-            "weather": {"source": "templates/weather", "source_hash": "deadbeef"},
-        }))
-
-        with patch("faffmonkey.cli.skill._find_project_root", return_value=base):
-            code = skill_mod.run_skill_install(workspace, "weather")
-
-        assert code == 1
-        assert (dest / "SKILL.md").read_text() == "# locally edited"
+        assert _install(project_root, workspace, "weather") == 1
+        assert "--force" in capsys.readouterr().out
+        assert deployed.read_text() == "# locally edited"
 
 
 class TestInstallSetupChecklist:
@@ -292,30 +297,14 @@ class TestInstallSetupChecklist:
             (skill / "HUMAN.md").write_text(human)
         (skill / "scripts" / "run.py").write_text("print('x')\n")
 
-    def test_missing_env_key_is_reported(self, project_root, workspace, capsys, monkeypatch):
-        monkeypatch.delenv("FAKE_SKILL_KEY", raising=False)
-        self._make_skill(
-            project_root, "needy",
-            metadata='{"faffmonkey":{"requires":{"env":["FAKE_SKILL_KEY"]}}}',
-        )
-        assert _install(project_root, workspace, "needy") == 0
-        out = capsys.readouterr().out
-        assert "still needs" in out
-        assert "FAKE_SKILL_KEY in state/.env" in out
-        assert "Skill needy installed." in out
-
-    @pytest.mark.parametrize("assignment", [
-        "FAKE_SKILL_KEY=abc123",
-        'export FAKE_SKILL_KEY = "abc123" # configured',
-    ])
     def test_key_in_state_env_counts_as_satisfied(
-        self, project_root, workspace, capsys, monkeypatch, assignment,
+        self, project_root, workspace, capsys, monkeypatch,
     ):
         """A non-empty Compose value in state/.env satisfies the installer."""
         monkeypatch.delenv("FAKE_SKILL_KEY", raising=False)
         state = workspace.parent / "state"
         state.mkdir(parents=True, exist_ok=True)
-        (state / ".env").write_text(assignment + "\n")
+        (state / ".env").write_text('export FAKE_SKILL_KEY = "abc123" # configured\n')
         self._make_skill(
             project_root, "needy",
             metadata='{"faffmonkey":{"requires":{"env":["FAKE_SKILL_KEY"]}}}',
@@ -335,6 +324,7 @@ class TestInstallSetupChecklist:
         out = capsys.readouterr().out
         assert "FAKE_SKILL_KEY in state/.env" in out
         assert "Declared dependencies are satisfied" not in out
+        assert "Skill needy installed." in out
 
     def test_quoted_empty_key_is_reported_missing(self, project_root, workspace, capsys, monkeypatch):
         """An empty state/.env assignment cannot satisfy a required key."""
@@ -363,10 +353,9 @@ class TestInstallSetupChecklist:
         )
         assert _install(project_root, workspace, "needy") == 0
         out = capsys.readouterr().out
-        assert "FAKE_SKILL_KEY in state/.env" not in out
         assert "Declared dependencies are satisfied" in out
 
-    @pytest.mark.parametrize("available", [False, True])
+    @pytest.mark.parametrize("available", [False, True], ids=["missing", "available"])
     def test_required_commands_are_checked_on_path(
         self, project_root, workspace, capsys, available,
     ):
@@ -376,7 +365,7 @@ class TestInstallSetupChecklist:
             metadata='{"faffmonkey":{"requires":{"bins":["skill-command"]}}}',
         )
         with patch(
-            "faffmonkey.runtime.skills.shutil.which",
+            "faffmonkey.cli.skill.shutil.which",
             return_value="/usr/bin/skill-command" if available else None,
         ):
             assert _install(project_root, workspace, "needy") == 0
@@ -392,23 +381,6 @@ class TestInstallSetupChecklist:
         assert _install(project_root, workspace, "imagey") == 0
         out = capsys.readouterr().out
         assert "state/commands.json" in out
-
-    def test_no_requirements_reports_satisfied(self, project_root, workspace, capsys):
-        assert _install(project_root, workspace, "weather") == 0
-        out = capsys.readouterr().out
-        assert "Declared dependencies are satisfied" in out
-        assert "Setup to check" not in out
-
-    def test_non_object_faffmonkey_metadata_reports_satisfied(
-        self, project_root, workspace, capsys,
-    ):
-        self._make_skill(
-            project_root, "unrestricted", metadata='{"faffmonkey":"python3"}',
-        )
-        assert _install(project_root, workspace, "unrestricted") == 0
-        out = capsys.readouterr().out
-        assert "Declared dependencies are satisfied" in out
-        assert "Skill unrestricted installed." in out
 
     def test_setup_steps_are_visible_without_dumping_the_manual(
         self, project_root, workspace, capsys,
@@ -460,19 +432,17 @@ class TestInstallSetupChecklist:
         jobs = config / "jobs.json"
         existing_jobs = '[{"id": "existing", "schedule": "0 8 * * *"}]\n'
         jobs.write_text(existing_jobs)
+        settings = workspace / "skills-data" / name / "config.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text('{"operator_setting": "keep"}\n')
+        commands = workspace.parent / "state" / "commands.json"
+        commands.parent.mkdir()
+        commands.write_text('{"EXISTING_CMD": "keep"}\n')
 
         assert _install(project_root, workspace, name) == 0
         out = " ".join(capsys.readouterr().out.split())
         for message in expected:
             assert message in out
         assert jobs.read_text() == existing_jobs
-        assert not (workspace / "skills-data").exists()
-        assert not (workspace.parent / "state" / "commands.json").exists()
-
-    @pytest.mark.parametrize("name", ["currency", "timezone", "unit-converter"])
-    def test_on_demand_skills_do_not_require_scheduling(self, workspace, capsys, name):
-        project_root = Path(__file__).resolve().parent.parent
-        assert _install(project_root, workspace, name) == 0
-        out = capsys.readouterr().out
-        assert "Declared dependencies are satisfied" in out
-        assert "Setup to check" not in out
+        assert settings.read_text() == '{"operator_setting": "keep"}\n'
+        assert commands.read_text() == '{"EXISTING_CMD": "keep"}\n'

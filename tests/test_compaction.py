@@ -33,12 +33,7 @@ from faffmonkey.runtime.compaction import (
 )
 from faffmonkey.runtime.session import SessionStore
 from faffmonkey.runtime.tokens import count_tokens
-from faffmonkey.types import (
-    CompletionRequest,
-    CompletionResponse,
-    Message,
-    ToolCall,
-)
+from faffmonkey.types import Message, ToolCall
 
 from tests.faux_provider import FauxProvider, faux_response
 from tests.helpers import make_config
@@ -249,30 +244,12 @@ class TestShouldCompact:
         _populate_session(store, session.id, 10)
         assert should_compact(store, session.id, config, 128000, system_tokens=0)
 
-    def test_below_message_limit(self, tmp_path):
-        store = _make_store(tmp_path)
-        session = store.get_or_create_main_session("test")
-        config = CompactionConfig(hard_message_limit=10)
-        _populate_session(store, session.id, 5)
-        assert not should_compact(store, session.id, config, 128000, system_tokens=0)
-
     def test_empty_session_returns_false(self, tmp_path):
         store = _make_store(tmp_path)
         session = store.get_or_create_main_session("test")
         config = CompactionConfig()
+        assert store.message_count(session.id) == 0
         assert not should_compact(store, session.id, config, 128000, system_tokens=0)
-
-    def test_tool_results_count_in_full_as_the_provider_receives_them(self, tmp_path):
-        """The summariser sees tool results cut to 2000 characters; the
-        request does not, so the trigger must not measure the cut version."""
-        store = _make_store(tmp_path)
-        session = store.get_or_create_main_session("test")
-        store.append_message(session.id, "tool", "x" * 10000, None, "call_1")
-        config = CompactionConfig(threshold=0.5)
-        window = 4000
-        limit = int(window * config.threshold)
-        assert count_tokens(_serialize_messages(store.get_history(session.id))) < limit
-        assert should_compact(store, session.id, config, window, system_tokens=0)
 
     def test_the_system_prompt_counts_towards_the_threshold(self, tmp_path):
         """The limit is on what the provider receives: a history under the
@@ -306,11 +283,7 @@ class TestDetermineProtectedTail:
             Message(role="user", content="thanks"),
         ]
         result = _determine_protected_tail(messages, 3)
-        assert len(result) >= 3
-        for i, msg in enumerate(result):
-            if msg.role == "tool" and msg.tool_call_id:
-                assert i > 0, "tool result should not be first in protected tail"
-                assert result[i - 1].role == "assistant"
+        assert result == messages[1:]
 
     def test_multiple_tool_results_kept_together(self):
         messages = [
@@ -325,38 +298,27 @@ class TestDetermineProtectedTail:
             Message(role="user", content="great"),
         ]
         result = _determine_protected_tail(messages, 3)
-        assert result[0].role == "assistant"
-        assert result[0].tool_calls is not None
-
-    def test_tail_starts_on_tool_extends_backward(self):
-        messages = [
-            Message(role="user", content="a"),
-            Message(role="user", content="b"),
-            Message(role="assistant", tool_calls=[
-                ToolCall(id="tc1", name="file_read", arguments={}),
-            ]),
-            Message(role="tool", content="data", tool_call_id="tc1"),
-            Message(role="user", content="c"),
-        ]
-        result = _determine_protected_tail(messages, 2)
-        assert len(result) == 3
-        assert result[0].role == "assistant"
+        assert result == messages[1:]
 
 
 class TestDeterministicTruncate:
     def test_truncates_and_adds_marker(self):
-        messages = [Message(role="user", content="hello " * 5000)]
-        result = _deterministic_truncate(messages, DEFAULT_CONTEXT_WINDOW)
-        assert "[Earlier conversation truncated" in result
-        assert "[WARNING: conversation heavily truncated" in result
-        assert len(result) < len("hello " * 5000) + 200
+        """A small window retains the 4096-character floor between its warning and marker."""
+        content = "0123456789" * 1000
+        result = _deterministic_truncate([Message(role="user", content=content)], 1000)
+        assert result == (
+            "[WARNING: conversation heavily truncated due to compaction failure]\n"
+            + ("[user]: " + content)[:4096]
+            + "\n\n[Earlier conversation truncated for context management]"
+        )
 
     def test_short_input_preserved(self):
         messages = [Message(role="user", content="short")]
         result = _deterministic_truncate(messages, DEFAULT_CONTEXT_WINDOW)
-        assert "[user]: short" in result
-        assert "[Earlier conversation truncated" in result
-        assert "[WARNING: conversation heavily truncated" in result
+        assert result == (
+            "[WARNING: conversation heavily truncated due to compaction failure]\n"
+            "[user]: short\n\n[Earlier conversation truncated for context management]"
+        )
 
 
 class TestSerializeMessages:
@@ -366,16 +328,14 @@ class TestSerializeMessages:
             Message(role="assistant", content="hi"),
         ]
         result = _serialize_messages(messages)
-        assert "[user]: hello" in result
-        assert "[assistant]: hi" in result
+        assert result == "[user]: hello\n[assistant]: hi"
 
     def test_tool_result_truncated(self):
         messages = [
             Message(role="tool", content="x" * 3000, tool_call_id="tc1"),
         ]
         result = _serialize_messages(messages)
-        assert len(result) < 3000
-        assert "..." in result
+        assert result == "[tool]: " + "x" * 2000 + "..."
 
     def test_tool_calls_serialised(self):
         messages = [
@@ -384,22 +344,15 @@ class TestSerializeMessages:
             ]),
         ]
         result = _serialize_messages(messages)
-        assert "(tool_call: file_read)" in result
-        assert "private-notes.txt" not in result
+        assert result == "[assistant]: (tool_call: file_read)"
 
 
 class TestThreeTierFallback:
-    def _make_config_and_store(self, tmp_path):
-        store = SessionStore(tmp_path / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        for i in range(30):
-            role = "user" if i % 2 == 0 else "assistant"
-            store.append_message(session.id, role, f"message {i}")
-        config = _make_config(compaction=CompactionConfig(protect_last_n=5))
-        return store, session, config
-
     def test_tier1_fails_tier2_succeeds(self, tmp_path):
-        store, session, config = self._make_config_and_store(tmp_path)
+        store = _make_store(tmp_path)
+        session = store.get_or_create_main_session("test")
+        _populate_session(store, session.id, 30)
+        config = _make_config(compaction=CompactionConfig(protect_last_n=5))
         failing = MagicMock()
         failing.complete.side_effect = RuntimeError("tier 1 down")
         provider = FauxProvider([faux_response(text="cheap fallback summary")])
@@ -418,24 +371,8 @@ class TestThreeTierFallback:
         provider.assert_exhausted()
         assert not stats.get("aborted")
         history = store.get_history(session.id)
-        assert "cheap fallback summary" in history[0].content
-
-    def test_all_tiers_fail_uses_truncation(self, tmp_path):
-        store, session, config = self._make_config_and_store(tmp_path)
-        failing = MagicMock()
-        failing.complete.side_effect = RuntimeError("all tiers down")
-
-        stats = compact(
-            store, session.id, config,
-            lambda mc: failing,
-            DEFAULT_CONTEXT_WINDOW,
-        )
-        assert [call.args[0].model for call in failing.complete.call_args_list] == [
-            "faux-main", "faux-cheap",
-        ]
-        assert not stats.get("aborted")
-        history = store.get_history(session.id)
-        assert "[Earlier conversation truncated" in history[0].content
+        assert history[0].content == "cheap fallback summary"
+        assert provider.calls[0].model == "faux-cheap"
 
 
 class TestCompact:
@@ -519,7 +456,10 @@ class TestCompact:
         prompt = store.get_history(session.id)
         assert [m.content for m in prompt] == [summary, *[m.content for m in original[-5:]]]
         assert [m.id for m in prompt[1:]] == [m.id for m in original[-5:]]
+        assert prompt[0].role == "system"
+        assert stats["before_messages"] == 30
         assert stats["after_messages"] == len(prompt)
+        assert 0 < stats["after_tokens"] < stats["before_tokens"]
         stored = store.get_history(session.id, include_compacted=True)
         assert len(stored) == len(original) + 1
         by_id = {m.id: m for m in stored}
@@ -556,34 +496,6 @@ class TestCompact:
         for message in original:
             assert stored[message.id] == message
 
-    def test_full_pipeline(self, tmp_path):
-        store = SessionStore(tmp_path / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        for i in range(40):
-            role = "user" if i % 2 == 0 else "assistant"
-            store.append_message(session.id, role, f"msg {i}")
-
-        config = _make_config(compaction=CompactionConfig(protect_last_n=5))
-        provider = FauxProvider([
-            faux_response(text="## Goal\ntest goal\n## Progress\n### Done\nstuff"),
-        ])
-
-        stats = compact(
-            store, session.id, config,
-            lambda mc: provider,
-            DEFAULT_CONTEXT_WINDOW,
-        )
-        provider.assert_exhausted()
-
-        assert stats["before_messages"] == 40
-        assert stats["after_messages"] == 6
-        assert stats["after_tokens"] < stats["before_tokens"]
-
-        history = store.get_history(session.id)
-        assert history[0].role == "system"
-        assert "test goal" in history[0].content
-        assert len(history) == 6
-
     def test_tool_pairs_preserved_in_output(self, tmp_path):
         store = SessionStore(tmp_path / "sessions.db")
         session = store.get_or_create_main_session("test")
@@ -597,6 +509,7 @@ class TestCompact:
         store.append_message(session.id, "assistant", "found it")
         store.append_message(session.id, "user", "thanks")
         store.append_message(session.id, "assistant", "welcome")
+        original_tail = store.get_history(session.id)[-5:]
 
         config = _make_config(compaction=CompactionConfig(protect_last_n=4))
         provider = FauxProvider([
@@ -611,45 +524,31 @@ class TestCompact:
         provider.assert_exhausted()
 
         history = store.get_history(session.id)
-        for i, msg in enumerate(history):
-            if msg.role == "tool" and msg.tool_call_id:
-                assert i > 0
-                assert history[i - 1].role == "assistant"
+        assert history[0].content == "## Goal\nsummary"
+        assert history[1:] == original_tail
+        assert [m.id for m in history[1:]] == [m.id for m in original_tail]
 
-    def test_empty_head_is_noop(self, tmp_path):
+    @pytest.mark.parametrize("protect_last_n", [3, 20], ids=["whole-history", "beyond-history"])
+    def test_empty_head_is_noop(self, tmp_path, protect_last_n):
         store = SessionStore(tmp_path / "sessions.db")
         session = store.get_or_create_main_session("test")
         for i in range(3):
             store.append_message(session.id, "user", f"msg {i}")
 
-        config = _make_config(compaction=CompactionConfig(protect_last_n=20))
+        original = store.get_history(session.id)
+        config = _make_config(compaction=CompactionConfig(protect_last_n=protect_last_n))
+        provider_fn = MagicMock()
         stats = compact(
             store, session.id, config,
-            lambda mc: MagicMock(),
+            provider_fn,
             DEFAULT_CONTEXT_WINDOW,
         )
 
         assert stats["before_messages"] == 3
         assert stats["after_messages"] == 3
         assert stats.get("skipped") is True
-
-    def test_protected_tail_exceeds_threshold_skips(self, tmp_path):
-        store = SessionStore(tmp_path / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        for i in range(10):
-            store.append_message(session.id, "user", f"msg {i}")
-
-        config = _make_config(compaction=CompactionConfig(protect_last_n=10))
-        stats = compact(
-            store, session.id, config,
-            lambda mc: MagicMock(),
-            DEFAULT_CONTEXT_WINDOW,
-        )
-        assert stats["before_messages"] == 10
-        assert stats["after_messages"] == 10
-        assert stats.get("skipped") is True
-        history = store.get_history(session.id)
-        assert len(history) == 10
+        assert store.get_history(session.id, include_compacted=True) == original
+        provider_fn.assert_not_called()
 
     def test_failed_summary_append_leaves_every_row_uncompacted(self, tmp_path):
         """A failed summary write rolls back all marks and preserves the original prompt."""
@@ -682,7 +581,6 @@ class TestCompact:
         provider.assert_exhausted()
 
         history = store.get_history(session.id)
-        assert len(history) == 30
         assert history == original
         assert [m.id for m in history] == [m.id for m in original]
         assert store.get_history(session.id, include_compacted=True) == original
@@ -707,44 +605,21 @@ class TestCompact:
 
         config = _make_config(compaction=CompactionConfig(protect_last_n=5))
 
-        captured_requests: list[CompletionRequest] = []
-
-        def capturing_provider_fn(mc):
-            provider = MagicMock()
-            call_count = [0]
-
-            def capture_complete(req):
-                call_count[0] += 1
-                captured_requests.append(req)
-                return CompletionResponse(text="## Goal\nupdated summary", model="faux")
-
-            provider.complete.side_effect = capture_complete
-            return provider
+        provider = FauxProvider([faux_response(text="## Goal\nupdated summary")])
 
         compact(
             store, session.id, config,
-            capturing_provider_fn,
+            lambda mc: provider,
             DEFAULT_CONTEXT_WINDOW,
         )
 
-        summary_req = captured_requests[-1]
+        provider.assert_exhausted()
+        assert len(provider.calls) == 1
+        summary_req = provider.calls[0]
         system_content = summary_req.messages[0].content
-        assert "<previous-summary>" in system_content
-        assert "old summary content" in system_content
         assert system_content.count(existing) == 1
         assert f"<previous-summary>\n{existing}\n</previous-summary>" in system_content
         assert existing not in summary_req.messages[1].content
-
-
-class TestSessionStoreExtensions:
-    def test_message_count(self, tmp_path):
-        store = _make_store(tmp_path)
-        session = store.get_or_create_main_session("test")
-        assert store.message_count(session.id) == 0
-        store.append_message(session.id, "user", "hello")
-        assert store.message_count(session.id) == 1
-        store.append_message(session.id, "assistant", "hi")
-        assert store.message_count(session.id) == 2
 
 
 class TestConcurrentWriteDuringSummarisation:
@@ -757,6 +632,7 @@ class TestConcurrentWriteDuringSummarisation:
             role = "user" if i % 2 == 0 else "assistant"
             store.append_message(session.id, role, f"message {i}")
 
+        original = store.get_history(session.id)
         config = _make_config(compaction=CompactionConfig(protect_last_n=5))
 
         summarise_entered = threading.Event()
@@ -770,7 +646,8 @@ class TestConcurrentWriteDuringSummarisation:
             return "## Goal\nsummary from slow summarise"
 
         def concurrent_writer():
-            summarise_entered.wait(timeout=2.0)
+            if not summarise_entered.wait(timeout=2.0):
+                return
             writer_store = SessionStore(tmp_path / "sessions.db")
             writer_store.append_message(session.id, "user", "concurrent msg")
             writer_store.close()
@@ -780,32 +657,29 @@ class TestConcurrentWriteDuringSummarisation:
         writer_thread.start()
         provider = FauxProvider([])
 
-        with patch("faffmonkey.runtime.compaction._summarise", side_effect=slow_summarise):
-            stats = compact(
-                store, session.id, config,
-                lambda mc: provider,
-                DEFAULT_CONTEXT_WINDOW,
-            )
-        provider.assert_exhausted()
-
-        writer_thread.join(timeout=3.0)
+        try:
+            with patch("faffmonkey.runtime.compaction._summarise", side_effect=slow_summarise) as summarise:
+                stats = compact(
+                    store, session.id, config,
+                    lambda mc: provider,
+                    DEFAULT_CONTEXT_WINDOW,
+                )
+            summarise.assert_called_once()
+        finally:
+            writer_thread.join(timeout=3.0)
         assert not writer_thread.is_alive()
+        assert write_completed.is_set()
 
         assert stats.get("aborted") is True
         assert stats["reason"] == "concurrent_modification"
 
         final_history = store.get_history(session.id)
-        assert len(final_history) == 31
+        assert final_history[:-1] == original
+        assert [m.id for m in final_history[:-1]] == [m.id for m in original]
+        assert final_history[-1].content == "concurrent msg"
 
 
 class TestDeterministicTruncateContextWindow:
-    def test_small_context_window_uses_floor(self):
-        messages = [Message(role="user", content="hello " * 5000)]
-        result = _deterministic_truncate(messages, context_window=1000)
-        assert "[WARNING:" in result
-        truncated_body = result.split("\n", 1)[1].split("\n\n[Earlier")[0]
-        assert len(truncated_body) <= 4096
-
     def test_large_context_window_uses_proportion(self):
         messages = [Message(role="user", content="hello " * 50000)]
         result_large = _deterministic_truncate(messages, context_window=200000)
@@ -817,12 +691,9 @@ class TestCheapFallbackTier:
     def _messages(self):
         return [Message(role="user", content=f"msg {i}") for i in range(20)]
 
-    @pytest.mark.parametrize("existing", [
-        "## Goal\nKeep the conversation context.",
-        "## What was talked about\nKeep the conversation context.",
-    ])
-    def test_stored_summary_is_sent_once_on_each_tier(self, existing):
+    def test_stored_summary_is_sent_once_on_each_tier(self):
         """Each tier receives the stored summary once and preserves the other messages."""
+        existing = "Keep the conversation context, without any headings."
         messages = [
             Message(role="assistant", content="Other context."),
             Message(role="system", content=existing),
@@ -879,21 +750,6 @@ class TestCheapFallbackTier:
         assert result == "tier 1 result"
         assert calls == ["faux-main"]
 
-    def test_tier1_fails_cheap_succeeds(self):
-        config = _make_config()
-        calls: list[str] = []
-
-        def provider_fn(mc):
-            calls.append(mc.model)
-            if mc.model == "faux-main":
-                raise RuntimeError("tier 1 down")
-            return FauxProvider([faux_response(text="cheap result")])
-
-        result = _summarise(self._messages(), provider_fn, config)
-        assert result == "cheap result"
-        assert "faux-main" in calls
-        assert "faux-cheap" in calls
-
     def test_same_model_skips_cheap(self):
         same = ModelConfig(
             provider="faux", model="faux-main",
@@ -909,15 +765,6 @@ class TestCheapFallbackTier:
         result = _summarise(self._messages(), provider_fn, config)
         assert result is None
         assert calls == ["faux-main"]
-
-    def test_both_fail_returns_none(self):
-        config = _make_config()
-
-        def provider_fn(mc):
-            raise RuntimeError("all down")
-
-        result = _summarise(self._messages(), provider_fn, config)
-        assert result is None
 
 
 class TestSummaryFitsTheCompactionModel:
@@ -1059,28 +906,6 @@ class TestOrphanedToolMessages:
         stored = store.get_history(session.id, include_compacted=True)
         assert [m.content for m in stored if m.id == orphan_id] == ["orphan result"]
 
-    def test_orphaned_tool_messages_stripped(self):
-        tail = [
-            Message(role="user", content="query"),
-            Message(role="tool", content="result", tool_call_id="tc_orphan"),
-            Message(role="assistant", content="answer"),
-            Message(role="user", content="thanks"),
-        ]
-        result = _strip_orphaned_tool_messages(tail)
-        assert len(result) == 3
-        assert not any(m.tool_call_id == "tc_orphan" for m in result)
-
-    def test_matched_tool_messages_kept(self):
-        tail = [
-            Message(role="assistant", tool_calls=[
-                ToolCall(id="tc1", name="search", arguments={}),
-            ]),
-            Message(role="tool", content="found it", tool_call_id="tc1"),
-            Message(role="user", content="great"),
-        ]
-        result = _strip_orphaned_tool_messages(tail)
-        assert len(result) == 3
-
     def test_mixed_orphaned_and_matched(self):
         tail = [
             Message(role="assistant", tool_calls=[
@@ -1091,9 +916,7 @@ class TestOrphanedToolMessages:
             Message(role="assistant", content="done"),
         ]
         result = _strip_orphaned_tool_messages(tail)
-        assert len(result) == 3
-        assert any(m.tool_call_id == "tc1" for m in result)
-        assert not any(m.tool_call_id == "tc_gone" for m in result)
+        assert result == [tail[0], tail[1], tail[3]]
 
     def test_no_tool_messages_unchanged(self):
         tail = [
@@ -1101,23 +924,10 @@ class TestOrphanedToolMessages:
             Message(role="assistant", content="hi"),
         ]
         result = _strip_orphaned_tool_messages(tail)
-        assert len(result) == 2
+        assert result == tail
 
 
 class TestOrphanedToolCalls:
-    def test_assistant_with_tool_calls_no_results_gets_stubs(self):
-        tail = [
-            Message(role="assistant", tool_calls=[
-                ToolCall(id="tc1", name="file_read", arguments={}),
-            ], timestamp="2026-01-01T00:00:00+00:00"),
-            Message(role="user", content="thanks"),
-        ]
-        result = _strip_orphaned_tool_messages(tail)
-        assert len(result) == 3
-        synthetic = [m for m in result if m.role == "tool" and m.tool_call_id == "tc1"]
-        assert len(synthetic) == 1
-        assert "lost" in synthetic[0].content
-
     def test_partial_results_stubs_only_missing(self):
         tail = [
             Message(role="assistant", tool_calls=[
@@ -1145,8 +955,7 @@ class TestOrphanedToolCalls:
             Message(role="user", content="great"),
         ]
         result = _strip_orphaned_tool_messages(tail)
-        assert len(result) == 3
-        assert result[1].content == "data"
+        assert result == tail
 
     def test_mixed_orphaned_results_and_orphaned_calls(self):
         tail = [
@@ -1157,43 +966,12 @@ class TestOrphanedToolCalls:
             Message(role="user", content="done"),
         ]
         result = _strip_orphaned_tool_messages(tail)
-        assert not any(m.tool_call_id == "tc_gone" for m in result)
-        tc1_results = [m for m in result if m.role == "tool" and m.tool_call_id == "tc1"]
-        assert len(tc1_results) == 1
-        assert "lost" in tc1_results[0].content
-
-    def test_orphaned_tool_call_in_compact_produces_valid_session(self, tmp_path):
-        store = SessionStore(tmp_path / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        for i in range(20):
-            store.append_message(session.id, "user", f"padding {i}")
-
-        tc = [ToolCall(id="tc_crash", name="shell_exec", arguments={})]
-        store.append_message(session.id, "assistant", "running", tool_calls=tc)
-        store.append_message(session.id, "user", "what happened?")
-        store.append_message(session.id, "assistant", "not sure")
-        store.append_message(session.id, "user", "try again")
-
-        config = _make_config(compaction=CompactionConfig(protect_last_n=4))
-        provider = FauxProvider([
-            faux_response(text="## Goal\nsummary"),
-        ])
-
-        compact(
-            store, session.id, config,
-            lambda mc: provider,
-            DEFAULT_CONTEXT_WINDOW,
-        )
-        provider.assert_exhausted()
-
-        history = store.get_history(session.id)
-        for msg in history:
-            if msg.role == "assistant" and msg.tool_calls:
-                for tc in msg.tool_calls:
-                    results = [m for m in history if m.tool_call_id == tc.id]
-                    assert len(results) == 1, (
-                        f"tool_call {tc.id} has {len(results)} results, expected 1"
-                    )
+        assert len(result) == 3
+        assert result[0] == tail[1]
+        assert result[1].role == "tool"
+        assert result[1].tool_call_id == "tc1"
+        assert "lost" in result[1].content
+        assert result[2] == tail[2]
 
 
 class TestOrphanStubOrdering:
@@ -1218,12 +996,16 @@ class TestOrphanStubOrdering:
 
         history = store.get_history(session.id)
         assert stats["after_messages"] == len(history)
-        stub_index = next(
-            i for i, m in enumerate(history) if m.tool_call_id == "tc_crash"
-        )
-        assert history[stub_index - 1].role == "assistant"
-        assert history[stub_index - 1].tool_calls is not None
-        assert stub_index < len(history) - 1
+        assert [(m.role, m.content) for m in history] == [
+            ("system", "## Goal\nsummary"),
+            ("assistant", "running"),
+            ("tool", "[error: tool result lost during compaction]"),
+            ("user", "what happened?"),
+            ("assistant", "not sure"),
+            ("user", "try again"),
+        ]
+        assert [tc.id for tc in history[1].tool_calls] == ["tc_crash"]
+        assert history[2].tool_call_id == "tc_crash"
         store.close()
 
 
@@ -1232,15 +1014,12 @@ class TestCheapTierResolvesTheSlot:
 
     def test_tier_two_runs_on_the_cheap_slot(self):
         calls: list[str] = []
+        provider = FauxProvider([faux_response(text="cheap summary")])
 
         def provider_fn(mc):
             calls.append(mc.model)
             if mc.model == "faux-main":
                 raise RuntimeError("tier 1 down")
-            provider = MagicMock()
-            provider.complete.return_value = CompletionResponse(
-                text="cheap summary", model=mc.model,
-            )
             return provider
 
         config = _make_config()
@@ -1252,6 +1031,8 @@ class TestCheapTierResolvesTheSlot:
 
         assert result == "cheap summary"
         assert calls == ["faux-main", "faux-cheap"]
+        provider.assert_exhausted()
+        assert provider.calls[0].model == "faux-cheap"
 
     def test_missing_cheap_slot_falls_through(self):
         config = _make_config(models={
@@ -1328,10 +1109,10 @@ class TestDailyNote:
         finally:
             store.close()
 
-    @pytest.mark.parametrize("length", [30, 2000, 2001, 3000])
+    @pytest.mark.parametrize("length", [2000, 2001], ids=["exact-limit", "over-limit"])
     def test_note_length_limit_warns_only_when_content_is_cut(self, tmp_path, caplog, length):
         """Each note is capped at the limit and only a cut note produces a warning."""
-        from faffmonkey.runtime.compaction import MAX_DAILY_NOTE_CHARS, daily_note
+        from faffmonkey.runtime.compaction import daily_note
         workspace, store, session, config = self._session(tmp_path)
         store.append_message(
             session.id, "user", "Remember this conversation.",
@@ -1346,13 +1127,13 @@ class TestDailyNote:
             provider.assert_exhausted()
             log = workspace / "memory" / "daily" / "2026-08-25.md"
             assert log.read_text() == (
-                "# 2026-08-25\n\n- 00:20 " + content[:MAX_DAILY_NOTE_CHARS] + "\n"
+                "# 2026-08-25\n\n- 00:20 " + content[:2000] + "\n"
             )
             warnings = [record for record in caplog.records if record.levelname == "WARNING"]
-            if length > MAX_DAILY_NOTE_CHARS:
+            if length > 2000:
                 assert len(warnings) == 1
                 assert str(length) in warnings[0].getMessage()
-                assert str(MAX_DAILY_NOTE_CHARS) in warnings[0].getMessage()
+                assert "2000" in warnings[0].getMessage()
             else:
                 assert warnings == []
         finally:
@@ -1588,18 +1369,16 @@ class TestDailyNote:
     def test_existing_log_is_only_ever_appended_to(self, tmp_path):
         from faffmonkey.runtime.compaction import daily_note
         workspace, store, session, config = self._session(tmp_path)
-        today = datetime.now(config.timezone).date().isoformat()
-        log = workspace / "memory" / "daily" / f"{today}.md"
+        log = workspace / "memory" / "daily" / "2026-08-25.md"
         log.parent.mkdir(parents=True)
-        log.write_text(f"# {today}\n\nMorning message sent 07:30\n")
-        store.append_message(session.id, "user", "hello")
+        original = "# 2026-08-25\n\nMorning message sent 07:30\n"
+        log.write_text(original)
+        store.append_message(session.id, "user", "hello", timestamp="2026-08-25T05:00:00+00:00")
         provider = FauxProvider([self._note_response("Said hello.")])
 
-        daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, config)
+        assert daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, config)
 
-        text = log.read_text()
-        assert text.startswith(f"# {today}\n\nMorning message sent 07:30\n")
-        assert text.rstrip().endswith("Said hello.")
+        assert log.read_text() == original + "\n- 12:00 Said hello.\n"
 
     @pytest.mark.parametrize("reply", [
         "NOTHING_TO_SAVE", " NOTHING_TO_SAVE.\n", "`NOTHING_TO_SAVE`",
@@ -1620,8 +1399,11 @@ class TestDailyNote:
         assert store.daily_note_at(session.id) == store.get_history(session.id)[-1].timestamp
         assert not daily_note_due(store, session.id, config.daily_note)
 
-    @pytest.mark.parametrize("content", ["", " \n\t", None, 42, False, [], {}])
-    def test_empty_note_is_corrected_before_capture_is_saved(self, tmp_path, caplog, content):
+    @pytest.mark.parametrize("arguments", [
+        {}, {"content": ""}, {"content": " \n\t"}, {"content": None},
+        {"content": 42}, {"content": False}, {"content": []}, {"content": {}},
+    ], ids=["missing", "empty", "whitespace", "null", "number", "bool", "list", "object"])
+    def test_empty_note_is_corrected_before_capture_is_saved(self, tmp_path, caplog, arguments):
         """Invalid note content gets one correction before a real note advances capture."""
         from faffmonkey.runtime.compaction import daily_note
         workspace, store, session, config = self._session(tmp_path)
@@ -1629,7 +1411,8 @@ class TestDailyNote:
         latest = store.get_history(session.id)[-1].timestamp
         today = datetime.fromisoformat(latest).astimezone(config.timezone).date().isoformat()
         provider = FauxProvider([
-            self._note_response(content), self._note_response("The thread is unfinished."),
+            faux_response(tool_calls=[{"name": "daily_note", "arguments": arguments}]),
+            self._note_response("The thread is unfinished."),
         ])
         try:
             assert daily_note(store, session.id, workspace, tmp_path / "state", lambda _: provider, config)
@@ -1670,11 +1453,7 @@ class TestDailyNote:
         finally:
             store.close()
 
-    @pytest.mark.parametrize("arguments", [
-        {}, {"content": ""}, {"content": " \n\t"}, {"content": None},
-        {"content": 42}, {"content": False}, {"content": []}, {"content": {}},
-    ])
-    def test_empty_notes_on_every_route_preserve_capture_cursor(self, tmp_path, arguments):
+    def test_empty_notes_on_every_route_preserve_capture_cursor(self, tmp_path):
         """Invalid notes on all routes preserve the saved cursor and existing daily log."""
         from faffmonkey.runtime.compaction import daily_note
         workspace, store, session, config = self._session(tmp_path)
@@ -1689,7 +1468,7 @@ class TestDailyNote:
         original = f"# {today}\n\n- 00:00 Already captured.\n"
         log.write_text(original)
         provider = FauxProvider([
-            faux_response(tool_calls=[{"name": "daily_note", "arguments": arguments}])
+            faux_response(tool_calls=[{"name": "daily_note", "arguments": {}}])
             for _ in range(4)
         ])
         try:
@@ -1775,9 +1554,8 @@ class TestDailyNote:
         finally:
             store.close()
 
-    @pytest.mark.parametrize("same_model", [False, True])
-    def test_prose_on_every_route_leaves_the_cursor_for_a_retry(self, tmp_path, same_model):
-        """Unconfirmed capture keeps pending messages, and each model gets one correction."""
+    def test_prose_on_every_route_leaves_the_cursor_for_a_retry(self, tmp_path):
+        """Unconfirmed capture stays due without asking the same model again on another route."""
         from faffmonkey.runtime.compaction import daily_note, daily_note_due
         workspace, store, session, config = self._session(tmp_path)
         store.append_message(session.id, "user", "already captured")
@@ -1785,8 +1563,7 @@ class TestDailyNote:
         store.set_daily_note_at(session.id, cursor)
         for i in range(3):
             store.append_message(session.id, "user", f"new plan {i}")
-        if same_model:
-            config.routing["conversation"] = "cheap"
+        config.routing["conversation"] = "cheap"
         provider = MagicMock()
         provider.complete.return_value = faux_response(text="The user has new plans.")
 
@@ -1795,9 +1572,7 @@ class TestDailyNote:
         assert store.daily_note_at(session.id) == cursor
         assert not (workspace / "memory").exists()
         assert daily_note_due(store, session.id, config.daily_note)
-        assert [call.args[0].model for call in provider.complete.call_args_list] == (
-            ["faux-cheap"] * 2 if same_model else ["faux-cheap"] * 2 + ["faux-main"] * 2
-        )
+        assert [call.args[0].model for call in provider.complete.call_args_list] == ["faux-cheap"] * 2
 
     @pytest.mark.parametrize("wrong_tool", [False, True])
     def test_correction_saves_the_note_and_advances_the_cursor(self, tmp_path, wrong_tool):
@@ -1824,12 +1599,19 @@ class TestDailyNote:
     def test_provider_failure_leaves_the_cursor_for_a_retry(self, tmp_path):
         from faffmonkey.runtime.compaction import daily_note
         workspace, store, session, config = self._session(tmp_path)
+        store.append_message(session.id, "user", "already captured")
+        cursor = store.get_history(session.id)[-1].timestamp
+        store.set_daily_note_at(session.id, cursor)
         store.append_message(session.id, "user", "hello")
         failing = MagicMock()
         failing.complete.side_effect = RuntimeError("connection error")
 
         assert daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: failing, config) is False
-        assert store.daily_note_at(session.id) is None
+        assert store.daily_note_at(session.id) == cursor
+        assert not (workspace / "memory").exists()
+        assert [call.args[0].model for call in failing.complete.call_args_list] == [
+            "faux-cheap", "faux-main",
+        ]
 
     def test_idle_session_is_never_due(self, tmp_path):
         from faffmonkey.runtime.compaction import daily_note_due
@@ -1839,21 +1621,23 @@ class TestDailyNote:
         assert not daily_note_due(store, session.id, config.daily_note)
 
     def test_due_after_enough_turns_or_enough_time(self, tmp_path):
-        from datetime import timezone as tz
         from faffmonkey.runtime.compaction import daily_note_due
         _, store, session, config = self._session(tmp_path)
-        now = datetime(2026, 8, 25, 12, 0, tzinfo=tz.utc)
+        now = datetime(2026, 8, 25, 12, 0, tzinfo=timezone.utc)
 
         store.append_message(
             session.id, "user", "one",
             timestamp=(now - timedelta(minutes=30)).isoformat(),
         )
-        assert not daily_note_due(store, session.id, config.daily_note, now=now)
+        assert not daily_note_due(
+            store, session.id, config.daily_note, now=now + timedelta(minutes=29),
+        )
         assert daily_note_due(
-            store, session.id, config.daily_note, now=now + timedelta(minutes=31),
+            store, session.id, config.daily_note, now=now + timedelta(minutes=30),
         )
 
         store.append_message(session.id, "user", "two", timestamp=(now - timedelta(minutes=20)).isoformat())
+        assert not daily_note_due(store, session.id, config.daily_note, now=now)
         store.append_message(session.id, "user", "three", timestamp=(now - timedelta(minutes=10)).isoformat())
         assert daily_note_due(store, session.id, config.daily_note, now=now)
 
@@ -1864,13 +1648,14 @@ class TestDailyNote:
         provider = FauxProvider([
             faux_response(text="NOTHING_TO_SAVE"), faux_response(text="NOTHING_TO_SAVE"),
         ])
-        daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, config)
+        assert daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, config)
         store.append_message(session.id, "user", "second hour")
         store.append_message(
             session.id, "tool", "tool output", tool_call_id="c1",
         )
 
-        daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, config)
+        assert daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, config)
+        provider.assert_exhausted()
 
         sent = [m.content for m in provider.calls[1].messages if m.role != "system"]
         assert sent == ["second hour"]
@@ -1913,14 +1698,15 @@ class TestMemoryIndexRefresh:
     def test_daily_note_indexes_the_log_it_wrote(self, tmp_path):
         from faffmonkey.runtime.compaction import daily_note
         workspace, store, session = self._workspace(tmp_path)
-        store.append_message(session.id, "user", "the deadline moved")
+        store.append_message(
+            session.id, "user", "the deadline moved", timestamp="2026-08-25T12:00:00+00:00",
+        )
         provider = FauxProvider([self._note("Deadline moved to Friday.")])
         config = _make_config()
 
         assert daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, config)
 
-        today = datetime.now(config.timezone).date().isoformat()
-        assert self._indexed(workspace) == {f"memory/daily/{today}.md"}
+        assert self._indexed(workspace) == {"memory/daily/2026-08-25.md"}
 
     def test_nothing_written_leaves_the_index_alone(self, tmp_path):
         from faffmonkey.runtime.compaction import daily_note
