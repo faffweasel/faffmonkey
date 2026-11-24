@@ -2012,7 +2012,7 @@ class TestFileEdit:
         assert (ws / "spaces.txt").read_text() == "hi\nworld\n"
 
     def test_fuzzy_match_smart_quotes(self, ws):
-        (ws / "quotes.txt").write_text("“Hello”\n")
+        (ws / "quotes.txt").write_text("alpha   \nbeta\n“Hello”\nomega\n")
         reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
         call = ToolCall(id="t1", name="file_edit", arguments={
             "path": "quotes.txt",
@@ -2021,7 +2021,7 @@ class TestFileEdit:
         result = reg.dispatch(call)
         assert not result.is_error
         assert "edited quotes.txt" in result.content
-        assert (ws / "quotes.txt").read_text() == '"Hi"\n'
+        assert (ws / "quotes.txt").read_bytes() == b'alpha   \nbeta\n"Hi"\nomega\n'
 
     def test_uniqueness_zero_matches(self, ws):
         (ws / "file.txt").write_text("hello world\n")

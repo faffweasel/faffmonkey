@@ -292,7 +292,19 @@ def _find_unique(text: str, needle: str) -> int | None:
 def _find_unique_fuzzy(text: str, needle: str) -> int | None:
     fuzzy_text = _normalise_fuzzy(text)
     fuzzy_needle = _normalise_fuzzy(needle)
-    return _find_unique(fuzzy_text, fuzzy_needle)
+    offset = _find_unique(fuzzy_text, fuzzy_needle)
+    if offset is None:
+        return None
+    real_offset = 0
+    for line in text.split("\n"):
+        stripped_length = len(line.rstrip())
+        if offset < stripped_length:
+            return real_offset + offset
+        if offset == stripped_length:
+            return real_offset + len(line)
+        offset -= stripped_length + 1
+        real_offset += len(line) + 1
+    return None
 
 
 def _count_fuzzy(text: str, needle: str) -> int:
@@ -304,21 +316,9 @@ def _count_fuzzy(text: str, needle: str) -> int:
 def _match_length(text: str, needle: str, offset: int) -> int:
     if text[offset:offset + len(needle)] == needle:
         return len(needle)
-    fuzzy_text = _normalise_fuzzy(text)
-    fuzzy_needle = _normalise_fuzzy(needle)
-    if fuzzy_text[offset:offset + len(fuzzy_needle)] == fuzzy_needle:
-        end = offset + len(fuzzy_needle)
-        while end < len(text) and _normalise_fuzzy(text[offset:end]) != fuzzy_needle:
-            end += 1
-        if end <= len(text):
-            while end > offset and _normalise_fuzzy(text[offset:end]) == fuzzy_needle:
-                test = end - 1
-                if _normalise_fuzzy(text[offset:test]) == fuzzy_needle:
-                    end = test
-                else:
-                    break
-        return end - offset
-    return len(needle)
+    needle_lines = _normalise_fuzzy(needle).split("\n")
+    matched_lines = text[offset:].split("\n", len(needle_lines) - 1)
+    return sum(len(line) + 1 for line in matched_lines[:-1]) + len(needle_lines[-1])
 
 
 def _unified_diff(old: str, new: str, filename: str) -> str:
