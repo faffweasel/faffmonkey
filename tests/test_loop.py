@@ -18,6 +18,7 @@ from faffmonkey.runtime.bootstrap import BootstrapResult, load_bootstrap
 from faffmonkey.runtime.loop import (
     AgentLoop,
     INACTIVITY_TIMEOUT,
+    MAX_TURN_DURATION,
     _cron_health_line,
     _format_status,
     _handle_model,
@@ -1292,7 +1293,8 @@ class TestProviderSizedCompaction:
 
 
 class TestCompactionWithoutWorkspace:
-    def test_context_length_recovery_needs_only_a_session_store(self, tmp_path):
+    @pytest.mark.parametrize("before_error", [[], [faux_response()]], ids=["initial-call", "empty-retry"])
+    def test_context_length_recovery_needs_only_a_session_store(self, tmp_path, before_error):
         """Emergency compaction and retry need a session store and no workspace."""
         summary = "## Goal\nKeep the conversation concise."
         provider = FauxProvider([
@@ -1313,7 +1315,7 @@ class TestCompactionWithoutWorkspace:
 
         with patch.object(
             provider, "complete", wraps=provider.complete,
-            side_effect=[ContextLengthError("context window exceeded"), DEFAULT, DEFAULT],
+            side_effect=[*before_error, ContextLengthError("context window exceeded"), DEFAULT, DEFAULT],
         ):
             assert loop.handle_message("question") == "recovered reply"
 
@@ -2289,18 +2291,22 @@ class TestLockNotHeldDuringDispatch:
         )
 
 
-class TestInactivityTimeout:
-    def test_inactivity_fires_when_turn_exceeds_budget(self):
-        provider = _make_provider()
+class TestTurnTimeLimits:
+    @pytest.mark.parametrize("clock,expected_calls", [
+        pytest.param([0, INACTIVITY_TIMEOUT + 1], 0, id="before-first-call"),
+        pytest.param([0, 0, MAX_TURN_DURATION, MAX_TURN_DURATION + 1], 1, id="before-empty-retry"),
+    ])
+    def test_turn_ends_at_inactivity_or_turn_cap(self, clock, expected_calls):
+        provider = FauxProvider([faux_response()])
         loop = AgentLoop(
             resolve_provider=lambda m: provider,
             config=_make_config(),
             channel=NoopChannel(),
         )
-        with patch("faffmonkey.runtime.loop.time.monotonic", side_effect=[0, INACTIVITY_TIMEOUT + 1]):
+        with patch("faffmonkey.runtime.loop.time.monotonic", side_effect=clock):
             result = loop.handle_message("hello")
         assert result == "Turn ended: time limit reached."
-        provider.complete.assert_not_called()
+        assert len(provider.calls) == expected_calls
 
 
 class TestRotationDoesNotDropTheNextMessage:

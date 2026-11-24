@@ -996,6 +996,7 @@ class AgentLoop:
         self._abandoned_threads = 0
         tool_call_count = 0
         llm_call_count = 0
+        empty_response_retries = 0
         compacted_this_turn = False
 
         while True:
@@ -1011,7 +1012,7 @@ class AgentLoop:
                 return (prefix or "") + "\n[Turn ended: too many LLM round-trips]"
 
             try:
-                response = self._complete_once(model_config)
+                response = self._complete_once(model_config, retry_empty=empty_response_retries > 0)
                 self._mark_activity()
             except ContextLengthError:
                 if compacted_this_turn:
@@ -1028,33 +1029,28 @@ class AgentLoop:
             tool_calls = response.tool_calls or []
 
             if not tool_calls and not response.text.strip():
-                for attempt in range(EMPTY_RESPONSE_RETRIES):
-                    llm_call_count += 1
-                    if llm_call_count > MAX_LLM_CALLS_PER_TURN:
-                        break
+                if empty_response_retries < EMPTY_RESPONSE_RETRIES:
+                    empty_response_retries += 1
                     logger.warning(
                         "empty response, retry %d/%d",
-                        attempt + 1, EMPTY_RESPONSE_RETRIES,
+                        empty_response_retries, EMPTY_RESPONSE_RETRIES,
                     )
-                    response = self._complete_once(model_config, retry_empty=True)
-                    tool_calls = response.tool_calls or []
-                    if response.text.strip() or tool_calls:
-                        break
+                    continue
 
-                if not response.text.strip() and not tool_calls:
-                    self.last_response_empty = True
-                    error_text = (
-                        "The model returned an empty response."
-                        " Try again or check your provider."
+                self.last_response_empty = True
+                error_text = (
+                    "The model returned an empty response."
+                    " Try again or check your provider."
+                )
+                _lock = self._session_lock or nullcontext()
+                with _lock:
+                    self.history.append(
+                        Message(role="assistant", content=error_text),
                     )
-                    _lock = self._session_lock or nullcontext()
-                    with _lock:
-                        self.history.append(
-                            Message(role="assistant", content=error_text),
-                        )
-                        self._persist_message("assistant", error_text)
-                    return error_text
+                    self._persist_message("assistant", error_text)
+                return error_text
 
+            empty_response_retries = 0
             response_text = response.text
             history_text, scan_hit = flag_response(response_text, "<provider>", "provider response")
             if scan_hit is not None:
