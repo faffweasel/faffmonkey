@@ -623,7 +623,6 @@ class TestRetryCommand:
     @pytest.mark.parametrize("after_reply", [False, True])
     @pytest.mark.parametrize("extra", [
         Message(role="assistant", content=f"{_cron_origin_marker('briefing')}\nNews"),
-        Message(role="system", content="Other context"),
         Message(role="tool", content="Unrelated result", tool_call_id="foreign"),
     ])
     def test_extra_messages_cause_refusal_without_deletion_or_model_call(
@@ -774,16 +773,24 @@ class TestRetryCommand:
             ToolCall(id="read", name="file_read", arguments={}),
         ])
         result = store.append_message(session, "tool", "Result", tool_call_id="read")
-        preserved = store.get_history(session)
+        user_message = store.get_history(session)[0]
         store.append_message(session, "assistant", "Bad answer")
         store.mark_compacted(session, [user, call, result])
+        summary = store.append_message(
+            session, "system", "Compacted conversation", timestamp=user_message.timestamp,
+        )
+        before = store.get_history(session, include_compacted=True)
+        preserved = before[:-1]
 
-        loop.handle_message("/retry")
+        assert loop.handle_message("/retry") == "New answer"
 
+        assert provider.complete.call_count == 1
         assert provider.complete.call_args[0][0].messages == preserved
         after = store.get_history(session, include_compacted=True)
-        assert [m.id for m in after[:-1]] == [user, call, result]
+        assert after[:-1] == before[:-1]
+        assert [m.id for m in after[:-1]] == [m.id for m in before[:-1]]
         assert after[-1].content == "New answer"
+        assert [m.id for m in store.get_history(session)] == [summary, after[-1].id]
 
     def test_existing_daily_note_stays(
         self, retry_turn: tuple[AgentLoop, MagicMock], tmp_path: Path,

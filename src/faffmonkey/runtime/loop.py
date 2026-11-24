@@ -1212,6 +1212,8 @@ class AgentLoop:
         final_reply: Message | None = None
         for i in range(user_index + 1, len(history)):
             message = history[i]
+            if message.role == "system":
+                continue
             if message.role == "assistant" and message.tool_calls:
                 pending.update(call.id for call in message.tool_calls)
             elif (message.role == "tool" and message.tool_call_id is not None
