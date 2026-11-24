@@ -12,6 +12,7 @@ from faffmonkey.config import CompactionConfig, Config, ConfigError, DailyNoteCo
 from faffmonkey.runtime.bootstrap import _find_template_dir, strip_html_comments
 from faffmonkey.runtime.ingest import flag_response
 from faffmonkey.runtime.redaction import redact
+from faffmonkey.runtime.retry import provider_complete_with_timeout
 from faffmonkey.runtime.session import SessionStore
 from faffmonkey.runtime.skills import invoke as skill_invoke
 from faffmonkey.runtime.tokens import count_tokens, cut_to_budget
@@ -135,7 +136,7 @@ def _save_attempt(
     request = CompletionRequest(
         messages=messages, model=model_config.model, tools=[tool_schema],
     )
-    response = provider.complete(request)
+    response = provider_complete_with_timeout(provider, request, float(model_config.timeout))
     for nudged in (False, True):
         tool_calls = response.tool_calls or []
         note_calls = [tc for tc in tool_calls if tc.name == name]
@@ -173,7 +174,7 @@ def _save_attempt(
             model=model_config.model,
             tools=[tool_schema],
         )
-        response = provider.complete(request)
+        response = provider_complete_with_timeout(provider, request, float(model_config.timeout))
 
 
 MAX_DAILY_NOTE_CHARS = 2000
@@ -588,7 +589,7 @@ def _summarise_with(
             if summary
             else first_prompt
         )
-        resp = provider.complete(CompletionRequest(
+        request = CompletionRequest(
             messages=[
                 Message(role="system", content=prompt + "\n\nSummary rules:\n" + summary_rules),
                 Message(role="user", content=chunk),
@@ -596,7 +597,8 @@ def _summarise_with(
             model=mc.model,
             temperature=temperature,
             max_tokens=max_tokens,
-        ))
+        )
+        resp = provider_complete_with_timeout(provider, request, float(mc.timeout))
         if not resp.text:
             return None
         summary = resp.text

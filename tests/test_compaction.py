@@ -3,9 +3,11 @@ from __future__ import annotations
 import re
 import shutil
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
+from threading import Event
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
@@ -33,7 +35,7 @@ from faffmonkey.runtime.compaction import (
 )
 from faffmonkey.runtime.session import SessionStore
 from faffmonkey.runtime.tokens import count_tokens
-from faffmonkey.types import Message, ToolCall
+from faffmonkey.types import CompletionRequest, CompletionResponse, Message, ToolCall
 
 from tests.faux_provider import FauxProvider, faux_response
 from tests.helpers import make_config
@@ -348,13 +350,23 @@ class TestSerializeMessages:
 
 
 class TestThreeTierFallback:
-    def test_tier1_fails_tier2_succeeds(self, tmp_path):
+    @pytest.mark.parametrize("block_for", [0, None], ids=["raises", "hangs"])
+    def test_tier1_fails_tier2_succeeds(self, tmp_path, block_for):
+        """A failed or timed-out first tier stores the cheap tier's summary."""
         store = _make_store(tmp_path)
         session = store.get_or_create_main_session("test")
         _populate_session(store, session.id, 30)
         config = _make_config(compaction=CompactionConfig(protect_last_n=5))
-        failing = MagicMock()
-        failing.complete.side_effect = RuntimeError("tier 1 down")
+        config.models["main"].timeout = 1
+        release = Event()
+
+        class FailingProvider(FauxProvider):
+            def complete(self, request: CompletionRequest) -> CompletionResponse:
+                super().complete(request)
+                release.wait(block_for)
+                raise RuntimeError("tier 1 down")
+
+        failing = FailingProvider([faux_response()])
         provider = FauxProvider([faux_response(text="cheap fallback summary")])
 
         def provider_fn(mc):
@@ -362,17 +374,29 @@ class TestThreeTierFallback:
                 return failing
             return provider
 
-        stats = compact(
-            store, session.id, config,
-            provider_fn,
-            DEFAULT_CONTEXT_WINDOW,
-        )
-        failing.complete.assert_called_once()
-        provider.assert_exhausted()
-        assert not stats.get("aborted")
-        history = store.get_history(session.id)
-        assert history[0].content == "cheap fallback summary"
-        assert provider.calls[0].model == "faux-cheap"
+        def run_compaction() -> dict:
+            worker_store = _make_store(tmp_path)
+            try:
+                return compact(
+                    worker_store, session.id, config,
+                    provider_fn, DEFAULT_CONTEXT_WINDOW,
+                )
+            finally:
+                worker_store.close()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            result = executor.submit(run_compaction)
+            try:
+                stats = result.result(timeout=5)
+                assert [request.model for request in failing.calls] == ["faux-main"]
+                provider.assert_exhausted()
+                assert not stats.get("aborted")
+                history = store.get_history(session.id)
+                assert history[0].content == "cheap fallback summary"
+                assert provider.calls[0].model == "faux-cheap"
+            finally:
+                release.set()
+                store.close()
 
 
 class TestCompact:
@@ -1331,9 +1355,13 @@ class TestDailyNote:
         provider = MagicMock()
 
         def respond(request):
-            store.append_message(
-                session.id, "assistant", "noted", timestamp="2026-08-24T17:00:00+00:00",
-            )
+            worker_store = SessionStore(tmp_path / "state" / "sessions.db")
+            try:
+                worker_store.append_message(
+                    session.id, "assistant", "noted", timestamp="2026-08-24T17:00:00+00:00",
+                )
+            finally:
+                worker_store.close()
             return self._note_response("The user's deadline moved to Friday.")
 
         provider.complete.side_effect = respond
@@ -1596,22 +1624,48 @@ class TestDailyNote:
         correction = provider.calls[1].messages[-1].content
         assert "daily_note" in correction
 
-    def test_provider_failure_leaves_the_cursor_for_a_retry(self, tmp_path):
+    @pytest.mark.parametrize("block_for", [0, None], ids=["raises", "hangs"])
+    def test_provider_failure_leaves_the_cursor_for_a_retry(self, tmp_path, block_for):
+        """Failed or timed-out capture tries each model once and leaves the note pending."""
         from faffmonkey.runtime.compaction import daily_note
         workspace, store, session, config = self._session(tmp_path)
         store.append_message(session.id, "user", "already captured")
         cursor = store.get_history(session.id)[-1].timestamp
         store.set_daily_note_at(session.id, cursor)
         store.append_message(session.id, "user", "hello")
-        failing = MagicMock()
-        failing.complete.side_effect = RuntimeError("connection error")
+        config.models["cheap"].timeout = 1
+        config.models["main"].timeout = 1
+        release = Event()
 
-        assert daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: failing, config) is False
-        assert store.daily_note_at(session.id) == cursor
-        assert not (workspace / "memory").exists()
-        assert [call.args[0].model for call in failing.complete.call_args_list] == [
-            "faux-cheap", "faux-main",
-        ]
+        class FailingProvider(FauxProvider):
+            def complete(self, request: CompletionRequest) -> CompletionResponse:
+                super().complete(request)
+                release.wait(block_for)
+                raise RuntimeError("connection error")
+
+        failing = FailingProvider([faux_response(), faux_response()])
+
+        def run_capture() -> bool:
+            worker_store = SessionStore(tmp_path / "state" / "sessions.db")
+            try:
+                return daily_note(
+                    worker_store, session.id, workspace, tmp_path / "state", lambda mc: failing, config,
+                )
+            finally:
+                worker_store.close()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            result = executor.submit(run_capture)
+            try:
+                assert result.result(timeout=5) is False
+                assert store.daily_note_at(session.id) == cursor
+                assert not (workspace / "memory").exists()
+                assert [request.model for request in failing.calls] == [
+                    "faux-cheap", "faux-main",
+                ]
+            finally:
+                release.set()
+                store.close()
 
     def test_idle_session_is_never_due(self, tmp_path):
         from faffmonkey.runtime.compaction import daily_note_due
