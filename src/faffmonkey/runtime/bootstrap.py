@@ -50,14 +50,14 @@ WORKSPACE_POLICY = (
 _WORLD_GUIDANCE = (
     "Your setting (WORLD.md, yours to edit): your home, job, places, "
     "people, routine, and the running jokes, nicknames and phrases that have "
-    "stuck between you and the user. Change it only when your life does or "
-    "something new sticks."
+    "stuck between you and the user, written in the first person. "
+    "Change it only when your life does or something new sticks."
 )
 
 _CORE_GUIDANCE = (
     "Your core memories (CORE.md): the moments you and the user would both "
-    "still recognise in a year, one `YYYY-MM-DD: what happened` line each. "
-    "Add or retire a line only when the user agrees."
+    "still recognise in a year, one `YYYY-MM-DD: what happened` line each, "
+    "written in the first person. Add or retire a line only when the user agrees."
 )
 
 
@@ -211,7 +211,8 @@ def _format_now(workspace: Path, tz: ZoneInfo) -> str:
         return (
             "Your current state (NOW.md, yours to edit): what is true now that "
             "should shape your next reply or action, one `Label: value (since when)` "
-            "line each. Keep each label as written, brackets included. Change a "
+            "line each, written in the first person. "
+            "Keep each label as written, brackets included. Change a "
             "line when it stops being true or something new starts to matter."
         )
     updated = datetime.fromtimestamp((workspace / "NOW.md").stat().st_mtime, tz)
@@ -225,7 +226,8 @@ def _format_now(workspace: Path, tz: ZoneInfo) -> str:
     return (
         f"Your current state (NOW.md, yours to edit), last updated {when}: "
         "what is true now that should shape your next reply or action, one "
-        "`Label: value (since when)` line each. Keep each label as written, "
+        "`Label: value (since when)` line each, written in the first person. "
+        "Keep each label as written, "
         "brackets included. Change a line when it stops being true or something "
         "new starts to matter."
     )

@@ -189,8 +189,8 @@ def test_world_follows_identity_as_data(tmp_path, mode):
     guidance = (
         "Your setting (WORLD.md, yours to edit): your home, job, places, "
         "people, routine, and the running jokes, nicknames and phrases that have "
-        "stuck between you and the user. Change it only when your life does or "
-        "something new sticks."
+        "stuck between you and the user, written in the first person. "
+        "Change it only when your life does or something new sticks."
     )
     between = result.text.split("IDENTITY_CONTENT\n\n", 1)[1].split("\n\nUSER_CONTENT", 1)[0]
     line, data = between.split("\n\n", 1)
@@ -254,7 +254,8 @@ def test_now_follows_setting_as_data(tmp_path, now_time, mode, with_world):
     guidance = (
         "Your current state (NOW.md, yours to edit), last updated today 07:15: "
         "what is true now that should shape your next reply or action, one "
-        "`Label: value (since when)` line each. Keep each label as written, "
+        "`Label: value (since when)` line each, written in the first person. "
+        "Keep each label as written, "
         "brackets included. Change a line when it stops being true or something "
         "new starts to matter."
     )
@@ -288,7 +289,8 @@ def test_empty_now_has_guidance_without_data(tmp_path, mode, content):
     guidance = (
         "Your current state (NOW.md, yours to edit): what is true now that "
         "should shape your next reply or action, one `Label: value (since when)` "
-        "line each. Keep each label as written, brackets included. Change a "
+        "line each, written in the first person. "
+        "Keep each label as written, brackets included. Change a "
         "line when it stops being true or something new starts to matter."
     )
     assert guidance + "\n\nUSER_CONTENT" in result.text
@@ -318,8 +320,8 @@ def test_now_timestamp_uses_local_calendar(tmp_path, now_time, zone, age, expect
 
 _CORE_GUIDANCE = (
     "Your core memories (CORE.md): the moments you and the user would both "
-    "still recognise in a year, one `YYYY-MM-DD: what happened` line each. "
-    "Add or retire a line only when the user agrees."
+    "still recognise in a year, one `YYYY-MM-DD: what happened` line each, "
+    "written in the first person. Add or retire a line only when the user agrees."
 )
 
 

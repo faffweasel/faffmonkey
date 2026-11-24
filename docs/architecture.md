@@ -247,11 +247,11 @@ content. No file's handling
 depends on another existing. The user creates them in the workspace
 root; [Character files](operating.md#character-files) says how.
 
-> Your setting (WORLD.md, yours to edit): your home, job, places, people, routine, and the running jokes, nicknames and phrases that have stuck between you and the user. Change it only when your life does or something new sticks.
+> Your setting (WORLD.md, yours to edit): your home, job, places, people, routine, and the running jokes, nicknames and phrases that have stuck between you and the user, written in the first person. Change it only when your life does or something new sticks.
 
-> Your current state (NOW.md, yours to edit), last updated <when>: what is true now that should shape your next reply or action, one `Label: value (since when)` line each. Keep each label as written, brackets included. Change a line when it stops being true or something new starts to matter.
+> Your current state (NOW.md, yours to edit), last updated <when>: what is true now that should shape your next reply or action, one `Label: value (since when)` line each, written in the first person. Keep each label as written, brackets included. Change a line when it stops being true or something new starts to matter.
 
-> Your core memories (CORE.md): the moments you and the user would both still recognise in a year, one `YYYY-MM-DD: what happened` line each. Add or retire a line only when the user agrees.
+> Your core memories (CORE.md): the moments you and the user would both still recognise in a year, one `YYYY-MM-DD: what happened` line each, written in the first person. Add or retire a line only when the user agrees.
 
 NOW.md's `<when>` is the file's modified time in `config.timezone`
 (`today HH:MM`, `yesterday HH:MM` or `on YYYY-MM-DD HH:MM`). When NOW.md
