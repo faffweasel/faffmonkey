@@ -1,3 +1,5 @@
+import signal
+
 import pytest
 
 from faffmonkey.runtime.blocklist import check_blocklist
@@ -7,6 +9,22 @@ from faffmonkey.runtime.blocklist import check_blocklist
     "rm -rf /",
     "rm -fr /home",
     "rm /etc/passwd",
+    "rm -r -f /x",
+    "rm -f -r /x",
+    "rm -r /x",
+    "rm -r -f ~",
+    "rm --recursive build /etc",
+    "rm -rf build ~",
+    "rm -r build .",
+    "rm --force build *",
+    "rm -rf x > /dev/null /",
+    "rm -rf x 2>/dev/null ~",
+    "rm -rf build < /dev/null .",
+    "rm -rf / > out.txt",
+    "rm -rf build>out.txt /",
+    "python3 -I -c 1",
+    "python3 -Ic 1",
+    "perl -w -e 1",
     "dd if=/dev/zero of=/dev/sda",
     "shutdown -h now",
     "reboot",
@@ -366,5 +384,25 @@ class TestHeredocBypass:
 
 
 class TestSafeCommands:
-    def test_rm_single_file(self) -> None:
-        assert check_blocklist("rm myfile.txt") is False
+    @pytest.mark.parametrize("command", [
+        "rm myfile.txt",
+        "rm -rf build *.log",
+        "rm -rf build build/x",
+        "rm build > /dev/null",
+    ])
+    def test_rm_without_a_dangerous_target(self, command: str) -> None:
+        assert check_blocklist(command) is False
+
+
+def test_rm_fd_redirects_return_promptly() -> None:
+    """A run of fd redirects is checked without exponential backtracking."""
+    def timed_out(signum: int, frame: object) -> None:
+        pytest.fail("rm blocklist did not return promptly")
+
+    previous_handler = signal.signal(signal.SIGALRM, timed_out)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 2)
+        assert check_blocklist("rm a " + "2>x " * 30 + "z") is False
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous_handler)

@@ -35,14 +35,13 @@ _RESOLVE_VAR_RE = re.compile(
 )
 
 _PATTERNS: list[re.Pattern[str]] = [
-    re.compile(r"\brm\s+(-[a-zA-Z]*f[a-zA-Z]*\s+)?/"),
-    re.compile(r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+/"),
-    re.compile(r"\brm\s+-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*\s+/"),
-    re.compile(r"\brm\b[^;|&]*--(?:recursive|force)[^;|&]*/"),
-    re.compile(r"\brm\s+-[a-zA-Z]*(?:rf|fr)[a-zA-Z]*\s+~/?(?:\s|$)"),
-    re.compile(r"\brm\s+-[a-zA-Z]*(?:rf|fr)[a-zA-Z]*\s+\.(?:\s|$)"),
-    re.compile(r"\brm\s+-[a-zA-Z]*(?:rf|fr)[a-zA-Z]*\s+\*"),
-    re.compile(r"\brm\b[^;|&]*--(?:recursive|force)[^;|&]*(?:~/?(?:\s|$)|\.(?:\s|$)|\*)"),
+    # Atomic tokens prevent fd digits from being retried as a separate word.
+    re.compile(
+        r"\brm\s+(?>(?:"
+        r"(?:[0-9]*[<>]+[&|]?|&>>?)\s*[^\s;|&<>]+"
+        r"|[^\s;|&<>]+)(?:\s+|(?=[<>])))*"
+        r"(?:/|~/?(?:\s|$)|\.(?:\s|$)|\*/?(?:\s|$))"
+    ),
     re.compile(r"\bdd\b.*\bof\s*=\s*/dev/"),
     re.compile(r"(?:^\s*shutdown\b|\bshutdown\s+-[hr])", re.MULTILINE),
     re.compile(r"\breboot\b"),
@@ -61,10 +60,8 @@ _PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"(?:bash|sh|zsh|fish|python[23]?|perl|ruby|node)\s+<\("),
     re.compile(r">\(\s*(?:bash|sh|zsh|fish|python[23]?|perl|ruby|node)\b"),
     re.compile(r"\b(?:python[23]?|ruby|perl|node|bash|sh|zsh|fish)\b[^;|&\n]*<<-?\s*['\"]?\w+"),
-    re.compile(r"\bpython[0-9.]*\s+-c\b"),
-    re.compile(r"\bperl\s+-[pn]?e\b"),
-    re.compile(r"\bruby\s+-e\b"),
-    re.compile(r"\bnode\s+-e\b"),
+    re.compile(r"\bpython[0-9.]*\s+(?:-[^\s;|&]+\s+)*-[a-zA-Z]*c[a-zA-Z]*\b"),
+    re.compile(r"\b(?:perl|ruby|node)\s+(?:-[^\s;|&]+\s+)*-[a-zA-Z]*e[a-zA-Z]*\b"),
     re.compile(r"\bn(?:c|cat)\b.*-e\b"),
     re.compile(r"\bsocat\b"),
     re.compile(r"/dev/tcp/"),
