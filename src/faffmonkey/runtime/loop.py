@@ -396,7 +396,10 @@ def _handle_skill(
     return OutboundMessage(text=output, attachments=attachments)
 
 
-def _handle_cron(args: str, workspace: Path | None = None, state_dir: Path | None = None) -> str:
+def _handle_cron(
+    args: str, workspace: Path | None = None, state_dir: Path | None = None,
+    tz: ZoneInfo | None = None,
+) -> str:
     """Deterministic cron visibility: no LLM call and no skill invocation,
     so it works even when the agent or its model is the thing being
     debugged. Reuses the faff cron renderers via stdout capture rather than
@@ -416,7 +419,7 @@ def _handle_cron(args: str, workspace: Path | None = None, state_dir: Path | Non
                 run_cron_list(state_dir, workspace)
         elif parts[0] == "history" and len(parts) == 2:
             with redirect_stdout(buf):
-                run_cron_history(state_dir, parts[1])
+                run_cron_history(state_dir, parts[1], tz=tz)
         else:
             return "Usage: /cron, or /cron history <job-id>"
     except Exception as e:
@@ -482,7 +485,7 @@ def handle_slash_command(
             max_attachment_mib=config.max_attachment_mib,
         )
     if cmd == "/cron":
-        return _handle_cron(args, workspace=workspace, state_dir=state_dir)
+        return _handle_cron(args, workspace=workspace, state_dir=state_dir, tz=config.timezone)
 
     return f"Unknown command: {cmd}. Type /help for available commands."
 

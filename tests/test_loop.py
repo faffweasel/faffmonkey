@@ -3547,6 +3547,21 @@ class TestCronCommand:
         out = _handle_cron("history nope", workspace=workspace, state_dir=state_dir)
         assert "No history" in out
 
+    def test_cron_history_uses_configured_timezone(self, tmp_path: Path) -> None:
+        """Chat cron history renders stored UTC runs in the configured timezone."""
+        state_dir = tmp_path / "state"
+        _write_cron_log(state_dir, "morning", [{
+            "timestamp": "2026-11-22T06:00:00Z", "status": "success", "duration_ms": 12,
+        }])
+        config = _make_config(timezone=ZoneInfo("Asia/Ho_Chi_Minh"))
+
+        out = _slash_command(
+            "/cron history morning", config, lambda: None,
+            workspace=tmp_path, state_dir=state_dir,
+        )
+
+        assert out == "2026-11-22 13:00:00  success   12ms"
+
     def test_cron_rejects_bad_usage(self, tmp_path):
         from faffmonkey.runtime.loop import _handle_cron
         out = _handle_cron("history", workspace=tmp_path, state_dir=tmp_path)
