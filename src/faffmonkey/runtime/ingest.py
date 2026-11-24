@@ -143,13 +143,11 @@ def wrap_untrusted(content: str) -> str:
 
 def redact_injection_patterns(text: str) -> str:
     result = text
-    changed = False
     for pattern, _reason in _INJECTION_PATTERNS:
-        result, n = pattern.subn("[REDACTED: injection pattern detected]", result)
-        if n > 0:
-            changed = True
-    if not changed:
-        result = _to_ascii_skeleton(text)
+        result = pattern.sub("[REDACTED: injection pattern detected]", result)
+    skeleton = _to_ascii_skeleton(result)
+    if any(pattern.search(skeleton) for pattern, _reason in _INJECTION_PATTERNS):
+        result = skeleton
         for pattern, _reason in _INJECTION_PATTERNS:
             result = pattern.sub("[REDACTED: injection pattern detected]", result)
     return result
@@ -161,10 +159,11 @@ def flag_response(text: str, path: str, label: str) -> tuple[str, str | None]:
     hit, or the text unchanged and None. Every place that stores or
     delivers model output goes through here so the treatment cannot drift.
     """
-    hit = scan_patterns(strip_invisible(text), path)
+    cleaned = strip_invisible(text)
+    hit = scan_patterns(cleaned, path)
     if hit is None:
         return text, None
-    return f"[WARNING: {label} flagged: {hit}]\n{redact_injection_patterns(text)}", hit
+    return f"[WARNING: {label} flagged: {hit}]\n{redact_injection_patterns(cleaned)}", hit
 
 
 def ingest(content: str, path: str | None = None, *, label: str = "<unknown>") -> str:
