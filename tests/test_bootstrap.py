@@ -431,14 +431,15 @@ class TestReadLocation:
         assert _read_location(tmp_path) == ""
 
     @pytest.mark.parametrize("content", [
-        '{"lat": 0}', '{"current": {"lat": 21.028, "lng": 105.854}}',
-        '{"current": "Lisbon"}', '["Lisbon"]', 'not json',
-    ], ids=["no-current", "no-city", "invalid-current", "invalid-root", "invalid-json"])
+        b'{"lat": 0}', b'{"current": {"lat": 21.028, "lng": 105.854}}',
+        b'{"current": "Lisbon"}', b'["Lisbon"]', b'not json', b'\xff',
+    ], ids=["no-current", "no-city", "invalid-current", "invalid-root", "invalid-json", "invalid-utf8"])
     def test_invalid_or_incomplete_location_is_omitted(self, tmp_path, content):
         """Malformed location data and entries without a city add no location line."""
         config = tmp_path / "config"
         config.mkdir()
-        (config / "location.json").write_text(content)
+        path = config / "location.json"
+        path.write_bytes(content)
         assert _read_location(tmp_path) == ""
 
 
@@ -689,11 +690,15 @@ class TestLoadCarryOver:
         text = _load_carry_over(tmp_path)
         assert text == "Carry-over from previous sessions:\n- [2026-01-02T00:00:00+00:00] new"
 
-    def test_handles_corrupt_json(self, tmp_path):
+    @pytest.mark.parametrize("content", [b"not json", b"\xff"], ids=["invalid-json", "invalid-utf8"])
+    def test_handles_corrupt_json(self, tmp_path, caplog, content):
         queue_dir = tmp_path / "skills-data" / "carry-over"
         queue_dir.mkdir(parents=True)
-        (queue_dir / "queue.json").write_text("not json")
+        path = queue_dir / "queue.json"
+        path.write_bytes(content)
         assert _load_carry_over(tmp_path) == ""
+        assert path.read_bytes() == content
+        assert f"failed to read {path}:" in caplog.text
 
 
 class TestLoadPreconscious:
@@ -736,11 +741,14 @@ class TestLoadPreconscious:
         self._write_buffer(tmp_path, [{"description": "no scores"}])
         assert _load_preconscious(tmp_path) == ""
 
-    def test_handles_corrupt_json(self, tmp_path):
+    @pytest.mark.parametrize("content", [b"not json", b"\xff"], ids=["invalid-json", "invalid-utf8"])
+    def test_handles_corrupt_json(self, tmp_path, caplog, content):
         buffer_dir = tmp_path / "skills-data" / "preconscious"
         buffer_dir.mkdir(parents=True)
-        (buffer_dir / "buffer.json").write_text("not json")
+        path = buffer_dir / "buffer.json"
+        path.write_bytes(content)
         assert _load_preconscious(tmp_path) == ""
+        assert f"failed to read {path}:" in caplog.text
 
 
 class TestBootstrapPreconsciousInjection:

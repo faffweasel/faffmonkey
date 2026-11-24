@@ -308,7 +308,7 @@ def _locked_queue(workspace: Path):
                     yield None, queue_path
                     return
                 queue = json.loads(raw)
-            except (json.JSONDecodeError, OSError) as e:
+            except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
                 logger.warning("failed to read %s: %s", queue_path, e)
                 yield None, queue_path
                 return
@@ -372,7 +372,7 @@ def _load_preconscious(workspace: Path) -> str:
             logger.warning("preconscious buffer too large: %s", buffer_path)
             return ""
         data = json.loads(raw)
-    except (json.JSONDecodeError, OSError) as e:
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
         logger.warning("failed to read %s: %s", buffer_path, e)
         return ""
     items = data.get("items") if isinstance(data, dict) else None
@@ -439,7 +439,7 @@ def _read_location(workspace: Path) -> str:
                 "config/location.json: %s; the weather and aqi skills refuse it", problem,
             )
         return f"User's location: {city}" if city else ""
-    except (json.JSONDecodeError, OSError) as e:
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
         logger.warning("failed to read %s: %s", loc_path, e)
         return ""
 
