@@ -274,8 +274,8 @@ MUTATIONS: list[Mutation] = [
     Mutation(
         name="fetch-allows-private-addresses",
         path="src/faffmonkey/runtime/tools.py",
-        old="                if check_ip in net:\n",
-        new="                if False:\n",
+        old="            if not check_ip.is_global or check_ip.is_multicast:\n",
+        new="            if False:\n",
         why="web_fetch fetches from loopback, the LAN, the Docker host and cloud metadata addresses.",
     ),
     Mutation(

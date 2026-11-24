@@ -94,24 +94,6 @@ _GLOB_CHARS = frozenset('*?[')
 # Not a possible sha256, so it cannot collide with a real hash.
 _ABSENT = "absent"
 
-_BLOCKED_NETWORKS = [
-    ipaddress.ip_network("0.0.0.0/8"),
-    ipaddress.ip_network("10.0.0.0/8"),
-    ipaddress.ip_network("100.64.0.0/10"),
-    ipaddress.ip_network("127.0.0.0/8"),
-    ipaddress.ip_network("169.254.0.0/16"),
-    ipaddress.ip_network("172.16.0.0/12"),
-    ipaddress.ip_network("192.168.0.0/16"),
-    ipaddress.ip_network("198.18.0.0/15"),
-    ipaddress.ip_network("224.0.0.0/4"),
-    ipaddress.ip_network("240.0.0.0/4"),
-    ipaddress.ip_network("::1/128"),
-    ipaddress.ip_network("::/128"),
-    ipaddress.ip_network("fc00::/7"),
-    ipaddress.ip_network("fe80::/10"),
-    ipaddress.ip_network("ff00::/8"),
-]
-
 _BLOCKED_HOSTNAMES = frozenset({
     "localhost",
     "metadata.google.internal",
@@ -152,12 +134,14 @@ def _validate_fetch_url(url: str) -> tuple[str | None, list[str]]:
     for family, _, _, _, sockaddr in addrinfos:
         ip = ipaddress.ip_address(sockaddr[0])
         check_ips = [ip]
-        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-            check_ips.append(ip.ipv4_mapped)
+        if isinstance(ip, ipaddress.IPv6Address):
+            if ip.ipv4_mapped is not None:
+                check_ips.append(ip.ipv4_mapped)
+            elif ip in ipaddress.ip_network("64:ff9b::/96"):
+                check_ips.append(ipaddress.IPv4Address(ip.packed[-4:]))
         for check_ip in check_ips:
-            for net in _BLOCKED_NETWORKS:
-                if check_ip in net:
-                    return f"resolved IP {ip} is in blocked range {net}", []
+            if not check_ip.is_global or check_ip.is_multicast:
+                return f"resolved IP {sockaddr[0]} is blocked: not a public address", []
         resolved_ips.append(sockaddr[0])
 
     if not resolved_ips:

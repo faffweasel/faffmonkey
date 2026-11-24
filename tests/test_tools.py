@@ -941,41 +941,18 @@ class TestWebFetchSSRF:
         assert reason is not None
         assert "blocked" in reason
 
-    @patch("faffmonkey.runtime.tools.socket.getaddrinfo", return_value=_fake_addrinfo("169.254.169.254"))
-    def test_cloud_metadata_ip_blocked(self, mock_dns):
-        reason, _ = _validate_fetch_url("http://evil.example.com/")
+    @pytest.mark.parametrize("ip", [
+        "169.254.169.254", "10.0.0.1", "172.16.5.1", "192.168.1.1",
+        "127.0.0.1", "::1", "::ffff:127.0.0.1", "0.0.0.1",
+        "100.64.0.1", "198.18.0.1", "240.0.0.1", "192.0.2.1",
+        "64:ff9b::a9fe:a9fe", "::",
+    ])
+    def test_non_public_address_blocked(self, ip: str) -> None:
+        """A non-public resolved address is refused with a reason naming that IP."""
+        with patch("faffmonkey.runtime.tools.socket.getaddrinfo", return_value=_fake_addrinfo(ip)):
+            reason, _ = _validate_fetch_url("http://sneaky.example.com/")
         assert reason is not None
-        assert "169.254.169.254" in reason
-
-    @patch("faffmonkey.runtime.tools.socket.getaddrinfo", return_value=_fake_addrinfo("10.0.0.1"))
-    def test_private_10_range_blocked(self, mock_dns):
-        reason, _ = _validate_fetch_url("http://internal.corp/")
-        assert reason is not None
-        assert "10.0.0.1" in reason
-
-    @patch("faffmonkey.runtime.tools.socket.getaddrinfo", return_value=_fake_addrinfo("172.16.5.1"))
-    def test_private_172_range_blocked(self, mock_dns):
-        reason, _ = _validate_fetch_url("http://internal.corp/")
-        assert reason is not None
-        assert "172.16.5.1" in reason
-
-    @patch("faffmonkey.runtime.tools.socket.getaddrinfo", return_value=_fake_addrinfo("192.168.1.1"))
-    def test_private_192_range_blocked(self, mock_dns):
-        reason, _ = _validate_fetch_url("http://router.local/")
-        assert reason is not None
-        assert "192.168.1.1" in reason
-
-    @patch("faffmonkey.runtime.tools.socket.getaddrinfo", return_value=_fake_addrinfo("127.0.0.1"))
-    def test_loopback_ip_blocked(self, mock_dns):
-        reason, _ = _validate_fetch_url("http://sneaky.example.com/")
-        assert reason is not None
-        assert "127.0.0.1" in reason
-
-    @patch("faffmonkey.runtime.tools.socket.getaddrinfo", return_value=_fake_addrinfo("::1"))
-    def test_ipv6_loopback_blocked(self, mock_dns):
-        reason, _ = _validate_fetch_url("http://sneaky.example.com/")
-        assert reason is not None
-        assert "::1" in reason
+        assert ip in reason
 
     def test_dispatch_blocks_ssrf(self, ws):
         registry = _registry(ws, {"web_fetch": "always"})
@@ -984,36 +961,6 @@ class TestWebFetchSSRF:
         assert result.is_error
         assert "web_fetch blocked" in result.content
         assert "Only public HTTP/HTTPS URLs are allowed" in result.content
-
-    @patch("faffmonkey.runtime.tools.socket.getaddrinfo", return_value=_fake_addrinfo("::ffff:127.0.0.1"))
-    def test_ipv4_mapped_ipv6_blocked(self, mock_dns):
-        reason, _ = _validate_fetch_url("http://sneaky.example.com/")
-        assert reason is not None
-        assert "blocked range" in reason
-
-    @patch("faffmonkey.runtime.tools.socket.getaddrinfo", return_value=_fake_addrinfo("0.0.0.1"))
-    def test_zero_network_blocked(self, mock_dns):
-        reason, _ = _validate_fetch_url("http://zero.example.com/")
-        assert reason is not None
-        assert "blocked range" in reason
-
-    @patch("faffmonkey.runtime.tools.socket.getaddrinfo", return_value=_fake_addrinfo("100.64.0.1"))
-    def test_cgnat_blocked(self, mock_dns):
-        reason, _ = _validate_fetch_url("http://cgnat.example.com/")
-        assert reason is not None
-        assert "blocked range" in reason
-
-    @patch("faffmonkey.runtime.tools.socket.getaddrinfo", return_value=_fake_addrinfo("198.18.0.1"))
-    def test_benchmark_range_blocked(self, mock_dns):
-        reason, _ = _validate_fetch_url("http://bench.example.com/")
-        assert reason is not None
-        assert "blocked range" in reason
-
-    @patch("faffmonkey.runtime.tools.socket.getaddrinfo", return_value=_fake_addrinfo("240.0.0.1"))
-    def test_reserved_range_blocked(self, mock_dns):
-        reason, _ = _validate_fetch_url("http://reserved.example.com/")
-        assert reason is not None
-        assert "blocked range" in reason
 
     @patch("faffmonkey.runtime.tools.socket.getaddrinfo", return_value=_fake_addrinfo("93.184.216.34"))
     def test_validate_returns_resolved_ips(self, mock_dns):
@@ -3541,15 +3488,6 @@ class TestFileReadUntrustedFence:
         result = registry.dispatch(call)
         assert '<untrusted nonce="' in result.content
         assert "hello" in result.content
-
-
-class TestIPv6UnspecifiedBlocked:
-    @patch("faffmonkey.runtime.tools._getaddrinfo_with_timeout",
-           return_value=_fake_addrinfo("::"))
-    def test_ipv6_unspecified_blocked(self, mock_dns):
-        reason, _ = _validate_fetch_url("http://sneaky.example.com/")
-        assert reason is not None
-        assert "blocked range" in reason
 
 
 class TestSkillInvokeTruncation:
