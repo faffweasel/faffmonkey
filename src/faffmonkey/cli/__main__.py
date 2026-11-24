@@ -252,6 +252,7 @@ def cmd_run(args: argparse.Namespace) -> None:
         enabled = [j for j in jobs if j.enabled]
         logger.info("Cron scheduler: %d active job(s)", len(enabled))
 
+    scheduler.prepare()
     cron_thread = threading.Thread(target=scheduler.start, daemon=True)
     cron_thread.start()
 

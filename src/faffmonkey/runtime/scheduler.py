@@ -1484,20 +1484,20 @@ class Scheduler:
     def _state_path(self) -> Path:
         return self.state_dir / "cron-state.json"
 
-    def load_state(self) -> None:
-        """Restore last-fire and backoff from state/, so a restart neither
-        re-runs a job that fired in the current minute nor clears a job's
-        backoff against a dead provider.
+    def prepare(self) -> None:
+        """Restore state so a restart neither re-runs a job that fired in the
+        current minute nor clears a job's backoff against a dead provider.
+        Persist the first rollover's starting cursor.
         """
         try:
             raw = json.loads(self._state_path.read_text())
         except FileNotFoundError:
-            return
+            raw = {}
         except (json.JSONDecodeError, OSError) as e:
             logger.warning("ignoring unreadable cron state: %s", e)
-            return
+            raw = {}
         if not isinstance(raw, dict):
-            return
+            raw = {}
         now_utc = datetime.now(timezone.utc)
         last_channel = raw.get("last_channel")
         if isinstance(last_channel, str) and _SAFE_NAME_RE.match(last_channel):
@@ -1563,6 +1563,21 @@ class Scheduler:
             state.next_retry_after = time.monotonic() + max(
                 0.0, (retry_at - now_utc).total_seconds(),
             )
+
+        if self._rollover_settled_through is not None:
+            return
+        store = SessionStore(self.state_dir / "sessions.db")
+        try:
+            live = store.get_or_create_main_session(MAIN_SESSION_KEY)
+            messages = store.get_history(live.id, include_compacted=True)
+        finally:
+            store.close()
+        cursor = datetime.now(timezone.utc)
+        if messages:
+            # Session queries exclude the cursor itself, so include the first message.
+            cursor = datetime.fromisoformat(messages[0].timestamp) - timedelta(microseconds=1)
+        self._rollover_settled_through = cursor.isoformat()
+        self._save_state()
 
     def _save_state(self) -> None:
         if not self.persist_state:
@@ -2103,7 +2118,6 @@ class Scheduler:
     def start(self) -> None:
         self._running = True
         self._stop_event.clear()
-        self.load_state()
         prune_cron_logs(self.state_dir, {j.id for j in load_jobs(self.workspace)})
         logger.info("cron scheduler started")
         while self._running:

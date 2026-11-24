@@ -105,7 +105,7 @@ def main_session_chunks(
 
 def run_rollover(
     config: Config, resolve_provider: Callable[[ModelConfig], Provider],
-    workspace: Path, state_dir: Path, settled_through: str | None,
+    workspace: Path, state_dir: Path, settled_through: str,
     save_progress: Callable[[str], None], stop_event: Event, backup_dir: Path,
     warned_on: dict[str, date],
 ) -> None:
@@ -119,13 +119,7 @@ def run_rollover(
         try:
             live = store.get_or_create_main_session(MAIN_SESSION_KEY)
             budget = int(config.resolve_model("memory").context_window * 0.4)
-            initial_session = live.id if settled_through is None else None
-            if settled_through is None:
-                chunks = build_chunks(
-                    store.get_history(live.id, include_compacted=True), config.timezone, budget,
-                )
-            else:
-                chunks = main_session_chunks(store, settled_through, config.timezone, budget)
+            chunks = main_session_chunks(store, settled_through, config.timezone, budget)
             for chunk in chunks:
                 if stop_event.is_set():
                     raise RuntimeError("shutdown requested; rollover deferred")
@@ -133,7 +127,7 @@ def run_rollover(
                     raise RuntimeError(f"rollover chunk through {chunk.through} did not settle")
                 save_progress(chunk.through)
                 store.advance_daily_note_at(
-                    MAIN_SESSION_KEY, settled_through, chunk.through, session_id=initial_session,
+                    MAIN_SESSION_KEY, settled_through, chunk.through,
                 )
                 settled_through = chunk.through
             if stop_event.is_set():
@@ -172,8 +166,6 @@ def run_rollover(
             _maintain_issues(workspace, backup_dir, config.timezone, config.memory.closed_issue_days)
             if store.message_count(live.id, include_compacted=True):
                 _retire_main_session(store, MAIN_SESSION_KEY, live.id)
-            if settled_through is None:
-                save_progress(datetime.now(timezone.utc).isoformat())
             if config.memory.retain_days:
                 cutoff = (datetime.now(timezone.utc) - timedelta(days=config.memory.retain_days)).isoformat()
                 sessions, messages = store.delete_expired(cutoff)

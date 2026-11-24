@@ -368,20 +368,16 @@ class SessionStore:
         if not self._in_transaction:
             self._conn.commit()
 
-    def advance_daily_note_at(
-        self, channel_id: str, since: str | None, through: str,
-        *, session_id: str | None = None,
-    ) -> None:
+    def advance_daily_note_at(self, channel_id: str, since: str, through: str) -> None:
         """Mark a settled interval captured in its main sessions, without moving backwards."""
         self._conn.execute(
             "UPDATE sessions SET daily_note_at = ? "
             "WHERE channel_id = ? "
-            "AND (? IS NULL OR id = ?) "
             "AND (daily_note_at IS NULL OR daily_note_at < ?) "
             "AND id IN (SELECT session_id FROM messages "
-            "WHERE (? IS NULL OR timestamp > ?) AND timestamp <= ? "
+            "WHERE timestamp > ? AND timestamp <= ? "
             "AND role IN ('user', 'assistant') AND content IS NOT NULL AND content != '')",
-            (through, channel_id, session_id, session_id, through, since, since, through),
+            (through, channel_id, through, since, through),
         )
         if not self._in_transaction:
             self._conn.commit()

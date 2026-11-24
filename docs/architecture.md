@@ -362,22 +362,26 @@ conversation: if the main session is in use it fails with
 
 **Settlement.** Rollover reads the user and assistant text since the
 last settled chunk, compacted rows included, across live and retired
-main sessions. It splits that text at local midnight and at 40% of the
-`routing.memory` model's window, cutting a single message that is too
-big in the middle. Each chunk goes to the model with USER.md, the dated
-daily log, the person and project file names, and the operator's rules
-from `state/memory-rules.md`. The model can read MEMORY.md and memory/, edit existing MEMORY.md,
+main sessions. On first startup, the scheduler saves a starting cursor
+just before the live main session's first message, or at the current
+time if it is empty. The first rollover reads that live conversation in
+full and conversations retired after startup. Rollover splits that text at
+local midnight and at 40% of the `routing.memory` model's window,
+cutting a single message that is too big in the middle. Each chunk goes
+to the model with USER.md, the dated daily log, the person and project
+file names, and the operator's rules from `state/memory-rules.md`. The
+model can read MEMORY.md and memory/, edit existing MEMORY.md,
 `memory/issues.md` and person and project files by exact match, convert
 an old person or project file, and replace the chunk's daily log. The
 rules ask it to merge and correct the log under `memory.daily_log_kb` KB,
-read a file before changing it, and keep `## Current`
-true while adding dated changes to `## History`. A changed person or
-project file that MEMORY.md does not list gets a line in its
-`## Active projects` or `## Key people`. A write
-matching an injection pattern is stored with the match redacted and a
-`[WARNING: rollover write flagged: <reason>]` line. The model ends with
-`ROLLOVER_DONE`, within 25 model calls per chunk. Each finished chunk
-is saved at once, so a retry starts after the last finished chunk.
+read a file before changing it, and keep `## Current` true while adding
+dated changes to `## History`. A changed person or project file that
+MEMORY.md does not list gets a line in its `## Active projects` or
+`## Key people`. A write matching an injection pattern is stored with
+the match redacted and a `[WARNING: rollover write flagged: <reason>]`
+line. The model ends with `ROLLOVER_DONE`, within 25 model calls per
+chunk. Each finished chunk is saved at once, so a retry starts after the
+last finished chunk.
 
 **Person and project files** have a title, `## Current` for what is true
 now, then `## History` for older text and dated changes. The first time

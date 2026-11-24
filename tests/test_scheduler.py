@@ -1730,7 +1730,7 @@ class TestDeliverToLastChannel:
             state_dir=scheduler.state_dir, resolve_provider=scheduler.resolve_provider,
             channels=channels,
         )
-        restarted.load_state()
+        restarted.prepare()
         assert restarted._resolve_deliver_channel(self._job()) == "telegram"
 
     def test_falls_back_to_the_first_running_channel(self, tmp_path):
@@ -3260,7 +3260,7 @@ class TestFireDecision:
                 scheduler.config, scheduler.workspace, scheduler.state_dir,
                 scheduler.resolve_provider, {},
             )
-            restarted.load_state()
+            restarted.prepare()
             assert restarted.tick(late_tick + timedelta(minutes=1)) == []
 
     def test_every_minute_job_still_fires_at_the_top_of_the_hour(self, tmp_path):
@@ -3351,7 +3351,7 @@ class TestCronStatePersistence:
             assert len(first.tick(now)) == 1
 
         restarted = self._make(tmp_path)
-        restarted.load_state()
+        restarted.prepare()
         with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
             assert restarted.tick(now + timedelta(seconds=20)) == []
 
@@ -3362,14 +3362,14 @@ class TestCronStatePersistence:
             assert scheduler.run_job(job).status == "error"
 
         restarted = self._make(tmp_path)
-        restarted.load_state()
+        restarted.prepare()
         assert restarted._get_backoff("daily").failure_count == 1
         assert restarted._get_backoff("daily").is_backed_off()
 
     def test_unreadable_state_is_ignored(self, tmp_path):
         scheduler = self._make(tmp_path)
         (tmp_path / "state" / "cron-state.json").write_text("{not json")
-        scheduler.load_state()
+        scheduler.prepare()
         assert scheduler._last_fire == {}
 
 
@@ -3693,7 +3693,7 @@ class TestDeliveryFailureIsContained:
                 state_dir=scheduler.state_dir, resolve_provider=scheduler.resolve_provider,
                 channels=scheduler.channels,
             )
-            restarted.load_state()
+            restarted.prepare()
             provider.complete.return_value = CompletionResponse(text="fresh reminder", model="test")
             clock.return_value += 61
             assert restarted.tick(DAYTIME)[0].status == "success"
@@ -4108,7 +4108,7 @@ class TestNightlyRollover:
                 scheduler = Scheduler(
                     scheduler.config, scheduler.workspace, scheduler.state_dir, scheduler.resolve_provider, {},
                 )
-                scheduler.load_state()
+                scheduler.prepare()
                 assert scheduler._rollover_warned_on == (
                     {"MEMORY.md": datetime.fromisoformat(expected_date).date()} if expected_date else {}
                 )
@@ -4147,7 +4147,7 @@ class TestNightlyRollover:
         scheduler, _, store = self._make(tmp_path)
         try:
             scheduler._state_path.write_text(json.dumps({"jobs": {"rollover": {"warned_on": warned_on}}}))
-            scheduler.load_state()
+            scheduler.prepare()
             assert scheduler._rollover_warned_on == {}
         finally:
             store.close()
@@ -4180,6 +4180,7 @@ class TestNightlyRollover:
             store.append_message(live.id, "user", "Change Ana", timestamp="2026-10-19T20:00:00+00:00")
             with patch("faffmonkey.runtime.scheduler.datetime", wraps=datetime) as clock:
                 clock.now.return_value = datetime(2026, 10, 19, 21, 5, 12, tzinfo=timezone.utc)
+                scheduler.prepare()
                 assert scheduler.tick(self._time())[0].status == "error"
                 name = self._entry(scheduler)["backup"]
                 assert name == "memory-20261019T210512Z"
@@ -4189,7 +4190,7 @@ class TestNightlyRollover:
                 assert not (scheduler.workspace / log_path).exists()
 
                 restarted = Scheduler(scheduler.config, scheduler.workspace, scheduler.state_dir, scheduler.resolve_provider, {})
-                restarted.load_state()
+                restarted.prepare()
                 assert restarted._rollover_backup == name
                 restarted._get_backoff("rollover").next_retry_after = 0
                 clock.now.return_value = datetime(2026, 10, 20, 21, 5, 12, tzinfo=timezone.utc)
@@ -4239,6 +4240,7 @@ class TestNightlyRollover:
                 "faffmonkey.runtime.rollover.run_rollover", side_effect=run,
             ) as rollover:
                 clock.now.return_value = datetime(2026, 10, 19, 21, 5, 12, tzinfo=timezone.utc)
+                scheduler.prepare()
                 result = scheduler.tick(self._time())[0]
             rollover.assert_called_once()
             assert (result.status, result.error) == ("success", None)
@@ -4253,14 +4255,14 @@ class TestNightlyRollover:
         "memory-20261021T040012Z/child", "memory-20261021T040012Z\n",
         "memory-20261021T040012", "memory-２０２６１０２１T040012Z", 17, None,
     ])
-    def test_load_state_accepts_only_backup_directory_names(self, tmp_path, name):
+    def test_prepare_accepts_only_backup_directory_names(self, tmp_path, name):
         """Persisted backup names cannot redirect writes to another path."""
         scheduler, _, store = self._make(tmp_path)
         try:
             (scheduler.state_dir / "cron-state.json").write_text(json.dumps({
                 "jobs": {"rollover": {"pending": True, "backup": name}},
             }))
-            scheduler.load_state()
+            scheduler.prepare()
             expected = name if name == "memory-20261021T040012Z" else None
             assert scheduler._rollover_backup == expected
             assert not (scheduler.state_dir / "backups").exists()
@@ -4287,6 +4289,7 @@ class TestNightlyRollover:
             live = store.get_or_create_main_session(MAIN_SESSION_KEY)
             store.append_message(live.id, "user", "Change memory", timestamp="2026-10-19T20:00:00+00:00")
             with patch("shutil.copy2", side_effect=OSError("backup disk full")) as copy:
+                scheduler.prepare()
                 result = scheduler.tick(self._time())[0]
             assert (result.status, result.error) == ("error", "backup disk full")
             assert copy.call_count == 1
@@ -4294,7 +4297,7 @@ class TestNightlyRollover:
             assert len(provider.calls) == 1
             assert self._entry(scheduler)["pending"] is True
             assert "backup" in self._entry(scheduler)
-            assert "settled_through" not in self._entry(scheduler)
+            assert self._entry(scheduler)["settled_through"] == "2026-10-19T19:59:59.999999+00:00"
             assert store.get_or_create_main_session(MAIN_SESSION_KEY).id == live.id
         finally:
             store.close()
@@ -4306,12 +4309,13 @@ class TestNightlyRollover:
         minute = int(rollover_at[3:])
         try:
             scheduled = self._time(minute=minute)
+            scheduler.prepare()
             assert scheduler.tick(scheduled - timedelta(minutes=1)) == []
             fired = scheduler.tick(scheduled)
             assert [(r.job_id, r.status) for r in fired] == [("rollover", "success")]
             assert scheduler.tick(scheduled + timedelta(minutes=1)) == []
             restarted = Scheduler(scheduler.config, scheduler.workspace, scheduler.state_dir, scheduler.resolve_provider, {})
-            restarted.load_state()
+            restarted.prepare()
             assert restarted.tick(scheduled + timedelta(minutes=2)) == []
             assert len(restarted.tick(scheduled + timedelta(days=1))) == 1
             assert provider.calls == []
@@ -4320,61 +4324,106 @@ class TestNightlyRollover:
         finally:
             store.close()
 
-    @pytest.mark.parametrize("initial_role", [None, "tool"])
-    def test_empty_first_run_preserves_later_retired_conversation(self, tmp_path, initial_role):
-        """An initial run without conversation text still covers later retired sessions."""
-        scheduler, provider, store = self._make(tmp_path, [faux_response(text="ROLLOVER_DONE")])
-        baseline = "2026-10-19T21:05:00.123456+00:00"
-        try:
-            initial = store.get_or_create_main_session(MAIN_SESSION_KEY)
-            if initial_role is not None:
-                store.append_message(
-                    initial.id, initial_role, "Tool output", timestamp="2026-10-19T20:00:00+00:00",
-                )
-            with patch("faffmonkey.runtime.rollover.datetime", wraps=datetime) as clock:
-                clock.now.return_value = datetime.fromisoformat(baseline)
-                assert scheduler.tick(self._time())[0].status == "success"
-            assert provider.calls == []
-            assert self._entry(scheduler)["settled_through"] == baseline
+    @pytest.mark.parametrize(("initial_messages", "entry", "starting_cursor", "initial_text"), [
+        pytest.param([], {}, "2026-10-19T19:00:00.123456+00:00", "", id="empty"),
+        pytest.param([
+            ("2026-10-19T18:30:00.123456+00:00", "First live message"),
+            ("2026-10-19T18:31:00+00:00", "Second live message"),
+        ], {}, "2026-10-19T18:30:00.123455+00:00",
+            "[2026-10-20 01:30] user: First live message\n"
+            "[2026-10-20 01:31] user: Second live message\n", id="live"),
+        pytest.param([
+            ("2026-10-19T18:30:00.123456+00:00", "First live message"),
+        ], {"settled_through": "2026-10-19T18:15:00+00:00"}, "2026-10-19T18:15:00+00:00",
+            "[2026-10-20 01:30] user: First live message\n", id="existing-cursor"),
+    ])
+    def test_starting_cursor_reads_live_and_later_retired_conversations(
+        self, tmp_path, initial_messages, entry, starting_cursor, initial_text,
+    ):
+        """Startup reads the live conversation, compacted rows included, and later retirements, but nothing before its cursor."""
+        from faffmonkey.runtime.loop import AgentLoop
 
-            retired = store.get_or_create_main_session(MAIN_SESSION_KEY)
+        scheduler, provider, store = self._make(tmp_path, [faux_response(text="ROLLOVER_DONE")])
+        baseline = "2026-10-19T19:00:00.123456+00:00"
+        scheduler._state_path.write_text(json.dumps({"jobs": {"rollover": entry}}))
+        try:
+            old = store.get_or_create_main_session(MAIN_SESSION_KEY)
+            store.append_message(old.id, "user", "Already retired", timestamp="2026-10-19T18:00:00+00:00")
+            store.deactivate_session(old.id)
+            initial = store.get_or_create_main_session(MAIN_SESSION_KEY)
+            store.mark_compacted(initial.id, [
+                store.append_message(initial.id, "user", text, timestamp=stamp) for stamp, text in initial_messages
+            ])
+            with patch("faffmonkey.runtime.scheduler.datetime", wraps=datetime) as clock, patch.object(
+                scheduler, "tick", side_effect=scheduler.stop,
+            ) as tick:
+                clock.now.return_value = datetime.fromisoformat(baseline)
+                scheduler.prepare()
+                scheduler.start()
+            tick.assert_called_once()
+            assert provider.calls == []
+            assert self._entry(scheduler)["settled_through"] == starting_cursor
+            scheduler._stop_event.clear()
+
             store.append_message(
-                retired.id, "user", "Before new session", timestamp="2026-10-20T07:00:00+00:00",
+                initial.id, "user", "Before new session", timestamp="2026-10-19T19:30:00+00:00",
             )
-            store.deactivate_session(retired.id)
+            loop = AgentLoop(
+                scheduler.resolve_provider, scheduler.config, FakeChannel(),
+                db_path=scheduler.state_dir / "sessions.db", session_key=MAIN_SESSION_KEY,
+            )
+            try:
+                with main_session_lock(scheduler.state_dir):
+                    assert loop.handle_message("/new") == "Started a new session."
+            finally:
+                loop._store.close()
             live = store.get_or_create_main_session(MAIN_SESSION_KEY)
+            assert live.id != initial.id
             store.append_message(
-                live.id, "user", "After new session", timestamp="2026-10-20T09:00:00+00:00",
+                live.id, "user", "After new session", timestamp="2026-10-19T20:00:00+00:00",
             )
-            self._seed_logs(scheduler, "2026-10-20T07:00:00+00:00", "2026-10-20T09:00:00+00:00")
-            restarted = Scheduler(scheduler.config, scheduler.workspace, scheduler.state_dir, scheduler.resolve_provider, {})
-            restarted.load_state()
-            assert restarted.tick(self._time(day=21))[0].status == "success"
+            self._seed_logs(scheduler, "2026-10-19T20:00:00+00:00")
+            assert scheduler.tick(self._time())[0].status == "success"
             provider.assert_exhausted()
             assert len(provider.calls) == 1
-            text = provider.calls[0].messages[1].content
-            assert "Before new session" in text
-            assert "After new session" in text
-            assert text.index("Before new session") < text.index("After new session")
+            conversation = provider.calls[0].messages[1].content.split("\n\nCurrent log", 1)[0]
+            assert conversation == (
+                "Messages:\n" + initial_text
+                + "[2026-10-20 02:30] user: Before new session\n"
+                "[2026-10-20 03:00] user: After new session"
+            )
+            assert store.daily_note_at(old.id) is None
         finally:
             store.close()
 
-    def test_first_run_reads_only_live_session_including_compacted(self, tmp_path):
-        """The initial rollout does not replay retired conversations."""
-        scheduler, provider, store = self._make(tmp_path, [faux_response(text="ROLLOVER_DONE")])
+    def test_run_saves_rollover_cursor_before_starting_threads(self, tmp_path):
+        """Run persists the starting cursor before background work can retire a conversation."""
+        from argparse import Namespace
+
+        from faffmonkey.cli.__main__ import cmd_run
+
+        scheduler, _, store = self._make(tmp_path)
+        (scheduler.state_dir / "config.json").write_text(json.dumps({
+            "models": {"main": {
+                "provider": "ollama-local", "model": "test", "base_url": "http://localhost:11434/v1",
+            }},
+        }))
+        cursors = []
+
+        def start_thread():
+            cursors.append(self._entry(scheduler)["settled_through"])
+
         try:
-            retired = store.get_or_create_main_session(MAIN_SESSION_KEY)
-            store.append_message(retired.id, "user", "Retired secret", timestamp="2026-10-19T10:00:00+00:00")
-            store.deactivate_session(retired.id)
             live = store.get_or_create_main_session(MAIN_SESSION_KEY)
-            message = store.append_message(live.id, "user", "Live fact", timestamp="2026-10-19T11:00:00+00:00")
-            store.mark_compacted(live.id, [message])
-            self._seed_logs(scheduler, "2026-10-19T10:00:00+00:00", "2026-10-19T11:00:00+00:00")
-            assert scheduler.tick(self._time())[0].status == "success"
-            provider.assert_exhausted()
-            assert "Live fact" in provider.calls[0].messages[1].content
-            assert "Retired secret" not in provider.calls[0].messages[1].content
-            assert store.daily_note_at(retired.id) is None
+            store.append_message(live.id, "user", "Before startup", timestamp="2026-10-19T20:00:00+00:00")
+            with patch("faffmonkey.cli.__main__._build_channels", return_value=[("telegram", FakeChannel())]), patch(
+                "threading.Thread",
+            ) as thread, patch("signal.signal"):
+                thread.return_value.start.side_effect = start_thread
+                cmd_run(Namespace(
+                    state_dir=str(scheduler.state_dir), workspace_dir=str(scheduler.workspace), allow_overflow=False,
+                ))
+            assert cursors == ["2026-10-19T19:59:59.999999+00:00"] * 2
         finally:
             store.close()
 
@@ -4388,7 +4437,7 @@ class TestNightlyRollover:
 
         def settle(chunk, *args):
             restored = Scheduler(scheduler.config, scheduler.workspace, scheduler.state_dir, scheduler.resolve_provider, {})
-            restored.load_state()
+            restored.prepare()
             observed.append(restored._rollover_settled_through)
             if len(observed) == 2:
                 assert self._entry(scheduler)["settled_through"] == through[0]
@@ -4402,8 +4451,9 @@ class TestNightlyRollover:
                 store.append_message(live.id, "user", f"Day {i}", timestamp=stamp)
             self._seed_logs(scheduler, *through)
             with patch("faffmonkey.runtime.rollover.settle_chunk", side_effect=settle):
+                scheduler.prepare()
                 assert scheduler.tick(self._time())[0].status == "success"
-            assert observed == [None, through[0]]
+            assert observed == ["2026-10-18T19:59:59.999999+00:00", through[0]]
             assert self._entry(scheduler)["settled_through"] == through[1]
             assert store.daily_note_at(live.id) == through[1]
             new = store.get_or_create_main_session(MAIN_SESSION_KEY)
@@ -4472,6 +4522,7 @@ class TestNightlyRollover:
             }
             expected[path] = settled.encode()
 
+            scheduler.prepare()
             run, = scheduler.tick(self._time())
 
             assert (run.status, run.error) == ("error", f"rollover chunk through {second} did not settle")
@@ -4498,7 +4549,7 @@ class TestNightlyRollover:
 
             person.write_text(settled.replace("- Met Ana.\n", ""))
             restarted = Scheduler(scheduler.config, scheduler.workspace, scheduler.state_dir, scheduler.resolve_provider, {})
-            restarted.load_state()
+            restarted.prepare()
             assert restarted.tick(self._time(hour=12)) == []
             restarted._get_backoff("rollover").next_retry_after = 0
             assert restarted.tick(self._time(hour=12))[0].status == "success"
@@ -4544,6 +4595,7 @@ class TestNightlyRollover:
             store.append_message(live.id, "user", "Unsettled day", timestamp=second)
             self._seed_logs(scheduler, first, second)
             with patch("faffmonkey.runtime.rollover.settle_chunk", side_effect=settle):
+                scheduler.prepare()
                 run = scheduler.tick(self._time())[0]
             assert run.status == "error"
             assert attempts == ([first] if failure == "stop" else [first, second])
@@ -4552,7 +4604,7 @@ class TestNightlyRollover:
             assert store.get_or_create_main_session(MAIN_SESSION_KEY).id == live.id
             assert recent_cron_runs(scheduler.state_dir)[0].status == "error"
             restarted = Scheduler(scheduler.config, scheduler.workspace, scheduler.state_dir, scheduler.resolve_provider, {})
-            restarted.load_state()
+            restarted.prepare()
             assert restarted.tick(self._time(hour=12)) == []
             restarted._get_backoff("rollover").next_retry_after = 0
             assert restarted.tick(self._time(hour=12))[0].status == "success"
@@ -4574,12 +4626,13 @@ class TestNightlyRollover:
             store.append_message(live.id, "user", "Pending", timestamp="2026-10-19T20:00:00+00:00")
             self._seed_logs(scheduler, "2026-10-19T20:00:00+00:00")
             with patch("faffmonkey.runtime.rollover.SessionStore") as opened:
+                scheduler.prepare()
                 run = scheduler.tick(self._time())[0]
             assert run.status == "error"
             assert run.error == "main session in active use; rollover deferred"
             opened.assert_not_called()
             assert provider.calls == []
-            assert "settled_through" not in self._entry(scheduler)
+            assert self._entry(scheduler)["settled_through"] == "2026-10-19T19:59:59.999999+00:00"
             child.communicate("\n", timeout=5)
             scheduler._get_backoff("rollover").next_retry_after = 0
             assert scheduler.tick(self._time(hour=12))[0].status == "success"
@@ -4596,6 +4649,7 @@ class TestNightlyRollover:
             earlier = store.get_or_create_main_session(MAIN_SESSION_KEY)
             store.append_message(earlier.id, "user", "Baseline", timestamp="2026-10-18T20:00:00+00:00")
             self._seed_logs(scheduler, "2026-10-18T20:00:00+00:00")
+            scheduler.prepare()
             assert scheduler.tick(self._time(day=19))[0].status == "success"
             retired = store.get_or_create_main_session(MAIN_SESSION_KEY)
             store.append_message(retired.id, "user", "After midnight", timestamp="2026-10-19T17:30:00+00:00")
@@ -4628,6 +4682,7 @@ class TestNightlyRollover:
             for minute in (0, 1):
                 store.append_message(live.id, "user", "x" * 80, timestamp=f"2026-10-19T20:0{minute}:00+00:00")
             self._seed_logs(scheduler, "2026-10-19T20:00:00+00:00", "2026-10-19T20:01:00+00:00")
+            scheduler.prepare()
             assert scheduler.tick(self._time())[0].status == "success"
             provider.assert_exhausted()
             assert len(provider.calls) == 2
@@ -4651,6 +4706,7 @@ class TestNightlyRollover:
             store.append_message(live.id, "user", "Remember the conversation.", timestamp=stamp)
             self._seed_logs(scheduler, stamp)
 
+            scheduler.prepare()
             run, = scheduler.tick(self._time())
 
             preflight.assert_not_called()
@@ -4673,15 +4729,19 @@ class TestNightlyRollover:
         scheduler, provider, store = self._make(tmp_path)
         try:
             preflight.return_value = False
+            baseline = "2026-10-19T20:00:00.123456+00:00"
+            with patch("faffmonkey.runtime.scheduler.datetime", wraps=datetime) as clock:
+                clock.now.return_value = datetime.fromisoformat(baseline)
+                scheduler.prepare()
             run = scheduler.tick(self._time())[0]
             assert (run.status, run.error) == ("skipped", "preflight failed")
             preflight.assert_called_once_with("http://memory.invalid")
             assert self._entry(scheduler)["pending"] is True
-            assert "settled_through" not in self._entry(scheduler)
+            assert self._entry(scheduler)["settled_through"] == baseline
             backup = self._entry(scheduler)["backup"]
             assert not (scheduler.state_dir / "backups").exists()
             restarted = Scheduler(scheduler.config, scheduler.workspace, scheduler.state_dir, scheduler.resolve_provider, {})
-            restarted.load_state()
+            restarted.prepare()
             assert restarted._rollover_backup == backup
             assert restarted.tick(self._time(hour=12)) == []
             restarted._get_backoff("rollover").next_retry_after = 0
@@ -4700,6 +4760,7 @@ class TestNightlyRollover:
         """A missed window stays missed, and shutdown leaves a due fire unclaimed."""
         scheduler, _, store = self._make(tmp_path)
         try:
+            scheduler.prepare()
             assert scheduler.tick(self._time(hour=12)) == []
             scheduler._stop_event.set()
             assert scheduler.tick(self._time(day=21)) == []
@@ -4777,7 +4838,7 @@ class TestJobHealth:
             flag.unlink()
 
             restarted = self._make(tmp_path, jobs)
-            restarted.load_state()
+            restarted.prepare()
             for offset in (timedelta(minutes=1), timedelta(hours=23, minutes=59)):
                 restarted._get_backoff(job_id).next_retry_after = 0
                 assert restarted.tick(now + offset)[0].error == error
@@ -4790,7 +4851,7 @@ class TestJobHealth:
             flag.unlink()
 
             restarted = self._make(tmp_path, jobs)
-            restarted.load_state()
+            restarted.prepare()
             restarted._get_backoff(job_id).next_retry_after = 0
             assert restarted.tick(now + timedelta(hours=25))[0].error == error
             assert not flag.exists()
@@ -4983,7 +5044,7 @@ class TestJobHealth:
         assert not flag.exists()
         restarted = self._make(tmp_path, jobs)
         restarted.config.memory.rollover_at = scheduler.config.memory.rollover_at
-        restarted.load_state()
+        restarted.prepare()
         assert restarted.tick(self._time(day=21, minute=19)) == []
         assert not flag.exists()
 
@@ -5004,7 +5065,7 @@ class TestJobHealth:
         jobs_path.write_text(json.dumps([job]))
         assert scheduler.tick(self._time(day=21, minute=31)) == []
         scheduler = self._make(tmp_path, [job])
-        scheduler.load_state()
+        scheduler.prepare()
         assert scheduler.tick(self._time(day=21, minute=32)) == []
         assert not flag.exists()
 
@@ -5113,7 +5174,7 @@ class TestJobHealth:
         assert scheduler.tick(self._time(minute=31)) == []
         assert not flag.exists()
         restarted = self._make(tmp_path, [bad, good])
-        restarted.load_state()
+        restarted.prepare()
         assert restarted.tick(self._time(minute=32)) == []
         assert not flag.exists()
         bad["session"] = "also-bogus"
@@ -5126,7 +5187,7 @@ class TestJobHealth:
         assert restarted.tick(self._time(minute=34)) == []
         assert not flag.exists()
         recovered = self._make(tmp_path, [bad, good])
-        recovered.load_state()
+        recovered.prepare()
         assert recovered.tick(self._time(minute=35)) == []
         assert "also-bogus" in json.loads(flag.read_text())["text"]
 

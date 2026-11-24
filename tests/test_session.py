@@ -752,12 +752,7 @@ def test_retention_failure_rolls_back_all_deletions(store):
     assert store._conn.execute("SELECT active FROM sessions WHERE id = ?", (retired.id,)).fetchone()[0] == 0
 
 
-@pytest.mark.parametrize("since, live_only", [
-    ("2026-10-19T17:00:00+00:00", False),
-    ("2026-10-19T17:00:00+00:00", True),
-    (None, True),
-], ids=["incremental", "restricted", "initial"])
-def test_rollover_capture_markers_cover_only_chunk_sessions_without_regression(store, since, live_only):
+def test_rollover_capture_markers_cover_only_chunk_sessions_without_regression(store):
     """Settling advances participating main sessions, preserving newer capture markers."""
     before, through, after = [f"2026-10-19T{hour}:00:00+00:00" for hour in ("17", "18", "19")]
     retired = store.get_or_create_main_session("main")
@@ -783,11 +778,11 @@ def test_rollover_capture_markers_cover_only_chunk_sessions_without_regression(s
     store.append_message(live.id, "assistant", "Live", timestamp=through)
     store.set_daily_note_at(live.id, before)
 
-    store.advance_daily_note_at("main", since, through, session_id=live.id if live_only else None)
+    store.advance_daily_note_at("main", before, through)
 
     assert store.daily_note_at(newer.id) == after
     assert store.daily_note_at(live.id) == through
-    assert store.daily_note_at(retired.id) == (None if live_only else through)
+    assert store.daily_note_at(retired.id) == through
     assert store.daily_note_at(group.id) is None
     assert store.daily_note_at(outside.id) is None
     assert store.daily_note_at(nontext.id) is None

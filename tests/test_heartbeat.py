@@ -685,7 +685,7 @@ class TestRecentDeliveries:
             config=scheduler.config, workspace=scheduler.workspace, state_dir=scheduler.state_dir,
             resolve_provider=lambda _: next_provider, channels={"telegram": FakeChannel()},
         )
-        fresh.load_state()
+        fresh.prepare()
         assert _run(fresh, _job(), _fake_watchdog(["aqi (alert): 195"])).status == "success"
         request, = next_provider.calls
         sent = request.messages[-1].content
