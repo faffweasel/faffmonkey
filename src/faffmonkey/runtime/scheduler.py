@@ -754,6 +754,9 @@ def _complete_cron(
         label=f"cron job {job_id}",
         primary_retries=model_config.retries,
         primary_max_retry_wait=model_config.max_retry_wait,
+        on_fallback=lambda index: logger.warning(
+            "cron job %s: answered by fallback model %s", job_id, fallback_models[index].model,
+        ),
     )
 
 

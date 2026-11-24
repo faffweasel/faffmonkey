@@ -1164,6 +1164,9 @@ class ToolRegistry:
                 fallbacks,
                 primary_retries=model.retries,
                 primary_max_retry_wait=model.max_retry_wait,
+                on_fallback=lambda index: logger.warning(
+                    "image_view: answered by fallback model %s", self._config.fallback_models[index].model,
+                ),
             )
         except Exception as e:
             return ToolResult(id=call_id, content=f"image understanding error: {self._wrap_output(str(e))}", is_error=True)

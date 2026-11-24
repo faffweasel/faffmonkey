@@ -540,6 +540,7 @@ class AgentLoop:
         self.history: list[Message] = []
         self._turn_arrived_at: datetime | None = None
         self._turn_is_group = False
+        self._turn_fallback_model: str | None = None
         self._db_path = db_path
         self._state_dir = state_dir
         self._store: SessionStore | None = None
@@ -944,11 +945,16 @@ class AgentLoop:
                 fb_model.max_retry_wait,
             ))
 
+        def fallback_answered(index: int) -> None:
+            self._turn_fallback_model = self.config.fallback_models[index].model
+            logger.warning("answered by fallback model %s", self._turn_fallback_model)
+
         response = retry_with_fallback(
             lambda: provider_complete_with_timeout(provider, request, timeout),
             fallbacks,
             primary_retries=model_config.retries,
             primary_max_retry_wait=model_config.max_retry_wait,
+            on_fallback=fallback_answered,
         )
 
         usage = response.usage
@@ -1385,6 +1391,7 @@ class AgentLoop:
         while the others carry on, so Docker's restart policy never fires.
         """
         self._turn_attachments = []
+        self._turn_fallback_model = None
         arrived_at = msg.timestamp or datetime.now(timezone.utc)
         text, was_voice = self._resolve_inbound_text(msg)
         if text is not None and was_voice:
@@ -1443,6 +1450,15 @@ class AgentLoop:
                     ))
                 except Exception:
                     logger.exception("failed to send attachment notice on channel %s", self._channel_id)
+            return
+        if self._turn_fallback_model is not None:
+            try:
+                self.channel.send(OutboundMessage(
+                    text=redact(f"(answered by fallback model {self._turn_fallback_model})"),
+                    group_id=msg.group_id,
+                ))
+            except Exception:
+                logger.exception("failed to send fallback notice on channel %s", self._channel_id)
 
     def run(self) -> None:
         try:

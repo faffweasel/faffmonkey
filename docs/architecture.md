@@ -193,7 +193,10 @@ extra slots can be added and named by a job's `model`.
 
 **Retries.** Chat, image_view, rollover and cron calls retry a failed
 request, then try each of
-[`fallback_models`](configuration.md#fallback_models) in order. Daily
+[`fallback_models`](configuration.md#fallback_models) in order.
+A fallback answer is logged with its configured model name. When a
+fallback writes the reply to a Telegram, Discord or `faff chat` message,
+a one-line notice follows it. Daily
 capture and compaction make one call per route and fall back to their
 next route instead.
 

@@ -32,6 +32,7 @@ class TestRetryWithFallback:
                 sleep_fn=delays.append,
                 primary_retries=primary_retries,
                 primary_max_retry_wait=DEFAULT_MAX_RETRY_WAIT,
+                on_fallback=lambda _: None,
             )
         assert calls == (
             ["primary"] * (1 + primary_retries)
@@ -49,6 +50,7 @@ class TestRetryWithFallback:
             primary_retries=DEFAULT_RETRIES,
             primary_max_retry_wait=DEFAULT_MAX_RETRY_WAIT,
             sleep_fn=delays.append,
+            on_fallback=lambda _: None,
         )
         assert result == "ok"
         fallback.assert_not_called()
@@ -69,6 +71,7 @@ class TestRetryWithFallback:
             primary_retries=DEFAULT_RETRIES,
             primary_max_retry_wait=DEFAULT_MAX_RETRY_WAIT,
             sleep_fn=lambda _: None,
+            on_fallback=lambda _: None,
         )
         assert result == "recovered"
         assert len(calls) == 3
@@ -81,6 +84,7 @@ class TestRetryWithFallback:
             retry_with_fallback(
                 primary, [], primary_retries=7, primary_max_retry_wait=1,
                 sleep_fn=delays.append,
+                on_fallback=lambda _: None,
             )
         assert delays == [1, 2, 4, 8, 16, 30, 30]
         assert primary.call_count == 8
@@ -99,6 +103,7 @@ class TestRetryWithFallback:
         result = retry_with_fallback(
             primary, [], primary_retries=2, primary_max_retry_wait=cap,
             sleep_fn=events.append,
+            on_fallback=lambda _: None,
         )
         assert result == "ok"
         assert events == ["call", wait, "call", wait, "call"]
@@ -120,6 +125,7 @@ class TestRetryWithFallback:
             primary, [(fallback, DEFAULT_RETRIES, DEFAULT_MAX_RETRY_WAIT)],
             primary_retries=DEFAULT_RETRIES, primary_max_retry_wait=DEFAULT_MAX_RETRY_WAIT,
             sleep_fn=events.append,
+            on_fallback=lambda _: None,
         )
         assert result == "fallback-ok"
         assert events == ["primary", "fallback"]
@@ -146,6 +152,7 @@ class TestRetryWithFallback:
             [(fallback_a, DEFAULT_RETRIES, DEFAULT_MAX_RETRY_WAIT), (fallback_b, DEFAULT_RETRIES, DEFAULT_MAX_RETRY_WAIT)],
             primary_retries=0, primary_max_retry_wait=DEFAULT_MAX_RETRY_WAIT,
             sleep_fn=events.append,
+            on_fallback=lambda _: None,
         )
         assert result == "B-ok"
         assert events == ["primary", "fallback-a", "fallback-b"]
@@ -170,6 +177,7 @@ class TestRetryWithFallback:
                 primary_retries=DEFAULT_RETRIES,
                 primary_max_retry_wait=DEFAULT_MAX_RETRY_WAIT,
                 sleep_fn=lambda _: None,
+                on_fallback=lambda _: None,
             )
         assert str(last_error) in str(exc_info.value)
 
@@ -190,11 +198,13 @@ class TestRetryWithFallback:
                 primary_retries=DEFAULT_RETRIES,
                 primary_max_retry_wait=DEFAULT_MAX_RETRY_WAIT,
                 sleep_fn=lambda _: None,
+                on_fallback=lambda _: None,
             )
         assert str(last_error) in str(exc_info.value)
 
     def test_fallback_retries_before_giving_up(self):
         fallback_calls = []
+        answered = []
 
         def primary():
             raise RetryableError("fail")
@@ -207,13 +217,18 @@ class TestRetryWithFallback:
 
         result = retry_with_fallback(
             primary=primary,
-            fallbacks=[(fallback, DEFAULT_RETRIES, DEFAULT_MAX_RETRY_WAIT)],
+            fallbacks=[
+                (primary, 0, DEFAULT_MAX_RETRY_WAIT),
+                (fallback, DEFAULT_RETRIES, DEFAULT_MAX_RETRY_WAIT),
+            ],
             primary_retries=DEFAULT_RETRIES,
             primary_max_retry_wait=DEFAULT_MAX_RETRY_WAIT,
             sleep_fn=lambda _: None,
+            on_fallback=answered.append,
         )
         assert result == "fallback-recovered"
         assert len(fallback_calls) == 3
+        assert answered == [1]
 
     @pytest.mark.parametrize("wait", [121, float("inf")])
     def test_retry_after_over_default_cap_without_fallback_fails(self, wait: float) -> None:
@@ -224,6 +239,7 @@ class TestRetryWithFallback:
             retry_with_fallback(
                 primary, [], primary_retries=DEFAULT_RETRIES,
                 primary_max_retry_wait=DEFAULT_MAX_RETRY_WAIT, sleep_fn=delays.append,
+                on_fallback=lambda _: None,
             )
         primary.assert_called_once()
         assert delays == []
@@ -246,6 +262,7 @@ class TestRetryWithFallback:
             lambda: fail("primary", 600),
             [(lambda: fail("fallback-a", 60), 4, 30), (recover, 2, 600)],
             primary_retries=4, primary_max_retry_wait=90, sleep_fn=events.append,
+            on_fallback=lambda _: None,
         )
         assert result == "ok"
         assert events == ["primary", "fallback-a", "fallback-b", 600, "fallback-b", 600, "fallback-b"]
@@ -257,6 +274,7 @@ class TestRetryWithFallback:
         result = retry_with_fallback(
             primary, [], primary_retries=DEFAULT_RETRIES,
             primary_max_retry_wait=DEFAULT_MAX_RETRY_WAIT, sleep_fn=delays.append,
+            on_fallback=lambda _: None,
         )
         assert result == "ok"
         assert delays == [0.0]

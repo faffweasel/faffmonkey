@@ -106,6 +106,7 @@ def retry_with_fallback(
     *,
     primary_retries: int,
     primary_max_retry_wait: int,
+    on_fallback: Callable[[int], None],
 ) -> T:
     last_error: Exception
     try:
@@ -123,7 +124,7 @@ def retry_with_fallback(
         fb_label = f"{label}[fallback-{i}]"
         call, retries, max_retry_wait = fallback
         try:
-            return _attempt_with_retries(call, fb_label, retries, max_retry_wait, sleep_fn)
+            result = _attempt_with_retries(call, fb_label, retries, max_retry_wait, sleep_fn)
         except AuthError as e:
             last_error = e
             logger.warning("%s: auth error, skipping", fb_label)
@@ -132,5 +133,7 @@ def retry_with_fallback(
             last_error = e
             logger.warning("%s: exhausted retries", fb_label)
             continue
+        on_fallback(i)
+        return result
 
     raise RetryableError(f"{label}: all providers exhausted: {last_error}")

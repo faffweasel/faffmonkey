@@ -1605,6 +1605,45 @@ def test_fallback_uses_its_own_reminder_role(primary_role: str, fallback_role: s
     assert [m.content for m in loop.history] == ["Hello", "Done"]
 
 
+def test_fallback_notice_follows_reply_without_entering_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fallback notices follow the reply in its channel and group, outside persisted history."""
+    from tests.fakes import inbound
+
+    group_id = "room"
+    config = _make_config()
+    config.fallback_models = [dataclasses.replace(config.models["main"], model="fallback")]
+    primary = FauxProvider([faux_response("Primary answer")])
+    fallback = FauxProvider([faux_response("Done")])
+    channel = FakeChannel()
+    loop = AgentLoop(
+        resolve_provider=lambda model: fallback if model.model == "fallback" else primary,
+        config=config, channel=channel, db_path=tmp_path / "sessions.db",
+    )
+
+    def fail_primary(request: CompletionRequest) -> CompletionResponse:
+        raise AuthError("Unavailable")
+
+    try:
+        with monkeypatch.context() as failure:
+            failure.setattr(primary, "complete", fail_primary)
+            loop._turn(inbound("Hello", group_id=group_id))
+
+        notice = "(answered by fallback model fallback)"
+        assert channel.sent_text == ["Done", notice]
+        assert [message.group_id for message in channel.sent] == [group_id, group_id]
+        assert [message.content for message in loop.history] == ["Hello", "Done"]
+        assert [message.content for message in loop._store.get_history(loop._session_id)] == ["Hello", "Done"]
+        assert "answered by fallback model fallback" in caplog.messages
+
+        loop._turn(inbound("Again", group_id=group_id))
+
+        assert channel.sent_text == ["Done", notice, "Primary answer"]
+    finally:
+        loop._store.close()
+
+
 @pytest.mark.parametrize("role", ["user", "system"])
 def test_reminder_refreshes_with_bootstrap_each_turn(tmp_path: Path, role: str) -> None:
     """Edits, removals and trust rejection refresh the prompt and reminder together."""

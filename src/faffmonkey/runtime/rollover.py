@@ -643,6 +643,9 @@ def settle_chunk(
                 label="rollover",
                 primary_retries=model.retries,
                 primary_max_retry_wait=model.max_retry_wait,
+                on_fallback=lambda index: logger.warning(
+                    "rollover: answered by fallback model %s", config.fallback_models[index].model,
+                ),
             )
         except Exception:
             logger.exception("rollover provider failed for %s", chunk.date)
