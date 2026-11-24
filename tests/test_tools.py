@@ -3189,6 +3189,61 @@ class TestAdvertisedSchemas:
 
 
 class TestSafeWriteText:
+    def test_failed_overwrites_leave_original_intact(self, ws):
+        """Partial writes and read-only refusals preserve the file and leave no temporary files."""
+        path = ws / "note.txt"
+        path.write_text("original\n")
+        reg = _registry(ws, {"file_write": "always"}, wrap=False)
+        call = ToolCall(id="t1", name="file_write", arguments={
+            "path": "note.txt", "content": "replacement\n",
+        })
+        fdopen = os.fdopen
+        partial_writes = []
+
+        @contextmanager
+        def failing_fdopen(fd, mode):
+            with fdopen(fd, mode) as stream:
+                write = stream.write
+
+                def fail_midway(content):
+                    partial_writes.append(write(content[:4]))
+                    stream.flush()
+                    raise OSError("disk full during write")
+
+                with patch.object(stream, "write", side_effect=fail_midway):
+                    yield stream
+
+        with patch("faffmonkey.runtime.tools.os.fdopen", side_effect=failing_fdopen):
+            result = reg.dispatch(call)
+        assert partial_writes == [4]
+        assert result.is_error
+        assert "write error: disk full during write" in result.content
+        assert path.read_text() == "original\n"
+        assert list(ws.iterdir()) == [path]
+
+        path.chmod(0o444)
+        result = reg.dispatch(call)
+        assert result.is_error
+        assert "write error:" in result.content
+        assert path.read_text() == "original\n"
+        assert stat.S_IMODE(path.stat().st_mode) == 0o444
+        assert list(ws.iterdir()) == [path]
+
+    def test_new_file_follows_umask_and_overwrite_keeps_mode(self, ws):
+        """A written file is created under the umask; an overwrite keeps the file's own mode."""
+        path = ws / "note.txt"
+        reg = _registry(ws, {"file_write": "always"}, wrap=False)
+        call = ToolCall(id="t1", name="file_write", arguments={"path": "note.txt", "content": "x\n"})
+        previous = os.umask(0o077)
+        try:
+            assert not reg.dispatch(call).is_error
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
+            path.chmod(0o640)
+            assert not reg.dispatch(call).is_error
+            assert stat.S_IMODE(path.stat().st_mode) == 0o640
+        finally:
+            os.umask(previous)
+
     def test_raises_on_symlink(self, tmp_path):
         target = tmp_path / "target.txt"
         target.write_text("original")

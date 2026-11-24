@@ -681,18 +681,44 @@ def _getaddrinfo_with_timeout(hostname: str, port: int, timeout: float = DNS_TIM
 
 
 def _safe_write_text(path: Path, content: str, append: bool = False) -> None:
-    """Write using O_NOFOLLOW so the open itself fails if path is a symlink."""
-    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | (os.O_APPEND if append else os.O_TRUNC)
+    """Overwrite atomically, or append in place with O_APPEND; refuse symlinks."""
+    if not append:
+        _safe_write_bytes(path, content.encode("utf-8"))
+        return
+    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_APPEND
     fd = os.open(str(path), flags, 0o644)
     with os.fdopen(fd, 'w') as f:
         f.write(content)
 
 
 def _safe_write_bytes(path: Path, content: bytes) -> None:
-    """Write raw bytes using O_NOFOLLOW to refuse a symlink at open time."""
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_TRUNC, 0o644)
-    with os.fdopen(fd, 'wb') as f:
-        f.write(content)
+    """Atomically replace from a same-directory temporary file, preserving mode.
+
+    Refuse unwritable targets and symlinks. A new file is created 0o644
+    under the process umask, as an append creates it.
+    """
+    try:
+        target_fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        mode = None
+    else:
+        try:
+            mode = stat.S_IMODE(os.fstat(target_fd).st_mode)
+        finally:
+            os.close(target_fd)
+
+    temporary = path.with_name(f"tmp{os.urandom(8).hex()}")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(content)
+        if mode is not None:
+            temporary.chmod(mode)
+        if path.is_symlink():
+            raise OSError("refusing to overwrite a symlink")
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _ignore_symlinks(directory: str, names: list[str]) -> list[str]:
