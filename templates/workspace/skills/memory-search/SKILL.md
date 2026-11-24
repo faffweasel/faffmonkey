@@ -17,7 +17,7 @@ timeout: 300
 | "What did we decide about..." | **memory-search** |
 | "When did I mention..." | **memory-search** |
 
-Do not use when you already know the file path (file_read) or need a literal text lookup (file_search with `regex: false`, matching substrings case-insensitively). To search a known file, set `path` to its parent directory and `glob` to its filename. For the user's documents, use document-search; this skill covers memory files.
+Do not use when you already know the file path (file_read) or need a literal text lookup (file_search, matching substrings case-insensitively). To search a known file, set `path` to its parent directory and `glob` to its filename. For the user's documents, use document-search; this skill covers memory files.
 
 ## Actions
 

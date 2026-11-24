@@ -403,14 +403,13 @@ TOOL_SCHEMAS: list[dict] = [
         "type": "function",
         "function": {
             "name": "file_search",
-            "description": "Search workspace files for a pattern, recursively. Returns path:line: text for each match, case-insensitive. Use instead of grep or find.",
+            "description": "Search workspace files recursively for a literal, case-insensitive substring. Returns path:line: text for each match. For regular expressions, use shell_exec with grep -E.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "pattern": {"type": "string", "description": "Text to find. A literal substring unless regex is true."},
+                    "pattern": {"type": "string", "description": "Substring to find."},
                     "path": {"type": "string", "description": "Directory to search, relative to the workspace root.", "default": "."},
                     "glob": {"type": "string", "description": "Only search files whose name matches, e.g. *.md.", "default": ""},
-                    "regex": {"type": "boolean", "description": "Treat pattern as a regular expression.", "default": False},
                     "max_results": {"type": "integer", "description": "Maximum matches to return.", "default": _MAX_SEARCH_RESULTS},
                 },
                 "required": ["pattern"],
@@ -1693,9 +1692,6 @@ class ToolRegistry:
         glob = args.get("glob", "")
         if not isinstance(glob, str):
             return ToolResult(id=call_id, content="'glob' must be a string", is_error=True)
-        use_regex = args.get("regex", False)
-        if not isinstance(use_regex, bool):
-            return ToolResult(id=call_id, content="'regex' must be a boolean", is_error=True)
         max_results = args.get("max_results", _MAX_SEARCH_RESULTS)
         if not isinstance(max_results, int) or isinstance(max_results, bool) or max_results < 1:
             return ToolResult(id=call_id, content="'max_results' must be a positive integer", is_error=True)
@@ -1707,15 +1703,7 @@ class ToolRegistry:
         if not resolved.is_dir():
             return ToolResult(id=call_id, content=f"not a directory: {self._wrap_output(path_str)}", is_error=True)
 
-        if use_regex:
-            try:
-                matcher = re.compile(pattern, re.IGNORECASE)
-            except re.error as e:
-                return ToolResult(id=call_id, content=f"invalid regex: {self._wrap_output(str(e))}", is_error=True)
-            matches = matcher.search
-        else:
-            needle = pattern.casefold()
-            matches = lambda line: needle in line.casefold()
+        needle = pattern.casefold()
 
         root = self._workspace.resolve()
         hits: list[str] = []
@@ -1747,7 +1735,7 @@ class ToolRegistry:
                     continue
                 rel = str(file_path.relative_to(root))
                 for lineno, line in enumerate(raw.decode("utf-8", errors="replace").splitlines(), 1):
-                    if matches(line):
+                    if needle in line.casefold():
                         hits.append(f"{rel}:{lineno}: {line.strip()[:_MAX_SEARCH_LINE_CHARS]}")
                         if len(hits) >= max_results:
                             break

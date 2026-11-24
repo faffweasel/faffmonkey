@@ -4174,18 +4174,24 @@ class TestFileSearch:
         r = _call(registry, "file_search", pattern="word", path="documents")
         assert r.content.splitlines() == ["documents/notes.txt:1: word count"]
 
-    def test_regex_and_invalid_regex(self, ws):
-        registry = self._populated(ws)
-        r = _call(registry, "file_search", pattern=r"^met\s+\w+\.$", regex=True)
-        assert r.content.splitlines() == ["memory/daily/2026-08-27.md:1: Met Sam."]
-        r = _call(registry, "file_search", pattern="(", regex=True)
-        assert r.is_error and "invalid regex" in r.content
+    def test_regex_argument_matches_literal_promptly(self, ws: Path) -> None:
+        """An explicit regex argument still searches literally without backtracking."""
+        pattern = r"(\w+\s?)+$"
+        (ws / "long.txt").write_text("a" * 10000 + "!\n" + pattern + "\n")
+        registry = _registry(ws, _FILE_TOOLS, wrap=False)
 
-    def test_literal_pattern_with_regex_characters(self, ws):
-        registry = self._populated(ws)
-        (ws / "documents" / "q.md").write_text("what (really)?\n")
-        r = _call(registry, "file_search", pattern="(really)?")
-        assert r.content.splitlines() == ["documents/q.md:1: what (really)?"]
+        def timed_out(signum: int, frame: object) -> None:
+            pytest.fail("file_search did not return promptly")
+
+        previous_handler = signal.signal(signal.SIGALRM, timed_out)
+        try:
+            signal.setitimer(signal.ITIMER_REAL, 2)
+            result = _call(registry, "file_search", pattern=pattern, regex=True)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous_handler)
+        assert not result.is_error
+        assert result.content == f"long.txt:2: {pattern}"
 
     def test_no_matches_reports_files_searched(self, ws):
         r = _call(self._populated(ws), "file_search", pattern="zzz")
