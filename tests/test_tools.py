@@ -901,16 +901,11 @@ class TestPostWriteLint:
         assert result is not None
         assert "tab" in result.lower()
 
-    def test_yaml_unclosed_frontmatter(self, tmp_path):
-        f = tmp_path / "bad.yml"
-        f.write_text("---\ntitle: test\nno closing\n")
-        result = lint_file(f)
-        assert result is not None
-        assert "unclosed" in result.lower()
-
     def test_yaml_good(self, tmp_path):
         f = tmp_path / "good.yaml"
         f.write_text("---\ntitle: test\n---\ncontent here\n")
+        assert lint_file(f) is None
+        f.write_text("---\nname: value\n")
         assert lint_file(f) is None
 
 

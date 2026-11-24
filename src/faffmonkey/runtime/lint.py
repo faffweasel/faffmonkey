@@ -47,10 +47,6 @@ def _lint_yaml(path: Path) -> str | None:
     text = path.read_text()
     if not text.strip():
         return None
-    if text.startswith("---"):
-        end = text.find("\n---", 3)
-        if end == -1 and text.count("---") == 1:
-            return "yaml error: unclosed frontmatter (missing closing ---)"
     for i, line in enumerate(text.splitlines(), 1):
         stripped = line.lstrip()
         if stripped and not stripped.startswith("#"):
