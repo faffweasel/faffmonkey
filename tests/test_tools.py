@@ -2134,6 +2134,22 @@ class TestFileEdit:
         raw = (ws / "dos.txt").read_bytes()
         assert raw == b"hi world\r\ngoodbye world\r\n"
 
+    def test_invalid_utf8_refused_without_changing_bytes(self, ws: Path) -> None:
+        """Editing a file that is not valid UTF-8 refuses it without changing bytes."""
+        path = ws / "invalid.txt"
+        original = b"\xffKEEP\nalpha\n"
+        path.write_bytes(original)
+        reg = _registry(ws, {"file_edit": "always"})
+        call = ToolCall(id="t1", name="file_edit", arguments={
+            "path": "invalid.txt",
+            "edits": [{"old_text": "alpha", "new_text": "beta"}],
+        })
+        result = reg.dispatch(call)
+        assert result.is_error
+        assert "not valid UTF-8" in result.content
+        assert "invalid.txt" in result.content
+        assert path.read_bytes() == original
+
     def test_unified_diff_in_output(self, ws):
         (ws / "diff.txt").write_text("line one\nline two\nline three\n")
         reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])

@@ -1821,8 +1821,15 @@ class ToolRegistry:
         except OSError as e:
             return ToolResult(id=call_id, content=f"read error: {e}", is_error=True)
 
+        try:
+            content = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return ToolResult(
+                id=call_id,
+                content=f"file is not valid UTF-8: {self._wrap_output(path_str)}",
+                is_error=True,
+            )
         original_ending = _detect_line_ending(raw)
-        content = raw.decode("utf-8", errors="replace")
         normalised = content.replace("\r\n", "\n").replace("\r", "\n")
 
         located: list[tuple[int, int, str]] = []
