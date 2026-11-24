@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import re
@@ -2038,17 +2039,24 @@ def test_rollover_failed_chunk_defers_all_cleanup_until_retry(rollover_workspace
     provider.assert_exhausted()
 
 
-@pytest.mark.parametrize("operation", ["stat", "backup", "write", "refresh"])
+@pytest.mark.parametrize(("operation", "filename", "original", "cleaned"), [
+    (operation, "MEMORY.md",
+     b"## Active projects\r\n- memory/projects/missing.md\r\n", b"## Active projects\r\n")
+    for operation in ("stat", "backup", "write", "refresh")
+] + [
+    ("write", "memory/issues.md",
+     b"# Issues\r\n- expired | failure | fixed 2000-01-01 | 1 | 2000-01-01 | 2000-01-01 | Closed\r\n",
+     b"# Issues\r\n"),
+], ids=["stat", "backup", "write-memory", "refresh", "write-issues"])
 def test_rollover_cleanup_io_failure_preserves_settlement_for_retry(
-    rollover_workspace, rollover_config, operation,
+    rollover_workspace, rollover_config, operation, filename, original, cleaned,
 ):
     """Cleanup I/O errors prevent retirement while settled chunks need no second model call."""
     workspace, state, store, live = rollover_workspace
     stamp = "2026-10-19T09:00:00+00:00"
     store.append_message(live.id, "user", "Nothing new", timestamp=stamp)
     _seed_log(workspace, stamp[:10])
-    index = workspace / "MEMORY.md"
-    original = b"## Active projects\r\n- memory/projects/missing.md\r\n"
+    index = workspace / filename
     index.write_bytes(original)
     provider = FauxProvider([faux_response(text="ROLLOVER_DONE")])
     backup = state / "backups/memory-test"
@@ -2063,21 +2071,39 @@ def test_rollover_cleanup_io_failure_preserves_settlement_for_retry(
 
         failure = patch.object(Path, "stat", fail_stat)
     elif operation == "write":
-        failure = patch.object(Path, "write_bytes", side_effect=OSError("cleanup failed"))
+        open_file = io.open
+        partial_writes = []
+
+        def failing_open(file, mode="r", *args, **kwargs):
+            stream = open_file(file, mode, *args, **kwargs)
+            if mode == "wb":
+                write = stream.write
+
+                def fail_midway(content):
+                    partial_writes.append(write(content[:4]))
+                    stream.flush()
+                    raise OSError("cleanup failed")
+
+                stream.write = fail_midway
+            return stream
+
+        failure = patch("io.open", side_effect=failing_open)
     else:
         name = "backup_memory_file" if operation == "backup" else "refresh_memory_index"
         failure = patch(f"faffmonkey.runtime.rollover.{name}", side_effect=OSError("cleanup failed"))
     with failure, pytest.raises(OSError, match="cleanup failed"):
         run_rollover(rollover_config, lambda _: provider, workspace, state, None, progress.append, Event(), backup, {})
+    if operation == "write":
+        assert partial_writes == [4]
     assert progress == [stamp]
     assert store.get_or_create_main_session(MAIN_SESSION_KEY).id == live.id
     if operation != "refresh":
         assert index.read_bytes() == original
     run_rollover(rollover_config, lambda _: provider, workspace, state, progress[-1], progress.append, Event(), backup, {})
-    assert index.read_bytes() == b"## Active projects\r\n"
+    assert index.read_bytes() == cleaned
     assert progress == [stamp]
     assert store.get_or_create_main_session(MAIN_SESSION_KEY).id != live.id
-    assert (backup / "MEMORY.md").read_bytes() == original
+    assert (backup / filename).read_bytes() == original
     provider.assert_exhausted()
 
 

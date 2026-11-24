@@ -18,7 +18,7 @@ from faffmonkey.runtime.retry import provider_complete_with_timeout, retry_with_
 from faffmonkey.runtime.scheduler import MEMORY_BACKUP_PATTERN, _retire_main_session, main_session_lock, write_trigger
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 from faffmonkey.runtime.tokens import count_tokens, cut_to_budget
-from faffmonkey.runtime.tools import ToolRegistry, validate_workspace_path
+from faffmonkey.runtime.tools import ToolRegistry, _safe_write_bytes, validate_workspace_path
 from faffmonkey.seams.provider import Provider
 from faffmonkey.types import CompletionRequest, CompletionResponse, Message, ToolCall, ToolResult
 
@@ -425,7 +425,7 @@ def _maintain_issues(workspace: Path, backup_dir: Path, tz: ZoneInfo, closed_iss
     content = "".join(kept)
     if content != original:
         backup_memory_file(backup_dir, workspace, _ISSUES_PATH)
-        path.write_bytes(content.encode("utf-8"))
+        _safe_write_bytes(path, content.encode("utf-8"))
         refresh_memory_index(workspace, str(tz))
     backup = backup_dir / _ISSUES_PATH
     created = backup_dir / "created.txt"
@@ -490,7 +490,7 @@ def _maintain_memory_lists(workspace: Path, backup_dir: Path, tz: str, list_clea
     content = "".join(kept)
     if content != original:
         backup_memory_file(backup_dir, workspace, "MEMORY.md")
-        path.write_bytes(content.encode("utf-8"))
+        _safe_write_bytes(path, content.encode("utf-8"))
         refresh_memory_index(workspace, tz)
 
 
