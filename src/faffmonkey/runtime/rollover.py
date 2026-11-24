@@ -114,6 +114,7 @@ def run_rollover(
     if not lock.acquire(blocking=False):
         raise RuntimeError("main session in active use; rollover deferred")
     try:
+        _recover_chunk(workspace, state_dir)
         store = SessionStore(state_dir / "sessions.db")
         try:
             live = store.get_or_create_main_session(MAIN_SESSION_KEY)
@@ -244,8 +245,10 @@ def _allowed_path(path: object, edit: bool) -> bool:
     )
 
 
-def backup_memory_file(backup_dir: Path, workspace: Path, relative_path: str) -> None:
-    """Preserve a validated workspace path once per fire, before attempting a write."""
+def backup_memory_file(
+    backup_dir: Path, workspace: Path, relative_path: str, *, atomic: bool = False,
+) -> None:
+    """Preserve a validated workspace path once in this directory before a write."""
     destination = backup_dir / relative_path
     created = backup_dir / "created.txt"
     if destination.exists():
@@ -255,11 +258,42 @@ def backup_memory_file(backup_dir: Path, workspace: Path, relative_path: str) ->
     source = workspace / relative_path
     if source.exists():
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, destination)
+        if atomic:
+            pending = destination.with_suffix(".copy")
+            shutil.copy2(source, pending)
+            pending.replace(destination)
+        else:
+            shutil.copy2(source, destination)
     else:
         backup_dir.mkdir(parents=True, exist_ok=True)
         with created.open("a") as manifest:
             manifest.write(f"{relative_path}\n")
+
+
+def _restore_chunk_files(workspace: Path, working_dir: Path) -> None:
+    created = working_dir / "created.txt"
+    new_files = set(created.read_text(encoding="utf-8").splitlines()) if created.exists() else set()
+    paths = {
+        path.relative_to(working_dir).as_posix() for path in working_dir.rglob("*.md")
+        if path.is_file()
+    } | new_files
+    for path in sorted(paths):
+        target = validate_workspace_path(workspace, path)
+        if target is None:
+            raise ValueError(f"rollover restore path rejected: {path}")
+        working_copy = working_dir / path
+        if working_copy.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(working_copy, target)
+        elif path in new_files:
+            target.unlink(missing_ok=True)
+
+
+def _recover_chunk(workspace: Path, state_dir: Path) -> None:
+    directory = state_dir / "rollover"
+    _restore_chunk_files(workspace, directory / "working")
+    if directory.exists():
+        shutil.rmtree(directory)
 
 
 def _history_lines(lines: list[str]) -> list[str]:
@@ -289,13 +323,13 @@ def _log_body_size(text: str) -> int:
 
 
 def _check_memory_files(
-    workspace: Path, backup_dir: Path, changed: set[str], log_path: str,
+    workspace: Path, working_dir: Path, changed: set[str], log_path: str,
 ) -> list[_CheckFailure]:
     failures: list[_CheckFailure] = []
     for path in sorted(changed):
         if not path.startswith(("memory/people/", "memory/projects/")):
             continue
-        backup = backup_dir / path
+        backup = working_dir / path
         if not backup.is_file():
             continue
         original = backup.read_bytes().decode("utf-8")
@@ -329,8 +363,8 @@ def _check_memory_files(
         failures.append(_CheckFailure("log", log_path, "log does not exist"))
         return failures
     size = _log_body_size(log.read_text(encoding="utf-8"))
-    backup = backup_dir / log_path
-    created = backup_dir / "created.txt"
+    backup = working_dir / log_path
+    created = working_dir / "created.txt"
     if backup.is_file():
         before_size = _log_body_size(backup.read_text(encoding="utf-8"))
     elif created.exists() and log_path in created.read_text(encoding="utf-8").splitlines():
@@ -343,7 +377,7 @@ def _check_memory_files(
         failures.append(_CheckFailure(
             "log", log_path,
             f"log body is {size} UTF-8 bytes, below {MIN_LOG_BODY_RATIO:.0%} "
-            f"of {before_size} bytes before the fire",
+            f"of {before_size} bytes before the chunk",
         ))
     return failures
 
@@ -462,6 +496,7 @@ def _maintain_memory_lists(workspace: Path, backup_dir: Path, tz: str, list_clea
 
 def _run_tool(
     call: ToolCall, registry: ToolRegistry, workspace: Path, log_path: str, backup_dir: Path,
+    working_dir: Path,
 ) -> tuple[ToolResult, str | None]:
     if not isinstance(call.arguments, dict):
         return ToolResult(call.id, "arguments must be a JSON object", is_error=True), None
@@ -539,6 +574,7 @@ def _run_tool(
         args = args | {"edits": edits}
     if tool == "file_write" or (tool == "file_edit" and resolved.is_file()):
         backup_memory_file(backup_dir, workspace, relative)
+        backup_memory_file(working_dir, workspace, relative, atomic=True)
     try:
         result = registry.dispatch(ToolCall(call.id, tool, args))
         if not result.is_error and tool != "file_read" and resolved.read_bytes() != before:
@@ -552,7 +588,8 @@ def settle_chunk(
     chunk: Chunk, workspace: Path, resolve_provider: Callable[[ModelConfig], Provider],
     config: Config, backup_dir: Path, state_dir: Path,
 ) -> set[str] | None:
-    """Settle one dated chunk, retaining partial writes if it cannot finish."""
+    """Settle one dated chunk, restoring its files if it cannot finish."""
+    working_dir = state_dir / "rollover/working"
     registry = ToolRegistry(
         workspace, {"file_read": "always", "file_edit": "always", "file_write": "always"},
         shell_preapproved=[], tz=str(config.timezone),
@@ -603,6 +640,7 @@ def settle_chunk(
     log_path = f"memory/daily/{chunk.date}.md"
     log, _ = _run_tool(
         ToolCall("log", "read_file", {"path": log_path}), registry, workspace, log_path, backup_dir,
+        working_dir,
     )
     if not (workspace / log_path).exists():
         log = ToolResult("log", f"{log_path} does not exist yet.")
@@ -632,66 +670,67 @@ def settle_chunk(
     changed: set[str] = set()
     corrected = False
     retried_checks = False
-    for _ in range(MAX_ROLLOVER_ROUNDS):
-        try:
-            response = retry_with_fallback(
-                lambda: complete(model),
-                [
-                    (lambda fallback=fallback: complete(fallback), fallback.retries, fallback.max_retry_wait)
-                    for fallback in config.fallback_models
-                ],
-                label="rollover",
-                primary_retries=model.retries,
-                primary_max_retry_wait=model.max_retry_wait,
-                on_fallback=lambda index: logger.warning(
-                    "rollover: answered by fallback model %s", config.fallback_models[index].model,
-                ),
-            )
-        except Exception:
-            logger.exception("rollover provider failed for %s", chunk.date)
-            return None
-        messages.append(Message(role="assistant", content=response.text, tool_calls=response.tool_calls))
-        if response.tool_calls:
-            for call in response.tool_calls:
-                result, path = _run_tool(call, registry, workspace, log_path, backup_dir)
-                if path is not None:
-                    changed.add(path)
-                messages.append(Message(
-                    role="tool", tool_call_id=call.id,
-                    content=redact(f"Error: {result.content}" if result.is_error else result.content),
-                ))
-            continue
-        if "ROLLOVER_DONE" in response.text:
-            failures = _check_memory_files(workspace, backup_dir, changed, log_path)
-            if failures and not retried_checks:
-                messages.append(Message(role="user", content=(
-                    "\n".join(f"{f.check}: {f.path}: {f.reason}" for f in failures)
-                    + "\nFix these with the tools, then reply with exactly ROLLOVER_DONE."
-                )))
-                retried_checks = True
+    try:
+        for _ in range(MAX_ROLLOVER_ROUNDS):
+            try:
+                response = retry_with_fallback(
+                    lambda: complete(model),
+                    [
+                        (lambda fallback=fallback: complete(fallback), fallback.retries, fallback.max_retry_wait)
+                        for fallback in config.fallback_models
+                    ],
+                    label="rollover",
+                    primary_retries=model.retries,
+                    primary_max_retry_wait=model.max_retry_wait,
+                    on_fallback=lambda index: logger.warning(
+                        "rollover: answered by fallback model %s", config.fallback_models[index].model,
+                    ),
+                )
+            except Exception:
+                logger.exception("rollover provider failed for %s", chunk.date)
+                return None
+            messages.append(Message(role="assistant", content=response.text, tool_calls=response.tool_calls))
+            if response.tool_calls:
+                for call in response.tool_calls:
+                    result, path = _run_tool(call, registry, workspace, log_path, backup_dir, working_dir)
+                    if path is not None:
+                        changed.add(path)
+                    messages.append(Message(
+                        role="tool", tool_call_id=call.id,
+                        content=redact(f"Error: {result.content}" if result.is_error else result.content),
+                    ))
                 continue
-            restored: set[str] = set()
-            for failure in failures:
-                backup = backup_dir / failure.path
-                action = "left as it is"
-                if backup.is_file():
-                    if failure.path not in restored:
-                        shutil.copy2(backup, workspace / failure.path)
-                        restored.add(failure.path)
-                        changed.add(failure.path)
-                    action = f"restored from state/backups/{backup_dir.name}/"
-                _flag_memory_failure(workspace, failure, action)
-            log = workspace / log_path
-            if log.exists() and (size := log.stat().st_size) > config.memory.daily_log_kb * 1024:
-                _flag_memory_failure(workspace, _CheckFailure(
-                    "log-size", log_path,
-                    f"log file is {size / 1024:.3f} KB, over {config.memory.daily_log_kb} KB",
-                ), "left as it is")
-            if changed:
-                refresh_memory_index(workspace, str(config.timezone))
-            return changed
-        if corrected:
-            return None
-        messages.append(Message(role="user", content=_CORRECTION))
-        corrected = True
-    return None
+            if "ROLLOVER_DONE" in response.text:
+                failures = _check_memory_files(workspace, working_dir, changed, log_path)
+                if failures and not retried_checks:
+                    messages.append(Message(role="user", content=(
+                        "\n".join(f"{f.check}: {f.path}: {f.reason}" for f in failures)
+                        + "\nFix these with the tools, then reply with exactly ROLLOVER_DONE."
+                    )))
+                    retried_checks = True
+                    continue
+                if failures:
+                    _recover_chunk(workspace, state_dir)
+                    for failure in failures:
+                        _flag_memory_failure(
+                            workspace, failure, "chunk failed; all file changes restored to before this chunk",
+                        )
+                    return None
+                log = workspace / log_path
+                if log.exists() and (size := log.stat().st_size) > config.memory.daily_log_kb * 1024:
+                    _flag_memory_failure(workspace, _CheckFailure(
+                        "log-size", log_path,
+                        f"log file is {size / 1024:.3f} KB, over {config.memory.daily_log_kb} KB",
+                    ), "left as it is")
+                if changed:
+                    refresh_memory_index(workspace, str(config.timezone))
+                if working_dir.exists():
+                    working_dir.rename(state_dir / "rollover/settled")
+                return changed
+            if corrected:
+                return None
+            messages.append(Message(role="user", content=_CORRECTION))
+            corrected = True
+        return None
+    finally:
+        _recover_chunk(workspace, state_dir)

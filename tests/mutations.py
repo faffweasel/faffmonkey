@@ -337,14 +337,14 @@ MUTATIONS: list[Mutation] = [
     Mutation(
         name="rollover-check-never-fails",
         path="src/faffmonkey/runtime/rollover.py",
-        old="def _check_memory_files(\n    workspace: Path, backup_dir: Path, changed: set[str], log_path: str,\n) -> list[_CheckFailure]:\n",
-        new="def _check_memory_files(\n    workspace: Path, backup_dir: Path, changed: set[str], log_path: str,\n) -> list[_CheckFailure]:\n    return []\n",
+        old="def _check_memory_files(\n    workspace: Path, working_dir: Path, changed: set[str], log_path: str,\n) -> list[_CheckFailure]:\n",
+        new="def _check_memory_files(\n    workspace: Path, working_dir: Path, changed: set[str], log_path: str,\n) -> list[_CheckFailure]:\n    return []\n",
         why="Rollover keeps a rewrite that drops History lines from a person or project file, or empties or guts the daily log, with no retry and no heartbeat flag.",
     ),
     Mutation(
         name="rollover-failure-not-restored",
         path="src/faffmonkey/runtime/rollover.py",
-        old="                        shutil.copy2(backup, workspace / failure.path)\n",
+        old="            shutil.copy2(working_copy, target)\n",
         new="",
         why="An edit that fails rollover's checks twice is left in place while the heartbeat flag says it was restored.",
     ),

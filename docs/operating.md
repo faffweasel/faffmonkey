@@ -417,18 +417,19 @@ A memory flag from rollover, delivered through a heartbeat wake, names
 the file and what rollover did. It means a damaged file layout, lost
 lines in a person or project file's `## History` section, a missing or
 empty log, a log
-below 40% of its previous size, or a file over its size limit. For a
-damaged file, rollover retries once, then restores the file from its
-backup, losing every edit to it since that night's run began; size
-alone only flags.
+below 40% of its previous size, or a file over its size limit. A layout,
+History or daily log failure gets one model retry. If it persists, the
+chunk fails: rollover restores every file it changed to its pre-chunk
+bytes and deletes every file it created. The run logs an error and stays
+pending without advancing progress past that chunk. The next attempt
+sends its conversation to the model again.
+A daily log over its size limit alone only flags, and the chunk settles.
 
 Rollover's backups are in `state/backups/memory-<time>/`, with UTC
 timestamps in the directory names, kept for `memory.retain_days`. To
 undo a night's change to a file, copy its backup back to the same
 relative path in `workspace/`. A log that did not exist before the run
-is listed in that backup's `created.txt` and has no copy. If a failed
-run is retried after you asked the agent to forget something, the
-backup it took earlier can bring the forgotten text back.
+is listed in that backup's `created.txt` and has no copy.
 
 ### Issues
 

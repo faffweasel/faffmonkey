@@ -4158,7 +4158,7 @@ class TestNightlyRollover:
         log_path = "memory/daily/2026-10-20.md"
         responses = []
         for old, new, finished in [
-            ("original", "partial", False), ("partial", "finished", True),
+            ("original", "partial", False), ("original", "finished", True),
             ("finished", "next night", True),
         ]:
             responses.append(faux_response(tool_calls=[
@@ -4185,8 +4185,8 @@ class TestNightlyRollover:
                 assert name == "memory-20261019T210512Z"
                 backup = scheduler.state_dir / "backups" / name
                 assert (backup / person_path).read_bytes() == original
-                assert person.read_text() == "## Current\npartial\n## History\n"
-                assert (scheduler.workspace / log_path).read_text() == "partial"
+                assert person.read_bytes() == original
+                assert not (scheduler.workspace / log_path).exists()
 
                 restarted = Scheduler(scheduler.config, scheduler.workspace, scheduler.state_dir, scheduler.resolve_provider, {})
                 restarted.load_state()
@@ -4417,6 +4417,104 @@ class TestNightlyRollover:
             assert [c.messages[1].content.split("\n")[1] for c in provider.calls] == [
                 "[2026-10-19 03:00] user: Day 0", "[2026-10-20 03:00] user: Day 1",
             ]
+        finally:
+            store.close()
+
+    def test_check_failure_rolls_back_and_retries_only_unsettled_text(self, tmp_path):
+        """Persistent checks roll back the whole chunk; only unsettled text replays after restart."""
+        path = "memory/people/Ana.md"
+        original = "## Current\nLondon\n## History\n- Met Ana.\n"
+        settled = "## Current\nHanoi\n## History\n- Met Ana.\n- Moved to Hanoi.\n"
+        issue = "- missed-note | missing | open | 1 | 2026-10-20 | 2026-10-20 | Missing note.\n"
+        retry_tools = [
+            {"name": "edit_file", "arguments": {"path": path, "edits": [
+                {"old_text": "## Current\nHanoi", "new_text": "## Current\nParis"},
+            ]}},
+            {"name": "edit_file", "arguments": {"path": "MEMORY.md", "edits": [
+                {"old_text": "Original index.", "new_text": "Changed index."},
+            ]}},
+            {"name": "edit_file", "arguments": {"path": "memory/issues.md", "edits": [
+                {"old_text": "", "new_text": issue},
+            ]}},
+        ]
+        failed_tools = [{"name": "edit_file", "arguments": {"path": path, "edits": [
+            {"old_text": "## Current", "new_text": "## Other"},
+        ]}}] + retry_tools[1:] + [
+            {"name": "write_log", "arguments": {"content": "Finished record."}},
+        ]
+        scheduler, provider, store = self._make(tmp_path, [
+            faux_response(tool_calls=[{"name": "edit_file", "arguments": {"path": path, "edits": [
+                {"old_text": original, "new_text": settled},
+            ]}}]),
+            faux_response(text="ROLLOVER_DONE"),
+            faux_response(tool_calls=failed_tools),
+            faux_response(text="ROLLOVER_DONE"), faux_response(text="ROLLOVER_DONE"),
+            faux_response(tool_calls=retry_tools + [
+                {"name": "write_log", "arguments": {"content": "Finished record. " * 80}},
+            ]),
+            faux_response(text="ROLLOVER_DONE"),
+        ])
+        first, second = "2026-10-18T20:00:00+00:00", "2026-10-19T20:00:00+00:00"
+        person = scheduler.workspace / path
+        person.parent.mkdir(parents=True)
+        person.write_text(original)
+        index = scheduler.workspace / "MEMORY.md"
+        index.write_bytes(b"# Memory\r\nOriginal index.  \r\n")
+        try:
+            live = store.get_or_create_main_session(MAIN_SESSION_KEY)
+            store.append_message(live.id, "user", "Finished day", timestamp=first)
+            store.append_message(live.id, "user", "Unsettled day", timestamp=second)
+            self._seed_logs(scheduler, first)
+            (scheduler.workspace / "memory/daily/2026-10-20.md").write_bytes(b"Previous record.  \r\n")
+            expected = {
+                file.relative_to(scheduler.workspace).as_posix(): file.read_bytes()
+                for file in scheduler.workspace.rglob("*.md")
+            }
+            expected[path] = settled.encode()
+
+            run, = scheduler.tick(self._time())
+
+            assert (run.status, run.error) == ("error", f"rollover chunk through {second} did not settle")
+            assert len(provider.calls) == 5
+            results = [message.content for message in provider.calls[3].messages if message.role == "tool"]
+            assert len(results) == 4
+            assert all(not result.startswith("Error:") for result in results)
+            assert {
+                file.relative_to(scheduler.workspace).as_posix(): file.read_bytes()
+                for file in scheduler.workspace.rglob("*.md")
+            } == expected
+            assert not (scheduler.state_dir / "rollover").exists()
+            flag = json.loads((scheduler.workspace / "skills-data/heartbeat/triggers.d/memory-layout.json").read_text())
+            assert (flag["source"], flag["kind"]) == ("memory", "alert")
+            assert "must have ## Current" in flag["text"]
+            assert path in flag["text"]
+            assert self._entry(scheduler)["settled_through"] == first
+            assert self._entry(scheduler)["pending"] is True
+            assert "backup" in self._entry(scheduler)
+            assert store.daily_note_at(live.id) == first
+            assert store.get_or_create_main_session(MAIN_SESSION_KEY).id == live.id
+            logged = recent_cron_runs(scheduler.state_dir)[0]
+            assert (logged.status, logged.error) == (run.status, run.error)
+
+            person.write_text(settled.replace("- Met Ana.\n", ""))
+            restarted = Scheduler(scheduler.config, scheduler.workspace, scheduler.state_dir, scheduler.resolve_provider, {})
+            restarted.load_state()
+            assert restarted.tick(self._time(hour=12)) == []
+            restarted._get_backoff("rollover").next_retry_after = 0
+            assert restarted.tick(self._time(hour=12))[0].status == "success"
+            provider.assert_exhausted()
+            assert "Unsettled day" in provider.calls[5].messages[1].content
+            assert "Finished day" not in provider.calls[5].messages[1].content
+            assert person.read_text() == settled.replace("- Met Ana.\n", "").replace("## Current\nHanoi", "## Current\nParis")
+            assert self._entry(restarted)["settled_through"] == second
+            assert not self._entry(restarted).get("pending", False)
+            assert store.daily_note_at(live.id) == second
+            new = store.get_or_create_main_session(MAIN_SESSION_KEY)
+            assert new.id != live.id
+            assert store.message_count(new.id) == 0
+            assert restarted.tick(self._time(day=21))[0].status == "success"
+            assert store.get_or_create_main_session(MAIN_SESSION_KEY).id == new.id
+            assert len(provider.calls) == 7
         finally:
             store.close()
 

@@ -184,7 +184,7 @@ class TestWatchdogTray:
             chunk, tmp_path, lambda _: provider,
             _make_config(routing={"conversation": "main", "memory": "main"}), tmp_path / "backup",
             tmp_path / "state",
-        ) == set()
+        ) is None
         provider.assert_exhausted()
         skill_data = tmp_path / "skills-data/heartbeat"
         flag = json.loads((skill_data / "triggers.d/memory-log.json").read_text())

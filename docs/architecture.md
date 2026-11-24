@@ -60,8 +60,9 @@ edit and how it reaches the image.
   memory-rules.md, summary-rules.md, sessions.db, main-session.lock,
   cron-state.json, channel-telegram.json and channel-discord.json (the
   owner's direct chat, so announcements reach it after a restart),
-  logs/ and backups/ (memory backups). File tools cannot reach it; code
-  the agent runs can ([What the agent can reach](#what-the-agent-can-reach)).
+  logs/, backups/ (memory backups) and rollover/ (chunk working copies).
+  File tools cannot reach it; code the agent runs can
+  ([What the agent can reach](#what-the-agent-can-reach)).
 - **contrib/** supplies seam implementations and optional skills. Setup
   wizards copy seam modules into extensions/; `faff skill install <name>`
   copies skills into workspace/skills/. Both record provenance in
@@ -386,22 +387,28 @@ demoting its headings so none can end History early.
 
 **Checks.** After a chunk, the runtime checks every person and project
 file it changed: both headings, Current first, and every History line
-from before the fire still there. The daily log must exist and keep at
-least 40% of its size before the fire. A failure goes back to the model
-once, naming the file and check. If it persists, the file is restored
-from its backup, losing that night's other edits to it, and the alert
-`memory-<check>.json` is dropped in the heartbeat's trigger tray (see
-[Triggers](#triggers)). A log over `memory.daily_log_kb` raises
-`memory-log-size.json`, with no retry or restore. A fire retried after
-the user has talked still compares against the backup from before its
-first attempt, so a History line deleted on a forget request in between
-reads as removed, and a restore brings it back.
+from before the chunk still there. The daily log must exist and keep at
+least 40% of its size before the chunk. A failure goes back to the model
+once, naming the file and check. If it persists, the chunk fails: every
+file it changed is restored and every file it created is deleted. The
+alert `memory-<check>.json` is dropped in the heartbeat's trigger tray
+(see [Triggers](#triggers)). Progress stays
+before the failed chunk, the run logs an error and stays pending, and
+the next attempt sends that chunk's conversation to the model again.
+A log over `memory.daily_log_kb` alone raises
+`memory-log-size.json`, with no retry or restore, and the chunk settles.
 
 **Backups.** Before the fire first changes a file, rollover copies it to
 `state/backups/memory-<UTC time>/` at its workspace-relative path; a file
 it creates is listed in `created.txt` there. One directory belongs to
 each pending fire and always holds the files as they were before it.
-Restoring a file means copying it back to its workspace path.
+These backups are kept for `memory.retain_days` for undo by hand.
+
+Before each chunk first changes a file, it also copies it to
+`state/rollover/working/` at its workspace-relative path, or records it
+in `created.txt` there if it does not exist. Checks and automatic
+restores use this working copy. A working copy left by a killed process
+is restored at the next run, before model work.
 
 **After the chunks.** A successful run then:
 
