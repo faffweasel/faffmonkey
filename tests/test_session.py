@@ -453,11 +453,15 @@ class TestCallerManagedTransaction:
         assert store.get_history(session.id, include_compacted=True) == history
 
 
-@pytest.mark.parametrize("method", [
-    "get_or_create_main_session", "take_approval", "mark_compacted", "delete_messages",
+@pytest.mark.parametrize("method, error, match", [
+    ("get_or_create_main_session", sqlite3.OperationalError, "commit failed"),
+    ("take_approval", sqlite3.OperationalError, "commit failed"),
+    ("mark_compacted", sqlite3.OperationalError, "commit failed"),
+    ("delete_messages", sqlite3.OperationalError, "commit failed"),
+    ("append_message", UnicodeEncodeError, "surrogates not allowed"),
 ])
-def test_own_transaction_failure_restores_data_and_ends_transaction(store, method):
-    """A failed commit restores every write and leaves no transaction open."""
+def test_own_transaction_failure_restores_data_and_ends_transaction(store, method, error, match):
+    """A failed write or commit restores data and leaves the store usable."""
     session = store.get_or_create_main_session("main")
     message = store.append_message(session.id, "user", "keep")
     store.request_approval(session.id, ToolCall(id="ask", name="shell_exec", arguments={}), {})
@@ -466,14 +470,17 @@ def test_own_transaction_failure_restores_data_and_ends_transaction(store, metho
         "take_approval": (session.id,),
         "mark_compacted": (session.id, [message]),
         "delete_messages": (session.id, [message]),
+        "append_message": (session.id, "assistant", "\ud800"),
     }
     before = list(store._conn.iterdump())
     with patch.object(store, "commit", side_effect=sqlite3.OperationalError("commit failed")):
-        with pytest.raises(sqlite3.OperationalError, match="commit failed"):
+        with pytest.raises(error, match=match):
             getattr(store, method)(*arguments[method])
     assert not store._in_transaction
     assert not store._conn.in_transaction
     assert list(store._conn.iterdump()) == before
+    store.append_message(session.id, "assistant", "recovered")
+    assert [m.content for m in store.get_history(session.id)] == ["keep", "recovered"]
 
 
 @pytest.mark.parametrize("method", ["take_approval", "delete_expired"])

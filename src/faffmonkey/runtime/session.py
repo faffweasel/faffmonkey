@@ -208,23 +208,22 @@ class SessionStore:
                 {"id": tc.id, "name": tc.name, "arguments": tc.arguments}
                 for tc in tool_calls
             ])
-        self._conn.execute(
-            "INSERT INTO messages (id, session_id, role, content, tool_calls, tool_call_id, timestamp, images) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                msg_id,
-                session_id,
-                role,
-                content,
-                tc_json,
-                tool_call_id,
-                now,
-                images_json,
-            ),
-        )
-        self._touch_session(session_id)
-        if not self._in_transaction:
-            self._conn.commit()
+        with self._transaction():
+            self._conn.execute(
+                "INSERT INTO messages (id, session_id, role, content, tool_calls, tool_call_id, timestamp, images) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    msg_id,
+                    session_id,
+                    role,
+                    content,
+                    tc_json,
+                    tool_call_id,
+                    now,
+                    images_json,
+                ),
+            )
+            self._touch_session(session_id)
         return msg_id
 
     def get_history(
