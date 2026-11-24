@@ -2204,6 +2204,7 @@ def test_rollover_file_limits_are_independent_and_alert_only(
     else:
         assert target.read_bytes() == original and target.stat().st_mtime_ns == before
     assert not (backup / filename).exists()
+    assert len(provider.calls) == int(with_chunk)
     assert all(
         "é" * max_line_chars not in message.content
         for request in provider.calls for message in request.messages
