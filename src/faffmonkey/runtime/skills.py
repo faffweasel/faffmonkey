@@ -119,9 +119,11 @@ def skill_requirements(frontmatter: dict[str, str]) -> SkillRequirements:
     requires = faffmonkey.get("requires") or {}
     if not isinstance(requires, dict):
         return SkillRequirements([], [])
+    env = requires.get("env")
+    bins = requires.get("bins")
     return SkillRequirements(
-        env=[var for var in requires.get("env") or [] if isinstance(var, str)],
-        bins=[binary for binary in requires.get("bins") or [] if isinstance(binary, str)],
+        env=[var for var in env if isinstance(var, str)] if isinstance(env, list) else [],
+        bins=[binary for binary in bins if isinstance(binary, str)] if isinstance(bins, list) else [],
     )
 
 

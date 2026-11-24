@@ -899,7 +899,12 @@ class TestSkillRequirements:
         ('{"faffmonkey":{"requires":{"env":["K", 42], "bins":[null, "tool"]}}}', ["K"], ["tool"]),
         ('[]', [], []),
         ('{"faffmonkey":{"requires":"invalid"}}', [], []),
-    ], ids=["string", "number", "array", "boolean", "mixed-names", "outer-array", "requires-string"])
+        ('{"faffmonkey":{"requires":{"env":42}}}', [], []),
+        ('{"faffmonkey":{"requires":{"env":"FOO","bins":["tool"]}}}', [], ["tool"]),
+    ], ids=[
+        "string", "number", "array", "boolean", "mixed-names", "outer-array",
+        "requires-string", "env-number", "env-string",
+    ])
     def test_only_object_metadata_supplies_string_requirements(self, metadata, env, bins):
         requires = skill_requirements({"metadata": metadata})
         assert requires.env == env
