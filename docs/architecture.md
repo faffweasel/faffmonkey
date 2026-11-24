@@ -226,7 +226,8 @@ mind).
 
 Main and agent cron jobs and the heartbeat's wake use this full prompt.
 `isolated` cron jobs get a reduced one: SOUL.md, IDENTITY.md, the
-character files, USER.md, AGENTS.md, the time and MEMORY.md, with no
+character files, USER.md, AGENTS.md, the rule for `<untrusted>` blocks,
+the time and MEMORY.md, with no
 tools, voice line, catalog, instruction-source policy, daily logs,
 carry-over or preconscious buffer. `isolated` and `main` jobs are told
 they have no tools and must answer in plain text.
