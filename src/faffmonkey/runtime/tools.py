@@ -743,13 +743,10 @@ def _extract_workspace_file_hashes(
     command: str, workspace: Path, *, snapshot: bool = False,
 ) -> dict[str, str] | None:
     try:
-        if snapshot:
-            lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>")
-            lexer.whitespace_split = True
-            lexer.commenters = ""
-            tokens = list(lexer)
-        else:
-            tokens = shlex.split(command)
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>")
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        tokens = list(lexer)
     except ValueError:
         tokens = command.split()
     workspace_resolved = workspace.resolve()
