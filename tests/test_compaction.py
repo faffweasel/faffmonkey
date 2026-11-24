@@ -1344,7 +1344,7 @@ class TestDailyNote:
         assert "- 00:20 Deadline moved to Friday." in text
         assert provider.calls[0].model == "faux-cheap"
 
-    def test_prompt_and_tool_name_the_file_date_before_midnight_passes(self, tmp_path):
+    def test_prompt_and_tool_name_the_file_date_before_midnight_passes(self, tmp_path, monkeypatch):
         """The prompt, tool and saved file share the request's local date across midnight."""
         from faffmonkey.runtime.compaction import daily_note
         workspace, store, session, config = self._session(tmp_path)
@@ -1352,7 +1352,8 @@ class TestDailyNote:
             session.id, "user", "the deadline moved to Friday",
             timestamp="2026-08-24T16:59:00+00:00",
         )
-        provider = MagicMock()
+        provider = FauxProvider([self._note_response("The user's deadline moved to Friday.")])
+        complete = provider.complete
 
         def respond(request):
             worker_store = SessionStore(tmp_path / "state" / "sessions.db")
@@ -1362,11 +1363,12 @@ class TestDailyNote:
                 )
             finally:
                 worker_store.close()
-            return self._note_response("The user's deadline moved to Friday.")
+            return complete(request)
 
-        provider.complete.side_effect = respond
+        monkeypatch.setattr(provider, "complete", respond)
         assert daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, config)
-        request = provider.complete.call_args.args[0]
+        provider.assert_exhausted()
+        request, = provider.calls
         for text in (
             request.messages[0].content, request.tools[0]["function"]["description"],
         ):

@@ -2089,7 +2089,7 @@ class TestProviderResponseHistoryRedaction:
         self, injection_text: str, stored_text: str,
     ) -> None:
         config = _make_config()
-        provider = _make_provider(injection_text)
+        provider = FauxProvider([faux_response(text=injection_text)])
         loop = AgentLoop(
             resolve_provider=lambda m: provider,
             config=config,
@@ -2097,6 +2097,7 @@ class TestProviderResponseHistoryRedaction:
         )
 
         result = loop.handle_message("hello")
+        provider.assert_exhausted()
         warning = "[WARNING: provider response flagged: prompt injection attempt]\n"
         assert result == warning + injection_text
 
