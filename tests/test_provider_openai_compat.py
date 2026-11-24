@@ -84,6 +84,19 @@ class TestComplete:
             "model": "test-model", "messages": [{"role": "user", "content": "hi"}],
         }
 
+    def test_usage_overflow_keeps_answer(self):
+        """An overflowing usage counter cannot discard the provider's answer."""
+        provider = OpenAICompatProvider("http://localhost:8080/v1")
+        response = _make_response(_make_completion_body())
+        response.read.return_value = (
+            b'{"choices": [{"message": {"content": "hello"}}], '
+            b'"usage": {"prompt_tokens": 1e309}}'
+        )
+        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", return_value=response):
+            result = provider.complete(_make_request())
+        assert result.text == "hello"
+        assert result.usage == TokenUsage()
+
     def test_tool_calls_parsed(self):
         provider = OpenAICompatProvider("http://localhost:8080/v1")
         tool_calls = [
@@ -154,6 +167,20 @@ class TestErrorHandling:
         provider = OpenAICompatProvider("http://localhost:8080/v1", "bad-key")
         with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", side_effect=self._make_http_error(status)):
             with pytest.raises(AuthError, match=str(status)):
+                provider.complete(_make_request())
+
+    @pytest.mark.parametrize("body,cause", [
+        pytest.param(b"not json", "not valid JSON", id="not-json"),
+        pytest.param(b"[1, 2]", "expected a JSON object", id="non-object"),
+        pytest.param(b'{"model": "m"}', "expected a choices list", id="missing-choices"),
+    ])
+    def test_malformed_success_body_raises_provider_error(self, body, cause):
+        """Malformed successful responses fail with a provider-specific cause."""
+        provider = OpenAICompatProvider("http://localhost:8080/v1")
+        response = _make_response({})
+        response.read.return_value = body
+        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", return_value=response):
+            with pytest.raises(ProviderError, match=cause):
                 provider.complete(_make_request())
 
     @pytest.mark.parametrize("headers,expected", [
@@ -377,8 +404,13 @@ class TestMalformedToolCalls:
         resp = self._parse([{"id": "a", "function": {"name": "file_read", "arguments": arguments}}])
         assert resp.tool_calls == [ToolCall(id="a", name="file_read", arguments={})]
 
-    @pytest.mark.parametrize("bad_call", ["nonsense", {"id": "missing"}, {"function": "not an object"}],
-                             ids=["non-object", "missing-function", "non-object-function"])
+    @pytest.mark.parametrize("bad_call", [
+        pytest.param("nonsense", id="non-object"),
+        pytest.param({"id": "missing"}, id="missing-function"),
+        pytest.param({"function": "not an object"}, id="non-object-function"),
+        pytest.param({"id": "bad", "function": {"name": 123}}, id="non-string-name"),
+        pytest.param({"id": 123, "function": {"name": "file_read"}}, id="non-string-id"),
+    ])
     def test_malformed_call_keeps_valid_neighbors(self, bad_call):
         """A malformed call cannot discard valid calls before or after it."""
         resp = self._parse([

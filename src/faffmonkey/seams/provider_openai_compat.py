@@ -137,7 +137,10 @@ class OpenAICompatProvider:
                 raw_bytes = resp.read(_MAX_RESPONSE_BYTES + 1)
                 if len(raw_bytes) > _MAX_RESPONSE_BYTES:
                     raise ProviderError(f"response exceeded {_MAX_RESPONSE_BYTES} byte limit")
-                raw = json.loads(raw_bytes)
+                try:
+                    raw = json.loads(raw_bytes)
+                except ValueError as e:
+                    raise ProviderError("invalid provider response: body is not valid JSON") from e
         except urllib.error.HTTPError as e:
             status = e.code
             if status in (401, 403):
@@ -202,9 +205,13 @@ class OpenAICompatProvider:
             return "".join(parts)
         return str(content)
 
-    def _parse_response(self, raw: dict) -> CompletionResponse:
+    def _parse_response(self, raw: object) -> CompletionResponse:
+        if not isinstance(raw, dict):
+            raise ProviderError("invalid provider response: expected a JSON object")
+        choices = raw.get("choices")
+        if not isinstance(choices, list):
+            raise ProviderError("invalid provider response: expected a choices list")
         usage = usage_from_dict(raw.get("usage") or {})
-        choices = raw.get("choices", [])
         if not choices:
             return CompletionResponse(text="", model=raw.get("model", ""), usage=usage)
 
@@ -216,7 +223,12 @@ class OpenAICompatProvider:
             return CompletionResponse(text="", model=raw.get("model", ""), usage=usage)
         text = self._coerce_content(message.get("content"))
 
-        if not text.strip() and not message.get("tool_calls"):
+        raw_tool_calls = message.get("tool_calls", [])
+        if raw_tool_calls is not None and not isinstance(raw_tool_calls, list):
+            logger.warning("ignoring non-list tool_calls: %r", raw_tool_calls)
+            raw_tool_calls = []
+
+        if not text.strip() and not raw_tool_calls:
             # Some models (Kimi K2.6 via Ollama Cloud) put the whole answer
             # in the reasoning field and leave content empty. Reasoning text
             # is the answer's only carrier in that shape, so it is used; the
@@ -238,7 +250,6 @@ class OpenAICompatProvider:
                 )
 
         tool_calls = None
-        raw_tool_calls = message.get("tool_calls")
         if raw_tool_calls:
             tool_calls = []
             for tc in raw_tool_calls:
@@ -253,6 +264,11 @@ class OpenAICompatProvider:
                 if not isinstance(func, dict):
                     logger.warning("dropping tool call with no function object: %r", tc)
                     continue
+                call_id = tc.get("id", "")
+                name = func.get("name", "")
+                if not isinstance(call_id, str) or not isinstance(name, str):
+                    logger.warning("dropping tool call with non-string id or name: %r", tc)
+                    continue
                 args_str = func.get("arguments", "{}")
                 try:
                     arguments = json.loads(args_str) if isinstance(args_str, str) else args_str
@@ -265,8 +281,8 @@ class OpenAICompatProvider:
                     )
                     arguments = {}
                 tool_calls.append(ToolCall(
-                    id=tc.get("id", ""),
-                    name=func.get("name", ""),
+                    id=call_id,
+                    name=name,
                     arguments=arguments,
                 ))
 

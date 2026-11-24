@@ -249,5 +249,5 @@ def usage_from_dict(d: object) -> TokenUsage:
             completion_tokens=int(d.get("completion_tokens", 0)),
             total_tokens=int(d.get("total_tokens", 0)),
         )
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return TokenUsage()
