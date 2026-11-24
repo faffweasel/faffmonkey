@@ -105,27 +105,26 @@ def _redact_normalized(text: str) -> str:
     return _apply_redactions(text, spans)
 
 
-# A wrapped secret is broken by a terminal once, maybe twice. A sentence
-# that happens to contain "sk-" is broken at every word. Two is the line
-# between catching an evasion and eating the rest of the paragraph.
+# Joining more gaps turns a column of short lines into a key-shaped run.
 _MAX_WRAP_GAPS = 2
 
 
 def _redact_whitespace_wrapped(text: str) -> str:
-    """Catch a secret broken across whitespace, without swallowing prose.
+    """Join up to two line-break gaps to find wrapped secrets.
 
-    Two rules keep this from destroying ordinary text. A match may span at
-    most _MAX_WRAP_GAPS whitespace runs, and each contiguous run is redacted
-    as its own span rather than the whole first-to-last range. Without both,
-    a sentence containing "sk-" matches once whitespace is stripped and the
-    redaction eats the rest of the paragraph.
+    A gap includes spaces or tabs before and after a single line break.
+    Whitespace within a line and blank lines remain boundaries. Each piece
+    of a match is redacted in place to preserve the surrounding whitespace.
     """
     stripped_chars: list[str] = []
     strip_pos: list[int] = []
-    for i, ch in enumerate(text):
-        if not ch.isspace():
-            strip_pos.append(i)
-            stripped_chars.append(ch)
+    last_end = 0
+    for gap in re.finditer(r'(?<=\S)[ \t]*\r?\n[ \t]*(?=\S)', text):
+        stripped_chars.append(text[last_end:gap.start()])
+        strip_pos.extend(range(last_end, gap.start()))
+        last_end = gap.end()
+    stripped_chars.append(text[last_end:])
+    strip_pos.extend(range(last_end, len(text)))
     stripped = "".join(stripped_chars)
     if not stripped:
         return text
@@ -141,7 +140,7 @@ def _redact_whitespace_wrapped(text: str) -> str:
             runs: list[tuple[int, int]] = []
             run_start = prev = indices[0]
             for idx in indices[1:]:
-                if idx != prev + 1:
+                if idx > prev + 1:
                     runs.append((run_start, prev + 1))
                     run_start = idx
                 prev = idx
@@ -168,10 +167,11 @@ def redact(text: str) -> str:
 
     No whitespace collapsing and no reflow: this runs on every outbound
     message and every stored tool result, and code, logs and tables must
-    come out formatted as they went in. A secret contains no whitespace, so
-    matches are bounded at whitespace runs (see _redact_whitespace_wrapped
-    for the line-wrapped case). The multi-line PRIVATE KEY block is matched
-    by its own pattern, which spans newlines explicitly.
+    come out formatted as they went in. Known token formats can join across
+    up to two line breaks and adjacent spaces or tabs; whitespace within a
+    line and blank lines remain boundaries. Wrapped pieces are redacted
+    separately. The multi-line PRIVATE KEY block is matched by its own
+    pattern, which spans newlines explicitly.
     """
     text = _INVISIBLE.sub("", text)
     text = _redact_normalized(text)

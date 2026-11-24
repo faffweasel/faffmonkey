@@ -61,8 +61,6 @@ class TestTokenPatterns:
         ('-----BEGIN PRIVATE KEY-----\ndata\n-----END PRIVATE KEY-----', '[REDACTED]'),
         ('s\u200bk-abcdefghijklmnopqrstuvwxyz1234', '[REDACTED]'),
         ('sk-proj-AAAAAAAAAA\nBBBBBBBBBBBBBBBBBBBB', '[REDACTED]\n[REDACTED]'),
-        ('sk-aaaaaaaaaa\tbbbbbbbbbbbbbbb', '[REDACTED]\t[REDACTED]'),
-        ('sk-proj-AAAAAAAA BBBBBBBB CCCCCCCC', '[REDACTED] [REDACTED] [REDACTED]'),
         ('glpat-AAAAAAAAAAAAAAAAAAAA', '[REDACTED]'),
         ('glrt-BBBBBBBBBBBBBBBBBBBB', '[REDACTED]'),
         ('glptt-CCCCCCCCCCCCCCCCCCCC', '[REDACTED]'),
@@ -93,7 +91,13 @@ class TestRedactionPatterns:
          "key1=[REDACTED] key2=[REDACTED]"),
         ("sk-\nabcdefghijklmnopqrstuvwxyz1234", "[REDACTED]\n[REDACTED]"),
         ("sk\u00ad-abcdefghijklmnopqrstuvwxyz1234", "[REDACTED]"),
-    ], ids=["authorization", "bearer", "surroundings", "multiple", "wrapped-prefix", "soft-hyphen"])
+        ("key: sk-abcdefghij\nklmnopqrstuvwx and then some prose words here",
+         "key: [REDACTED]\n[REDACTED] and then some prose words here"),
+        ("Authorization: Bearer " + "a" * 30 + "\n" + "b" * 30,
+         "[REDACTED]\n[REDACTED]"),
+        ("sk-abcdefghij \nklmnopqrstuvwx", "[REDACTED] \n[REDACTED]"),
+    ], ids=["authorization", "bearer", "surroundings", "multiple", "wrapped-prefix", "soft-hyphen",
+            "wrapped-key-with-prose", "wrapped-bearer", "trailing-space"])
     def test_redaction_preserves_surroundings(self, text, expected):
         assert redact(text) == expected
 
@@ -103,6 +107,8 @@ class TestRedactionPatterns:
         "Hello, this is a normal message with no secrets.", "10\u202f000",
         "line one\n\n    indented\nline three",
         "The sk- prefix names a key in this ordinary sentence.",
+        "a task-runner configuration file",
+        "task-\nrunner\nconfig\nfiles\nhere",
     ])
     def test_non_secret_and_formatting_preserved(self, text):
         assert redact(text) == text
