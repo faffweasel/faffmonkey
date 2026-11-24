@@ -4057,6 +4057,10 @@ class TestToolSyntaxGuard:
             _run_isolated(job, config, lambda m: provider, workspace)
 
 
+def _warned_on(*days: int) -> list[dict[str, str]]:
+    return [{"MEMORY.md": f"2026-10-{day}"} for day in days]
+
+
 class TestNightlyRollover:
     @pytest.fixture(autouse=True)
     def preflight(self):
@@ -4092,27 +4096,34 @@ class TestNightlyRollover:
             log.parent.mkdir(parents=True, exist_ok=True)
             log.write_text(f"# {date}\nConversation recorded.\n")
 
-    @pytest.mark.parametrize("interval", [0, 1, 7])
-    def test_warning_dates_survive_success_and_restart(self, tmp_path, interval):
+    @pytest.mark.parametrize("interval, alerts, saved", [
+        pytest.param(0, [0] * 10, [{}] * 10, id="disabled"),
+        pytest.param(
+            1, [1, 1, 1, 1, 1, 1, 1, 1, 0, 1],
+            [*_warned_on(20, 21, 22, 23, 24, 25, 26, 27), {}, *_warned_on(29)], id="daily",
+        ),
+        pytest.param(
+            7, [1, 0, 0, 0, 0, 0, 0, 1, 0, 1],
+            [*_warned_on(20, 20, 20, 20, 20, 20, 20, 27), {}, *_warned_on(29)], id="weekly",
+        ),
+    ])
+    def test_warning_dates_survive_success_and_restart(self, tmp_path, interval, alerts, saved):
         """Consumed size alerts retain their cadence across successful nights and scheduler restarts."""
         from faffmonkey.runtime.scheduler import _consume_triggers
 
         scheduler, provider, store = self._make(tmp_path)
         scheduler.config.memory.warn_every_days = interval
         target = scheduler.workspace / "MEMORY.md"
-        target.write_text("x" * 151)
-        trigger = scheduler.workspace / "skills-data/heartbeat/triggers.d/memory-budget.json"
-        expected_date = None
+        tray = scheduler.workspace / "skills-data/heartbeat/triggers.d"
+        observed = []
         try:
-            for day in range(20, 30):
+            for day, content in [*((day, "x" * 151) for day in range(20, 28)), (28, "ok"), (29, "x" * 151)]:
                 scheduler = Scheduler(
                     scheduler.config, scheduler.workspace, scheduler.state_dir, scheduler.resolve_provider, {},
                 )
                 scheduler.prepare()
-                assert scheduler._rollover_warned_on == (
-                    {"MEMORY.md": datetime.fromisoformat(expected_date).date()} if expected_date else {}
-                )
-                target.write_text("ok" if day == 28 else "x" * 151)
+                loaded = {name: date.isoformat() for name, date in scheduler._rollover_warned_on.items()}
+                target.write_text(content)
                 now = self._time(day=day)
                 with patch("faffmonkey.runtime.scheduler.datetime", wraps=datetime) as clock, patch(
                     "faffmonkey.runtime.rollover.datetime", wraps=datetime,
@@ -4120,21 +4131,17 @@ class TestNightlyRollover:
                     clock.now.side_effect = lambda tz: now.astimezone(tz)
                     rollover_clock.now.side_effect = lambda tz: now.astimezone(tz)
                     assert [(run.job_id, run.status) for run in scheduler.tick(now)] == [("rollover", "success")]
-                due = interval != 0 and day != 28 and (interval == 1 or day in (20, 27, 29))
-                assert trigger.exists() == due
-                if due:
-                    expected_date = now.date().isoformat()
-                    _consume_triggers(scheduler.workspace, [trigger.name])
-                    assert not trigger.exists()
-                if day == 28:
-                    expected_date = None
+                triggers = [path.name for path in tray.glob("memory-budget.json")]
+                _consume_triggers(scheduler.workspace, triggers)
+                assert not list(tray.glob("memory-budget.json"))
                 entry = self._entry(scheduler)
-                assert entry.get("warned_on", {}) == ({"MEMORY.md": expected_date} if expected_date else {})
                 assert "settled_through" in entry
                 assert "pending" not in entry and "backup" not in entry
+                observed.append((loaded, len(triggers), entry.get("warned_on", {})))
             provider.assert_exhausted()
         finally:
             store.close()
+        assert observed == list(zip([{}, *saved[:-1]], alerts, saved, strict=True))
 
     @pytest.mark.parametrize("warned_on", [
         None, [], "2026-10-20", {"OTHER.md": "2026-10-20"},
@@ -4157,9 +4164,10 @@ class TestNightlyRollover:
         person_path = "memory/people/Ana.md"
         log_path = "memory/daily/2026-10-20.md"
         responses = []
-        for old, new, finished in [
-            ("original", "partial", False), ("original", "finished", True),
-            ("finished", "next night", True),
+        for old, new, answers in [
+            ("original", "partial", ["Still working.", "Not finished."]),
+            ("original", "finished", ["ROLLOVER_DONE"]),
+            ("finished", "next night", ["ROLLOVER_DONE"]),
         ]:
             responses.append(faux_response(tool_calls=[
                 {"name": "edit_file", "arguments": {"path": person_path, "edits": [
@@ -4167,9 +4175,7 @@ class TestNightlyRollover:
                 ]}},
                 {"name": "write_log", "arguments": {"content": new}},
             ]))
-            responses.append(faux_response(text="ROLLOVER_DONE" if finished else "Still working."))
-            if not finished:
-                responses.append(faux_response(text="Not finished."))
+            responses.extend(faux_response(text=answer) for answer in answers)
         scheduler, provider, store = self._make(tmp_path, responses)
         person = scheduler.workspace / person_path
         person.parent.mkdir(parents=True)
@@ -4215,15 +4221,20 @@ class TestNightlyRollover:
         finally:
             store.close()
 
-    @pytest.mark.parametrize("conversation", [False, True])
-    def test_unchanged_night_saves_name_before_run_without_creating_directory(self, tmp_path, conversation):
+    @pytest.mark.parametrize("conversation, responses", [
+        pytest.param([], [], id="idle"),
+        pytest.param([("2026-10-19T20:00:00+00:00", "Nothing new")], [
+            faux_response(tool_calls=[{"name": "read_file", "arguments": {"path": "MEMORY.md"}}]),
+            faux_response(text="ROLLOVER_DONE"),
+        ], id="read-only"),
+    ])
+    def test_unchanged_night_saves_name_before_run_without_creating_directory(
+        self, tmp_path, conversation, responses,
+    ):
         """A backup name is durable before work begins, with no directory until a write."""
         from faffmonkey.runtime.rollover import run_rollover
 
-        scheduler, provider, store = self._make(tmp_path, [
-            faux_response(tool_calls=[{"name": "read_file", "arguments": {"path": "MEMORY.md"}}]),
-            faux_response(text="ROLLOVER_DONE"),
-        ] if conversation else [])
+        scheduler, provider, store = self._make(tmp_path, responses)
         (scheduler.workspace / "MEMORY.md").write_text("Read only.")
 
         def run(*args):
@@ -4232,10 +4243,10 @@ class TestNightlyRollover:
             return run_rollover(*args)
 
         try:
-            if conversation:
-                live = store.get_or_create_main_session(MAIN_SESSION_KEY)
-                store.append_message(live.id, "user", "Nothing new", timestamp="2026-10-19T20:00:00+00:00")
-                self._seed_logs(scheduler, "2026-10-19T20:00:00+00:00")
+            live = store.get_or_create_main_session(MAIN_SESSION_KEY)
+            for stamp, text in conversation:
+                store.append_message(live.id, "user", text, timestamp=stamp)
+            self._seed_logs(scheduler, *(stamp for stamp, _ in conversation))
             with patch("faffmonkey.runtime.scheduler.datetime", wraps=datetime) as clock, patch(
                 "faffmonkey.runtime.rollover.run_rollover", side_effect=run,
             ) as rollover:
@@ -4250,12 +4261,14 @@ class TestNightlyRollover:
         finally:
             store.close()
 
-    @pytest.mark.parametrize("name", [
-        "memory-20261021T040012Z", "../x", "/memory-20261021T040012Z",
-        "memory-20261021T040012Z/child", "memory-20261021T040012Z\n",
-        "memory-20261021T040012", "memory-２０２６１０２１T040012Z", 17, None,
+    @pytest.mark.parametrize("name, expected", [
+        ("memory-20261021T040012Z", "memory-20261021T040012Z"),
+        *((name, None) for name in [
+            "../x", "/memory-20261021T040012Z", "memory-20261021T040012Z/child", "memory-20261021T040012Z\n",
+            "memory-20261021T040012", "memory-２０２６１０２１T040012Z", 17, None,
+        ]),
     ])
-    def test_prepare_accepts_only_backup_directory_names(self, tmp_path, name):
+    def test_prepare_accepts_only_backup_directory_names(self, tmp_path, name, expected):
         """Persisted backup names cannot redirect writes to another path."""
         scheduler, _, store = self._make(tmp_path)
         try:
@@ -4263,27 +4276,25 @@ class TestNightlyRollover:
                 "jobs": {"rollover": {"pending": True, "backup": name}},
             }))
             scheduler.prepare()
-            expected = name if name == "memory-20261021T040012Z" else None
             assert scheduler._rollover_backup == expected
             assert not (scheduler.state_dir / "backups").exists()
         finally:
             store.close()
 
-    @pytest.mark.parametrize("tool,path", [
-        ("edit_file", "memory/people/Ana.md"), ("write_log", "memory/daily/2026-10-20.md"),
+    @pytest.mark.parametrize("tool, path, arguments, original", [
+        pytest.param("edit_file", "memory/people/Ana.md", {
+            "path": "memory/people/Ana.md", "edits": [{"old_text": "original", "new_text": "changed"}],
+        }, b"## Current\r\noriginal\r\n## History\r\n", id="edit_file"),
+        pytest.param("write_log", "memory/daily/2026-10-20.md", {"content": "changed"}, b"original\r\n", id="write_log"),
     ])
-    def test_backup_copy_failure_fails_run_before_writing(self, tmp_path, tool, path):
+    def test_backup_copy_failure_fails_run_before_writing(self, tmp_path, tool, path, arguments, original):
         """A backup I/O failure stops settlement before the corresponding file changes."""
-        arguments = {"path": path, "edits": [{"old_text": "original", "new_text": "changed"}]}
-        if tool == "write_log":
-            arguments = {"content": "changed"}
         scheduler, provider, store = self._make(tmp_path, [
             faux_response(tool_calls=[{"name": tool, "arguments": arguments}]),
             faux_response(text="ROLLOVER_DONE"),
         ])
         target = scheduler.workspace / path
         target.parent.mkdir(parents=True)
-        original = b"## Current\r\noriginal\r\n## History\r\n" if tool == "edit_file" else b"original\r\n"
         target.write_bytes(original)
         try:
             live = store.get_or_create_main_session(MAIN_SESSION_KEY)
@@ -4438,10 +4449,10 @@ class TestNightlyRollover:
         def settle(chunk, *args):
             restored = Scheduler(scheduler.config, scheduler.workspace, scheduler.state_dir, scheduler.resolve_provider, {})
             restored.prepare()
-            observed.append(restored._rollover_settled_through)
-            if len(observed) == 2:
-                assert self._entry(scheduler)["settled_through"] == through[0]
-                assert store.daily_note_at(live.id) == through[0]
+            observed.append((
+                restored._rollover_settled_through, self._entry(scheduler)["settled_through"],
+                store.daily_note_at(live.id),
+            ))
             assert not _try_main_session_lock_from_thread(scheduler.state_dir)
             return settle_chunk(chunk, *args)
 
@@ -4453,7 +4464,8 @@ class TestNightlyRollover:
             with patch("faffmonkey.runtime.rollover.settle_chunk", side_effect=settle):
                 scheduler.prepare()
                 assert scheduler.tick(self._time())[0].status == "success"
-            assert observed == ["2026-10-18T19:59:59.999999+00:00", through[0]]
+            starting = "2026-10-18T19:59:59.999999+00:00"
+            assert observed == [(starting, starting, None), (through[0], through[0], through[0])]
             assert self._entry(scheduler)["settled_through"] == through[1]
             assert store.daily_note_at(live.id) == through[1]
             new = store.get_or_create_main_session(MAIN_SESSION_KEY)
@@ -4569,8 +4581,14 @@ class TestNightlyRollover:
         finally:
             store.close()
 
-    @pytest.mark.parametrize("failure", ["unfinished", "exception", "stop"])
-    def test_failed_chunk_retries_only_unsettled_text_after_restart(self, tmp_path, failure):
+    @pytest.mark.parametrize("first_outcome, second_outcome, attempted", [
+        pytest.param("settle", "unsettled", 2, id="unfinished"),
+        pytest.param("settle", "raise", 2, id="exception"),
+        pytest.param("settle-and-stop", "unreached", 1, id="stop"),
+    ])
+    def test_failed_chunk_retries_only_unsettled_text_after_restart(
+        self, tmp_path, first_outcome, second_outcome, attempted,
+    ):
         """Failure and shutdown preserve finished chunks and keep the live session for retry."""
         from faffmonkey.runtime.rollover import settle_chunk
 
@@ -4578,16 +4596,23 @@ class TestNightlyRollover:
         first, second = "2026-10-18T20:00:00+00:00", "2026-10-19T20:00:00+00:00"
         attempts = []
 
+        def settle_and_stop(chunk, *args):
+            result = settle_chunk(chunk, *args)
+            scheduler._stop_event.set()
+            return result
+
+        def raise_error(chunk, *args):
+            raise RuntimeError("provider failed")
+
+        outcomes = {
+            "settle": settle_chunk, "settle-and-stop": settle_and_stop, "unsettled": lambda chunk, *args: None,
+            "raise": raise_error, "unreached": lambda chunk, *args: pytest.fail("chunk after shutdown"),
+        }
+        by_chunk = {first: outcomes[first_outcome], second: outcomes[second_outcome]}
+
         def settle(chunk, *args):
             attempts.append(chunk.through)
-            if chunk.through == second:
-                if failure == "exception":
-                    raise RuntimeError("provider failed")
-                return None
-            result = settle_chunk(chunk, *args)
-            if failure == "stop":
-                scheduler._stop_event.set()
-            return result
+            return by_chunk[chunk.through](chunk, *args)
 
         try:
             live = store.get_or_create_main_session(MAIN_SESSION_KEY)
@@ -4598,7 +4623,7 @@ class TestNightlyRollover:
                 scheduler.prepare()
                 run = scheduler.tick(self._time())[0]
             assert run.status == "error"
-            assert attempts == ([first] if failure == "stop" else [first, second])
+            assert attempts == [first, second][:attempted]
             assert self._entry(scheduler)["settled_through"] == first
             assert self._entry(scheduler)["pending"] is True
             assert store.get_or_create_main_session(MAIN_SESSION_KEY).id == live.id
@@ -4816,21 +4841,27 @@ class TestJobHealth:
     def _tray(self, scheduler):
         return scheduler.workspace / "skills-data/heartbeat/triggers.d"
 
-    @pytest.mark.parametrize("job_id", ["daily", "rollover"])
-    @pytest.mark.parametrize("failure", ["preflight", "provider"])
-    def test_failure_reminder_recovery_including_restart(self, tmp_path, preflight, job_id, failure):
+    @pytest.mark.parametrize("job_id, jobs, now, target, answer", [
+        pytest.param("daily", [{
+            "id": "daily", "schedule": "* * * * *", "prompt": "Check",
+            "session": "isolated", "deliver": {"mode": "none"},
+        }], datetime(2026, 10, 20, 7, 5, tzinfo=ZoneInfo("Asia/Bangkok")),
+            "tests.faux_provider.FauxProvider.complete", faux_response(text="done"), id="daily"),
+        pytest.param("rollover", [], datetime(2026, 10, 20, 4, 5, tzinfo=ZoneInfo("Asia/Bangkok")),
+                     "faffmonkey.runtime.rollover.run_rollover", None, id="rollover"),
+    ])
+    @pytest.mark.parametrize("error, preflight_passes", [
+        pytest.param("preflight failed", False, id="preflight"),
+        pytest.param("provider down", True, id="provider"),
+    ])
+    def test_failure_reminder_recovery_including_restart(
+        self, tmp_path, preflight, job_id, jobs, now, target, answer, error, preflight_passes,
+    ):
         """Default health messages survive restarts and reminders wait a full 24 hours."""
-        jobs = [self._job(schedule="* * * * *")] if job_id == "daily" else []
         scheduler = self._make(tmp_path, jobs)
         flag = self._tray(scheduler) / f"job-{job_id}.json"
-        now = self._time(hour=4, minute=5) if job_id == "rollover" else self._time(minute=5)
-        error = "preflight failed" if failure == "preflight" else "provider down"
-        target = (
-            "faffmonkey.runtime.rollover.run_rollover" if job_id == "rollover"
-            else "tests.faux_provider.FauxProvider.complete"
-        )
         with patch(target, side_effect=RuntimeError(error)) as run:
-            preflight.return_value = failure != "preflight"
+            preflight.return_value = preflight_passes
             assert scheduler.tick(now)[0].error == error
             payload = json.loads(flag.read_text())
             assert payload["source"] == "cron" and payload["kind"] == "alert"
@@ -4857,13 +4888,13 @@ class TestJobHealth:
             assert not flag.exists()
             preflight.return_value = True
             run.side_effect = None
-            run.return_value = None if job_id == "rollover" else faux_response(text="done")
+            run.return_value = answer
             restarted._get_backoff(job_id).next_retry_after = 0
             assert restarted.tick(now + timedelta(hours=25, minutes=1))[0].status == "success"
             assert json.loads(flag.read_text())["text"] == f"{job_id} working again after 5 failed runs"
             flag.unlink()
             run.side_effect = RuntimeError(error)
-            preflight.return_value = failure != "preflight"
+            preflight.return_value = preflight_passes
             restarted._get_backoff(job_id).next_retry_after = 0
             assert restarted.tick(now + timedelta(days=2))[0].error == error
             assert json.loads(flag.read_text())["text"] == f"{job_id} failed: {error}"
@@ -5024,13 +5055,17 @@ class TestJobHealth:
         assert scheduler.tick(self._time(minute=9))[0].error == "preflight failed"
         assert json.loads(flag.read_text())["text"] == "heartbeat failed: preflight failed"
 
-    @pytest.mark.parametrize("job_id", ["daily", "rollover"])
-    def test_missed_fire_once_including_restart(self, tmp_path, job_id):
+    @pytest.mark.parametrize("job_id, jobs, rollover_at", [
+        pytest.param("daily", [{
+            "id": "daily", "schedule": "5 7 * * *", "prompt": "Check",
+            "session": "isolated", "deliver": {"mode": "none"},
+        }], "04:01", id="daily"),
+        pytest.param("rollover", [], "07:05", id="rollover"),
+    ])
+    def test_missed_fire_once_including_restart(self, tmp_path, job_id, jobs, rollover_at):
         """An overdue expected fire alerts once, while a fire inside catch-up still runs."""
-        jobs = [self._job()] if job_id == "daily" else []
         scheduler = self._make(tmp_path, jobs)
-        if job_id == "rollover":
-            scheduler.config.memory.rollover_at = "07:05"
+        scheduler.config.memory.rollover_at = rollover_at
         scheduler._last_fire[job_id] = self._time(day=19, minute=5)
         flag = self._tray(scheduler) / f"job-{job_id}.json"
         assert scheduler.tick(self._time(minute=16))[0].status == "success"

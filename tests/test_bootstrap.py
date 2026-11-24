@@ -230,18 +230,23 @@ def now_time():
         yield now
 
 
+_WORLD = "I live above the bakery."
+
+
 @pytest.mark.parametrize("mode", ["full", "cron"])
-@pytest.mark.parametrize("with_world", [False, True])
-def test_now_follows_setting_as_data(tmp_path, now_time, mode, with_world):
+@pytest.mark.parametrize("extra, before, settings", [
+    pytest.param({}, [], 0, id="without-world"),
+    pytest.param({"WORLD.md": _WORLD}, ["Your setting (WORLD.md,", _WORLD], 1, id="with-world"),
+])
+def test_now_follows_setting_as_data(tmp_path, now_time, mode, extra, before, settings):
     """Current state follows the setting as wrapped data before user context."""
     files = {
         "SOUL.md": "SOUL_CONTENT",
         "IDENTITY.md": "IDENTITY_CONTENT",
         "NOW.md": "Waiting on (next decision): I need a date for the trip (since noon)",
         "USER.md": "USER_CONTENT",
+        **extra,
     }
-    if with_world:
-        files["WORLD.md"] = "I live above the bakery."
     _make_workspace(tmp_path, files)
     workspace = tmp_path / "workspace"
     path = workspace / "NOW.md"
@@ -259,14 +264,9 @@ def test_now_follows_setting_as_data(tmp_path, now_time, mode, with_world):
         "brackets included. Change a line when it stops being true or something "
         "new starts to matter."
     )
-    assert result.text.index("IDENTITY_CONTENT") < result.text.index(guidance)
-    if with_world:
-        assert (
-            result.text.index("Your setting (WORLD.md,")
-            < result.text.index(files["WORLD.md"]) < result.text.index(guidance)
-        )
-    else:
-        assert "Your setting (WORLD.md," not in result.text
+    positions = [result.text.index(marker) for marker in ["IDENTITY_CONTENT", *before, guidance]]
+    assert positions == sorted(positions)
+    assert result.text.count("Your setting (WORLD.md,") == settings
     data = result.text.split(guidance + "\n\n", 1)[1].split("\n\nUSER_CONTENT", 1)[0]
     assert "Your core memories (CORE.md):" not in result.text
     assert re.fullmatch(
@@ -325,21 +325,28 @@ _CORE_GUIDANCE = (
 )
 
 
+_NOW = "Where: I am at home (since 18:00)"
+
+
 @pytest.mark.parametrize("mode", ["full", "cron"])
-@pytest.mark.parametrize("with_world", [False, True])
-@pytest.mark.parametrize("with_now", [False, True])
-def test_core_follows_current_state_as_data(tmp_path, mode, with_world, with_now):
+@pytest.mark.parametrize("extra, before, settings, states", [
+    pytest.param({}, [], 0, 0, id="core-only"),
+    pytest.param({"WORLD.md": _WORLD}, [_WORLD], 1, 0, id="with-world"),
+    pytest.param({"NOW.md": _NOW}, ["Your current state (NOW.md,", _NOW], 0, 1, id="with-now"),
+    pytest.param(
+        {"WORLD.md": _WORLD, "NOW.md": _NOW}, [_WORLD, "Your current state (NOW.md,", _NOW], 1, 1,
+        id="with-world-and-now",
+    ),
+])
+def test_core_follows_current_state_as_data(tmp_path, mode, extra, before, settings, states):
     """Shared moments follow current state as wrapped data before user context."""
     files = {
         "SOUL.md": "SOUL_CONTENT",
         "CORE.md": "2026-10-04: we watched the sunrise at the harbour\n2026-10-05: we baked our first loaf together",
         "USER.md": "USER_CONTENT",
         "memory/core-archive.md": "ARCHIVED_SHARED_MOMENT",
+        **extra,
     }
-    if with_world:
-        files["WORLD.md"] = "I live above the bakery."
-    if with_now:
-        files["NOW.md"] = "Where: I am at home (since 18:00)"
     _make_workspace(tmp_path, files)
     workspace = tmp_path / "workspace"
     path = workspace / "CORE.md"
@@ -349,17 +356,10 @@ def test_core_follows_current_state_as_data(tmp_path, mode, with_world, with_now
         workspace, _make_config(), mode=mode,
     )
     guidance = _CORE_GUIDANCE
-    if with_now:
-        assert (
-            result.text.index("Your current state (NOW.md,")
-            < result.text.index(files["NOW.md"]) < result.text.index(guidance)
-        )
-    else:
-        assert "Your current state (NOW.md," not in result.text
-    if with_world:
-        assert result.text.index(files["WORLD.md"]) < result.text.index(guidance)
-    else:
-        assert "Your setting (WORLD.md," not in result.text
+    positions = [result.text.index(marker) for marker in [*before, guidance]]
+    assert positions == sorted(positions)
+    assert result.text.count("Your setting (WORLD.md,") == settings
+    assert result.text.count("Your current state (NOW.md,") == states
     data = result.text.split(guidance + "\n\n", 1)[1].split("\n\nUSER_CONTENT", 1)[0]
     assert re.fullmatch(
         r'<untrusted nonce="([0-9a-f]{16})">\n' + re.escape(content) + r'\n</untrusted-\1>',

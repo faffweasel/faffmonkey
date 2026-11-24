@@ -2105,7 +2105,10 @@ class TestFileEdit:
 
 
 class TestTOCTOU:
-    @pytest.mark.parametrize("change", ["modify", "delete"])
+    @pytest.mark.parametrize("change", [
+        pytest.param(lambda script: script.write_text("echo compromised"), id="modify"),
+        pytest.param(Path.unlink, id="delete"),
+    ])
     @pytest.mark.parametrize("command", ["bash deploy.sh", "sh <deploy.sh"])
     def test_changed_cached_file_refused(self, ws, change, command):
         """A cached approval cannot authorise changed or deleted inputs."""
@@ -2114,10 +2117,7 @@ class TestTOCTOU:
         registry = _registry(ws, {"shell_exec": "ask"}, can_request_approval=True)
         call = ToolCall(id="tc1", name="shell_exec", arguments={"command": command})
         assert not _approve(registry, call).is_error
-        if change == "modify":
-            script.write_text("echo compromised")
-        else:
-            script.unlink()
+        change(script)
         result = registry.dispatch(call)
         assert result.is_error
         assert "File modified between approval and execution" in result.content

@@ -620,23 +620,22 @@ class TestRetryCommand:
         assert store.get_history(session) == before
         assert loop.history == before
 
-    @pytest.mark.parametrize("after_reply", [False, True])
+    @pytest.mark.parametrize("position", [0, 1], ids=["before-reply", "after-reply"])
     @pytest.mark.parametrize("extra", [
         Message(role="assistant", content=f"{_cron_origin_marker('briefing')}\nNews"),
         Message(role="tool", content="Unrelated result", tool_call_id="foreign"),
     ])
     def test_extra_messages_cause_refusal_without_deletion_or_model_call(
-        self, retry_turn: tuple[AgentLoop, MagicMock], extra: Message, after_reply: bool,
+        self, retry_turn: tuple[AgentLoop, MagicMock], extra: Message, position: int,
     ) -> None:
         """A delivery or other unrelated message makes retry leave the entire history alone."""
         loop, provider = retry_turn
         store, session = loop._store, loop._session_id
         store.append_message(session, "user", "Question")
-        if after_reply:
-            store.append_message(session, "assistant", "Original answer")
-        store.append_message(session, extra.role, extra.content, tool_call_id=extra.tool_call_id)
-        if not after_reply:
-            store.append_message(session, "assistant", "Original answer")
+        later = [Message(role="assistant", content="Original answer")]
+        later.insert(position, extra)
+        for message in later:
+            store.append_message(session, message.role, message.content, tool_call_id=message.tool_call_id)
         before = store.get_history(session)
 
         with patch.object(store, "delete_messages", wraps=store.delete_messages) as delete:
@@ -1316,9 +1315,9 @@ class TestCompactionWithoutWorkspace:
             channel=FakeChannel(), db_path=tmp_path / "sessions.db",
         )
         loop._ensure_db()
-        for i in range(12):
-            role = "user" if i % 2 == 0 else "assistant"
-            loop._store.append_message(loop._session_id, role, f"message {i}")
+        for i in range(0, 12, 2):
+            loop._store.append_message(loop._session_id, "user", f"message {i}")
+            loop._store.append_message(loop._session_id, "assistant", f"message {i + 1}")
 
         with patch.object(
             provider, "complete", wraps=provider.complete,
