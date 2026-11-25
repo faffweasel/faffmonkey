@@ -1098,11 +1098,19 @@ def _consume_triggers(workspace: Path, files: dict[str, str]) -> None:
             logger.warning("could not remove trigger %s: %s", name, e)
 
 
+def _filter_recent_deliveries(recent: list[dict]) -> list[dict]:
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=RECENT_DELIVERIES_HOURS)
+    return [
+        entry for entry in recent
+        if (parse_timestamp(entry["at"], timezone.utc) or cutoff) > cutoff
+    ]
+
+
 def _format_recent(recent: list[dict], config: Config) -> str:
     lines = []
     for entry in recent:
-        at = parse_timestamp(str(entry.get("at", "")), timezone.utc)
-        when = at.astimezone(config.timezone).strftime("%a %H:%M") if at else "?"
+        at = parse_timestamp(entry["at"], timezone.utc)
+        when = at.astimezone(config.timezone).strftime("%a %H:%M")
         lines.append(f"- {when}: {entry.get('text', '')}")
     return "\n".join(lines)
 
@@ -1553,11 +1561,11 @@ class Scheduler:
                     self._missed_fire_since[job_id] = since
             recent = entry.get("recent")
             if isinstance(recent, list):
-                self._recent[job_id] = [
+                self._recent[job_id] = _filter_recent_deliveries([
                     r for r in recent
                     if isinstance(r, dict)
                     and isinstance(r.get("at"), str) and isinstance(r.get("text"), str)
-                ][-RECENT_DELIVERIES_KEEP:]
+                ])[-RECENT_DELIVERIES_KEEP:]
             failures = entry.get("failure_count", 0)
             if not isinstance(failures, int) or failures <= 0:
                 continue
@@ -1628,12 +1636,8 @@ class Scheduler:
                 "first_failure": streak.first_failure.isoformat(),
                 "last_alert": streak.last_alert.isoformat() if streak.last_alert is not None else None,
             }
-        cutoff = datetime.now(timezone.utc) - timedelta(hours=RECENT_DELIVERIES_HOURS)
         for job_id, entries in self._recent.items():
-            kept = [
-                e for e in entries
-                if (parse_timestamp(e["at"], timezone.utc) or cutoff) > cutoff
-            ]
+            kept = _filter_recent_deliveries(entries)
             if kept:
                 jobs.setdefault(job_id, {})["recent"] = kept
         try:
@@ -1792,7 +1796,7 @@ class Scheduler:
                 text, usage, skip_reason, trigger_snapshots = _run_heartbeat(
                     job, self.config, self.resolve_provider,
                     self.workspace, self.state_dir,
-                    recent=self._recent.get(job.id, []),
+                    recent=_filter_recent_deliveries(self._recent.get(job.id, [])),
                     search_provider=self.search_provider,
                     attachments=attachments,
                 )

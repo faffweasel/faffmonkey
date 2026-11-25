@@ -729,20 +729,42 @@ class TestRecentDeliveries:
 
     def test_delivered_message_is_persisted_and_shown_to_the_next_wake(self, tmp_path):
         scheduler, provider, _ = _scheduler(tmp_path, "AQI is 192, stay in.")
-        assert _run(scheduler, _job(), _fake_watchdog(["aqi (alert): 192"])).status == "success"
+        now = datetime.now(timezone.utc)
+        with patch(
+            "faffmonkey.runtime.scheduler.utc_now_iso",
+            return_value=(now - timedelta(hours=49)).isoformat(),
+        ):
+            scheduler._remember_delivery("heartbeat", "An old AQI warning.")
+        with patch(
+            "faffmonkey.runtime.scheduler.utc_now_iso",
+            return_value=(now - timedelta(hours=1)).isoformat(),
+        ):
+            assert _run(scheduler, _job(), _fake_watchdog(["aqi (alert): 192"])).status == "success"
         provider.assert_exhausted()
         assert scheduler.channels["telegram"].sent_text == ["AQI is 192, stay in."]
         saved = json.loads((scheduler.state_dir / "cron-state.json").read_text())
         assert saved["jobs"]["heartbeat"]["recent"][0]["text"] == "AQI is 192, stay in."
 
+        assert [entry["text"] for entry in scheduler._recent["heartbeat"]] == [
+            "An old AQI warning.", "AQI is 192, stay in.",
+        ]
         next_provider = FauxProvider([faux_response(text="NO_REPLY")])
+        scheduler.resolve_provider = lambda _: next_provider
+        assert _run(scheduler, _job(), _fake_watchdog(["aqi (alert): 195"])).status == "success"
+        request, = next_provider.calls
+        sent = request.messages[-1].content
+        assert "Sent by the heartbeat recently:" in sent
+        assert "AQI is 192, stay in." in sent
+        assert "An old AQI warning." not in sent
+
+        restarted_provider = FauxProvider([faux_response(text="NO_REPLY")])
         fresh = Scheduler(
             config=scheduler.config, workspace=scheduler.workspace, state_dir=scheduler.state_dir,
-            resolve_provider=lambda _: next_provider, channels={"telegram": FakeChannel()},
+            resolve_provider=lambda _: restarted_provider, channels={"telegram": FakeChannel()},
         )
         fresh.prepare()
         assert _run(fresh, _job(), _fake_watchdog(["aqi (alert): 195"])).status == "success"
-        request, = next_provider.calls
+        request, = restarted_provider.calls
         sent = request.messages[-1].content
         assert "Sent by the heartbeat recently:" in sent
         assert "AQI is 192, stay in." in sent
