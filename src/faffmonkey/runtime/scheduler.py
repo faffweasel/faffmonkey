@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 
 from faffmonkey.config import DEFAULT_MAX_ATTACHMENT_MIB, Config, ConfigError, ModelConfig, OnFailureConfig, parse_on_failure
 from faffmonkey.runtime.bootstrap import strip_html_comments, with_style_reminder, with_system_prompt
-from faffmonkey.runtime.ingest import scan_patterns, strip_invisible
+from faffmonkey.runtime.ingest import ingest, scan_patterns, strip_invisible
 from faffmonkey.runtime.retry import provider_complete_with_timeout, retry_with_fallback, run_with_timeout
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 from faffmonkey.runtime.trust import read_and_check_trust
@@ -1147,12 +1147,16 @@ def _run_heartbeat(
         heartbeat_content = strip_html_comments(heartbeat_read.content).strip()
 
     sections = [job.prompt or HEARTBEAT_PROMPT]
-    sections.append("Triggers:\n" + "\n".join(f"- {t}" for t in trigger_lines))
+    sections.append("Triggers:\n" + "\n".join(
+        ingest(f"- {t}", label="heartbeat trigger") for t in trigger_lines
+    ))
     readings = [
         r for r in triggers.get("readings", []) if isinstance(r, str) and r.strip()
     ]
     if readings:
-        sections.append("Latest readings:\n" + "\n".join(f"- {r}" for r in readings))
+        sections.append("Latest readings:\n" + ingest(
+            "\n".join(f"- {r}" for r in readings), label="heartbeat readings",
+        ))
     if heartbeat_content:
         sections.append(f"Standing instructions (HEARTBEAT.md):\n{heartbeat_content}")
     if recent:

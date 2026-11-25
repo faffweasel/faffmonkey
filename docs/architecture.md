@@ -673,8 +673,9 @@ A tick, in order:
    `faff cron history heartbeat` shows wakes, errors and skipped runs.
 4. Triggers: one agent turn, with the same tools and limits as an
    `agent` job. The
-   prompt is the job's prompt, the triggers, the readings, HEARTBEAT.md
-   as standing instructions and the heartbeat's recent deliveries. The
+   prompt is the job's prompt, the triggers and readings as untrusted
+   data, HEARTBEAT.md as standing instructions and the heartbeat's
+   recent deliveries. The
    reply is sent unless it is `NO_REPLY`. The triggers it saw are deleted
    once the reply is sent or there is nothing to send (`NO_REPLY`,
    delivery `none`, no usable channel). A failed turn or send keeps them
