@@ -194,7 +194,7 @@ def _system_prompt(date: str, daily_log_kb: int) -> str:
         "merge, dedupe and fix the notes already there and add what the messages show, "
         f"staying under {daily_log_kb} KB. Then update each person and project file the "
         "messages touch, following the same rules. "
-        "Read it first. A person or project file without `## Current` "
+        "Read it first. A person or project file without `## Current` before `## History` heading lines "
         "must be converted with convert_file before editing: give only what "
         "is true now; the runtime keeps the old text under `## History`. "
         "Keep `## Current` to what is true now. When a change is worth "
@@ -288,6 +288,13 @@ def _recover_chunk(workspace: Path, state_dir: Path) -> None:
         shutil.rmtree(directory)
 
 
+def _is_converted(lines: list[str]) -> bool:
+    return (
+        "## Current" in lines and "## History" in lines
+        and lines.index("## Current") < lines.index("## History")
+    )
+
+
 def _history_lines(lines: list[str]) -> list[str]:
     if "## History" not in lines:
         return []
@@ -326,21 +333,18 @@ def _check_memory_files(
             continue
         original = backup.read_bytes().decode("utf-8")
         before = [line.rstrip() for line in original.splitlines()]
-        if "## Current" not in before:
+        if not _is_converted(before):
             required_history = [
                 line.rstrip() for line in _conversion_history(original).splitlines() if line.strip()
             ]
-        elif "## History" in before:
-            required_history = _history_lines(before)
         else:
-            continue
+            required_history = _history_lines(before)
         target = workspace / path
         current = (
             [line.rstrip() for line in target.read_text(encoding="utf-8").splitlines()]
             if target.exists() else []
         )
-        if ("## Current" not in current or "## History" not in current
-                or current.index("## Current") > current.index("## History")):
+        if not _is_converted(current):
             failures.append(_CheckFailure(
                 "layout", path, "must have ## Current before ## History heading lines",
             ))
@@ -533,10 +537,12 @@ def _run_tool(
             args = {"path": relative, "content": edits[0]["new_text"], "mode": "overwrite"}
         if edit_scope and relative not in ("MEMORY.md", _ISSUES_PATH) and before is not None:
             original = before.decode("utf-8")
-            converted = any(line.rstrip() == "## Current" for line in original.splitlines())
+            converted = _is_converted([line.rstrip() for line in original.splitlines()])
             if call.name == "convert_file":
                 if converted:
-                    return ToolResult(call.id, "file already has a ## Current section", is_error=True), None
+                    return ToolResult(
+                        call.id, "file already has ## Current before ## History heading lines", is_error=True,
+                    ), None
                 current = call.arguments.get("current")
                 if (not isinstance(current, str) or not current.strip()
                         or any(line.startswith(("# ", "## ")) for line in current.splitlines())):
@@ -548,7 +554,7 @@ def _run_tool(
                 )
             elif not converted:
                 return ToolResult(
-                    call.id, "file has no ## Current section; must be converted with convert_file first",
+                    call.id, "file lacks ## Current before ## History heading lines; must be converted with convert_file first",
                     is_error=True,
                 ), None
     except (OSError, UnicodeError) as error:
@@ -610,7 +616,9 @@ def settle_chunk(
         schemas.append({"type": "function", "function": function})
     schemas.append({"type": "function", "function": {
         "name": "convert_file", "description": (
-            "Convert an existing person or project file without `## Current` before editing: "
+            "A file is converted only if it has both heading lines in this order: "
+            "`## Current`, then `## History`. "
+            "Convert an existing unconverted person or project file before editing it: "
             "give only what is true now; the runtime keeps the old text under `## History`."
         ),
         "parameters": {

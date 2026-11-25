@@ -901,26 +901,29 @@ def test_conversion_preserves_original_history_bytes(
     assert not (tmp_path / "skills-data/heartbeat/triggers.d").exists()
 
 
-@pytest.mark.parametrize("convert", [False, True])
-def test_unconverted_edits_require_conversion_first(chunk, tmp_path, rollover_config, convert):
+@pytest.mark.parametrize("original", [
+    b"# Ana\r\nOld address.\r\n",
+    b"# Ana\r\n## Current\r\nOld address.\r\n",
+    b"# Ana\r\n## History\r\nOld address.\r\n## Current\r\nLives in London.\r\n",
+], ids=["legacy", "current-only", "history-first"])
+def test_unconverted_edits_require_conversion_first(chunk, tmp_path, rollover_config, original):
     """Legacy edits fail before backup, while conversion permits a later edit in the same chunk."""
     _seed_log(tmp_path, chunk.date)
     path = "memory/people/Ana.md"
     target = tmp_path / path
     target.parent.mkdir(parents=True)
-    original = b"# Ana\r\nOld address.\r\n"
     target.write_bytes(original)
 
-    responses = [_replace(path, "Old address.", "Deleted.")]
-    if convert:
-        responses.append(faux_response(tool_calls=[
-                {"name": "convert_file", "arguments": {"path": path, "current": "Lives in Hanoi."}},
-                {"name": "edit_file", "arguments": {"path": path, "edits": [
-                    {"old_text": "Lives in Hanoi.", "new_text": "Lives in Hue."},
-                ]}},
-        ]))
-    responses.append(faux_response(text="ROLLOVER_DONE"))
-    provider = FauxProvider(responses)
+    provider = FauxProvider([
+        _replace(path, "Old address.", "Deleted."),
+        faux_response(tool_calls=[
+            {"name": "convert_file", "arguments": {"path": path, "current": "Lives in Hanoi."}},
+            {"name": "edit_file", "arguments": {"path": path, "edits": [
+                {"old_text": "Lives in Hanoi.", "new_text": "Lives in Hue."},
+            ]}},
+        ]),
+        faux_response(text="ROLLOVER_DONE"),
+    ])
     complete = provider.complete
     snapshots = []
 
@@ -930,18 +933,15 @@ def test_unconverted_edits_require_conversion_first(chunk, tmp_path, rollover_co
         return complete(request)
 
     with patch.object(provider, "complete", side_effect=capture_refusal):
-        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == (
-            {path} if convert else set()
-        )
+        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == {path}
     provider.assert_exhausted()
     result = provider.calls[1].messages[-1]
     assert result.role == "tool" and result.content.startswith("Error:")
-    assert "no ## Current section" in result.content and "convert_file first" in result.content
+    assert "lacks ## Current before ## History heading lines" in result.content and "convert_file first" in result.content
     assert snapshots == [(original, False)]
-    if convert:
-        assert "Lives in Hue." in target.read_text() and "Old address." in target.read_text()
-        assert (tmp_path / "backup" / path).read_bytes() == original
-        assert all(not m.content.startswith("Error:") for m in provider.calls[-1].messages[-2:])
+    assert "Lives in Hue." in target.read_text() and "Old address." in target.read_text()
+    assert (tmp_path / "backup" / path).read_bytes() == original
+    assert all(not m.content.startswith("Error:") for m in provider.calls[-1].messages[-2:])
 
 
 @pytest.mark.parametrize("path,current", [
@@ -988,12 +988,12 @@ _CONVERTED = "memory/projects/faff.md"
 _LEGACY = b"# Faff\r\n\r\n## Contact\r\nOld fact.  \r\n# Note\r\nAnother fact.\r\n"
 
 
-def _convert_then_retry(chunk, tmp_path, rollover_config, retry_text):
+def _convert_then_retry(chunk, tmp_path, rollover_config, retry_text, original=_LEGACY):
     """Convert a legacy file, drop an old line, and answer the History retry with retry_text."""
     _seed_log(tmp_path, chunk.date)
     target = tmp_path / _CONVERTED
     target.parent.mkdir(parents=True)
-    target.write_bytes(_LEGACY)
+    target.write_bytes(original)
     provider = FauxProvider([
         faux_response(tool_calls=[{"name": "convert_file", "arguments": {"path": _CONVERTED, "current": "Active."}}]),
         _replace(_CONVERTED, "Old fact.  ", "- 2026-10-19: New fact."),
@@ -1005,7 +1005,7 @@ def _convert_then_retry(chunk, tmp_path, rollover_config, retry_text):
     provider.assert_exhausted()
     retry = provider.calls[3].messages[-1]
     assert retry.role == "user" and all(t in retry.content for t in ("history", _CONVERTED, "Old fact."))
-    assert (tmp_path / "backup" / _CONVERTED).read_bytes() == _LEGACY
+    assert (tmp_path / "backup" / _CONVERTED).read_bytes() == original
     return settled, target
 
 
@@ -1017,11 +1017,15 @@ def test_repaired_conversion_keeps_old_lines(chunk, tmp_path, rollover_config):
     assert not (tmp_path / "skills-data/heartbeat/triggers.d").exists()
 
 
-def test_unrepaired_conversion_restores_original_bytes(chunk, tmp_path, rollover_config):
+@pytest.mark.parametrize("original", [
+    _LEGACY,
+    b"# Faff\r\n## Current\r\nOld fact.  \r\nAnother fact.\r\n",
+], ids=["legacy", "current-only"])
+def test_unrepaired_conversion_restores_original_bytes(chunk, tmp_path, rollover_config, original):
     """A conversion still missing an old line after its retry restores the legacy bytes."""
-    settled, target = _convert_then_retry(chunk, tmp_path, rollover_config, "Still missing.")
+    settled, target = _convert_then_retry(chunk, tmp_path, rollover_config, "Still missing.", original)
     assert settled is None
-    assert target.read_bytes() == _LEGACY
+    assert target.read_bytes() == original
     assert all(t in _flag(tmp_path, "history") for t in (_CONVERTED, "Old fact.", "restored"))
 
 

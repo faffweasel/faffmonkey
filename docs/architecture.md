@@ -385,9 +385,10 @@ last finished chunk.
 
 **Person and project files** have a title, `## Current` for what is true
 now, then `## History` for older text and dated changes. The first time
-rollover changes a file without `## Current`, it converts it: the model
-writes the Current text and the runtime moves the old text under History,
-demoting its headings so none can end History early.
+rollover changes a file without `## Current` before `## History` heading
+lines, it converts it: the model writes the Current text and the runtime
+moves the old text under History, demoting its headings so none can end
+History early.
 
 **Checks.** After a chunk, the runtime checks every person and project
 file it changed: both headings, Current first, and every History line
