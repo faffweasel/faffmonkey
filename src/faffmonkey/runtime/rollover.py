@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from faffmonkey.config import Config, ModelConfig
 from faffmonkey.runtime.bootstrap import strip_html_comments
 from faffmonkey.runtime.compaction import load_rules, refresh_memory_index
-from faffmonkey.runtime.ingest import flag_response
+from faffmonkey.runtime.ingest import flag_response, ingest
 from faffmonkey.runtime.redaction import redact
 from faffmonkey.runtime.retry import provider_complete_with_timeout, retry_with_fallback
 from faffmonkey.runtime.scheduler import MEMORY_BACKUP_PATTERN, _retire_main_session, main_session_lock, write_trigger
@@ -696,8 +696,15 @@ def settle_chunk(
             if reply_lines and reply_lines[-1].strip() == "ROLLOVER_DONE":
                 failures = _check_memory_files(workspace, working_dir, changed, log_path)
                 if failures and not retried_checks:
+                    repair_lines = []
+                    for failure in failures:
+                        reason = failure.reason
+                        if failure.check == "history":
+                            description, _, quoted = reason.partition(": ")
+                            reason = f"{description}:\n{redact(ingest(quoted, label=failure.path))}"
+                        repair_lines.append(f"{failure.check}: {failure.path}: {reason}")
                     messages.append(Message(role="user", content=(
-                        "\n".join(f"{f.check}: {f.path}: {f.reason}" for f in failures)
+                        "\n".join(repair_lines)
                         + "\nFix these with the tools, then reply with exactly ROLLOVER_DONE."
                     )))
                     retried_checks = True
