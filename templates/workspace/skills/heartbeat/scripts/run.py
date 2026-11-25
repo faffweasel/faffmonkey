@@ -96,7 +96,8 @@ def collect_triggers(skill_data: Path) -> tuple[list[str], list[str]]:
             print(f"warning: trigger {path.name} has no text", file=sys.stderr)
             continue
         source = item.get("source") if isinstance(item.get("source"), str) else path.stem
-        kind = item.get("kind") if item.get("kind") in TRIGGER_KINDS else "alert"
+        kind = item.get("kind")
+        kind = kind if isinstance(kind, str) and kind in TRIGGER_KINDS else "alert"
         lines.append(f"{source} ({kind}): {text.strip()}")
         files.append(path.name)
     return lines, files

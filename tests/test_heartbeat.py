@@ -232,6 +232,19 @@ class TestWatchdogTray:
         err = capsys.readouterr().err
         assert "broken.json" in err and "empty.json" in err
 
+    @pytest.mark.parametrize("kind", [["alert"], {"kind": "alert"}], ids=["list", "object"])
+    def test_nonstring_kind_defaults_to_alert_without_losing_triggers(self, tmp_path, kind):
+        """A nonstring kind defaults to alert and leaves neighbouring triggers collectable."""
+        tray = tmp_path / "triggers.d"
+        tray.mkdir()
+        (tray / "bad-kind.json").write_text(json.dumps({"kind": kind, "text": "check this"}))
+        (tray / "valid.json").write_text(json.dumps({"kind": "occasion", "text": "look around"}))
+
+        lines, files = watchdog.collect_triggers(tmp_path)
+
+        assert lines == ["bad-kind (alert): check this", "valid (occasion): look around"]
+        assert files == ["bad-kind.json", "valid.json"]
+
     def test_tray_trigger_makes_the_run_attention_with_files(self, tmp_path):
         tz = ZoneInfo("UTC")
         now = datetime(2026, 11, 6, 6, tzinfo=tz)
