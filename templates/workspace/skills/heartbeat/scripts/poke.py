@@ -24,13 +24,23 @@ def main() -> None:
     now = datetime.now(ZoneInfo(os.environ.get("TZ", "UTC")))
     triggers_dir = Path(skill_data_env) / "triggers.d"
     triggers_dir.mkdir(parents=True, exist_ok=True)
-    path = triggers_dir / f"poke-{now.strftime('%Y%m%dT%H%M%S')}.json"
-    path.write_text(json.dumps({
+    stem = f"poke-{now.strftime('%Y%m%dT%H%M%S')}"
+    path = triggers_dir / f"{stem}.json"
+    content = json.dumps({
         "at": now.isoformat(timespec="seconds"),
         "source": "poke",
         "kind": "occasion",
         "text": text,
-    }, indent=2) + "\n")
+    }, indent=2) + "\n"
+    suffix = 2
+    while True:
+        try:
+            with path.open("x") as trigger:
+                trigger.write(content)
+            break
+        except FileExistsError:
+            path = triggers_dir / f"{stem}-{suffix}.json"
+            suffix += 1
     print(f"trigger written: {text}")
 
 

@@ -331,6 +331,21 @@ class TestPoke:
         assert item["text"] == text
         assert "trigger written" in capsys.readouterr().out
 
+    def test_two_pokes_in_the_same_second_preserve_both_texts(self, tmp_path, monkeypatch):
+        """Each poke keeps its own trigger when calls share a timestamp."""
+        poke = _load_script("poke.py")
+        monkeypatch.setenv("SKILL_DATA", str(tmp_path))
+        monkeypatch.setenv("TZ", "UTC")
+        with patch.object(poke, "datetime") as clock:
+            clock.now.return_value = datetime(2026, 11, 6, 9, tzinfo=timezone.utc)
+            monkeypatch.setattr("sys.argv", ["poke.py", "A"])
+            poke.main()
+            monkeypatch.setattr("sys.argv", ["poke.py", "B"])
+            poke.main()
+
+        files = list((tmp_path / "triggers.d").glob("*.json"))
+        assert sorted(json.loads(path.read_text())["text"] for path in files) == ["A", "B"]
+
 
 class TestLoadTriggers:
     def test_returns_none_when_missing(self, tmp_path):
