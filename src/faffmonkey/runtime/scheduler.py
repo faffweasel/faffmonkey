@@ -361,15 +361,13 @@ def _run_sort_key(raw: str) -> datetime:
     return parse_timestamp(raw, timezone.utc) or datetime.min.replace(tzinfo=timezone.utc)
 
 
-def _expired(line: str, cutoff: datetime) -> bool:
-    """A line is expired only if its timestamp parses and is before cutoff;
-    one that cannot be dated cannot be aged out."""
+def _run_log_timestamp(line: str) -> datetime | None:
+    """Return a log line's timestamp, or None when it cannot be dated."""
     try:
         stamp = json.loads(line).get("timestamp", "")
     except (json.JSONDecodeError, AttributeError):
-        return False
-    parsed = parse_timestamp(stamp, timezone.utc)
-    return parsed is not None and parsed < cutoff
+        return None
+    return parse_timestamp(stamp, timezone.utc)
 
 
 def _log_run(state_dir: Path, run: RunLog) -> None:
@@ -393,7 +391,10 @@ def _log_run(state_dir: Path, run: RunLog) -> None:
             lines = log_path.read_text().splitlines()
         except OSError:
             lines = []
-        kept = [line for line in lines if not _expired(line, cutoff)][-(_RUN_LOG_KEEP_LINES - 1):]
+        kept = [
+            line for line in lines
+            if (stamp := _run_log_timestamp(line)) is None or stamp >= cutoff
+        ][-(_RUN_LOG_KEEP_LINES - 1):]
         kept.append(json.dumps(entry))
         if len(kept) == len(lines) + 1:
             with open(log_path, "a") as f:
@@ -403,23 +404,30 @@ def _log_run(state_dir: Path, run: RunLog) -> None:
 
 
 def prune_cron_logs(state_dir: Path, live_job_ids: set[str]) -> list[str]:
-    """Delete logs belonging to jobs that no longer exist, or every job ever
-    deleted keeps costing a file read on every /status.
+    """Keep live-job and rollover logs. Delete a removed job's log only
+    when no entry has a parseable timestamp within _RUN_LOG_KEEP_DAYS,
+    so recent history can still explain its runs.
     """
     log_dir = state_dir / "logs" / "cron"
     if not log_dir.is_dir():
         return []
+    cutoff = datetime.now(timezone.utc) - timedelta(days=_RUN_LOG_KEEP_DAYS)
     removed: list[str] = []
     for log_file in sorted(log_dir.iterdir()):
         if (log_file.suffix != ".jsonl" or log_file.stem in live_job_ids
                 or log_file.stem == "rollover"):
             continue
         try:
-            log_file.unlink()
+            for line in log_file.read_text().splitlines():
+                parsed = _run_log_timestamp(line)
+                if parsed is not None and parsed >= cutoff:
+                    break
+            else:
+                log_file.unlink()
+                removed.append(log_file.stem)
         except OSError as e:
-            logger.warning("failed to delete stale cron log %s: %s", log_file.name, e)
+            logger.warning("failed to prune stale cron log %s: %s", log_file.name, e)
             continue
-        removed.append(log_file.stem)
     if removed:
         logger.info("removed cron logs for deleted jobs: %s", ", ".join(removed))
     return removed

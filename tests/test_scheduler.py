@@ -3996,15 +3996,25 @@ class TestRunLogTimestamps:
 
 
 class TestCronLogRetention:
-    """Logs for deleted jobs are removed; returned entries are bounded
+    """Deleted-job logs keep recent history; returned entries are bounded
     to the last _MAX_LOG_LINES_READ lines per file."""
 
-    def test_logs_for_deleted_jobs_are_removed(self, tmp_path):
-        _log_run(tmp_path, RunLog(timestamp=utc_now_iso(), job_id="live", status="success"))
-        _log_run(tmp_path, RunLog(timestamp=utc_now_iso(), job_id="gone", status="success"))
+    def test_only_expired_or_undated_deleted_job_logs_are_removed(self, tmp_path):
+        log_dir = tmp_path / "logs" / "cron"
+        log_dir.mkdir(parents=True)
+        for job_id, stamp in (
+            ("live", _ago(days=15)),
+            ("recent", utc_now_iso()),
+            ("expired", _ago(days=15)),
+            ("undated", "not-a-timestamp"),
+        ):
+            (log_dir / f"{job_id}.jsonl").write_text(
+                json.dumps({"timestamp": stamp, "status": "success"}) + "\n",
+            )
 
-        assert prune_cron_logs(tmp_path, {"live"}) == ["gone"]
-        assert {r.job_id for r in recent_cron_runs(tmp_path, limit=None)} == {"live"}
+        prune_cron_logs(tmp_path, {"live"})
+
+        assert {path.name for path in log_dir.iterdir()} == {"live.jsonl", "recent.jsonl"}
 
     def test_read_is_bounded_to_the_tail(self, tmp_path):
         total = _MAX_LOG_LINES_READ + 50
