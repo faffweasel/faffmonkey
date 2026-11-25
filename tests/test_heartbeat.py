@@ -496,22 +496,36 @@ class TestHeartbeatTick:
         assert (tray / "_leading.json").read_text() == "underscore"
         assert scheduler.channels["telegram"].sent == []
 
-    def test_failed_wake_keeps_its_triggers_for_the_retry(self, tmp_path):
+    @pytest.mark.parametrize("responses, error", [
+        pytest.param(
+            [RuntimeError("provider down")], "provider down", id="provider-error",
+        ),
+        pytest.param(
+            [faux_response()] * 4, "empty response after retries", id="empty",
+        ),
+        pytest.param(
+            [faux_response(text="On it.")] + [faux_response()] * 4,
+            "empty response after retries", id="empty-after-ack",
+        ),
+    ])
+    def test_failed_wake_keeps_its_triggers_for_the_retry(self, tmp_path, responses, error):
         scheduler, provider, workspace = _scheduler(tmp_path, "AQI is 192, stay in.")
+        failed_provider = FauxProvider(responses)
+        scheduler.resolve_provider = lambda _: failed_provider
         tray = workspace / "skills-data" / "heartbeat" / "triggers.d"
         tray.mkdir(parents=True)
         (tray / "aqi-high.json").write_text("{}")
 
-        with patch("faffmonkey.runtime.scheduler._run_agent", side_effect=RuntimeError("provider down")):
-            result = _run(
-                scheduler, _job(),
-                _fake_watchdog(["aqi (alert): AQI 192"], files=["aqi-high.json"]),
-            )
+        result = _run(
+            scheduler, _job(),
+            _fake_watchdog(["aqi (alert): AQI 192"], files=["aqi-high.json"]),
+        )
 
-        assert (result.status, result.error) == ("error", "provider down")
+        assert (result.status, result.error) == ("error", error)
         assert (tray / "aqi-high.json").exists()
-        assert provider.calls == []
+        failed_provider.assert_exhausted()
         assert scheduler.channels["telegram"].sent == []
+        scheduler.resolve_provider = lambda _: provider
         retry = _run(scheduler, _job(), _fake_watchdog(
             ["aqi (alert): AQI 192"], files=["aqi-high.json"],
         ))

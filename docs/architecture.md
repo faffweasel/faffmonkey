@@ -614,8 +614,7 @@ A completion that comes back as tool-call syntax is asked once more for
 plain text and fails rather than sending raw XML. Any mode re-prompts
 once on a reply that only acknowledges the job
 ([`ack_max_chars`](configuration.md#heartbeat)). A provider that returns nothing is a failed run, not a
-delivered "empty response" message; for the heartbeat it is logged as
-a success, nothing is sent and its triggers are deleted.
+delivered "empty response" message.
 
 #### Delivery
 

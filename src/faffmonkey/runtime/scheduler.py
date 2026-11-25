@@ -1159,8 +1159,6 @@ def _run_heartbeat(
 
 
 def _describe_answer(text: str) -> str:
-    if not text.strip():
-        return "nothing (empty response, treated as NO_REPLY)"
     if _is_no_reply(text):
         return "NO_REPLY"
     return f"{len(text)} chars"
@@ -1320,10 +1318,8 @@ def _run_agent(
     if cleaned is None:
         raise RuntimeError(f"cron job {job.id!r} prompt blocked by injection scan")
     text = loop.handle_message(cleaned)
-    # The loop answers a person, so it turns "provider returned nothing" into
-    # readable text. Delivered as a job result that reads as success.
     if loop.last_response_empty:
-        return "", loop.usage_total
+        raise RuntimeError("empty response after retries")
 
     if _is_stale_ack(text, ack_max_chars=config.heartbeat.ack_max_chars):
         logger.info("stale ack detected for job %s (agent session), re-prompting", job.id)
@@ -1331,7 +1327,7 @@ def _run_agent(
             "Please provide the actual result, not just an acknowledgement."
         )
         if loop.last_response_empty:
-            return "", loop.usage_total
+            raise RuntimeError("empty response after retries")
 
     if attachments is not None:
         attachments.extend(loop._turn_attachments)
@@ -1833,14 +1829,6 @@ class Scheduler:
         duration = int((time.monotonic() - start) * 1000)
 
         if not text.strip():
-            if job.context == "heartbeat":
-                run_log = RunLog(
-                    timestamp=now_str, job_id=job.id,
-                    status="success", duration_ms=duration,
-                    tokens=dataclasses.asdict(usage),
-                )
-                _log_run(self.state_dir, run_log)
-                return run_log
             backoff.record_failure()
             self._save_state()
             run_log = RunLog(

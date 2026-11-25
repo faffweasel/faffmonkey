@@ -4,7 +4,7 @@ from faffmonkey.types import CompletionRequest, CompletionResponse, ToolCall
 
 
 class FauxProvider:
-    def __init__(self, responses: list[CompletionResponse]) -> None:
+    def __init__(self, responses: list[CompletionResponse | Exception]) -> None:
         self._responses = list(responses)
         self._index = 0
         self.calls: list[CompletionRequest] = []
@@ -15,6 +15,8 @@ class FauxProvider:
             raise StopIteration
         response = self._responses[self._index]
         self._index += 1
+        if isinstance(response, Exception):
+            raise response
         return response
 
     @property

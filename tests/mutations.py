@@ -97,7 +97,7 @@ MUTATIONS: list[Mutation] = [
     Mutation(
         name="agent-mode-empty-is-success",
         path="src/faffmonkey/runtime/scheduler.py",
-        old="    text = loop.handle_message(cleaned)\n    # The loop answers a person, so it turns \"provider returned nothing\" into\n    # readable text. Delivered as a job result that reads as success.\n    if loop.last_response_empty:\n        return \"\", loop.usage_total",
+        old='    text = loop.handle_message(cleaned)\n    if loop.last_response_empty:\n        raise RuntimeError("empty response after retries")',
         new='    text = loop.handle_message(cleaned)',
         why="A dead provider is logged as a successful run and never backs off.",
     ),
