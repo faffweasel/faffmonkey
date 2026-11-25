@@ -10,7 +10,14 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from faffmonkey.config import HeartbeatConfig, ModelConfig
-from faffmonkey.runtime.scheduler import CronJob, Scheduler, _load_triggers, _run_heartbeat, recent_cron_runs
+from faffmonkey.runtime.scheduler import (
+    CronJob,
+    Scheduler,
+    _heartbeat_skip_reason,
+    _load_triggers,
+    _run_heartbeat,
+    recent_cron_runs,
+)
 from faffmonkey.runtime.rollover import Chunk, settle_chunk
 from faffmonkey.types import CompletionResponse, ProviderUnavailableError, ToolCall
 from tests.fakes import FakeChannel
@@ -603,7 +610,6 @@ class TestHeartbeatFileTrust:
         ):
             text, usage, skip, _snapshots = _run_heartbeat(
                 job, config, lambda m: provider, workspace, tmp_path,
-                now=datetime(2026, 5, 14, 10, 0, tzinfo=timezone.utc),
             )
 
         assert skip is None
@@ -635,7 +641,6 @@ class TestHeartbeatConfigIsHonoured:
         ):
             text, usage, skip, _snapshots = _run_heartbeat(
                 _job(deliver_mode="none"), config, lambda m: provider, workspace, tmp_path,
-                now=datetime(2026, 5, 14, 10, 0, tzinfo=timezone.utc),
             )
 
         assert skip is None
@@ -643,44 +648,35 @@ class TestHeartbeatConfigIsHonoured:
         assert "- aqi (alert): 192" in request.messages[-1].content
 
     def test_disabled_heartbeat_does_not_run(self, tmp_path):
-        config = _make_config(heartbeat=HeartbeatConfig(enabled=False))
-        provider = FauxProvider([])
-        with patch("faffmonkey.runtime.skills.invoke") as watchdog_call:
-            text, usage, skip, _snapshots = _run_heartbeat(
-                _job(deliver_mode="none"), config, lambda m: provider,
-                self._workspace(tmp_path), tmp_path,
-                now=datetime(2026, 5, 14, 10, 0, tzinfo=timezone.utc),
-            )
+        """A disabled heartbeat is skipped before its model is resolved or probed,
+        so a slot that does not exist is not an error.
+        """
+        scheduler, _, _ = _scheduler(tmp_path)
+        scheduler.config.heartbeat.enabled = False
+        result = scheduler.run_job(_job(model="missing", deliver_mode="none"))
 
-        assert skip == "heartbeat-disabled"
-        assert provider.calls == []
-        watchdog_call.assert_not_called()
+        assert (result.status, result.error) == ("skipped", "heartbeat-disabled")
+        logged, = recent_cron_runs(scheduler.state_dir)
+        assert (logged.status, logged.error) == ("skipped", "heartbeat-disabled")
+        assert scheduler._get_backoff("heartbeat").failure_count == 0
 
-    @pytest.mark.parametrize("hours, utc_hour, minute, expected_skip, calls", [
-        pytest.param((9, 22), 1, 59, "outside-active-hours", 0, id="before-start"),
-        pytest.param((9, 22), 2, 0, None, 1, id="at-start"),
-        pytest.param((9, 22), 14, 59, None, 1, id="before-end"),
-        pytest.param((9, 22), 15, 0, "outside-active-hours", 0, id="at-end"),
-        pytest.param((22, 6), 14, 59, "outside-active-hours", 0, id="overnight-before-start"),
-        pytest.param((22, 6), 15, 0, None, 1, id="overnight-at-start"),
-        pytest.param((22, 6), 22, 59, None, 1, id="overnight-before-end"),
-        pytest.param((22, 6), 23, 0, "outside-active-hours", 0, id="overnight-at-end"),
+    @pytest.mark.parametrize("hours, utc_hour, minute, expected_skip", [
+        pytest.param((9, 22), 1, 59, "outside-active-hours", id="before-start"),
+        pytest.param((9, 22), 2, 0, None, id="at-start"),
+        pytest.param((9, 22), 14, 59, None, id="before-end"),
+        pytest.param((9, 22), 15, 0, "outside-active-hours", id="at-end"),
+        pytest.param((22, 6), 14, 59, "outside-active-hours", id="overnight-before-start"),
+        pytest.param((22, 6), 15, 0, None, id="overnight-at-start"),
+        pytest.param((22, 6), 22, 59, None, id="overnight-before-end"),
+        pytest.param((22, 6), 23, 0, "outside-active-hours", id="overnight-at-end"),
     ])
-    def test_active_hours_use_local_time(self, tmp_path, hours, utc_hour, minute, expected_skip, calls):
+    def test_active_hours_use_local_time(self, hours, utc_hour, minute, expected_skip):
         """Local start is inclusive and end exclusive, including windows spanning midnight."""
         config = _make_config(timezone=ZoneInfo("Asia/Bangkok"), heartbeat=HeartbeatConfig(active_hours=hours))
-        provider = FauxProvider([faux_response(text="NO_REPLY")])
-        with patch(
-            "faffmonkey.runtime.skills.invoke", side_effect=_fake_watchdog(["poke (occasion): look"]),
-        ) as watchdog_call:
-            text, usage, skip, _snapshots = _run_heartbeat(
-                _job(deliver_mode="none"), config, lambda _: provider,
-                self._workspace(tmp_path), tmp_path,
-                now=datetime(2026, 5, 14, utc_hour, minute, tzinfo=timezone.utc),
-            )
+        skip = _heartbeat_skip_reason(
+            config, datetime(2026, 5, 14, utc_hour, minute, tzinfo=timezone.utc),
+        )
         assert skip == expected_skip
-        assert len(provider.calls) == calls
-        assert watchdog_call.call_count == calls
 
 
 class TestHeartbeatModelSlot:

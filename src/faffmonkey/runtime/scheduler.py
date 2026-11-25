@@ -1113,17 +1113,12 @@ def _run_heartbeat(
     resolve_provider: Callable[[ModelConfig], object],
     workspace: Path,
     state_dir: Path,
-    now: datetime | None = None,
     recent: list[dict] | None = None,
     search_provider: SearchProvider | None = None,
     attachments: list[Path] | None = None,
 ) -> tuple[str, TokenUsage, str | None, dict[str, str]]:
     """One heartbeat tick: the watchdog, then an agent turn only if it found
     something. Returns (text, usage, skip_reason, trigger_snapshots)."""
-    skip = _heartbeat_skip_reason(config, now or datetime.now(timezone.utc))
-    if skip is not None:
-        return "", TokenUsage(), skip, {}
-
     _refresh_triggers(workspace, state_dir)
     triggers = _load_triggers(workspace) or {}
     trigger_lines = [
@@ -1739,6 +1734,18 @@ class Scheduler:
         attachments: list[Path] = []
         trigger_snapshots: dict[str, str] = {}
 
+        if job.context == "heartbeat":
+            skip_reason = _heartbeat_skip_reason(self.config, datetime.now(self.config.timezone))
+            if skip_reason is not None:
+                duration = int((time.monotonic() - start) * 1000)
+                run_log = RunLog(
+                    timestamp=now_str, job_id=job.id,
+                    status="skipped", duration_ms=duration,
+                    error=skip_reason,
+                )
+                _log_run(self.state_dir, run_log)
+                return run_log
+
         needs_provider = job.session in ("isolated", "main", "agent") or job.context == "heartbeat"
         if needs_provider and pending is None:
             try:
@@ -1784,23 +1791,19 @@ class Scheduler:
                 text, usage, skip_reason, trigger_snapshots = _run_heartbeat(
                     job, self.config, self.resolve_provider,
                     self.workspace, self.state_dir,
-                    now=datetime.now(self.config.timezone),
                     recent=self._recent.get(job.id, []),
                     search_provider=self.search_provider,
                     attachments=attachments,
                 )
                 if skip_reason:
                     duration = int((time.monotonic() - start) * 1000)
-                    run_log = RunLog(
+                    # A clean tick is the normal case several times an hour;
+                    # a row for each would bury the wakes in the history.
+                    return RunLog(
                         timestamp=now_str, job_id=job.id,
                         status="skipped", duration_ms=duration,
                         error=skip_reason,
                     )
-                    # A clean tick is the normal case several times an hour;
-                    # a row for each would bury the wakes in the history.
-                    if skip_reason != "clean":
-                        _log_run(self.state_dir, run_log)
-                    return run_log
             elif job.session == "isolated":
                 text, usage = _run_isolated(
                     job, self.config, self.resolve_provider,

@@ -2631,7 +2631,7 @@ class TestHeartbeatWakePrompt:
 
         with patch("faffmonkey.runtime.scheduler._refresh_triggers"):
             _text, _usage, skip, _snapshots = _run_heartbeat(
-                job, config, lambda m: provider, workspace, state_dir, now=DAYTIME,
+                job, config, lambda m: provider, workspace, state_dir,
                 recent=[{"at": "2026-05-14T09:00:00Z", "text": "Morning was missed."}],
             )
 
@@ -2664,7 +2664,7 @@ class TestHeartbeatWakePrompt:
         job = CronJob(id="hb", schedule="*/5 * * * *", prompt="Be terse.", context="heartbeat", session="agent")
 
         with patch("faffmonkey.runtime.scheduler._refresh_triggers"):
-            _run_heartbeat(job, config, lambda m: provider, workspace, state_dir, now=DAYTIME)
+            _run_heartbeat(job, config, lambda m: provider, workspace, state_dir)
 
         user = provider.complete.call_args.args[0].messages[-1].content
         assert user.startswith("Be terse.")
@@ -2681,7 +2681,7 @@ class TestHeartbeatWakePrompt:
         path.write_text(original)
         job = CronJob(id="hb", schedule="*/5 * * * *", context="heartbeat", session="agent")
         with patch("faffmonkey.runtime.scheduler._refresh_triggers"):
-            _run_heartbeat(job, config, lambda _: provider, workspace, state_dir, now=DAYTIME)
+            _run_heartbeat(job, config, lambda _: provider, workspace, state_dir)
         user = provider.complete.call_args.args[0].messages[-1].content
         assert "Standing instructions (HEARTBEAT.md):\nBeforebetweenafter.\n" in user
         assert "```html\n<!-- example -->\n```\n<!-- unfinished\nrest" in user
@@ -2949,7 +2949,7 @@ class TestAgentSession:
             }))
             with patch("faffmonkey.runtime.scheduler._refresh_triggers"):
                 text, usage, skipped, _snapshots = _run_heartbeat(
-                    job, scheduler.config, scheduler.resolve_provider, workspace, state, now=DAYTIME,
+                    job, scheduler.config, scheduler.resolve_provider, workspace, state,
                 )
             assert skipped is None
             assert text == "The total is 42.50."
@@ -5068,6 +5068,7 @@ class TestJobHealth:
         """Manual runs never alert, and clean skips leave a failure streak untouched."""
         job = self._job("heartbeat", schedule="* * * * *", context="heartbeat")
         scheduler = self._make(tmp_path, [job])
+        scheduler.config.heartbeat = HeartbeatConfig(active_hours=(0, 24))
         flag = self._tray(scheduler) / "job-heartbeat.json"
         preflight.return_value = False
         for _ in range(3):
