@@ -634,7 +634,7 @@ def run_setup_provider(state_dir: Path, provider_dir: Path | None = None) -> Non
     if provider_key == "custom":
         provider_key = _read_input("Provider name for config", "custom")
         if not _SLUG_RE.match(provider_key):
-            print(f"Invalid provider name: must match [a-zA-Z0-9][a-zA-Z0-9_-]*")
+            print("Invalid provider name: must match [a-zA-Z0-9][a-zA-Z0-9_-]*")
             raise SystemExit(1)
 
     if provider_key == "ollama-local":

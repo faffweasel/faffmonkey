@@ -185,7 +185,7 @@ def _check_channels(config: Config, base: Path) -> str:
 
         from faffmonkey.wiring import _import_class, WiringError
         try:
-            cls = _import_class(module, workspace=base)
+            _import_class(module, workspace=base)
             _print_check(f"  {name}", GREEN, f"{module} -- loaded")
         except WiringError as e:
             err_str = str(e)

@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from faffmonkey.config import Config
 from faffmonkey.runtime.ingest import ingest as ingest_content
-from faffmonkey.runtime.skills import parse_frontmatter, scan_skills
+from faffmonkey.runtime.skills import scan_skills
 from faffmonkey.runtime.tokens import count_tokens
 from faffmonkey.runtime.trust import read_and_check_trust
 from faffmonkey.types import Message

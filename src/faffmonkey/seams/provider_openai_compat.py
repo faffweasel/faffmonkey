@@ -163,7 +163,7 @@ class OpenAICompatProvider:
                         except (ValueError, TypeError, OverflowError):
                             pass
                 raise RetryableError(
-                    f"HTTP 429: rate limited", retry_after=delay
+                    "HTTP 429: rate limited", retry_after=delay
                 ) from e
             if status in (500, 502, 503):
                 raise RetryableError(f"HTTP {status}: server error") from e

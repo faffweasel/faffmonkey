@@ -620,6 +620,6 @@ def run_update_extension(base: Path, name: str) -> int:
     if origin_path.is_symlink():
         raise RuntimeError(f"refusing to write: {origin_path} is a symlink")
     origin_path.write_text(json.dumps(origin, indent=2) + "\n")
-    print(f"  updated: .origin.json")
+    print("  updated: .origin.json")
 
     return 0

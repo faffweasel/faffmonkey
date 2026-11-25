@@ -235,7 +235,7 @@ def main() -> int:
                 audio=audio_param,
             )
             price = quote.get("quote", 0)
-            print(f"\nVideo Generation Price Quote")
+            print("\nVideo Generation Price Quote")
             print(f"  Model: {args.model}")
             print(f"  Duration: {args.duration}")
             print(f"  Resolution: {args.resolution}")
@@ -289,7 +289,7 @@ def main() -> int:
 
     audio_param = None if args.skip_audio_param else (args.audio if args.audio is not None else True)
     
-    print(f"\nQueuing video generation...", flush=True)
+    print("\nQueuing video generation...", flush=True)
     print(f"  Model: {args.model}")
     print(f"  Duration: {args.duration}")
     print(f"  Resolution: {args.resolution}")
@@ -318,7 +318,7 @@ def main() -> int:
         print(f"Error: No queue_id in response: {queue_result}", file=sys.stderr)
         return 1
 
-    print(f"\nQueued successfully!", flush=True)
+    print("\nQueued successfully!", flush=True)
     print(f"  Queue ID: {queue_id}")
 
     print(f"\nWaiting for video generation (polling every {args.poll_interval}s, timeout {args.timeout}s)...")
@@ -387,7 +387,7 @@ def main() -> int:
             return 0
 
         if status == "NOT_FOUND":
-            print(f"\nError: Video not found (may have expired)", file=sys.stderr)
+            print("\nError: Video not found (may have expired)", file=sys.stderr)
             return 1
 
         if status in ("FAILED", "ERROR", "CANCELLED"):

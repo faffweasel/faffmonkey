@@ -2029,7 +2029,7 @@ class TestToolCallInjectionScanning:
             tool_registry=registry,
         )
 
-        result = loop.handle_message("hello")
+        loop.handle_message("hello")
         registry.dispatch.assert_not_called()
         tool_msgs = [m for m in loop.history if m.role == "tool"]
         assert len(tool_msgs) == 1
@@ -2062,7 +2062,7 @@ class TestToolCallInjectionScanning:
             tool_registry=registry,
         )
 
-        result = loop.handle_message("hello")
+        loop.handle_message("hello")
         registry.dispatch.assert_not_called()
 
 

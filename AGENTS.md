@@ -10,13 +10,16 @@ CLI command is `faff`. Project name is `faffmonkey`. Repo: `github.com/faffwease
 
 Python 3.14+, stdlib-only core.
 
-pip dependencies allowed ONLY for seam implementations (python-telegram-bot, discord.py), declared in `requirements.extra.txt` (`docs/extensions.md`). Never for `src/faffmonkey/`.
+Runtime pip dependencies are allowed only for seam implementations (python-telegram-bot, discord.py), declared in `requirements.extra.txt` (`docs/extensions.md`). Never for `src/faffmonkey/`.
+
+Dev tools (pytest, ruff) are declared in `pyproject.toml`'s `dev` dependency group and must never be imported by `src/faffmonkey/`.
 
 ## Local Development Environment
 
 Python venv at `.venv/`. All Python commands must use the venv:
 - `.venv/bin/python` (not `python` or `python3`)
 - `.venv/bin/pytest` (not `python -m pytest`)
+- `.venv/bin/ruff`
 
 Do not install packages globally. Do not run `pip install` outside the venv.
 
@@ -188,12 +191,13 @@ Do not add subdirectories within `runtime/` or `seams/`.
 
 ## Verification requirements
 
-After any code change, run the test files the change can make fail. Find
-them by grepping `tests/` for the modules, functions and files the change
-touches. If the grep finds `tests/mutations.py`, run
-`tests/test_mutations_anchored.py` too. A test that cannot fail from the
-change proves nothing about it and is not run.
+After any code change, run the lint check and the test files the change
+can make fail. Find those test files by grepping `tests/` for the modules,
+functions and files the change touches. If the grep finds
+`tests/mutations.py`, run `tests/test_mutations_anchored.py` too. A test
+that cannot fail from the change proves nothing about it and is not run.
 ```bash
+.venv/bin/ruff check src contrib tests
 .venv/bin/pytest tests/test_<file>.py -v --tb=short
 ```
 

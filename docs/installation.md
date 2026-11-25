@@ -198,7 +198,7 @@ environment and run the automated tests:
 
 ```bash
 python3.14 -m venv .venv
-.venv/bin/python -m pip install pytest
+.venv/bin/python -m pip install --group dev
 .venv/bin/pytest tests/ -v --tb=short
 ```
 

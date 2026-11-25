@@ -309,7 +309,7 @@ def main() -> int:
 
             images = res.get("images", [])
             if not images:
-                print(f"  Warning: No images returned", file=sys.stderr)
+                print("  Warning: No images returned", file=sys.stderr)
                 remaining -= variants
                 continue
 
@@ -346,7 +346,7 @@ def main() -> int:
 
             images = res.get("images", [])
             if not images:
-                print(f"  Warning: No images returned", file=sys.stderr)
+                print("  Warning: No images returned", file=sys.stderr)
                 continue
 
             for img_idx, image_b64 in enumerate(images):

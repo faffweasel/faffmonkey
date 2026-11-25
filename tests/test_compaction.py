@@ -16,7 +16,6 @@ import pytest
 from faffmonkey.config import (
     DEFAULT_CONTEXT_WINDOW,
     CompactionConfig,
-    Config,
     ModelConfig,
 )
 from faffmonkey.runtime.compaction import (

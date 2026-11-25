@@ -268,22 +268,19 @@ def time_diff(tz1_name, tz2_name, aliases):
     else:
         diff_str = f"{sign}{diff:.1f}h"
 
-    abbr1 = now1.strftime("%Z")
-    abbr2 = now2.strftime("%Z")
-
     lines = [
         f"**{tz1_name}:** {format_time(now1)} ",
         f"**{tz2_name}:** {format_time(now2)}",
-        f"",
+        "",
         f"Difference: {tz2_name} is {diff_str} from {tz1_name}",
     ]
 
     if abs(diff) <= 3:
-        lines.append(f"Good overlap for calls/meetings.")
+        lines.append("Good overlap for calls/meetings.")
     elif abs(diff) <= 8:
-        lines.append(f"Some overlap — schedule carefully.")
+        lines.append("Some overlap — schedule carefully.")
     else:
-        lines.append(f"Minimal overlap — async communication preferred.")
+        lines.append("Minimal overlap — async communication preferred.")
 
     return "\n".join(lines)
 

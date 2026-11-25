@@ -11,12 +11,12 @@ from typing import TYPE_CHECKING
 # input() only offers line editing (backspace, arrows, history) once the
 # readline module has been imported.
 try:
-    import readline
+    import readline  # noqa: F401
 except ImportError:
     pass
 
 from faffmonkey.cli.init import run_init
-from faffmonkey.config import ConfigError, data_root
+from faffmonkey.config import Config, ConfigError, data_root
 from faffmonkey.wiring import WiringError
 
 logger = logging.getLogger(__name__)
