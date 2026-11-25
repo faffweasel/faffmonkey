@@ -63,10 +63,10 @@ The last line is the latest; keep about seven days. The watchdog puts the last l
   "checked_at": "2026-08-29T15:05:00+07:00",
   "status": "attention",
   "triggers": [
-    "morning_missed: no morning routine stamp after 08:00",
-    "aqi (alert): AQI 192, above your 180 threshold"
+    "aqi (alert): AQI 192, above your 180 threshold",
+    "morning_missed (alert): no morning routine stamp after 08:00"
   ],
-  "files": ["aqi-high.json"],
+  "files": ["aqi-high.json", "morning_missed.json"],
   "readings": ["aqi (5m ago): AQI 192 at Hoan Kiem, PM2.5"]
 }
 ```

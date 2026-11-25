@@ -62,7 +62,7 @@ class TestWatchdogConfig:
 class TestWatchdogMorningStamp:
     @pytest.mark.parametrize("hour, expected", [
         pytest.param(7, [], id="before-deadline"),
-        pytest.param(8, ["morning_missed: no morning routine stamp after 08:00"], id="at-deadline"),
+        pytest.param(8, ["no morning routine stamp after 08:00"], id="at-deadline"),
     ])
     def test_deadline(self, tmp_path, hour, expected):
         tz = ZoneInfo("UTC")
@@ -91,7 +91,7 @@ class TestWatchdogMorningStamp:
         with patch.object(watchdog, "datetime") as clock:
             clock.now.return_value = datetime(2026, 11, 6, 9, tzinfo=tz)
             assert watchdog.check_morning_stamp(tmp_path, tz, deadline_hour=8) == [
-                "morning_missed: no morning routine stamp after 08:00",
+                "no morning routine stamp after 08:00",
             ]
 
     @pytest.mark.parametrize("content", ["not json", "[]", "null", '"text"', "{}", '{"date": 42}'],
@@ -105,7 +105,7 @@ class TestWatchdogMorningStamp:
         today = datetime.now(ZoneInfo("UTC")).date().isoformat()
         (memory_dir / f"{today}.md").write_text("Morning message sent 07:05\n")
         triggers = watchdog.check_morning_stamp(tmp_path, ZoneInfo("UTC"), deadline_hour=0)
-        assert triggers == ["morning_missed: no morning routine stamp after 00:00"]
+        assert triggers == ["no morning routine stamp after 00:00"]
 
     def test_flags_unreadable_stamp(self, tmp_path):
         (tmp_path / "skills-data" / "morning-routine" / "stamp.json").mkdir(parents=True)
@@ -114,7 +114,7 @@ class TestWatchdogMorningStamp:
         today = datetime.now(ZoneInfo("UTC")).date().isoformat()
         (memory_dir / f"{today}.md").write_text("Morning message sent 07:05\n")
         triggers = watchdog.check_morning_stamp(tmp_path, ZoneInfo("UTC"), deadline_hour=0)
-        assert triggers == ["morning_missed: no morning routine stamp after 00:00"]
+        assert triggers == ["no morning routine stamp after 00:00"]
 
 
 class TestWatchdogRunFull:
@@ -135,22 +135,33 @@ class TestWatchdogRunFull:
         assert json.loads((skill_data / "triggers.json").read_text()) == result
 
     def test_morning_missed_is_raised_once_a_day(self, tmp_path):
-        """A missed morning alerts once per day and alerts again the next day."""
+        """A missed morning stays pending until consumed, then alerts again the next day."""
         tz = ZoneInfo("UTC")
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         skill_data = tmp_path / "skill_data"
+        trigger_path = skill_data / "triggers.d" / "morning_missed.json"
+        alert = ["morning_missed (alert): no morning routine stamp after 08:00"]
+        files = ["morning_missed.json"]
 
         with patch.object(watchdog, "datetime") as clock:
             clock.now.return_value = datetime(2026, 11, 6, 9, tzinfo=tz)
             first = watchdog.run_watchdog(workspace, skill_data, tz)
+            assert (first["status"], first["triggers"], first["files"]) == ("attention", alert, files)
+            trigger = trigger_path.read_text()
+
+            clock.now.return_value = datetime(2026, 11, 6, 10, tzinfo=tz)
             second = watchdog.run_watchdog(workspace, skill_data, tz)
+            assert (second["status"], second["triggers"], second["files"]) == ("attention", alert, files)
+            assert trigger_path.read_text() == trigger
+
+            trigger_path.unlink()
+            consumed = watchdog.run_watchdog(workspace, skill_data, tz)
+            assert (consumed["status"], consumed["triggers"], consumed["files"]) == ("clean", [], [])
+
             clock.now.return_value = datetime(2026, 11, 7, 9, tzinfo=tz)
             next_day = watchdog.run_watchdog(workspace, skill_data, tz)
-        alert = ["morning_missed: no morning routine stamp after 08:00"]
-        assert (first["status"], first["triggers"]) == ("attention", alert)
-        assert (second["status"], second["triggers"]) == ("clean", [])
-        assert (next_day["status"], next_day["triggers"]) == ("attention", alert)
+            assert (next_day["status"], next_day["triggers"], next_day["files"]) == ("attention", alert, files)
 
 
 class TestWatchdogTray:

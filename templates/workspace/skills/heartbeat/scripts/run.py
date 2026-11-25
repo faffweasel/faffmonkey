@@ -46,17 +46,14 @@ def check_morning_stamp(workspace: Path, tz: ZoneInfo, deadline_hour: int) -> li
         stamp = None
     if isinstance(stamp, dict) and isinstance(stamp.get("date"), str) and stamp["date"] == today:
         return []
-    return [f"morning_missed: no morning routine stamp after {deadline_hour:02d}:00"]
+    return [f"no morning routine stamp after {deadline_hour:02d}:00"]
 
 
-def _once_a_day(triggers: list[str], skill_data: Path, key: str, today: str) -> list[str]:
-    """Raise a trigger the first time it is seen on a given day, then not again.
-
-    A missed morning stays true on every tick until midnight, and once is
-    the news; the rest is nagging.
-    """
+def _once_a_day(triggers: list[str], skill_data: Path, key: str, now: datetime) -> None:
+    """Write a daily trigger once; its file stays until the scheduler consumes it."""
     if not triggers:
-        return triggers
+        return
+    today = now.date().isoformat()
     path = skill_data / "reported.json"
     try:
         reported = json.loads(path.read_text())
@@ -65,11 +62,15 @@ def _once_a_day(triggers: list[str], skill_data: Path, key: str, today: str) -> 
     except (OSError, json.JSONDecodeError):
         reported = {}
     if reported.get(key) == today:
-        return []
+        return
+    trigger_path = skill_data / "triggers.d" / f"{key}.json"
+    trigger_path.parent.mkdir(parents=True, exist_ok=True)
+    trigger_path.write_text(json.dumps({
+        "at": now.isoformat(), "source": key, "kind": "alert",
+        "text": "\n".join(triggers),
+    }) + "\n")
     reported[key] = today
-    skill_data.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(reported, indent=2) + "\n")
-    return triggers
 
 
 def collect_triggers(skill_data: Path) -> tuple[list[str], list[str]]:
@@ -142,15 +143,11 @@ def collect_readings(workspace: Path, now: datetime) -> list[str]:
 def run_watchdog(workspace: Path, skill_data: Path, tz: ZoneInfo) -> dict:
     config = load_config(skill_data)
     now = datetime.now(tz)
-    all_triggers: list[str] = []
-
-    today = now.date().isoformat()
-    all_triggers.extend(_once_a_day(
+    _once_a_day(
         check_morning_stamp(workspace, tz, config["morning_deadline_hour"]),
-        skill_data, "morning_missed", today,
-    ))
-    dropped, files = collect_triggers(skill_data)
-    all_triggers.extend(dropped)
+        skill_data, "morning_missed", now,
+    )
+    all_triggers, files = collect_triggers(skill_data)
 
     status = "attention" if all_triggers else "clean"
     result = {
