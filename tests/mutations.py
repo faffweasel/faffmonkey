@@ -241,8 +241,8 @@ MUTATIONS: list[Mutation] = [
     Mutation(
         name="one-shot-dropped-without-firing",
         path="src/faffmonkey/runtime/scheduler.py",
-        old="        _delete_job(self.workspace, job.id)\n        jobs_path = self.workspace / \"config\" / \"jobs.json\"",
-        new="        jobs_path = self.workspace / \"config\" / \"jobs.json\"",
+        old="        if not _delete_job(\n            self.workspace, job.id, expected=job, on_failure=self.config.on_failure,\n        ):\n            return\n",
+        new="",
         why="A fired one-shot reminder repeats forever.",
     ),
     Mutation(

@@ -644,10 +644,12 @@ model or skill run never deletes it, since a reminder destroyed by one
 provider hiccup is unrecoverable, and neither does `faff cron run`. A
 send that raises keeps the one-shot and its message in memory, and the
 retry sends only the parts that did not arrive, without running the
-model again; a restart runs the job again. A delivery channel that is
-not configured or not running is a configuration error: the one-shot is
-deleted and the run logged as an error. A scheduler-driven deletion is
-not reported to the agent as a jobs.json edit.
+model again; a restart runs the job again. A one-shot edited after its
+run started is not deleted by that run: a kept message is dropped, and
+the edited job runs. A delivery channel that is not configured or not
+running is a configuration error: the one-shot is deleted and the run
+logged as an error. A scheduler-driven deletion is not reported to the
+agent as a jobs.json edit.
 
 ### Heartbeat
 

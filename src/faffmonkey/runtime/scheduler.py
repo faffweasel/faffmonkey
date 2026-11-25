@@ -116,6 +116,7 @@ class _FailureStreak:
 
 @dataclass
 class _PendingDelivery:
+    job: CronJob
     text: str
     remaining: OutboundMessage
 
@@ -299,25 +300,32 @@ def _file_lock(path: Path) -> Iterator[bool]:
         os.close(lock_fd)
 
 
-def _delete_job(workspace: Path, job_id: str) -> None:
-    """Remove a job from jobs.json as a locked read-modify-write.
+def _delete_job(
+    workspace: Path, job_id: str, *, expected: CronJob,
+    on_failure: OnFailureConfig,
+) -> bool:
+    """Remove a job only if unchanged, as a locked read-modify-write.
 
     The cron-manager skill writes this file from a channel turn while the
     scheduler thread can be deleting a fired one-shot.
     """
     jobs_path = workspace / "config" / "jobs.json"
     if not jobs_path.exists():
-        return
+        return False
     with _file_lock(jobs_path):
         try:
             raw = json.loads(jobs_path.read_text())
         except (json.JSONDecodeError, OSError):
-            return
+            return False
+        current = [j for j in load_jobs(workspace, on_failure=on_failure) if j.id == job_id]
+        if current != [expected]:
+            return False
         raw = [j for j in raw if j.get("id") != job_id]
         tmp = jobs_path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(raw, indent=2) + "\n")
         os.replace(tmp, jobs_path)
     logger.info("deleted one-shot job %s", job_id)
+    return True
 
 
 def utc_now_iso() -> str:
@@ -1720,9 +1728,12 @@ class Scheduler:
         here too; otherwise the next _check_jobs_changed would diff against
         a stale snapshot and announce the job as removed by a human.
         """
-        _delete_job(self.workspace, job.id)
-        jobs_path = self.workspace / "config" / "jobs.json"
         self._pending_deliveries.pop(job.id, None)
+        if not _delete_job(
+            self.workspace, job.id, expected=job, on_failure=self.config.on_failure,
+        ):
+            return
+        jobs_path = self.workspace / "config" / "jobs.json"
         self._jobs_hash = _hash_file(jobs_path)
         self._jobs_snapshot = [j for j in self._jobs_snapshot if j.id != job.id]
 
@@ -1897,6 +1908,7 @@ class Scheduler:
                     logger.warning("cron response flagged for job %s: %s", job.id, scan_hit)
                 delivered = redact(text)
                 delivery = _PendingDelivery(
+                    job=job,
                     text=delivered,
                     remaining=OutboundMessage(text=delivered, attachments=attachments),
                 )
@@ -2055,10 +2067,9 @@ class Scheduler:
         self._check_jobs_changed()
         rejections: list[str] = []
         jobs = load_jobs(self.workspace, rejections, self.config.on_failure)
-        one_shot_ids = {job.id for job in jobs if job.at is not None}
         self._pending_deliveries = {
-            job_id: text for job_id, text in self._pending_deliveries.items()
-            if job_id in one_shot_ids
+            job_id: pending for job_id, pending in self._pending_deliveries.items()
+            if pending.job in jobs
         }
         if rejections != self._rejected_jobs:
             if rejections:

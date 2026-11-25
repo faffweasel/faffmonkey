@@ -222,8 +222,9 @@ Behaviour worth knowing:
   every later failure, and a one-shot stays in the file until it
   succeeds. A one-shot whose delivery fails resends the message already
   written without running the model or skill again; the message is kept
-  only in memory, so a restart runs the job again. A scheduled job whose
-  delivery fails runs again at its next fire.
+  only in memory, so a restart runs the job again. Editing the job
+  drops the kept message, and the edited job runs. A scheduled job
+  whose delivery fails runs again at its next fire.
 - Failure alerts, reminders and recovery messages follow
   [on_failure](configuration.md#on_failure). They, missed scheduled
   fires beyond eleven minutes, and rejected jobs reach you through the

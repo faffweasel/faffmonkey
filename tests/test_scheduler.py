@@ -624,7 +624,11 @@ class TestOneShotDelete:
         jobs = [{"id": "keep", "schedule": "0 7 * * *", "prompt": "daily", "enabled": True}]
         (workspace / "config" / "jobs.json").write_text(json.dumps(jobs))
 
-        _delete_job(workspace, "nonexistent")
+        _delete_job(
+            workspace, "nonexistent",
+            expected=CronJob(id="nonexistent", at="2026-05-14 09:00", prompt="remind me"),
+            on_failure=OnFailureConfig(),
+        )
 
         remaining = json.loads((workspace / "config" / "jobs.json").read_text())
         assert remaining == jobs
@@ -3735,21 +3739,44 @@ class TestDeliveryFailureIsContained:
         assert [c.args[0].text for c in channel.send.call_args_list] == ["hello"] * 6
         assert load_jobs(scheduler.workspace) == []
 
-    def test_removed_reminder_is_not_resent(self, tmp_path):
-        """Removing a job discards its pending delivery."""
+    @pytest.mark.parametrize(
+        "edits, statuses, prompts, sent",
+        [
+            ([], [], ["one"], ["Cron jobs modified: removed 'first'"]),
+            (
+                [{"prompt": "edited prompt", "at": "2026-05-14 10:01"}],
+                ["success"], ["one", "edited prompt"],
+                [
+                    "Cron jobs modified: changed 'first' "
+                    "(at: 2026-05-14 09:00 → 2026-05-14 10:01, prompt changed)",
+                    "edited answer",
+                ],
+            ),
+        ],
+        ids=["removed", "edited"],
+    )
+    def test_removed_or_edited_reminder_discards_pending_delivery(
+        self, tmp_path, edits, statuses, prompts, sent,
+    ):
+        """Removing or editing a job discards its old message; an edited job runs afresh."""
         scheduler, provider, channel = self._reminder(tmp_path)
+        jobs_path = scheduler.workspace / "config" / "jobs.json"
+        job = json.loads(jobs_path.read_text())[0]
         with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True), patch(
             "faffmonkey.runtime.scheduler.time.monotonic", return_value=1000,
         ) as clock:
-            scheduler.tick(DAYTIME)
+            assert [r.status for r in scheduler.tick(DAYTIME)] == ["error"]
             channel.send.reset_mock()
-            (scheduler.workspace / "config" / "jobs.json").write_text("[]")
+            channel.send.side_effect = None
+            provider.complete.return_value = CompletionResponse(text="edited answer", model="test")
+            jobs_path.write_text(json.dumps([job | edit for edit in edits]))
             clock.return_value += 31
-            assert scheduler.tick(DAYTIME) == []
+            assert [r.status for r in scheduler.tick(DAYTIME + timedelta(minutes=1))] == statuses
 
-        provider.complete.assert_called_once()
-        sent = [c.args[0].text for c in channel.send.call_args_list]
-        assert sent == ["Cron jobs modified: removed 'first'"]
+        requests = [c.args[0] for c in provider.complete.call_args_list]
+        assert [r.messages[-1].content for r in requests] == prompts
+        assert [c.args[0].text for c in channel.send.call_args_list] == sent
+        assert load_jobs(scheduler.workspace) == []
         assert not scheduler._pending_deliveries
 
     def test_restart_runs_the_retained_job_again(self, tmp_path):
@@ -3962,7 +3989,9 @@ class TestDeleteJobIsAtomic:
             {"id": "drop", "at": "2026-05-14 09:00", "prompt": "b"},
         ]))
 
-        _delete_job(workspace, "drop")
+        _delete_job(
+            workspace, "drop", expected=load_jobs(workspace)[1], on_failure=OnFailureConfig(),
+        )
 
         assert [j["id"] for j in json.loads(jobs_path.read_text())] == ["keep"]
         assert not (workspace / "config" / "jobs.json.tmp").exists()
