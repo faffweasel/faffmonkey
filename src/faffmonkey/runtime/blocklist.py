@@ -33,15 +33,13 @@ _ASSIGNMENT_RE = re.compile(r"\b([a-zA-Z_][a-zA-Z0-9_]*)=([^\s;|&<>]+)")
 _RESOLVE_VAR_RE = re.compile(
     r"\$\{([a-zA-Z_][a-zA-Z0-9_]*)\}|\$([a-zA-Z_][a-zA-Z0-9_]*)"
 )
+_RM_START_RE = re.compile(r"\brm$")
+_RM_TOKEN_RE = re.compile(
+    r"(?P<word>[^\s;|&<>]+)(?P<space>\s*)"
+    r"|(?P<redirect>[<>]+[&|]?|&>>?)\s*|[;|&]"
+)
 
 _PATTERNS: list[re.Pattern[str]] = [
-    # Atomic tokens prevent fd digits from being retried as a separate word.
-    re.compile(
-        r"\brm\s+(?>(?:"
-        r"(?:[0-9]*[<>]+[&|]?|&>>?)\s*[^\s;|&<>]+"
-        r"|[^\s;|&<>]+)(?:\s+|(?=[<>])))*"
-        r"(?:/|~/?(?:\s|$)|\.(?:\s|$)|\*/?(?:\s|$))"
-    ),
     re.compile(r"\bdd\b.*\bof\s*=\s*/dev/"),
     re.compile(r"(?:^\s*shutdown\b|\bshutdown\s+-[hr])", re.MULTILINE),
     re.compile(r"\breboot\b"),
@@ -178,8 +176,35 @@ def _split_fragments(command: str) -> list[str]:
     return fragments
 
 
+def _matches_rm(text: str) -> bool:
+    # Every rm shares the same suffix, so one active match suffices.
+    active = False
+    redirect_target = False
+    for match in _RM_TOKEN_RE.finditer(text):
+        word = match.group("word")
+        if word is None:
+            if match.group("redirect") and active and not redirect_target:
+                redirect_target = True
+            else:
+                active = False
+                redirect_target = False
+            continue
+        spaced = bool(match.group("space"))
+        if active and not redirect_target and (
+            word.startswith("/")
+            or word in {"~", "~/", ".", "*", "*/"} and (spaced or match.end() == len(text))
+        ):
+            return True
+        # Fd digits and ordinary words may lead directly into a redirect.
+        active = active and (spaced or text[match.end():match.end() + 1] in ("<", ">"))
+        redirect_target = False
+        if spaced and _RM_START_RE.search(word):
+            active = True
+    return False
+
+
 def _matches(text: str) -> bool:
-    return any(p.search(text) for p in _PATTERNS)
+    return _matches_rm(text) or any(p.search(text) for p in _PATTERNS)
 
 
 def check_blocklist(command: str) -> bool:

@@ -394,15 +394,19 @@ class TestSafeCommands:
         assert check_blocklist(command) is False
 
 
-def test_rm_fd_redirects_return_promptly() -> None:
-    """A run of fd redirects is checked without exponential backtracking."""
+@pytest.mark.parametrize("command", [
+    "rm a " + "2>x " * 30 + "z",
+    "rm " * 4000,
+])
+def test_rm_words_and_fd_redirects_return_promptly(command: str) -> None:
+    """Runs of rm words and fd redirects are checked promptly."""
     def timed_out(signum: int, frame: object) -> None:
         pytest.fail("rm blocklist did not return promptly")
 
     previous_handler = signal.signal(signal.SIGALRM, timed_out)
     try:
         signal.setitimer(signal.ITIMER_REAL, 2)
-        assert check_blocklist("rm a " + "2>x " * 30 + "z") is False
+        assert check_blocklist(command) is False
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous_handler)
