@@ -1008,7 +1008,7 @@ def _heartbeat_slot(config: Config, job: CronJob) -> str:
     return job.model or config.routing.get("heartbeat") or config.routing.get("cron_default", "main")
 
 
-def _refresh_triggers(workspace: Path, state_dir: Path | None) -> None:
+def _refresh_triggers(workspace: Path, state_dir: Path | None, tz: str) -> None:
     """Run the watchdog so triggers.json is current before it is read.
 
     Zero tokens: it is a local skill script. A missing or failing watchdog
@@ -1018,7 +1018,7 @@ def _refresh_triggers(workspace: Path, state_dir: Path | None) -> None:
 
     try:
         _output, _attachments, is_error = skill_invoke(
-            workspace, "heartbeat", "run", state_dir=state_dir,
+            workspace, "heartbeat", "run", tz=tz, state_dir=state_dir,
         )
     except Exception as e:
         logger.warning("heartbeat watchdog failed: %s", e)
@@ -1119,7 +1119,7 @@ def _run_heartbeat(
 ) -> tuple[str, TokenUsage, str | None, dict[str, str]]:
     """One heartbeat tick: the watchdog, then an agent turn only if it found
     something. Returns (text, usage, skip_reason, trigger_snapshots)."""
-    _refresh_triggers(workspace, state_dir)
+    _refresh_triggers(workspace, state_dir, str(config.timezone))
     triggers = _load_triggers(workspace) or {}
     trigger_lines = [
         t for t in triggers.get("triggers", []) if isinstance(t, str) and t.strip()
@@ -1347,6 +1347,7 @@ def _run_agent(
 def _run_none(
     job: CronJob,
     workspace: Path,
+    tz: str,
     state_dir: Path | None = None,
     attachments: list[Path] | None = None,
     max_attachment_mib: int = DEFAULT_MAX_ATTACHMENT_MIB,
@@ -1358,7 +1359,7 @@ def _run_none(
     from faffmonkey.runtime.skills import invoke as skill_invoke, _MAX_SKILL_TIMEOUT
     output, files, is_error = run_with_timeout(
         lambda: skill_invoke(
-            workspace, job.skill, "run", state_dir=state_dir,
+            workspace, job.skill, "run", tz=tz, state_dir=state_dir,
             max_attachment_mib=max_attachment_mib,
         ),
         _MAX_SKILL_TIMEOUT,
@@ -1819,6 +1820,7 @@ class Scheduler:
                 text, usage = _run_none(
                     job, self.workspace, state_dir=self.state_dir, attachments=attachments,
                     max_attachment_mib=self.config.max_attachment_mib,
+                    tz=str(self.config.timezone),
                 )
             elif job.session == "agent":
                 text, usage = _run_agent(

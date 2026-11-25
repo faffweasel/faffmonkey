@@ -931,6 +931,47 @@ class TestSessionModes:
             assert sent.text.count(f"[attachment not sent: {path} ({reason})]") == 1
         assert sent.text.count("[attachment not sent:") == 4
 
+    @pytest.mark.parametrize("context, session", [
+        pytest.param("heartbeat", "agent", id="heartbeat-watchdog"),
+        pytest.param(None, "none", id="none-job"),
+    ])
+    def test_scheduler_scripts_get_configured_timezone(
+        self, tmp_path: Path, context: str | None, session: str,
+    ) -> None:
+        """Scheduler-run scripts receive the timezone from state/config.json."""
+        workspace = tmp_path / "workspace"
+        scripts = workspace / "skills" / "heartbeat" / "scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "run.py").write_text(
+            "import os\n"
+            "from pathlib import Path\n"
+            "(Path(os.environ['SKILL_DATA']) / 'tz.txt').write_text(os.environ['TZ'])\n",
+        )
+        state_dir = tmp_path / "state"
+        state_dir.mkdir()
+        config_path = state_dir / "config.json"
+        config_path.write_text(json.dumps({
+            "timezone": "America/New_York",
+            "heartbeat": {"active_hours": [0, 24]},
+            "routing": {"heartbeat": "main"},
+            "models": {"main": {
+                "provider": "test", "model": "test", "base_url": "http://localhost/v1",
+            }},
+        }))
+        provider = FauxProvider([])
+        scheduler = Scheduler(
+            config=load_config(config_path), workspace=workspace, state_dir=state_dir,
+            resolve_provider=lambda model: provider, channels={},
+        )
+        job = CronJob(
+            id="timezone", context=context, session=session, skill="heartbeat", deliver_mode="none",
+        )
+
+        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True):
+            scheduler.run_job(job)
+
+        assert (workspace / "skills-data" / "heartbeat" / "tz.txt").read_text() == "America/New_York"
+
     def test_none_job_with_only_rejected_media_delivers_notice(self, tmp_path: Path) -> None:
         """A rejected attachment supplies deliverable text even with no other stdout."""
         scheduler, provider, channel = self._make_scheduler(tmp_path)
@@ -962,7 +1003,7 @@ class TestRunNoneTimeout:
         with patch("faffmonkey.runtime.skills._MAX_SKILL_TIMEOUT", 1), \
              patch("faffmonkey.runtime.skills.invoke", side_effect=lambda *a, **kw: time.sleep(30)):
             with pytest.raises(TimeoutError, match="timed out after 1s"):
-                _run_none(job, workspace)
+                _run_none(job, workspace, tz="UTC")
 
     def test_skill_error_propagates(self, tmp_path):
         workspace = tmp_path / "workspace"
@@ -970,7 +1011,7 @@ class TestRunNoneTimeout:
         job = CronJob(id="bad", schedule="* * * * *", skill="crash-skill", session="none")
         with patch("faffmonkey.runtime.skills.invoke", side_effect=RuntimeError("boom")):
             with pytest.raises(RuntimeError, match="boom"):
-                _run_none(job, workspace)
+                _run_none(job, workspace, tz="UTC")
 
 
 class TestSchedulerTick:
@@ -5312,7 +5353,7 @@ def test_none_cron_attachments_require_the_current_run_prefix(tmp_path):
     prefixes = []
     for run in range(3):
         files = []
-        text, usage = _run_none(job, tmp_path, attachments=files)
+        text, usage = _run_none(job, tmp_path, tz="UTC", attachments=files)
         assert usage == TokenUsage()
         prefix = (tmp_path / "run-prefix.txt").read_text()
         assert re.fullmatch(r"MEDIA-[0-9a-f]{32}:", prefix)

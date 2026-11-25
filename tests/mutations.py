@@ -104,7 +104,7 @@ MUTATIONS: list[Mutation] = [
     Mutation(
         name="heartbeat-watchdog-not-refreshed",
         path="src/faffmonkey/runtime/scheduler.py",
-        old="    _refresh_triggers(workspace, state_dir)\n    triggers = _load_triggers(workspace)",
+        old="    _refresh_triggers(workspace, state_dir, str(config.timezone))\n    triggers = _load_triggers(workspace)",
         new="    triggers = _load_triggers(workspace)",
         why="The heartbeat reads yesterday's triggers.",
     ),
