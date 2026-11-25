@@ -220,11 +220,14 @@ Behaviour worth knowing:
 - Jobs run one at a time. Jobs due in the same minute run in `jobs.json` order, each starting when the one before it finishes, so give a long agent job a minute of its own.
 - After a failure a job waits 30s, then 1m, 5m, 15m, and 60m after
   every later failure, and a one-shot stays in the file until it
-  succeeds. A one-shot whose delivery fails resends the message already
-  written without running the model or skill again; the message is kept
-  only in memory, so a restart runs the job again. Editing the job
-  drops the kept message, and the edited job runs. A scheduled job
-  whose delivery fails runs again at its next fire.
+  succeeds. A job whose delivery fails resends the message already
+  written after the wait, without running the model or skill again; a
+  scheduled job does not run while its message waits, and a fire that
+  comes due meanwhile is skipped. The heartbeat writes a fresh message
+  instead. The message is kept only in memory: after a restart a
+  one-shot runs again, and a scheduled job at its next fire. Editing
+  the job drops the kept message, and the edited job runs when it is
+  next due.
 - Failure alerts, reminders and recovery messages follow
   [on_failure](configuration.md#on_failure). They, missed scheduled
   fires beyond eleven minutes, and rejected jobs reach you through the

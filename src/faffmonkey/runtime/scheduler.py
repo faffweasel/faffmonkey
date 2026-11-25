@@ -1475,7 +1475,7 @@ class Scheduler:
     # `faff run`.
     deliver_output: bool = True
     _backoff: dict[str, BackoffState] = field(default_factory=dict)
-    # Delivery retries reuse the composed one-shot message within this process.
+    # Delivery retries reuse the composed message within this process.
     _pending_deliveries: dict[str, _PendingDelivery] = field(default_factory=dict)
     _failure_streaks: dict[str, _FailureStreak] = field(default_factory=dict)
     _last_fire: dict[str, datetime] = field(default_factory=dict)
@@ -1728,7 +1728,6 @@ class Scheduler:
         here too; otherwise the next _check_jobs_changed would diff against
         a stale snapshot and announce the job as removed by a human.
         """
-        self._pending_deliveries.pop(job.id, None)
         if not _delete_job(
             self.workspace, job.id, expected=job, on_failure=self.config.on_failure,
         ):
@@ -1746,7 +1745,8 @@ class Scheduler:
         now_str = utc_now_iso()
         backoff = self._get_backoff(job.id)
         one_shot = job.at is not None and delete_one_shot
-        pending = self._pending_deliveries.get(job.id) if one_shot else None
+        keep_delivery = delete_one_shot and job.context != "heartbeat"
+        pending = self._pending_deliveries.get(job.id) if keep_delivery else None
         attachments: list[Path] = []
         trigger_snapshots: dict[str, str] = {}
 
@@ -1923,7 +1923,7 @@ class Scheduler:
             except Exception as e:
                 logger.exception("job %s failed to deliver to %s", job.id, target)
                 send_error = f"delivery to {target!r} failed: {e}"
-                if one_shot:
+                if keep_delivery:
                     self._pending_deliveries[job.id] = delivery
             else:
                 self._record_in_conversation(job, delivered)
@@ -1942,8 +1942,10 @@ class Scheduler:
         if job.context == "heartbeat" and self.deliver_output and (send_error is None or permanent):
             _consume_triggers(self.workspace, trigger_snapshots)
 
-        if one_shot and (send_error is None or permanent):
-            self._drop_one_shot(job)
+        if send_error is None or permanent:
+            self._pending_deliveries.pop(job.id, None)
+            if one_shot:
+                self._drop_one_shot(job)
 
         if send_error is not None and not permanent:
             backoff.record_failure()
@@ -2097,6 +2099,12 @@ class Scheduler:
                 self._save_state()
 
             backoff = self._get_backoff(job.id)
+            pending = job.id in self._pending_deliveries
+            if pending and job.schedule is not None:
+                # Fires passed while a message waits must not become catch-up
+                # runs or missed-run alerts once delivery recovers.
+                self._last_fire[job.id] = now.astimezone(timezone.utc)
+                self._save_state()
             if backoff.is_backed_off():
                 continue
 
@@ -2104,7 +2112,7 @@ class Scheduler:
                 fire_time = next_one_shot_time(job.at, self.config.timezone)
                 if now < fire_time:
                     continue
-            elif job.schedule is not None:
+            elif job.schedule is not None and not pending:
                 fields = parse_cron(job.schedule)
                 if job.context != "heartbeat":
                     self._check_missed_fire(job.id, job.schedule, fields, now)
@@ -2116,7 +2124,7 @@ class Scheduler:
                     continue
                 self._last_fire[job.id] = due
                 self._save_state()
-            else:
+            elif not pending:
                 continue
             run = self.run_job(job)
             self._check_failed_run(run, job.on_failure, now)

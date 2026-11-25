@@ -642,14 +642,18 @@ kept 14 days and 2,000 lines per job.
 A one-shot is deleted once it has run and been delivered. A failed
 model or skill run never deletes it, since a reminder destroyed by one
 provider hiccup is unrecoverable, and neither does `faff cron run`. A
-send that raises keeps the one-shot and its message in memory, and the
-retry sends only the parts that did not arrive, without running the
-model again; a restart runs the job again. A one-shot edited after its
-run started is not deleted by that run: a kept message is dropped, and
-the edited job runs. A delivery channel that is not configured or not
-running is a configuration error: the one-shot is deleted and the run
-logged as an error. A scheduler-driven deletion is not reported to the
-agent as a jobs.json edit.
+send that raises keeps the job's message in memory, and the first tick
+after the backoff sends only the parts that did not arrive, without
+running the model again. A scheduled job does not run while its message
+waits, and a fire that comes due meanwhile is skipped. The heartbeat
+keeps its triggers instead (below). A restart loses the message: a
+one-shot runs again, a scheduled job at its next fire. Editing a job
+after its run started drops a kept message, and a one-shot edited so is
+not deleted by that run; the edited job runs when it is next due. A
+delivery channel that is not configured or not running is a
+configuration error: the one-shot is deleted and the run logged as an
+error. A scheduler-driven deletion is not reported to the agent as a
+jobs.json edit.
 
 ### Heartbeat
 

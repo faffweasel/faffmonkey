@@ -3709,6 +3709,45 @@ class TestDeliveryFailureIsContained:
         finally:
             store.close()
 
+    def test_undelivered_repeating_job_resends_without_running_again(self, tmp_path):
+        """A repeating job resends kept text without rerunning or alerting for skipped fires."""
+        workspace = tmp_path / "workspace"
+        (workspace / "config").mkdir(parents=True)
+        job = {
+            "id": "digest", "schedule": "0,5 * * * *", "prompt": "Check",
+            "session": "isolated", "deliver": {"mode": "announce", "channel": "telegram"},
+            "on_failure": {"alert_after": 0},
+        }
+        jobs_path = workspace / "config" / "jobs.json"
+        jobs_path.write_text(json.dumps([job]))
+        provider = FauxProvider([faux_response(text="kept text")])
+        channel = FakeChannel(send_errors=[RuntimeError("network down")])
+        scheduler = Scheduler(
+            config=_make_config(), workspace=workspace, state_dir=tmp_path / "state",
+            resolve_provider=lambda _: provider, channels={"telegram": channel},
+        )
+        start = DAYTIME + timedelta(minutes=4, seconds=45)
+        with patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True), patch(
+            "faffmonkey.runtime.scheduler.time.monotonic", return_value=1000,
+        ) as clock:
+            assert [r.status for r in scheduler.tick(start)] == ["error"]
+            clock.return_value += 29
+            assert scheduler.tick(start + timedelta(seconds=29)) == []
+            retry_at = start + timedelta(seconds=31)
+            clock.return_value = 1000 + (retry_at - start).total_seconds()
+            assert [r.status for r in scheduler.tick(retry_at)] == ["success"]
+            clock.return_value += 30
+            assert scheduler.tick(retry_at + timedelta(seconds=30)) == []
+            later = DAYTIME + timedelta(minutes=21)
+            clock.return_value = 1000 + (later - start).total_seconds()
+            assert scheduler.tick(later) == []
+
+        assert len(provider.calls) == 1
+        assert channel.sent_text == ["kept text"]
+        assert json.loads(jobs_path.read_text()) == [job]
+        tray = workspace / "skills-data" / "heartbeat" / "triggers.d"
+        assert list(tray.glob("*.json")) == []
+
     def test_failed_resend_keeps_the_message_and_job(self, tmp_path):
         """Failed resends climb the backoff without regenerating the message; delivery resets it."""
         scheduler, provider, channel = self._reminder(tmp_path)
