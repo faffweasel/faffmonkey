@@ -160,7 +160,7 @@ class TestWatchdogTray:
 
     def test_collects_cron_job_health_trigger(self, tmp_path):
         """Scheduler alerts use the watchdog's wire format without translation."""
-        from faffmonkey.runtime.scheduler import _consume_triggers, write_trigger
+        from faffmonkey.runtime.scheduler import _consume_triggers, _snapshot_triggers, write_trigger
 
         text = "morning failed 3 runs in a row: preflight failed"
         skill_data = tmp_path / "skills-data/heartbeat"
@@ -173,7 +173,7 @@ class TestWatchdogTray:
             assert datetime.fromisoformat(flag["at"]).utcoffset() == timedelta(0)
             lines, files = watchdog.collect_triggers(skill_data)
             assert (lines, files) == ([f"cron (alert): {text}"], [f"{name}.json"])
-            _consume_triggers(tmp_path, files)
+            _consume_triggers(tmp_path, _snapshot_triggers(tmp_path, files))
             assert not path.exists()
 
     def test_collects_rollover_memory_flag(self, tmp_path):
@@ -471,19 +471,34 @@ class TestHeartbeatTick:
         assert [message.attachments for message in channel.sent] == [[workspace / "heartbeat.png"]] * len(delivered)
 
     def test_wake_consumes_only_the_triggers_it_was_handed(self, tmp_path):
-        scheduler, provider, workspace = _scheduler(tmp_path, "NO_REPLY")
+        scheduler, _, workspace = _scheduler(tmp_path)
+        scheduler.config.tool_permissions["file_write"] = "always"
         tray = workspace / "skills-data" / "heartbeat" / "triggers.d"
         tray.mkdir(parents=True)
         (tray / "aqi-Hi_2.3.json").write_text("{}")
         (tray / "weather-rain.json").write_text("{}")
         (tray / ".hidden.json").write_text("hidden")
-        (tray / "_leading.json").write_text("underscore")
+        (tray / "café-new.json").write_text("{}")
+        (tray / "aqi-high.json").write_text('{"text": "AQI 192"}')
         victim = workspace / "SOUL.md"
+        provider = FauxProvider([
+            CompletionResponse(text="", model="test", tool_calls=[
+                ToolCall("same", "file_write", {
+                    "path": "skills-data/heartbeat/triggers.d/aqi-Hi_2.3.json", "content": "{}",
+                }),
+                ToolCall("changed", "file_write", {
+                    "path": "skills-data/heartbeat/triggers.d/aqi-high.json", "content": '{"text": "AQI 210"}',
+                }),
+            ]),
+            faux_response(text="NO_REPLY"),
+        ])
+        scheduler.resolve_provider = lambda _: provider
 
         result = _run(
             scheduler, _job(),
             _fake_watchdog(["aqi (alert): AQI 192"], files=[
-                "aqi-Hi_2.3.json", "../../../SOUL.md", str(victim), ".hidden.json", "_leading.json",
+                "aqi-Hi_2.3.json", "../../../SOUL.md", str(victim),
+                ".hidden.json", "café-new.json", "aqi-high.json",
             ]),
         )
 
@@ -492,24 +507,30 @@ class TestHeartbeatTick:
         assert not (tray / "aqi-Hi_2.3.json").exists()
         assert (tray / "weather-rain.json").exists()
         assert victim.read_text() == "You are a test agent."
-        assert (tray / ".hidden.json").read_text() == "hidden"
-        assert (tray / "_leading.json").read_text() == "underscore"
+        assert not (tray / ".hidden.json").exists()
+        assert not (tray / "café-new.json").exists()
+        assert (tray / "aqi-high.json").read_text() == '{"text": "AQI 210"}'
         assert scheduler.channels["telegram"].sent == []
 
-    @pytest.mark.parametrize("responses, error", [
+    @pytest.mark.parametrize("responses, send_errors, error", [
         pytest.param(
-            [RuntimeError("provider down")], "provider down", id="provider-error",
+            [RuntimeError("provider down")], [], "provider down", id="provider-error",
         ),
         pytest.param(
-            [faux_response()] * 4, "empty response after retries", id="empty",
+            [faux_response()] * 4, [], "empty response after retries", id="empty",
         ),
         pytest.param(
-            [faux_response(text="On it.")] + [faux_response()] * 4,
+            [faux_response(text="On it.")] + [faux_response()] * 4, [],
             "empty response after retries", id="empty-after-ack",
         ),
+        pytest.param(
+            [faux_response(text="AQI is 192.")], [RuntimeError("send down")],
+            "delivery to 'telegram' failed: send down", id="send-error",
+        ),
     ])
-    def test_failed_wake_keeps_its_triggers_for_the_retry(self, tmp_path, responses, error):
+    def test_failed_wake_keeps_its_triggers_for_the_retry(self, tmp_path, responses, send_errors, error):
         scheduler, provider, workspace = _scheduler(tmp_path, "AQI is 192, stay in.")
+        scheduler.channels["telegram"] = FakeChannel(send_errors=send_errors)
         failed_provider = FauxProvider(responses)
         scheduler.resolve_provider = lambda _: failed_provider
         tray = workspace / "skills-data" / "heartbeat" / "triggers.d"
@@ -556,7 +577,7 @@ class TestHeartbeatFileTrust:
             patch("faffmonkey.runtime.skills.invoke", side_effect=_fake_watchdog(["poke (occasion): look"])),
             caplog.at_level(logging.WARNING),
         ):
-            text, usage, skip = _run_heartbeat(
+            text, usage, skip, _snapshots = _run_heartbeat(
                 job, config, lambda m: provider, workspace, tmp_path,
                 now=datetime(2026, 5, 14, 10, 0, tzinfo=timezone.utc),
             )
@@ -588,7 +609,7 @@ class TestHeartbeatConfigIsHonoured:
         with patch(
             "faffmonkey.runtime.skills.invoke", side_effect=OSError("no such skill"),
         ):
-            text, usage, skip = _run_heartbeat(
+            text, usage, skip, _snapshots = _run_heartbeat(
                 _job(deliver_mode="none"), config, lambda m: provider, workspace, tmp_path,
                 now=datetime(2026, 5, 14, 10, 0, tzinfo=timezone.utc),
             )
@@ -601,7 +622,7 @@ class TestHeartbeatConfigIsHonoured:
         config = _make_config(heartbeat=HeartbeatConfig(enabled=False))
         provider = FauxProvider([])
         with patch("faffmonkey.runtime.skills.invoke") as watchdog_call:
-            text, usage, skip = _run_heartbeat(
+            text, usage, skip, _snapshots = _run_heartbeat(
                 _job(deliver_mode="none"), config, lambda m: provider,
                 self._workspace(tmp_path), tmp_path,
                 now=datetime(2026, 5, 14, 10, 0, tzinfo=timezone.utc),
@@ -628,7 +649,7 @@ class TestHeartbeatConfigIsHonoured:
         with patch(
             "faffmonkey.runtime.skills.invoke", side_effect=_fake_watchdog(["poke (occasion): look"]),
         ) as watchdog_call:
-            text, usage, skip = _run_heartbeat(
+            text, usage, skip, _snapshots = _run_heartbeat(
                 _job(deliver_mode="none"), config, lambda _: provider,
                 self._workspace(tmp_path), tmp_path,
                 now=datetime(2026, 5, 14, utc_hour, minute, tzinfo=timezone.utc),

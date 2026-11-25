@@ -64,11 +64,13 @@ class FakeChannel:
         workspace: Path | None = None,
         inbound_queue: list[InboundMessage | None] | None = None,
         allow_all: bool = False,
+        send_errors: list[Exception] | None = None,
     ) -> None:
         self.allowed_users = list(allowed_users or [])
         self.workspace = workspace
         self._queue = list(inbound_queue or [])
         self._allow_all = allow_all
+        self._send_errors = list(send_errors or [])
         self.sent: list[OutboundMessage] = []
         self.started = False
         self.stopped = False
@@ -87,6 +89,8 @@ class FakeChannel:
         return self._queue.pop(0)
 
     def send(self, message: OutboundMessage) -> None:
+        if self._send_errors:
+            raise self._send_errors.pop(0)
         self.sent.append(message)
 
     def is_allowed(self, sender_id: str) -> bool:

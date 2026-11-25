@@ -1069,15 +1069,26 @@ def write_trigger(workspace: Path, name: str, source: str, text: str) -> None:
     }) + "\n", encoding="utf-8")
 
 
-def _consume_triggers(workspace: Path, files: list) -> None:
-    """Delete the trigger files a wake was handed.
-
-    Called only after the agent turn returned, so a turn that raised keeps
-    its triggers for the retry.
-    """
+def _snapshot_triggers(workspace: Path, files: list) -> dict[str, str]:
+    snapshots = {}
     triggers_dir = workspace / "skills-data" / "heartbeat" / "triggers.d"
     for name in files:
-        if not isinstance(name, str) or not _TRIGGER_NAME_RE.fullmatch(name):
+        if (
+            not isinstance(name, str) or name in (".", "..")
+            or "\0" in name or Path(name).name != name
+        ):
+            continue
+        digest = _hash_file(triggers_dir / name)
+        if digest is not None:
+            snapshots[name] = digest
+    return snapshots
+
+
+def _consume_triggers(workspace: Path, files: dict[str, str]) -> None:
+    """Delete handed files only when their content still matches the wake."""
+    triggers_dir = workspace / "skills-data" / "heartbeat" / "triggers.d"
+    for name, digest in files.items():
+        if _snapshot_triggers(workspace, [name]).get(name) != digest:
             continue
         try:
             (triggers_dir / name).unlink()
@@ -1106,12 +1117,12 @@ def _run_heartbeat(
     recent: list[dict] | None = None,
     search_provider: SearchProvider | None = None,
     attachments: list[Path] | None = None,
-) -> tuple[str, TokenUsage, str | None]:
+) -> tuple[str, TokenUsage, str | None, dict[str, str]]:
     """One heartbeat tick: the watchdog, then an agent turn only if it found
-    something. Returns (text, usage, skip_reason)."""
+    something. Returns (text, usage, skip_reason, trigger_snapshots)."""
     skip = _heartbeat_skip_reason(config, now or datetime.now(timezone.utc))
     if skip is not None:
-        return "", TokenUsage(), skip
+        return "", TokenUsage(), skip, {}
 
     _refresh_triggers(workspace, state_dir)
     triggers = _load_triggers(workspace) or {}
@@ -1120,8 +1131,9 @@ def _run_heartbeat(
     ]
     if triggers.get("status") != "attention" or not trigger_lines:
         logger.info("heartbeat: clean")
-        return "", TokenUsage(), "clean"
+        return "", TokenUsage(), "clean", {}
     logger.info("heartbeat: attention (%s)", "; ".join(trigger_lines))
+    trigger_snapshots = _snapshot_triggers(workspace, triggers.get("files", []))
 
     # The same symlink and case check the bootstrap applies to every
     # always-trusted file.
@@ -1153,9 +1165,8 @@ def _run_heartbeat(
         slot=_heartbeat_slot(config, job),
         attachments=attachments,
     )
-    _consume_triggers(workspace, triggers.get("files", []))
     logger.info("heartbeat answered %s", _describe_answer(text))
-    return text, usage, None
+    return text, usage, None, trigger_snapshots
 
 
 def _describe_answer(text: str) -> str:
@@ -1722,6 +1733,7 @@ class Scheduler:
         one_shot = job.at is not None and delete_one_shot
         pending = self._pending_deliveries.get(job.id) if one_shot else None
         attachments: list[Path] = []
+        trigger_snapshots: dict[str, str] = {}
 
         needs_provider = job.session in ("isolated", "main", "agent") or job.context == "heartbeat"
         if needs_provider and pending is None:
@@ -1765,7 +1777,7 @@ class Scheduler:
             if pending is not None:
                 text, usage = pending.text, TokenUsage()
             elif job.context == "heartbeat":
-                text, usage, skip_reason = _run_heartbeat(
+                text, usage, skip_reason, trigger_snapshots = _run_heartbeat(
                     job, self.config, self.resolve_provider,
                     self.workspace, self.state_dir,
                     now=datetime.now(self.config.timezone),
@@ -1901,6 +1913,9 @@ class Scheduler:
         permanent = undelivered
         if undelivered:
             send_error = f"could not deliver to channel {target!r}"
+
+        if job.context == "heartbeat" and self.deliver_output and (send_error is None or permanent):
+            _consume_triggers(self.workspace, trigger_snapshots)
 
         if one_shot and (send_error is None or permanent):
             self._drop_one_shot(job)

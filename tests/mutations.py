@@ -111,15 +111,15 @@ MUTATIONS: list[Mutation] = [
     Mutation(
         name="heartbeat-wakes-on-clean",
         path="src/faffmonkey/runtime/scheduler.py",
-        old='    if triggers.get("status") != "attention" or not trigger_lines:\n        logger.info("heartbeat: clean")\n        return "", TokenUsage(), "clean"',
-        new='    if False:\n        logger.info("heartbeat: clean")\n        return "", TokenUsage(), "clean"',
+        old='    if triggers.get("status") != "attention" or not trigger_lines:\n        logger.info("heartbeat: clean")\n        return "", TokenUsage(), "clean", {}',
+        new='    if False:\n        logger.info("heartbeat: clean")\n        return "", TokenUsage(), "clean", {}',
         why="A quiet tick costs an agent turn every five minutes.",
     ),
     Mutation(
         name="heartbeat-forgets-to-consume-triggers",
         path="src/faffmonkey/runtime/scheduler.py",
-        old='    _consume_triggers(workspace, triggers.get("files", []))',
-        new="    pass",
+        old='            _consume_triggers(self.workspace, trigger_snapshots)',
+        new="            pass",
         why="Every trigger wakes the agent on every tick until someone deletes the file.",
     ),
     Mutation(

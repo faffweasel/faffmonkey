@@ -675,8 +675,11 @@ A tick, in order:
    `agent` job. The
    prompt is the job's prompt, the triggers, the readings, HEARTBEAT.md
    as standing instructions and the heartbeat's recent deliveries. The
-   reply is sent unless it is `NO_REPLY`, and the triggers it saw are
-   deleted; a turn that raised keeps them for the retry.
+   reply is sent unless it is `NO_REPLY`. The triggers it saw are deleted
+   once the reply is sent or there is nothing to send (`NO_REPLY`,
+   delivery `none`, no usable channel). A failed turn or send keeps them
+   for the next wake, as does `faff cron run`, and a trigger file
+   rewritten during the wake stays.
 
 HEARTBEAT.md is read only on a wake, with the identity-file checks
 ([Layers](#layers)); a file that fails them is ignored with a warning.

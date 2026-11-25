@@ -17,7 +17,8 @@ Every tick of the `heartbeat` job (every five minutes by default):
    route (default `cheap`). Its prompt is the job's prompt, the
    triggers, the latest readings, `HEARTBEAT.md`, and what the heartbeat
    has sent in the last two days. It replies with one message or
-   `NO_REPLY`. The triggers it saw are then deleted.
+   `NO_REPLY`. The triggers it saw are deleted once the message is sent
+   or there is nothing to send.
 
 Health-check triggers are raised once per day (`reported.json`).
 Rollover reports changes to `memory/issues.md` through the same trigger
@@ -116,6 +117,7 @@ script found something; three a day is the default suggestion.
 - Messages the heartbeat delivers are remembered in
   `state/cron-state.json` (last ten, two days) and shown to the next
   wake, so "already said" is evidence rather than memory.
-- A wake that fails (provider error) keeps its triggers for the retry.
-  A wake that succeeds but cannot deliver loses that message; the
-  sensor will drop a fresh trigger when its rule next fires.
+- A failed wake or send keeps its triggers, and the next wake writes a
+  fresh message; so does `faff cron run heartbeat`. A wake whose announce
+  channel is missing or not configured loses its message; the sensor
+  drops a fresh trigger when its rule next fires.

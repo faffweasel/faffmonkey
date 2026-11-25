@@ -44,7 +44,7 @@ A sensor drops `skills-data/heartbeat/triggers.d/<source>-<key>.json`:
  "text": "AQI 192, above your 180 threshold"}
 ```
 
-`kind` is `alert` (a line was crossed), `occasion` (something is due) or `new` (something appeared). Only `text` is required. Write the same key again rather than adding files. The scheduler deletes a trigger once you have seen it, whether or not you spoke; the sensor's own state (last alerted, last condition, seen ids) decides when it drops the next one.
+`kind` is `alert` (a line was crossed), `occasion` (something is due) or `new` (something appeared). Only `text` is required. Write the same key again rather than adding files. The scheduler deletes a trigger after the wake that saw it, whether or not you spoke, unless your message failed to send; the sensor's own state (last alerted, last condition, seen ids) decides when it drops the next one.
 
 ## Readings, for sensor skills
 
@@ -80,5 +80,4 @@ The last line is the latest; keep about seven days. The watchdog puts the last l
 ## Limitations
 
 - The watchdog only tests what needs no reasoning: file existence, timestamps, and whether the tray is empty.
-- A trigger is consumed by the wake it caused, even one answered NO_REPLY.
 - Cross-skill: heartbeat wakes, morning-routine greets, carry-over queues messages, preconscious tracks awareness, reminders deliver on time. Complementary, not overlapping.

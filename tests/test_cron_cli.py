@@ -162,7 +162,7 @@ class TestCronHistory:
 
 
 class TestCronRunKeepsOneShots:
-    """A manual run of a one-shot reminder must not consume it."""
+    """Manual runs preserve one-shot reminders and heartbeat triggers."""
 
     def test_manual_run_does_not_delete_a_one_shot(self, tmp_path, capsys):
         state_dir = tmp_path / "state"
@@ -191,6 +191,41 @@ class TestCronRunKeepsOneShots:
             "deliver": {"mode": "none"}, "enabled": True,
         }]
         assert "kept" in capsys.readouterr().out
+
+    def test_manual_heartbeat_keeps_its_triggers(self, tmp_path):
+        state_dir = tmp_path / "state"
+        state_dir.mkdir()
+        _make_config_file(state_dir)
+        config_path = state_dir / "config.json"
+        config = json.loads(config_path.read_text())
+        config["heartbeat"] = {"active_hours": [0, 24]}
+        config_path.write_text(json.dumps(config))
+        workspace = tmp_path / "workspace"
+        (workspace / "config").mkdir(parents=True)
+        (workspace / "SOUL.md").write_text("agent")
+        (workspace / "config/jobs.json").write_text(json.dumps([
+            {"id": "heartbeat", "schedule": "*/5 * * * *", "context": "heartbeat",
+             "session": "agent", "model": "main", "deliver": {"mode": "announce", "channel": "telegram"}},
+        ]))
+        data = workspace / "skills-data/heartbeat"
+        (data / "triggers.d").mkdir(parents=True)
+        trigger = data / "triggers.d/aqi-high.json"
+        trigger.write_text('{"text": "AQI 192"}')
+        (data / "triggers.json").write_text(json.dumps({
+            "status": "attention", "triggers": ["aqi (alert): AQI 192"],
+            "files": [trigger.name],
+        }))
+        provider = FauxProvider([CompletionResponse(text="AQI is 192, stay in.", model="test")])
+
+        with (
+            patch("faffmonkey.wiring.Runtime.resolve_provider", return_value=provider),
+            patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True),
+        ):
+            code = run_cron_run(state_dir, workspace, "heartbeat")
+
+        assert code == 0
+        provider.assert_exhausted()
+        assert trigger.read_text() == '{"text": "AQI 192"}'
 
 
 class TestCronListReportsRejects:

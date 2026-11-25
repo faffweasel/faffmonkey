@@ -2608,7 +2608,7 @@ class TestHeartbeatWakePrompt:
         job = CronJob(id="hb", schedule="*/5 * * * *", prompt=None, context="heartbeat", session="agent")
 
         with patch("faffmonkey.runtime.scheduler._refresh_triggers"):
-            _text, _usage, skip = _run_heartbeat(
+            _text, _usage, skip, _snapshots = _run_heartbeat(
                 job, config, lambda m: provider, workspace, state_dir, now=DAYTIME,
                 recent=[{"at": "2026-05-14T09:00:00Z", "text": "Morning was missed."}],
             )
@@ -2918,7 +2918,7 @@ class TestAgentSession:
                 "status": "attention", "triggers": ["receipt is ready"],
             }))
             with patch("faffmonkey.runtime.scheduler._refresh_triggers"):
-                text, usage, skipped = _run_heartbeat(
+                text, usage, skipped, _snapshots = _run_heartbeat(
                     job, scheduler.config, scheduler.resolve_provider, workspace, state, now=DAYTIME,
                 )
             assert skipped is None
@@ -4109,7 +4109,7 @@ class TestNightlyRollover:
     ])
     def test_warning_dates_survive_success_and_restart(self, tmp_path, interval, alerts, saved):
         """Consumed size alerts retain their cadence across successful nights and scheduler restarts."""
-        from faffmonkey.runtime.scheduler import _consume_triggers
+        from faffmonkey.runtime.scheduler import _consume_triggers, _snapshot_triggers
 
         scheduler, provider, store = self._make(tmp_path)
         scheduler.config.memory.warn_every_days = interval
@@ -4132,7 +4132,7 @@ class TestNightlyRollover:
                     rollover_clock.now.side_effect = lambda tz: now.astimezone(tz)
                     assert [(run.job_id, run.status) for run in scheduler.tick(now)] == [("rollover", "success")]
                 triggers = [path.name for path in tray.glob("memory-budget.json")]
-                _consume_triggers(scheduler.workspace, triggers)
+                _consume_triggers(scheduler.workspace, _snapshot_triggers(scheduler.workspace, triggers))
                 assert not list(tray.glob("memory-budget.json"))
                 entry = self._entry(scheduler)
                 assert "settled_through" in entry
@@ -5045,7 +5045,7 @@ class TestJobHealth:
         assert not flag.exists()
         scheduler._get_backoff("heartbeat").failure_count = 2
         preflight.return_value = True
-        with patch("faffmonkey.runtime.scheduler._run_heartbeat", return_value=("", TokenUsage(), "clean")):
+        with patch("faffmonkey.runtime.scheduler._run_heartbeat", return_value=("", TokenUsage(), "clean", {})):
             for i in range(4):
                 scheduler._get_backoff("heartbeat").next_retry_after = 0
                 assert scheduler.tick(self._time(minute=5 + i))[0].error == "clean"

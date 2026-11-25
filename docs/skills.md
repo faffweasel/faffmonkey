@@ -250,9 +250,10 @@ the heartbeat wakes the agent with it:
 
 Only `text` is required. `kind` is `alert` (a line was crossed),
 `occasion` (something is due) or `new` (something appeared). Write the
-same key again rather than adding files; the trigger is deleted once the
-agent has seen it. The sensor's own state (threshold, last alerted, last
-condition) stays in its `SKILL_DATA`.
+same key again rather than adding files. The trigger is deleted once the
+wake it caused has sent its message or had nothing to send; a file
+rewritten meanwhile stays for the next wake. The sensor's own state
+(threshold, last alerted, last condition) stays in its `SKILL_DATA`.
 
 ## Reference
 

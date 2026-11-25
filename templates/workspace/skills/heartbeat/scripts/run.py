@@ -74,7 +74,7 @@ def _once_a_day(triggers: list[str], skill_data: Path, key: str, today: str) -> 
 
 def collect_triggers(skill_data: Path) -> tuple[list[str], list[str]]:
     """Every trigger a sensor has dropped, as prompt lines plus the file
-    names, so the scheduler can remove them once the agent has seen them.
+    names, so the scheduler can remove them after the wake.
 
     A trigger is {"at", "source", "kind", "text"}; only "text" is required.
     A file that is not that is reported on stderr and left alone.
