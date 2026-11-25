@@ -882,12 +882,15 @@ names, and refuses if any changed. An approved command is cached by its
 exact text for 300 seconds, unless it has a relative filename glob such
 as `*.txt`.
 
-Cron agent jobs, the heartbeat and rollover cannot ask. There `ask`
-tools are not offered, except shell_exec when `tools.shell_preapproved`
-has patterns, limited to them. A command matching a pre-approval glob
+Cron agent jobs and the heartbeat cannot ask. There `ask` tools are not
+offered, except shell_exec when `tools.shell_preapproved` has patterns,
+limited to them. A command matching a pre-approval glob
 runs without approval everywhere, unless it contains `;`, `&`, `|`, a
 backtick, `$(`, `>`, `<` or a newline once every character other than
 printable ASCII, tab and newline is removed. The hardline blocklist is checked first, with no override.
+
+The permissions in `tools` do not govern rollover: its file tools always
+run, limited by the runtime to the paths in [Rollover](#rollover).
 
 At `always`, skill_invoke runs any script under `skills/<name>/scripts/`
 with no approval and no blocklist; at `ask` each call needs approval, and

@@ -44,7 +44,7 @@ Key constraints:
 - All seam interfaces are in `src/faffmonkey/seams/`. They are `typing.Protocol` classes, not `abc.ABC`.
 - All config-driven seam wiring happens in `src/faffmonkey/wiring.py`. It is the only place a seam implementation is chosen from config; the CLI resolves channels through the same helpers. A loaded implementation is checked against its Protocol.
 - Noop defaults exist for every optional seam. The agent runs with zero optional config.
-- `workspace/` is the agent's world. `state/` is runtime config. Telegram, Discord and `faff chat` can request approval for `ask` tools. Cron agent jobs, the heartbeat and rollover cannot; there shell_exec runs only single commands matching `tools.shell_preapproved`, or, at `always`, any command the blocklist allows.
+- `workspace/` is the agent's world. `state/` is runtime config. Telegram, Discord and `faff chat` can request approval for `ask` tools. Cron agent jobs and the heartbeat cannot; there shell_exec runs only single commands matching `tools.shell_preapproved`, or, at `always`, any command the blocklist allows.
 
 ## File Structure
 

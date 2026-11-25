@@ -459,9 +459,10 @@ reply `/approve` or `/decline` ([Approval](architecture.md#approval)).
 In a Discord server with `group_policy: "mention"`, mention the bot in
 the reply.
 
-Cron agent jobs, the heartbeat and rollover cannot ask. Their `ask`
-tools are not offered, except `shell_exec` limited to
-`shell_preapproved`, when it has patterns.
+Cron agent jobs and the heartbeat cannot ask. Their `ask` tools are not
+offered, except `shell_exec` limited to `shell_preapproved`, when it has
+patterns. These permissions do not govern rollover: its file tools
+always run, limited to the paths in [Rollover](architecture.md#rollover).
 
 `shell_preapproved` is a list of glob patterns, each matched against
 the whole command, that `shell_exec` runs without asking. A command
