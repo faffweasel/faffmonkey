@@ -815,6 +815,18 @@ class TestLoadJobs:
         assert len(jobs) == 0
         assert "invalid session" in caplog.text
 
+    def test_rejects_object_prompt(self, tmp_path):
+        """A non-text prompt is rejected at load time with a reason."""
+        workspace = tmp_path / "workspace"
+        (workspace / "config").mkdir(parents=True)
+        (workspace / "config" / "jobs.json").write_text(
+            json.dumps([{"id": "bad", "schedule": "0 7 * * *",
+                         "prompt": {"text": "do something"}}])
+        )
+        rejections: list[str] = []
+        assert load_jobs(workspace, rejections) == []
+        assert rejections == ["bad: prompt must be a string"]
+
     def test_rejects_invalid_deliver_mode(self, tmp_path, caplog):
         workspace = tmp_path / "workspace"
         (workspace / "config").mkdir(parents=True)
@@ -2050,16 +2062,17 @@ class TestProviderTimeout:
 
 
 class TestCronFieldRange:
-    @pytest.mark.parametrize("expression", [
-        pytest.param("99 * * * *", id="minute-99"),
-        pytest.param("0 25 * * *", id="hour-25"),
-        pytest.param("0 0 0 * *", id="day-of-month-zero"),
-        pytest.param("0 0 1 13 *", id="month-13"),
-        pytest.param("0 0 * * 8", id="day-of-week-8"),
+    @pytest.mark.parametrize(("expression", "error"), [
+        pytest.param("99 * * * *", "out of range", id="minute-99"),
+        pytest.param("0 25 * * *", "out of range", id="hour-25"),
+        pytest.param("0 0 0 * *", "out of range", id="day-of-month-zero"),
+        pytest.param("0 0 1 13 *", "out of range", id="month-13"),
+        pytest.param("0 0 * * 8", "out of range", id="day-of-week-8"),
+        pytest.param("0 22-6 * * *", "22-6", id="backwards-hour-range"),
     ])
-    def test_out_of_range_fields_rejected(self, expression: str) -> None:
-        """Every cron field rejects values outside its allowed range."""
-        with pytest.raises(ValueError, match="out of range"):
+    def test_invalid_fields_rejected(self, expression: str, error: str) -> None:
+        """Cron fields reject out-of-bounds values and backwards ranges."""
+        with pytest.raises(ValueError, match=error):
             parse_cron(expression)
 
     def test_dow_7_is_sunday(self):

@@ -750,12 +750,21 @@ class TestCronManagerTemplate:
         ({"id": "bad", "schedule": "0 7 * * *", "skill": "aqi-weather", "session": "isolated"},
          "session 'isolated' requires 'prompt', not 'skill'"),
         ({"id": "bad", "schedule": "invalid", "prompt": "do"}, "invalid cron expression"),
+        ({"id": "bad", "schedule": "0 22-6 * * *", "prompt": "do"},
+         "cron range '22-6' runs backwards; use 22-23,0-6"),
+        ({"id": "bad", "schedule": "0 7 * * *", "prompt": ""},
+         "prompt must be a non-empty string"),
+        ({"id": "rollover", "schedule": "0 7 * * *", "prompt": "do"},
+         "id 'rollover' is reserved"),
+        ({"id": "bad", "schedule": "0 7 * * *", "prompt": "do", "deliver": None},
+         "deliver must be an object"),
         ({"id": "bad", "at": "tomorrow", "prompt": "do"}, "invalid 'at'"),
         ({"id": "bad", "schedule": "0 7 * * *", "prompt": "do", "session": "custom"}, "invalid session"),
         ({"id": "bad", "schedule": "0 7 * * *", "prompt": "do", "deliver": {"mode": "announce"}},
          "deliver.mode 'announce' requires 'channel'"),
     ], ids=["missing-id", "missing-trigger", "two-triggers", "missing-task", "two-tasks",
-            "skill-session", "cron-format", "date-format", "session-name", "missing-channel"])
+            "skill-session", "cron-format", "backwards-range", "empty-prompt", "reserved-id",
+            "null-deliver", "date-format", "session-name", "missing-channel"])
     def test_add_invalid_job_leaves_existing_jobs_unchanged(self, workspace, job, error):
         path = workspace / "config/jobs.json"
         path.write_text('[{"id": "existing", "schedule": "0 8 * * *", "prompt": "keep"}]')

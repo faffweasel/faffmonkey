@@ -17,35 +17,41 @@ NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$")
 FIELD_BOUNDS = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
 
 
-def _validate_field(expr: str, lo: int, hi: int) -> bool:
+def _validate_field(expr: str, lo: int, hi: int) -> str | None:
+    error = "invalid cron expression (expected 5 fields)"
     for part in expr.split(","):
         part = part.strip()
         if not part:
-            return False
+            return error
         if "/" in part:
             base, _, step_str = part.partition("/")
             if not step_str.isdigit() or not 1 <= int(step_str) <= hi - lo + 1:
-                return False
+                return error
             part = base
         if part == "*":
             continue
         bounds = part.split("-") if "-" in part else [part]
         if len(bounds) > 2:
-            return False
+            return error
         for value in bounds:
             if not value.isdigit() or not lo <= int(value) <= hi:
-                return False
-    return True
+                return error
+        if len(bounds) == 2:
+            start, end = map(int, bounds)
+            if start > end:
+                return f"cron range {part!r} runs backwards; use {start}-{hi},{lo}-{end}"
+    return None
 
 
-def _validate_cron_expression(expr: str) -> bool:
+def _validate_cron_expression(expr: str) -> str | None:
     parts = expr.split()
     if len(parts) != 5:
-        return False
-    return all(
-        _validate_field(part, lo, hi)
-        for part, (lo, hi) in zip(parts, FIELD_BOUNDS)
-    )
+        return "invalid cron expression (expected 5 fields)"
+    for part, (lo, hi) in zip(parts, FIELD_BOUNDS):
+        error = _validate_field(part, lo, hi)
+        if error:
+            return error
+    return None
 
 
 def _configured_slots() -> set[str]:
@@ -71,6 +77,8 @@ def _validate_job(job: dict) -> str | None:
         return "missing required field: id"
     if not isinstance(job["id"], str) or not NAME_RE.match(job["id"]):
         return "id must match [a-zA-Z0-9][a-zA-Z0-9._-]{0,62} (no spaces)"
+    if job["id"] == "rollover":
+        return "id 'rollover' is reserved for nightly rollover"
 
     has_schedule = "schedule" in job
     has_at = "at" in job
@@ -79,8 +87,10 @@ def _validate_job(job: dict) -> str | None:
     if has_schedule and has_at:
         return "cannot have both 'schedule' and 'at'"
 
-    if has_schedule and not _validate_cron_expression(job["schedule"]):
-        return "invalid cron expression (expected 5 fields)"
+    if has_schedule:
+        error = _validate_cron_expression(job["schedule"])
+        if error:
+            return error
 
     if has_at:
         try:
@@ -94,6 +104,8 @@ def _validate_job(job: dict) -> str | None:
         return "one of 'prompt' or 'skill' is required"
     if has_prompt and has_skill:
         return "cannot have both 'prompt' and 'skill'"
+    if has_prompt and not (isinstance(job["prompt"], str) and job["prompt"]):
+        return "prompt must be a non-empty string"
 
     # Must match load_jobs in the scheduler, or a job written without a
     # session is checked as one thing and run as another.
@@ -106,8 +118,8 @@ def _validate_job(job: dict) -> str | None:
     if session in ("isolated", "main", "agent") and has_skill and not has_prompt:
         return f"session {session!r} requires 'prompt', not 'skill'"
 
-    deliver = job.get("deliver")
-    if deliver is not None:
+    if "deliver" in job:
+        deliver = job["deliver"]
         if not isinstance(deliver, dict):
             return "deliver must be an object"
         mode = deliver.get("mode", "announce")

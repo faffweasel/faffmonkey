@@ -251,6 +251,8 @@ def load_jobs(
             if not isinstance(enabled, bool):
                 raise ValueError(f"enabled must be true or false, got {enabled!r}")
             prompt = entry.get("prompt")
+            if prompt is not None and not isinstance(prompt, str):
+                raise ValueError("prompt must be a string")
             reason = _cross_field_error(
                 session, entry.get("context"), prompt, skill,
             )
@@ -519,6 +521,8 @@ def _parse_field(expr: str, min_val: int, max_val: int) -> set[int]:
                 raise ValueError(f"value {lo_int} out of range [{min_val}, {max_val}]")
             if hi_int < min_val or hi_int > max_val:
                 raise ValueError(f"value {hi_int} out of range [{min_val}, {max_val}]")
+            if lo_int > hi_int:
+                raise ValueError(f"range {part!r} runs backwards")
             vals = range(lo_int, hi_int + 1)
         else:
             v = int(part)

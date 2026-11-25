@@ -585,10 +585,11 @@ same fires as the scheduler.
 
 **Job fields** are in [Cron](operating.md#cron). A `schedule`'s
 day-of-week accepts 7 for Sunday, and with day-of-month and day-of-week
-both set, either matches. Jobs are validated as whole
-shapes: `enabled` must be a real boolean (the string `"false"` is truthy
-and is what LLM-written JSON produces), only `session: "none"` reads
-`skill`, and every other mode needs a `prompt`. A rejected job is logged,
+both set, either matches. A range runs forwards: `22-6` is rejected;
+write `22-23,0-6`. Jobs are validated as whole shapes: `enabled` must be a
+real boolean (the string `"false"` is truthy and is what LLM-written JSON
+produces), only `session: "none"` reads `skill`, and every other mode
+needs a `prompt`, which must be a string. A rejected job is logged,
 skipped and raised as a heartbeat trigger.
 
 #### Session modes
