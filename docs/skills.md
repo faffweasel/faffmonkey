@@ -225,8 +225,9 @@ skill's `actions` line lists `run` or is absent. In
 
 The message goes straight to the channel and `NO_REPLY` sends nothing,
 so a skill can watch something (a threshold, a change, a due reminder)
-at no token cost. Empty output is recorded as a failed run, so print
-`NO_REPLY` rather than nothing. The other job fields are in
+at no token cost. A script that prints nothing is a successful run that
+sends `(no output)`, so print `NO_REPLY` when there is nothing to say.
+The other job fields are in
 [Cron](operating.md#cron); the contrib `reminders` skill is a worked
 example.
 
