@@ -769,13 +769,20 @@ def test_settle_write_log_owns_only_chunk_date(chunk, tmp_path, rollover_config)
 
 @pytest.mark.parametrize("second, settled", [
     pytest.param("ROLLOVER_DONE", set(), id="finished"),
+    pytest.param("Updated the log.\nROLLOVER_DONE", set(), id="finished-after-prose"),
+    pytest.param("  ROLLOVER_DONE  \n \t\n", set(), id="finished-with-whitespace"),
     pytest.param("All looks fine.", None, id="prose-again"),
+    pytest.param("ROLLOVER_DONE\nOne more thing.", None, id="prose-after-marker"),
+    pytest.param("", None, id="empty-reply"),
 ])
 def test_settle_corrects_prose_once(chunk, tmp_path, rollover_config, second, settled):
-    """One unfinished prose answer is corrected; a second fails the chunk."""
+    """A reply is done only when its last non-empty line, stripped, is ROLLOVER_DONE.
+
+    One unfinished answer is corrected; a second fails the chunk.
+    """
     _seed_log(tmp_path, chunk.date)
     provider = FauxProvider([
-        faux_response(text="I have reviewed this."),
+        faux_response(text="I could not finish, so I will not reply ROLLOVER_DONE yet."),
         faux_response(text=second),
     ])
     with patch("faffmonkey.runtime.rollover.refresh_memory_index") as refresh:

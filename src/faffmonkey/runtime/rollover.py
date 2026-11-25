@@ -692,7 +692,8 @@ def settle_chunk(
                         content=redact(f"Error: {result.content}" if result.is_error else result.content),
                     ))
                 continue
-            if "ROLLOVER_DONE" in response.text:
+            reply_lines = response.text.rstrip().splitlines()
+            if reply_lines and reply_lines[-1].strip() == "ROLLOVER_DONE":
                 failures = _check_memory_files(workspace, working_dir, changed, log_path)
                 if failures and not retried_checks:
                     messages.append(Message(role="user", content=(
