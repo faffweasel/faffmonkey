@@ -204,6 +204,32 @@ def _update(user_id: str, chat_id: int | None = 99) -> MagicMock:
     return update
 
 
+@pytest.mark.parametrize("handler,note", [
+    ("_on_voice", "(sent a voice message, which could not be downloaded)"),
+    ("_on_photo", "(sent a photo, which could not be downloaded)"),
+    ("_on_document", "(sent report.pdf, which could not be downloaded)"),
+])
+def test_failed_download_is_queued(handler: str, note: str) -> None:
+    """A failed download queues a message that names it and carries no media."""
+    ch = _make_channel()
+    update = _update("1")
+    update.effective_message.caption = None
+    media = MagicMock()
+    media.file_name = "report.pdf"
+    media.mime_type = "application/pdf"
+    media.get_file = AsyncMock(side_effect=TimeoutError("download timed out"))
+    update.effective_message.voice = media
+    update.effective_message.photo = [media]
+    update.effective_message.document = media
+
+    asyncio.run(getattr(ch, handler)(update, None))
+
+    message = ch.receive()
+    assert message is not None
+    assert message.text == note
+    assert (message.audio, message.images, message.attachments) == (None, [], [])
+
+
 class TestDocuments:
     @pytest.mark.parametrize("mime_type,file_name,caption,image_names,file_names,text", [
         pytest.param("image/png", "../../screenshot.png", None,

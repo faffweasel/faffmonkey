@@ -18,7 +18,7 @@ from telegram.ext import (
 )
 
 from faffmonkey.runtime.loop import SLASH_COMMANDS
-from faffmonkey.seams.channel import inbox_path
+from faffmonkey.seams.channel import failed_download, inbox_path
 from faffmonkey.types import InboundMessage, OutboundMessage
 
 logger = logging.getLogger(__name__)
@@ -331,16 +331,22 @@ class TelegramChannel:
         voice = update.effective_message.voice or update.effective_message.audio
         if voice is None:
             return
-        file = await voice.get_file()
-        data = await file.download_as_bytearray()
+        audio: bytes | None = None
+        text = ""
+        try:
+            file = await voice.get_file()
+            audio = bytes(await file.download_as_bytearray())
+        except Exception as e:
+            logger.warning("failed to download telegram voice message: %s", e)
+            text = failed_download(update.effective_message.caption, "a voice message")
         self._queue.put(InboundMessage(
             sender_id=sender_id,
-            text="",
+            text=text,
             channel_id=self.channel_id,
             timestamp=datetime.now(timezone.utc),
             group_id=_group_id(update),
-            audio=bytes(data),
-            audio_mime="audio/ogg",
+            audio=audio,
+            audio_mime="audio/ogg" if audio is not None else None,
         ))
 
     async def _on_photo(self, update: Update, context: object) -> None:
@@ -350,19 +356,25 @@ class TelegramChannel:
         if not update.effective_message.photo:
             return
         photo = update.effective_message.photo[-1]
-        file = await photo.get_file()
         images: list[Path] = []
-        self._inbox.mkdir(parents=True, exist_ok=True)
-        dest = self._inbox / f"photo_{file.file_unique_id}.jpg"
-        await file.download_to_drive(str(dest))
-        logger.info("saved photo to %s", dest)
-        images.append(dest)
+        # Metadata, not attributed speech: the placeholder is persisted
+        # as the operator's own words, so it must not read as a question
+        # they asked.
+        text = update.effective_message.caption or "(sent a photo)"
+        try:
+            file = await photo.get_file()
+            self._inbox.mkdir(parents=True, exist_ok=True)
+            dest = self._inbox / f"photo_{file.file_unique_id}.jpg"
+            await file.download_to_drive(str(dest))
+        except Exception as e:
+            logger.warning("failed to download telegram photo: %s", e)
+            text = failed_download(update.effective_message.caption, "a photo")
+        else:
+            logger.info("saved photo to %s", dest)
+            images.append(dest)
         self._queue.put(InboundMessage(
             sender_id=sender_id,
-            # Metadata, not attributed speech: the placeholder is persisted
-            # as the operator's own words, so it must not read as a question
-            # they asked.
-            text=update.effective_message.caption or "(sent a photo)",
+            text=text,
             channel_id=self.channel_id,
             timestamp=datetime.now(timezone.utc),
             group_id=_group_id(update),
@@ -376,19 +388,31 @@ class TelegramChannel:
         doc = update.effective_message.document
         if doc is None:
             return
-        file = await doc.get_file()
-        self._inbox.mkdir(parents=True, exist_ok=True)
-        dest = inbox_path(self._inbox, doc.file_name, file.file_unique_id)
-        await file.download_to_drive(str(dest))
-        logger.info("saved document to %s", dest)
         is_image = (doc.mime_type or "").startswith("image/")
         placeholder = "(sent a photo)" if is_image else f"[document: {doc.file_name or 'unknown'}]"
+        text = update.effective_message.caption or placeholder
+        images: list[Path] = []
+        attachments: list[Path] = []
+        try:
+            file = await doc.get_file()
+            self._inbox.mkdir(parents=True, exist_ok=True)
+            dest = inbox_path(self._inbox, doc.file_name, file.file_unique_id)
+            await file.download_to_drive(str(dest))
+        except Exception as e:
+            logger.warning("failed to download telegram document: %s", e)
+            text = failed_download(update.effective_message.caption, doc.file_name or "a file")
+        else:
+            logger.info("saved document to %s", dest)
+            if is_image:
+                images.append(dest)
+            else:
+                attachments.append(dest)
         self._queue.put(InboundMessage(
             sender_id=sender_id,
-            text=update.effective_message.caption or placeholder,
+            text=text,
             channel_id=self.channel_id,
             timestamp=datetime.now(timezone.utc),
             group_id=_group_id(update),
-            images=[dest] if is_image else [],
-            attachments=[] if is_image else [dest],
+            images=images,
+            attachments=attachments,
         ))

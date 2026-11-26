@@ -105,6 +105,11 @@ long photo conversation does not resend megabytes of base64 every turn.
 Main-session cron follows the same rule, and its latest user message is
 the job's prompt, so it sends no images from chat history.
 
+**Failed downloads.** A voice message, photo or file the channel cannot
+download reaches the agent as a line naming it, such as `(sent a photo,
+which could not be downloaded)`, after any text sent with it, so the
+agent can say so.
+
 ### Agent loop
 
 `runtime/loop.py`, synchronous. One turn: sync history with the store,

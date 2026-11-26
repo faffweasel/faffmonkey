@@ -19,6 +19,11 @@ def inbox_path(inbox: Path, filename: str | None, file_id: str | int) -> Path:
     return dest
 
 
+def failed_download(text: str | None, what: str) -> str:
+    note = f"(sent {what}, which could not be downloaded)"
+    return f"{text}\n{note}" if text and text.strip() else note
+
+
 @runtime_checkable
 class Channel(Protocol):
     def start(self) -> None:

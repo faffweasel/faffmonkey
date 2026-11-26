@@ -343,6 +343,15 @@ class TestNonMediaAttachmentsAreKept:
         attachment.content_type = "application/pdf"
         attachment.save = fake_save
 
+        async def failed_save(dest: Path) -> None:
+            raise OSError("download failed")
+
+        failed_attachment = MagicMock()
+        failed_attachment.filename = "big.zip"
+        failed_attachment.id = 78
+        failed_attachment.content_type = "application/zip"
+        failed_attachment.save = failed_save
+
         callbacks = {}
         client = MagicMock()
         client.user.id = 456
@@ -352,7 +361,7 @@ class TestNonMediaAttachmentsAreKept:
         message.channel.id = 88
         message.mentions = [client.user]
         message.content = "<@456>"
-        message.attachments = [attachment]
+        message.attachments = [attachment, failed_attachment]
         with patch.object(channel_module.discord, "Client", return_value=client), \
              patch.object(channel_module.discord, "DMChannel", type("DMChannel", (), {})), \
              patch.object(channel_module.threading, "Thread"), \
@@ -364,7 +373,10 @@ class TestNonMediaAttachmentsAreKept:
         dest = workspace / "shared" / "inbox" / "report.pdf"
         assert received is not None
         assert (received.sender_id, received.channel_id, received.group_id) == ("1", "discord", "88")
-        assert received.text == "(sent a file: report.pdf)"
+        assert received.text == (
+            "(sent a file: report.pdf)\n"
+            "(sent big.zip, which could not be downloaded)"
+        )
         assert received.attachments == [dest]
         assert received.images == []
         assert dest.read_text() == "pdf bytes"

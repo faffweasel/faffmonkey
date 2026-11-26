@@ -11,7 +11,7 @@ from pathlib import Path
 
 import discord
 
-from faffmonkey.seams.channel import inbox_path
+from faffmonkey.seams.channel import failed_download, inbox_path
 from faffmonkey.types import InboundMessage, OutboundMessage
 
 logger = logging.getLogger(__name__)
@@ -190,6 +190,7 @@ class DiscordChannel:
             audio_mime: str | None = None
             images: list[Path] = []
             attachments: list[Path] = []
+            failures: list[str] = []
             for attachment in message.attachments:
                 content_type = (attachment.content_type or "").split(";")[0].strip()
                 if audio is None and content_type.startswith("audio/"):
@@ -198,17 +199,22 @@ class DiscordChannel:
                         audio_mime = content_type
                     except Exception as e:
                         logger.warning("failed to read discord audio attachment: %s", e)
+                        failures.append("a voice message")
                     continue
                 if content_type.startswith("image/"):
                     dest = await self._save_attachment(attachment, "image")
                     if dest is not None:
                         images.append(dest)
+                    else:
+                        failures.append(attachment.filename or "a file")
                     continue
                 # Any other attachment type is saved as a file so its content
                 # is not lost.
                 dest = await self._save_attachment(attachment, "file")
                 if dest is not None:
                     attachments.append(dest)
+                else:
+                    failures.append(attachment.filename or "a file")
 
             # An attachment-only message leaves text empty. The placeholder
             # gives the persisted message content: strict providers reject a
@@ -223,8 +229,11 @@ class DiscordChannel:
                 elif attachments:
                     names = ", ".join(p.name for p in attachments)
                     text = f"(sent a file: {names})"
-                else:
+                elif not failures:
                     text = "(sent an empty message)"
+
+            for what in failures:
+                text = failed_download(text, what)
 
             # Only a DM is remembered as the announcement target; a heartbeat
             # composed from the owner's conversation must not land in a guild
