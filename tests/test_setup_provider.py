@@ -603,7 +603,7 @@ class TestProviderResponseTruncated:
         mock_resp.__enter__ = lambda s: s
         mock_resp.__exit__ = MagicMock(return_value=False)
 
-        with patch("faffmonkey.cli.setup_provider._no_redirect_opener.open", return_value=mock_resp):
+        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", return_value=mock_resp):
             result = _test_connection("http://localhost/v1", "", "model")
 
         assert result is True
@@ -619,11 +619,62 @@ class TestProviderResponseTruncated:
         mock_resp.__enter__ = lambda s: s
         mock_resp.__exit__ = MagicMock(return_value=False)
 
-        with patch("faffmonkey.cli.setup_provider._no_redirect_opener.open", return_value=mock_resp):
+        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", return_value=mock_resp):
             _test_connection("http://localhost/v1", "", "model")
 
         out = capsys.readouterr().out
         assert out == "  Response: Hello [REDACTED] world\n"
+
+    @pytest.mark.parametrize("body,expected_output,expected_result", [
+        pytest.param(
+            b'{"choices": [{"message": {"content": null}}]}',
+            "  Warning: empty response from provider.\n", True, id="null-content",
+        ),
+        pytest.param(
+            b'{"choices": [{"message": {"content": [{"type": "text", "text": " Hello "}, {"type": "text", "text": "world "}]}}]}',
+            "  Response: Hello world\n", True, id="content-parts",
+        ),
+        pytest.param(
+            b'{"error": {"message": "model not found"}}',
+            "  Connection failed: invalid provider response: expected a choices list\n",
+            False, id="error-without-choices",
+        ),
+        pytest.param(
+            b"not JSON",
+            "  Connection failed: invalid provider response: body is not valid JSON\n",
+            False, id="non-json",
+        ),
+    ])
+    def test_response_shapes(self, capsys, body, expected_output, expected_result):
+        """The wizard accepts empty or multipart replies and explains malformed replies."""
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = body
+        mock_resp.__enter__ = lambda s: s
+        mock_resp.__exit__ = MagicMock(return_value=False)
+
+        with patch("faffmonkey.seams.provider_openai_compat._no_redirect_opener.open", return_value=mock_resp):
+            result = _test_connection("http://localhost/v1", "", "model")
+
+        assert result is expected_result
+        assert capsys.readouterr().out == expected_output
+
+    def test_http_error_cause_is_redacted_and_sanitised(self, capsys):
+        """A failed test prints the endpoint's reason without secrets or terminal escapes."""
+        body = json.dumps({"error": {
+            "message": "Invalid key \x1b[31msk-aaaaaaaaaaaaaaaaaaaaaaaaaaaa\x1b[0m",
+        }}).encode()
+        error = urllib.error.HTTPError(
+            "http://localhost/v1/chat/completions", 400, "Bad Request", {}, io.BytesIO(body),
+        )
+
+        with patch(
+            "faffmonkey.seams.provider_openai_compat._no_redirect_opener.open",
+            side_effect=error,
+        ):
+            result = _test_connection("http://localhost/v1", "", "model")
+
+        assert result is False
+        assert capsys.readouterr().out == "  Connection failed: HTTP 400: Invalid key [REDACTED]\n"
 
 
 class TestNoRedirectOnTestConnection:
@@ -637,7 +688,7 @@ class TestNoRedirectOnTestConnection:
         )
 
         with patch(
-            "faffmonkey.cli.setup_provider._no_redirect_opener.open",
+            "faffmonkey.seams.provider_openai_compat._no_redirect_opener.open",
             side_effect=error,
         ):
             result = _test_connection(
@@ -659,7 +710,7 @@ class TestNoRedirectOnTestConnection:
         mock_resp.__exit__ = MagicMock(return_value=False)
 
         with patch(
-            "faffmonkey.cli.setup_provider._no_redirect_opener.open",
+            "faffmonkey.seams.provider_openai_compat._no_redirect_opener.open",
             return_value=mock_resp,
         ) as mock_open:
             result = _test_connection(

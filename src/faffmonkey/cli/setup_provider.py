@@ -23,6 +23,16 @@ from faffmonkey.config import (
 from faffmonkey.runtime.scheduler import HEARTBEAT_PROMPT, LAST_CHANNEL
 from faffmonkey.runtime.redaction import redact
 from faffmonkey.runtime.tools import _safe_write_text
+from faffmonkey.seams.provider_openai_compat import OpenAICompatProvider
+from faffmonkey.types import (
+    AuthError,
+    CompletionRequest,
+    ContextLengthError,
+    Message,
+    ProviderError,
+    ProviderUnavailableError,
+    RetryableError,
+)
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
@@ -110,36 +120,28 @@ _no_redirect_opener = urllib.request.build_opener(_NoRedirectHandler)
 
 
 def _test_connection(base_url: str, api_key: str, model: str) -> bool:
-    url = f"{base_url.rstrip('/')}/chat/completions"
-    body = json.dumps({
-        "model": model,
-        "messages": [{"role": "user", "content": "Say hello in one word."}],
-        "max_tokens": 10,
-    }).encode()
-    headers = {"Content-Type": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    provider = OpenAICompatProvider(base_url, api_key, timeout=30)
+    request = CompletionRequest(
+        model=model,
+        messages=[Message(role="user", content="Say hello in one word.")],
+        max_tokens=10,
+    )
+    # redact() strips key patterns, not escapes; the reply and the error both
+    # come from an unverified endpoint.
     try:
-        with _no_redirect_opener.open(req, timeout=30) as resp:
-            data = json.loads(resp.read())
-            choices = data.get("choices", [])
-            if choices:
-                text = choices[0].get("message", {}).get("content", "")
-                # redact() strips key patterns; it does not strip escapes.
-                # This line prints whatever an unverified endpoint returns,
-                # so it needs the same treatment the bot-name lines get.
-                text = _sanitise_display(redact(text.strip()[:1024]))
-                print(f"  Response: {text}")
-                return True
-            print("  Warning: empty response from provider.")
-            return True
-    except urllib.error.HTTPError as e:
-        print(f"  Connection failed: HTTP {e.code}")
+        response = provider.complete(request)
+    except (
+        RetryableError, AuthError, ProviderUnavailableError, ContextLengthError, ProviderError,
+    ) as e:
+        cause = _sanitise_display(redact(str(e)))
+        print(f"  Connection failed: {cause}")
         return False
-    except (urllib.error.URLError, OSError, TimeoutError) as e:
-        print(f"  Connection failed: {type(e).__name__}")
-        return False
+    if not response.text.strip():
+        print("  Warning: empty response from provider.")
+        return True
+    text = _sanitise_display(redact(response.text.strip()[:1024]))
+    print(f"  Response: {text}")
+    return True
 
 
 def _list_ollama_models(base_url: str) -> list[str] | None:
