@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import stat
@@ -746,6 +747,39 @@ class TestEnsureDefaultJobs:
         assert [j["id"] for j in jobs[2:]] == ["preconscious-decay"]
         out = capsys.readouterr().out
         assert "'my-hb' already present" in out and "'morning' already present" in out
+
+    def test_partial_default_jobs_write_leaves_operator_jobs_intact(self, tmp_path):
+        """A failed write while adding defaults preserves the original job bytes."""
+        from faffmonkey.cli.setup_provider import ensure_default_jobs
+
+        workspace = tmp_path / "workspace"
+        (workspace / "config").mkdir(parents=True)
+        jobs_path = workspace / "config" / "jobs.json"
+        original = (
+            b'[\r\n  {"id": "morning", "schedule": "0 8 * * *", "prompt": "mine"},\r\n'
+            b'  {"id": "custom", "schedule": "0 12 * * *", "prompt": "mine too"}\r\n]\r\n'
+        )
+        jobs_path.write_bytes(original)
+        open_file = io.open
+
+        def failing_open(file, mode="r", *args, **kwargs):
+            stream = open_file(file, mode, *args, **kwargs)
+            if "w" in mode:
+                write = stream.write
+
+                def fail_midway(content):
+                    write(content[:8])
+                    stream.flush()
+                    raise OSError("disk full during write")
+
+                stream.write = fail_midway
+            return stream
+
+        with patch("io.open", side_effect=failing_open):
+            with pytest.raises(OSError, match="disk full during write"):
+                ensure_default_jobs(workspace)
+
+        assert jobs_path.read_bytes() == original
 
     def test_existing_evening_job_is_left_unchanged(self, tmp_path):
         """Adding missing defaults preserves an existing evening rotation job."""

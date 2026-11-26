@@ -22,6 +22,7 @@ from faffmonkey.config import (
 )
 from faffmonkey.runtime.scheduler import HEARTBEAT_PROMPT, LAST_CHANNEL
 from faffmonkey.runtime.redaction import redact
+from faffmonkey.runtime.tools import _safe_write_text
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
@@ -410,7 +411,7 @@ def ensure_default_jobs(workspace: Path) -> None:
     if not added:
         return
     jobs_path.parent.mkdir(parents=True, exist_ok=True)
-    jobs_path.write_text(json.dumps(jobs, indent=2) + "\n")
+    _safe_write_text(jobs_path, json.dumps(jobs, indent=2) + "\n")
     print(
         f"  Added to {jobs_path}: {', '.join(added)} (heartbeat every five minutes, morning "
         f"07:05, preconscious decay 06:01; announcements go "
