@@ -347,7 +347,8 @@ class TestRestore:
         assert {entry.name for entry in tmp_path.iterdir()} == {"backups", "state"}
         assert {entry.name for entry in state_dir.iterdir()} == {"config.json"}
 
-    def test_unexpected_top_level_member_rejected(self, tmp_path, capsys):
+    @pytest.mark.parametrize("member_name", ["not-a-data-dir/file.txt", "state/../backups/x"])
+    def test_unexpected_top_level_member_rejected(self, tmp_path, capsys, member_name):
         state_dir = tmp_path / "state"
         state_dir.mkdir()
         (state_dir / "config.json").write_text('{"keep": true}')
@@ -359,7 +360,9 @@ class TestRestore:
         payload.write_text("x")
         with tarfile.open(odd, "w:gz") as tar:
             tar.add(payload, arcname="state/config.json")
-            tar.add(payload, arcname="not-a-data-dir/file.txt")
+            tar.add(payload, arcname=member_name)
 
         assert run_restore(tmp_path, "odd.tar.gz", force=True) == 1
+        assert f"  refusing unexpected member: {member_name}" in capsys.readouterr().out.splitlines()
         assert (state_dir / "config.json").read_text() == '{"keep": true}'
+        assert list(backups_dir.iterdir()) == [odd]

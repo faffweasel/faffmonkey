@@ -166,7 +166,8 @@ def run_restore(base: Path, name: str, force: bool = False) -> int:
             if not (member.isfile() or member.isdir()):
                 print(f"  refusing special file in archive: {member.name}")
                 return 1
-            if member.name.split("/", 1)[0] not in allowed_tops:
+            relative_parts = member_path.relative_to(base.resolve()).parts
+            if not relative_parts or relative_parts[0] not in allowed_tops:
                 print(f"  refusing unexpected member: {member.name}")
                 return 1
 
