@@ -185,7 +185,10 @@ def _window_from_model_list(base_url: str, api_key: str, model: str) -> int | No
     data = _get_json(f"{base_url.rstrip('/')}/models", api_key)
     if not isinstance(data, dict):
         return None
-    for entry in data.get("data", []):
+    models = data.get("data")
+    if not isinstance(models, list):
+        return None
+    for entry in models:
         if not isinstance(entry, dict) or entry.get("id") != model:
             continue
         candidates = [entry.get(key) for key in _CONTEXT_KEYS]
@@ -202,12 +205,13 @@ def _window_from_model_list(base_url: str, api_key: str, model: str) -> int | No
 def _window_from_ollama(base_url: str, api_key: str, model: str) -> int | None:
     """Ollama's native API sits one level above the /v1 prefix.
 
-    /api/ps reports the window a loaded model was actually started with,
-    which the server's default caps below the trained length; the
-    connection test has just loaded the main model, so that is the
-    number to prefer. /api/show reports the trained length under
-    model_info "<family>.context_length", capped by a num_ctx in the
-    Modelfile parameters when there is one.
+    /api/ps reports the window a loaded model runs with, which the
+    server's default caps below the trained length; the connection test
+    has just loaded the main model. A model /api/ps does not list loads
+    at that default, which no endpoint reports, so only a Modelfile
+    num_ctx from /api/show counts, capped by the trained length. Ollama
+    Cloud has no /api/ps; there /api/show's trained length is used,
+    capped by num_ctx when set.
     """
     root = base_url.rstrip("/")
     if root.endswith("/v1"):
@@ -217,11 +221,13 @@ def _window_from_ollama(base_url: str, api_key: str, model: str) -> int | None:
         running = _get_json(f"{root}/api/ps", api_key)
     except (urllib.error.URLError, OSError, TimeoutError, ValueError):
         running = None
-    if isinstance(running, dict):
-        for entry in running.get("models", []):
+    models = running.get("models") if isinstance(running, dict) else None
+    if isinstance(models, list):
+        names = (model,) if ":" in model else (model, f"{model}:latest")
+        for entry in models:
             if not isinstance(entry, dict):
                 continue
-            if model in (entry.get("name"), entry.get("model")):
+            if entry.get("name") in names or entry.get("model") in names:
                 found = _positive_int(entry.get("context_length"))
                 if found is not None:
                     return found
@@ -243,7 +249,7 @@ def _window_from_ollama(base_url: str, api_key: str, model: str) -> int | None:
         match = re.search(r"^num_ctx\s+(\d+)", params, re.MULTILINE)
         if match:
             return min(trained, int(match.group(1)))
-    return trained
+    return None if isinstance(models, list) else trained
 
 
 def detect_context_window(base_url: str, api_key: str, model: str) -> int | None:

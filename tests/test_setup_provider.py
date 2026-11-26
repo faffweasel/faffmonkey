@@ -182,10 +182,14 @@ class TestDetectContextWindow:
                 "https://api.venice.ai/api/v1", "key", "qwen-3-8-27b",
             ) == 131072
 
-    def test_ollama_show_when_the_openai_list_has_no_length(self):
+    @pytest.mark.parametrize("model_routes", [
+        {"/v1/models": {"data": [{"id": "kimi-k3:cloud", "object": "model"}]}},
+        {"/v1/models": {"data": None}},
+        {"/api/ps": {"models": None}},
+    ], ids=["no-length", "null-data", "null-models"])
+    def test_ollama_show_when_the_openai_list_has_no_length(self, model_routes):
         opener = _fake_opener({
-            "/v1/models": {"data": [{"id": "kimi-k3:cloud", "object": "model"}]},
-            "/api/ps": {"models": []},
+            **model_routes,
             "/api/show": {
                 "model_info": {
                     "general.architecture": "kimi-k3",
@@ -230,6 +234,12 @@ class TestDetectContextWindow:
             assert detect_context_window(
                 "http://localhost:11434/v1", "", "llama3:latest",
             ) == 4096
+            assert detect_context_window(
+                "http://localhost:11434/v1", "", "llama3",
+            ) == 4096
+            assert detect_context_window(
+                "http://localhost:11434/v1", "", "llama3:8b",
+            ) is None
 
     def test_ollama_num_ctx_caps_the_trained_length(self):
         opener = _fake_opener({
