@@ -523,6 +523,8 @@ def install_extension(
         )
         if dep_line not in existing:
             with open(requirements_path, "a") as f:
+                if existing and not existing.endswith("\n"):
+                    f.write("\n")
                 f.write(dep_line + "\n")
             print(f"  Added {dep_line} to requirements.extra.txt")
         _mirror_requirements(requirements_path, project_root)

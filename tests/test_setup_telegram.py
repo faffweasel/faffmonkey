@@ -77,12 +77,14 @@ class TestSetupTelegramRun:
         workspace_config = base_dir / "workspace" / "config"
         workspace_config.mkdir(parents=True)
         (workspace_config / "jobs.json").write_text("[]\n")
+        requirements_path = base_dir / "requirements.extra.txt"
+        requirements_path.write_text("somepkg==1")
         mock_input.side_effect = ["", "111222333"]
 
         run_setup_telegram(state_dir, base_dir=base_dir)
 
         assert (base_dir / "extensions" / "channel_telegram.py").read_text() == "# contrib"
-        assert "python-telegram-bot>=21,<22" in (base_dir / "requirements.extra.txt").read_text()
+        assert requirements_path.read_text() == "somepkg==1\npython-telegram-bot>=21,<22\n"
         origin = json.loads((base_dir / "extensions" / ".origin.json").read_text())
         assert origin["channel_telegram.py"]["source"] == "contrib/channel_telegram.py"
         jobs = json.loads((base_dir / "workspace" / "config" / "jobs.json").read_text())
