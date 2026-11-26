@@ -133,11 +133,16 @@ class TestSetupDiscordExtensionExists:
         mock_getpass: MagicMock,
         mock_validate: MagicMock,
         tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
     ) -> None:
+        """A re-run refreshes a module with no recorded hash or one that still
+        matches it, and refuses one edited since it was installed, leaving it as
+        it is."""
         project_root = tmp_path / "project"
         project_root.mkdir()
         (project_root / "contrib").mkdir()
-        (project_root / "contrib" / "channel_discord.py").write_text("# new contrib version")
+        contrib_src = project_root / "contrib" / "channel_discord.py"
+        contrib_src.write_text("# new contrib version")
         mock_root.return_value = project_root
 
         base_dir = tmp_path / "base"
@@ -166,6 +171,26 @@ class TestSetupDiscordExtensionExists:
         jobs = json.loads((base_dir / "workspace" / "config" / "jobs.json").read_text())
         assert [j["id"] for j in jobs] == ["heartbeat", "morning", "preconscious-decay"]
         assert jobs[0]["deliver"] == {"mode": "announce", "channel": "last"}
+
+        contrib_src.write_text("# newest contrib version")
+        mock_input.side_effect = ["111222333"]
+
+        run_setup_discord(state_dir, base_dir=base_dir)
+
+        assert existing.read_text() == "# newest contrib version"
+
+        existing.write_text("# locally edited version")
+        capsys.readouterr()
+
+        with pytest.raises(SystemExit) as exc:
+            run_setup_discord(state_dir, base_dir=base_dir)
+
+        assert exc.value.code == 1
+        assert capsys.readouterr().out == (
+            f"  {existing} was edited since it was installed. "
+            "Rename it first to keep your edits.\n"
+        )
+        assert existing.read_text() == "# locally edited version"
 
 
 class TestSetupDiscordDispatcher:

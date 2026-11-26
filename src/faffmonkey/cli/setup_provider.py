@@ -491,6 +491,15 @@ def install_extension(
         )
         raise SystemExit(1)
 
+    if dst.exists():
+        install_hash = origin[contrib_file].get("contrib_source_hash")
+        if install_hash and hashlib.sha256(dst.read_bytes()).hexdigest()[:12] != install_hash:
+            print(
+                f"  {dst} was edited since it was installed. "
+                "Rename it first to keep your edits."
+            )
+            raise SystemExit(1)
+
     if confirm_prompt is not None and not dst.exists():
         if not _confirm(confirm_prompt):
             print("Aborted.")
