@@ -161,6 +161,22 @@ def image_data_uri(path: str, max_image_mib: int = DEFAULT_MAX_IMAGE_MIB) -> str
     return f"data:{mime};base64,{base64.b64encode(data).decode()}"
 
 
+def tool_call_to_dict(tc: ToolCall) -> dict:
+    try:
+        args_json = json.dumps(tc.arguments)
+    except (TypeError, ValueError) as e:
+        logger.warning("failed to serialize tool_call arguments for %s: %s", tc.name, e)
+        args_json = "{}"
+    return {
+        "id": tc.id,
+        "type": "function",
+        "function": {
+            "name": tc.name,
+            "arguments": args_json,
+        },
+    }
+
+
 def message_to_dict(msg: Message, max_image_mib: int = DEFAULT_MAX_IMAGE_MIB) -> dict:
     d: dict = {"role": msg.role}
     if msg.images:
@@ -180,22 +196,7 @@ def message_to_dict(msg: Message, max_image_mib: int = DEFAULT_MAX_IMAGE_MIB) ->
         # compat endpoint rejects it as "content type: <nil>").
         d["content"] = msg.content
     if msg.tool_calls is not None:
-        tc_list = []
-        for tc in msg.tool_calls:
-            try:
-                args_json = json.dumps(tc.arguments)
-            except (TypeError, ValueError) as e:
-                logger.warning("failed to serialize tool_call arguments for %s: %s", tc.name, e)
-                args_json = "{}"
-            tc_list.append({
-                "id": tc.id,
-                "type": "function",
-                "function": {
-                    "name": tc.name,
-                    "arguments": args_json,
-                },
-            })
-        d["tool_calls"] = tc_list
+        d["tool_calls"] = [tool_call_to_dict(tc) for tc in msg.tool_calls]
     if msg.tool_call_id is not None:
         d["tool_call_id"] = msg.tool_call_id
     if msg.name is not None:

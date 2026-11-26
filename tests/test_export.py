@@ -95,7 +95,11 @@ class TestExportOpenaiFormat:
         run_export(state_dir, "sess-1", "openai", None)
         data = json.loads(capsys.readouterr().out)
 
-        assert data[0]["tool_calls"] == tc
+        assert data[0]["tool_calls"] == [{
+            "id": "tc-1",
+            "type": "function",
+            "function": {"name": "shell_exec", "arguments": '{"cmd": "ls"}'},
+        }]
         assert data[1]["tool_call_id"] == "tc-1"
 
     def test_openai_format_null_content_becomes_empty_string(self, tmp_path, capsys):

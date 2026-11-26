@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from faffmonkey.runtime.scheduler import render_timestamp
 from faffmonkey.runtime.session import MAIN_SESSION_KEY
+from faffmonkey.types import ToolCall, tool_call_to_dict
 
 
 def _find_active_main_session(conn: sqlite3.Connection) -> str | None:
@@ -51,7 +52,10 @@ def _to_openai_format(messages: list[dict]) -> list[dict]:
     for msg in messages:
         entry: dict = {"role": msg["role"], "content": msg["content"] or ""}
         if msg["tool_calls"] is not None:
-            entry["tool_calls"] = msg["tool_calls"]
+            entry["tool_calls"] = [
+                tool_call_to_dict(ToolCall(id=tc["id"], name=tc["name"], arguments=tc["arguments"]))
+                for tc in msg["tool_calls"]
+            ]
         if msg["tool_call_id"] is not None:
             entry["tool_call_id"] = msg["tool_call_id"]
         result.append(entry)
