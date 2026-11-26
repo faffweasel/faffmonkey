@@ -175,7 +175,7 @@ def _check_channels(config: Config, base: Path) -> str:
 
         module = ch_config.module
         if not module:
-            from faffmonkey.cli.__main__ import BUILTIN_CHANNELS
+            from faffmonkey.wiring import BUILTIN_CHANNELS
             module = BUILTIN_CHANNELS.get(name, "")
 
         if not module:

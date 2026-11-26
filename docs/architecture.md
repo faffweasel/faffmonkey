@@ -479,8 +479,7 @@ synthesiser noop returns no audio.
 | SearchProvider | noop | Brave |
 
 `wiring.py` is the single file that imports concrete **seam**
-implementations from config. The CLI resolves channels through the same
-`_import_class`/`_validate_protocol` helpers, and the runtime imports
+implementations from config, channels included. The runtime imports
 its own built-in classes directly; the rule is about config-driven
 implementation choice, not about every import in the tree. A provider
 or seam name maps to a module in `extensions.` or `contrib.`, or the

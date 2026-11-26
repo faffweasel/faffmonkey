@@ -1,5 +1,4 @@
 import argparse
-import inspect
 import json
 import logging
 import signal
@@ -16,7 +15,7 @@ except ImportError:
     pass
 
 from faffmonkey.cli.init import run_init
-from faffmonkey.config import Config, ConfigError, data_root
+from faffmonkey.config import ConfigError, data_root
 from faffmonkey.wiring import WiringError
 
 logger = logging.getLogger(__name__)
@@ -25,13 +24,6 @@ if TYPE_CHECKING:
     from faffmonkey.runtime.loop import AgentLoop
     from faffmonkey.seams.channel import Channel
     from faffmonkey.wiring import Runtime
-
-# Where a channel's implementation lands once its extension is installed.
-# Module level and shared with doctor so the two cannot drift.
-BUILTIN_CHANNELS: dict[str, str] = {
-    "telegram": "extensions.channel_telegram.TelegramChannel",
-    "discord": "extensions.channel_discord.DiscordChannel",
-}
 
 
 def _state_dir_arg(value: str | None) -> Path:
@@ -214,7 +206,7 @@ def cmd_run(args: argparse.Namespace) -> None:
     if not _check_provider_configured(state_dir):
         sys.exit(1)
 
-    from faffmonkey.wiring import wire
+    from faffmonkey.wiring import _build_channels, wire
 
     base_dir = state_dir.parent
     runtime = wire(state_dir, workspace=base_dir)
@@ -280,41 +272,6 @@ def cmd_run(args: argparse.Namespace) -> None:
 
     for t in channel_threads:
         t.join()
-
-
-def _build_channels(
-    config: "Config", workspace_dir: Path, base_dir: Path,
-) -> list[tuple[str, object]]:
-    from faffmonkey.wiring import _import_class, _validate_protocol
-    from faffmonkey.seams.channel import Channel
-
-    result: list[tuple[str, object]] = []
-    for name, ch_config in config.channels.items():
-        if not ch_config.enabled:
-            continue
-        module = ch_config.module or BUILTIN_CHANNELS.get(name, "")
-        if not module:
-            logger.warning("no module for channel %r, skipping", name)
-            continue
-        # A channel that cannot be built is one broken channel, not a dead
-        # process; the others still start.
-        try:
-            cls = _import_class(module, workspace=base_dir)
-            kwargs = {
-                "allowed_users": ch_config.allowed_users,
-                "workspace": workspace_dir,
-            }
-            # Only Discord takes it, and passing it blindly would break every
-            # other channel's constructor.
-            if "group_policy" in inspect.signature(cls).parameters:
-                kwargs["group_policy"] = ch_config.group_policy
-            instance = cls(**kwargs)
-            _validate_protocol(instance, Channel, f"channel({name})")
-        except Exception as e:
-            logger.warning("channel %r failed to start: %s", name, e)
-            continue
-        result.append((name, instance))
-    return result
 
 
 def cmd_status(args: argparse.Namespace) -> None:

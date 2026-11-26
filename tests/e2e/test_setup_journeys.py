@@ -123,7 +123,7 @@ class TestChannelWizards:
         """A wizard's installed extension builds a channel accepted by startup."""
         import sys
 
-        from faffmonkey.cli.__main__ import _build_channels
+        from faffmonkey.wiring import _build_channels
         from faffmonkey.seams.channel import Channel
 
         monkeypatch.setenv(f"{channel.upper()}_BOT_TOKEN", "test-token")

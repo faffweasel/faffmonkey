@@ -4589,7 +4589,7 @@ class TestNightlyRollover:
         try:
             live = store.get_or_create_main_session(MAIN_SESSION_KEY)
             store.append_message(live.id, "user", "Before startup", timestamp="2026-10-19T20:00:00+00:00")
-            with patch("faffmonkey.cli.__main__._build_channels", return_value=[("telegram", FakeChannel())]), patch(
+            with patch("faffmonkey.wiring._build_channels", return_value=[("telegram", FakeChannel())]), patch(
                 "threading.Thread",
             ) as thread, patch("signal.signal"):
                 thread.return_value.start.side_effect = start_thread

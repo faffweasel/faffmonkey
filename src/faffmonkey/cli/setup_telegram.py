@@ -89,7 +89,7 @@ def run_setup_telegram(
             print("  User ID must be a number. Try again.")
 
     config_path = state_dir / "config.json"
-    # No "module": BUILTIN_CHANNELS in cli/__main__.py maps the name to the
+    # No "module": BUILTIN_CHANNELS in wiring.py maps the name to the
     # installed extension path.
     merge_config(config_path, "channels", {
         "enabled": True,

@@ -182,7 +182,7 @@ def test_chat_and_channels_enforce_configured_memory_limits(tmp_path, command, l
     args = argparse.Namespace(state_dir=str(state), workspace_dir=str(workspace), allow_overflow=False, debug=False)
     channels = [("telegram", FakeChannel()), ("discord", FakeChannel())]
     with patch("faffmonkey.runtime.loop.AgentLoop") as loops, patch(
-        "faffmonkey.cli.__main__._build_channels", return_value=channels,
+        "faffmonkey.wiring._build_channels", return_value=channels,
     ), patch("faffmonkey.runtime.scheduler.Scheduler"), patch("threading.Thread"), patch("signal.signal"):
         command(args)
     assert loops.call_count == loop_count
@@ -339,8 +339,8 @@ def test_run_logs_startup_and_channel_warnings_to_stderr(
     assert [line.split(": ", 1)[1] for line in lines if " DEBUG " in line] == debug_messages
     warnings = [line for line in lines if " WARNING " in line]
     assert len(warnings) == 3
-    assert warnings[0].endswith("WARNING faffmonkey.cli.__main__: channel 'discord' failed to start: test failure")
-    assert warnings[1].endswith("WARNING faffmonkey.cli.__main__: no module for channel 'unknown', skipping")
+    assert warnings[0].endswith("WARNING faffmonkey.wiring: channel 'discord' failed to start: test failure")
+    assert warnings[1].endswith("WARNING faffmonkey.wiring: no module for channel 'unknown', skipping")
     assert warnings[2].endswith("WARNING httpx: HTTP warning")
     assert "polling" not in captured.err
 
@@ -356,7 +356,7 @@ def test_run_bootstrap_uses_each_channels_own_live_registry(
     channels = [("telegram", FakeChannel()), ("discord", FakeChannel())]
     with (
         patch("faffmonkey.wiring.wire", return_value=conversation_runtime),
-        patch("faffmonkey.cli.__main__._build_channels", return_value=channels),
+        patch("faffmonkey.wiring._build_channels", return_value=channels),
         patch("faffmonkey.runtime.loop.AgentLoop") as loops,
         patch("faffmonkey.runtime.scheduler.Scheduler"),
         patch("threading.Thread"), patch("signal.signal"),

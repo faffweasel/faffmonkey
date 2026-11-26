@@ -15,9 +15,8 @@ for _mod in ("telegram", "telegram.ext", "discord"):
     if _mod not in sys.modules:
         sys.modules[_mod] = MagicMock()
 
-from faffmonkey.cli.__main__ import BUILTIN_CHANNELS
 from faffmonkey.seams.channel import Channel
-from faffmonkey.wiring import WiringError, _import_class, _validate_protocol
+from faffmonkey.wiring import BUILTIN_CHANNELS, WiringError, _import_class, _validate_protocol
 
 # The contrib sources the BUILTIN_CHANNELS extensions are installed from.
 # TestChannelMapsAgree checks that both name the same channels.
@@ -39,7 +38,7 @@ class TestChannelMapsAgree:
     @pytest.mark.parametrize("name,path", sorted(CONTRIB_CHANNEL_SOURCES.items()))
     def test_doctor_uses_the_shared_map(self, name, path, tmp_path, monkeypatch, capsys):
         """Doctor resolves enabled channels through the same map as startup."""
-        from faffmonkey.cli.__main__ import _build_channels
+        from faffmonkey.wiring import _build_channels
         from faffmonkey.cli.doctor import GREEN, _check_channels
         from faffmonkey.config import load_config
 
