@@ -325,11 +325,12 @@ class TestInstallSetupChecklist:
         monkeypatch.setenv("FAKE_SKILL_KEY", "host-only")
         self._make_skill(
             project_root, "needy",
-            metadata='{"faffmonkey":{"requires":{"env":["FAKE_SKILL_KEY"]}}}',
+            metadata='{"faffmonkey":{"requires":{"env":["FAKE_SKILL_KEY","FAKE_SKILL_CMD"]}}}',
         )
         assert _install(project_root, workspace, "needy") == 0
         out = capsys.readouterr().out
         assert "FAKE_SKILL_KEY in state/.env" in out
+        assert "FAKE_SKILL_CMD in state/commands.json" in out
         assert "Declared dependencies are satisfied" not in out
         assert "Skill needy installed." in out
 

@@ -276,8 +276,10 @@ each value on its line.
 Scripts run with the agent's full environment, every key in
 `state/.env` included, and with `workspace/` as the working directory.
 Each entry in `state/commands.json`, a JSON object of commands such as
-`{"IMAGE_EDIT_CMD": "..."}`, becomes a variable of the same name. The
-runtime also sets:
+`{"IMAGE_EDIT_CMD": "..."}`, becomes a variable of the same name. Give a
+command a name ending in `_CMD`: `faff skill install` says a missing
+variable with that ending goes in `state/commands.json`, and any other
+in `state/.env`. The runtime also sets:
 
 | Variable | Value |
 |----------|-------|

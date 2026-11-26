@@ -155,7 +155,8 @@ def _print_setup_checklist(dest: Path, workspace_dir: Path) -> None:
         requires = skill_requirements(frontmatter)
         for var in requires.env:
             if not (commands.get(var) or read_compose_env(state_env, var)):
-                missing.append(f"{var} in state/.env")
+                config_file = "commands.json" if var.endswith("_CMD") else ".env"
+                missing.append(f"{var} in state/{config_file}")
         for binary in requires.bins:
             if shutil.which(binary) is None:
                 missing.append(f"command {binary}")
