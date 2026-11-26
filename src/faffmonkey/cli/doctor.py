@@ -270,8 +270,8 @@ def _check_extensions(base: Path) -> str:
         ext_files = [f for f in extensions_dir.iterdir() if f.suffix == ".py"]
         if ext_files:
             _print_check("Extensions", YELLOW, f"{len(ext_files)} extension(s), no .origin.json")
-        else:
-            _print_check("Extensions", GREEN, "No extensions configured")
+            return YELLOW
+        _print_check("Extensions", GREEN, "No extensions configured")
         return GREEN
 
     try:

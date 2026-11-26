@@ -299,6 +299,14 @@ class TestCheckExtensions:
         result = _check_extensions(tmp_path)
         assert result == "ok"
 
+    def test_extension_without_origin_is_yellow(self, tmp_path):
+        """Extension files with no .origin.json return YELLOW, the status doctor prints for them."""
+        ext_dir = tmp_path / "extensions"
+        ext_dir.mkdir()
+        (ext_dir / "custom.py").write_text("# custom extension\n")
+
+        assert _check_extensions(tmp_path) == YELLOW
+
     def test_stale_extension(self, tmp_path, capsys):
         import hashlib
         ext_dir = tmp_path / "extensions"
