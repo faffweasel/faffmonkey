@@ -550,10 +550,10 @@ snapshots. The restore replaces the data root's contents (except
 included. The current data is snapshotted first as
 `pre-restore-<timestamp>.tar.gz` unless you pass `--force`. A tarball
 holding anything other than `workspace/`, `state/`, `extensions/` and
-`requirements.extra.txt` is refused before anything is written. Run
-`faff doctor` afterwards. After a suspected compromise, restore from a
-copy kept off the machine and reinstall extensions with
-`./bin/faff update-extension <name>`.
+`requirements.extra.txt`, or a link, pipe or device file, is refused
+before anything is written. Run `faff doctor` afterwards. After a
+suspected compromise, restore from a copy kept off the machine and
+reinstall extensions with `./bin/faff update-extension <name>`.
 
 ## What is yours and what is the repo's
 

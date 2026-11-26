@@ -324,7 +324,11 @@ class TestRestore:
             f"  {name}" for name in sorted(names)
         ]
 
-    def test_a_rejected_archive_leaves_state_alone(self, tmp_path, capsys):
+    @pytest.mark.parametrize(("member_name", "member_type"), [
+        pytest.param("../escaped.json", tarfile.REGTYPE, id="path-traversal"),
+        pytest.param("state/pipe", tarfile.FIFOTYPE, id="fifo"),
+    ])
+    def test_a_rejected_archive_leaves_state_alone(self, tmp_path, capsys, member_name, member_type):
         state_dir = tmp_path / "state"
         state_dir.mkdir()
         (state_dir / "config.json").write_text('{"keep": true}')
@@ -332,15 +336,16 @@ class TestRestore:
         backups_dir.mkdir()
 
         hostile = backups_dir / "hostile.tar.gz"
-        payload = tmp_path / "payload"
-        payload.write_text("x")
         with tarfile.open(hostile, "w:gz") as tar:
-            tar.add(payload, arcname="../escaped.json")
+            member = tarfile.TarInfo(member_name)
+            member.type = member_type
+            tar.addfile(member)
 
         assert run_restore(tmp_path, "hostile.tar.gz", force=True) == 1
         # The clear must not run before the archive is known good.
         assert (state_dir / "config.json").read_text() == '{"keep": true}'
-        assert not (tmp_path / "escaped.json").exists()
+        assert {entry.name for entry in tmp_path.iterdir()} == {"backups", "state"}
+        assert {entry.name for entry in state_dir.iterdir()} == {"config.json"}
 
     def test_unexpected_top_level_member_rejected(self, tmp_path, capsys):
         state_dir = tmp_path / "state"

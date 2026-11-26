@@ -163,6 +163,9 @@ def run_restore(base: Path, name: str, force: bool = False) -> int:
             if member.issym() or member.islnk():
                 print(f"  refusing link in archive: {member.name}")
                 return 1
+            if not (member.isfile() or member.isdir()):
+                print(f"  refusing special file in archive: {member.name}")
+                return 1
             if member.name.split("/", 1)[0] not in allowed_tops:
                 print(f"  refusing unexpected member: {member.name}")
                 return 1
