@@ -33,7 +33,7 @@ def main() -> None:
     for job in jobs:
         job_id = job.get("id", "(no id)")
         schedule = job.get("schedule", job.get("at", "(none)"))
-        session = job.get("session", "isolated")
+        session = job.get("session", "agent")
         enabled = job.get("enabled", True)
         status = "enabled" if enabled else "disabled"
         prompt = job.get("prompt", job.get("skill", ""))

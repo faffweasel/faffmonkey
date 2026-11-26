@@ -699,14 +699,15 @@ class TestCronManagerTemplate:
         assert result.returncode != 0 and "limit" in result.stderr
 
     def test_list_shows_where_each_job_delivers(self, workspace):
-        """Job listings distinguish configured channels, suppressed delivery and
-        missing announcement targets."""
+        """Job listings show the mode each job runs in and distinguish configured
+        channels, suppressed delivery and missing announcement targets."""
         (workspace / "config" / "jobs.json").write_text(json.dumps([
             {"id": "a", "schedule": "0 7 * * *", "prompt": "x",
              "session": "agent", "deliver": {"mode": "announce", "channel": "last"}},
             {"id": "b", "schedule": "0 8 * * *", "prompt": "y", "session": "isolated",
              "enabled": False, "deliver": {"mode": "none"}},
             {"id": "c", "at": "2030-01-01 09:00", "skill": "sensor", "session": "none"},
+            {"id": "d", "schedule": "0 9 * * *", "prompt": "z"},
         ]))
         result = self._run_script(workspace, "list")
         assert result.returncode == 0, result.stderr
@@ -714,6 +715,7 @@ class TestCronManagerTemplate:
             "  a: 0 7 * * * [agent] (enabled, deliver: last) - x",
             "  b: 0 8 * * * [isolated] (disabled, deliver: none) - y",
             "  c: 2030-01-01 09:00 [none] (enabled, deliver: NO CHANNEL (output goes nowhere)) - sensor",
+            "  d: 0 9 * * * [agent] (enabled, deliver: NO CHANNEL (output goes nowhere)) - z",
         ]
 
     def test_list_empty(self, workspace):
