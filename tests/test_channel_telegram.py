@@ -204,6 +204,33 @@ def _update(user_id: str, chat_id: int | None = 99) -> MagicMock:
     return update
 
 
+@pytest.mark.parametrize("media_type,mime_type,expected_mime", [
+    ("audio", "audio/mpeg", "audio/mpeg"),
+    ("voice", None, "audio/ogg"),
+])
+def test_downloaded_audio_preserves_mime_type(
+    media_type: str, mime_type: str | None, expected_mime: str,
+) -> None:
+    """Downloaded audio keeps its MIME type, defaulting to Ogg when absent."""
+    ch = _make_channel()
+    update = _update("1")
+    update.effective_message.voice = None
+    update.effective_message.audio = None
+    media = MagicMock()
+    media.mime_type = mime_type
+    file = MagicMock()
+    file.download_as_bytearray = AsyncMock(return_value=bytearray(b"downloaded audio"))
+    media.get_file = AsyncMock(return_value=file)
+    setattr(update.effective_message, media_type, media)
+
+    asyncio.run(ch._on_voice(update, None))
+
+    message = ch.receive()
+    assert message is not None
+    assert message.audio == b"downloaded audio"
+    assert message.audio_mime == expected_mime
+
+
 @pytest.mark.parametrize("handler,note", [
     ("_on_voice", "(sent a voice message, which could not be downloaded)"),
     ("_on_photo", "(sent a photo, which could not be downloaded)"),

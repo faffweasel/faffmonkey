@@ -346,7 +346,7 @@ class TelegramChannel:
             timestamp=datetime.now(timezone.utc),
             group_id=_group_id(update),
             audio=audio,
-            audio_mime="audio/ogg" if audio is not None else None,
+            audio_mime=(voice.mime_type or "audio/ogg") if audio is not None else None,
         ))
 
     async def _on_photo(self, update: Update, context: object) -> None:
