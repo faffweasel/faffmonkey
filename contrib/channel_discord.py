@@ -11,6 +11,7 @@ from pathlib import Path
 
 import discord
 
+from faffmonkey.seams.channel import inbox_path
 from faffmonkey.types import InboundMessage, OutboundMessage
 
 logger = logging.getLogger(__name__)
@@ -129,10 +130,7 @@ class DiscordChannel:
         """
         try:
             self._inbox.mkdir(parents=True, exist_ok=True)
-            # Path(...).name strips any directory part. The id prefix alone
-            # does not stop traversal: "discord_1_../../x" still escapes.
-            safe_name = Path(attachment.filename).name
-            dest = self._inbox / f"discord_{attachment.id}_{safe_name}"
+            dest = inbox_path(self._inbox, attachment.filename, attachment.id)
             await attachment.save(dest)
         except Exception as e:
             logger.warning("failed to save discord %s attachment: %s", kind, e)

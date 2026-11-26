@@ -1,6 +1,22 @@
+from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from faffmonkey.types import InboundMessage, OutboundMessage
+
+
+def inbox_path(inbox: Path, filename: str | None, file_id: str | int) -> Path:
+    """Keep an upload's name, adding its id before the extension if taken."""
+    # Path(...).name strips any directory part: the filename is
+    # remote-controlled.
+    safe_name = Path(filename).name if filename else ""
+    # Path("..").name is "..", not "", so it needs its own check or
+    # the destination resolves to the inbox's parent.
+    if safe_name in ("..", "."):
+        safe_name = ""
+    dest = inbox / (safe_name or f"doc_{file_id}")
+    if dest.exists():
+        dest = dest.with_name(f"{dest.stem}_{file_id}{dest.suffix}")
+    return dest
 
 
 @runtime_checkable

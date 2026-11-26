@@ -18,6 +18,7 @@ from telegram.ext import (
 )
 
 from faffmonkey.runtime.loop import SLASH_COMMANDS
+from faffmonkey.seams.channel import inbox_path
 from faffmonkey.types import InboundMessage, OutboundMessage
 
 logger = logging.getLogger(__name__)
@@ -377,14 +378,7 @@ class TelegramChannel:
             return
         file = await doc.get_file()
         self._inbox.mkdir(parents=True, exist_ok=True)
-        # Path(...).name strips any directory part: doc.file_name is
-        # remote-controlled.
-        safe_name = Path(doc.file_name).name if doc.file_name else ""
-        # Path("..").name is "..", not "", so it needs its own check or
-        # the destination resolves to the inbox's parent.
-        if safe_name in ("..", "."):
-            safe_name = ""
-        dest = self._inbox / (safe_name or f"doc_{file.file_unique_id}")
+        dest = inbox_path(self._inbox, doc.file_name, file.file_unique_id)
         await file.download_to_drive(str(dest))
         logger.info("saved document to %s", dest)
         is_image = (doc.mime_type or "").startswith("image/")

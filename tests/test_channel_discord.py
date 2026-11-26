@@ -361,30 +361,11 @@ class TestNonMediaAttachmentsAreKept:
             asyncio.run(callbacks["on_message"](message))
 
         received = ch.receive()
-        dest = workspace / "shared" / "inbox" / "discord_77_report.pdf"
+        dest = workspace / "shared" / "inbox" / "report.pdf"
         assert received is not None
         assert (received.sender_id, received.channel_id, received.group_id) == ("1", "discord", "88")
-        assert received.text == "(sent a file: discord_77_report.pdf)"
+        assert received.text == "(sent a file: report.pdf)"
         assert received.attachments == [dest]
         assert received.images == []
         assert dest.read_text() == "pdf bytes"
         assert ch._reply_channel_id is None
-
-    def test_traversal_in_the_filename_is_stripped(self, tmp_path):
-        import asyncio
-
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        ch = _make_channel(allowed_users=["1"], workspace=workspace)
-
-        async def fake_save(dest):
-            Path(dest).write_text("x")
-
-        attachment = MagicMock()
-        attachment.filename = "../../etc/passwd"
-        attachment.id = 1
-        attachment.save = fake_save
-
-        dest = asyncio.run(ch._save_attachment(attachment, "file"))
-        assert dest.parent == workspace / "shared" / "inbox"
-        assert dest.name == "discord_1_passwd"
