@@ -153,8 +153,8 @@ and get no reminder.
 
 **Failure.** A failing turn does not take the channel with it: the loop
 replies with the failure and keeps listening, so a provider outage shows
-in the conversation instead of killing a channel thread that Docker's
-restart policy cannot see.
+in the conversation instead of stopping the channel, which would end
+`faff run`.
 
 ### Sessions
 

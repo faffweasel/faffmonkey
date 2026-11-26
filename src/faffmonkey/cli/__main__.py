@@ -250,12 +250,15 @@ def cmd_run(args: argparse.Namespace) -> None:
 
     channel_threads: list[threading.Thread] = []
 
-    def _shutdown_handler(signum: int, frame: object) -> None:
+    def shutdown(exit_code: int) -> None:
         scheduler.stop_and_wait(timeout=15)
         cron_thread.join(timeout=5)
         for t in channel_threads:
             t.join(timeout=5)
-        sys.exit(0)
+        sys.exit(exit_code)
+
+    def _shutdown_handler(signum: int, frame: object) -> None:
+        shutdown(0)
 
     signal.signal(signal.SIGTERM, _shutdown_handler)
     signal.signal(signal.SIGINT, _shutdown_handler)
@@ -270,8 +273,12 @@ def cmd_run(args: argparse.Namespace) -> None:
         t.start()
         channel_threads.append(t)
 
-    for t in channel_threads:
-        t.join()
+    while True:
+        for (name, _), t in zip(channels, channel_threads, strict=True):
+            t.join(timeout=0.1)
+            if not t.is_alive():
+                logger.error("channel %r stopped", name)
+                shutdown(1)
 
 
 def cmd_status(args: argparse.Namespace) -> None:

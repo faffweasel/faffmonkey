@@ -4593,9 +4593,11 @@ class TestNightlyRollover:
                 "threading.Thread",
             ) as thread, patch("signal.signal"):
                 thread.return_value.start.side_effect = start_thread
-                cmd_run(Namespace(
-                    state_dir=str(scheduler.state_dir), workspace_dir=str(scheduler.workspace), allow_overflow=False,
-                ))
+                thread.return_value.is_alive.return_value = False
+                with pytest.raises(SystemExit, match="1"):
+                    cmd_run(Namespace(
+                        state_dir=str(scheduler.state_dir), workspace_dir=str(scheduler.workspace), allow_overflow=False,
+                    ))
             assert cursors == ["2026-10-19T19:59:59.999999+00:00"] * 2
         finally:
             store.close()

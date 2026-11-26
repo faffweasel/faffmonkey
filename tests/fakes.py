@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Event
 
 from faffmonkey.types import InboundMessage, OutboundMessage, SearchResult
 
@@ -53,7 +54,8 @@ class FakeChannel:
 
     A None in the queue is an idle poll, which is what Telegram and Discord
     return on most calls: nothing yet, not the end of the session. Only an
-    exhausted queue closes the channel.
+    exhausted queue closes the channel, unless keep_open=True holds it
+    open until stop().
     """
 
     channel_id: str = "fake"
@@ -65,12 +67,15 @@ class FakeChannel:
         inbound_queue: list[InboundMessage | None] | None = None,
         allow_all: bool = False,
         send_errors: list[Exception] | None = None,
+        keep_open: bool = False,
     ) -> None:
         self.allowed_users = list(allowed_users or [])
         self.workspace = workspace
         self._queue = list(inbound_queue or [])
         self._allow_all = allow_all
         self._send_errors = list(send_errors or [])
+        self._keep_open = keep_open
+        self._stop_event = Event()
         self.sent: list[OutboundMessage] = []
         self.started = False
         self.stopped = False
@@ -80,9 +85,12 @@ class FakeChannel:
 
     def stop(self) -> None:
         self.stopped = True
+        self._stop_event.set()
 
     def receive(self) -> InboundMessage | None:
         if not self._queue:
+            if self._keep_open:
+                self._stop_event.wait(timeout=0.01)
             return None
         # A scripted None is an idle poll, and popping it is what advances
         # the script towards is_closed().
@@ -99,6 +107,8 @@ class FakeChannel:
         return sender_id in self.allowed_users
 
     def is_closed(self) -> bool:
+        if self._keep_open:
+            return self.stopped
         return not self._queue
 
     # -- test helpers, not part of the Protocol --

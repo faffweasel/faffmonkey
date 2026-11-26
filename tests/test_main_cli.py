@@ -2,7 +2,9 @@ import argparse
 import json
 import logging
 import re
+from contextlib import nullcontext
 from pathlib import Path
+from threading import Timer
 from unittest.mock import patch
 
 import pytest
@@ -165,8 +167,10 @@ def test_chat_joins_main_session_under_main_session_lock(tmp_path: Path) -> None
     assert "shell_exec: ask" in kwargs["system_prompt"]
 
 
-@pytest.mark.parametrize(("command", "loop_count"), [(cmd_chat, 1), (cmd_run, 2)])
-def test_chat_and_channels_enforce_configured_memory_limits(tmp_path, command, loop_count):
+@pytest.mark.parametrize(("command", "loop_count", "completion"), [
+    (cmd_chat, 1, nullcontext()), (cmd_run, 2, pytest.raises(SystemExit, match="1")),
+])
+def test_chat_and_channels_enforce_configured_memory_limits(tmp_path, command, loop_count, completion):
     """Terminal chat and every channel enforce the operator's memory limits."""
     state = tmp_path / "state"
     workspace = tmp_path / "workspace"
@@ -183,8 +187,10 @@ def test_chat_and_channels_enforce_configured_memory_limits(tmp_path, command, l
     channels = [("telegram", FakeChannel()), ("discord", FakeChannel())]
     with patch("faffmonkey.runtime.loop.AgentLoop") as loops, patch(
         "faffmonkey.wiring._build_channels", return_value=channels,
-    ), patch("faffmonkey.runtime.scheduler.Scheduler"), patch("threading.Thread"), patch("signal.signal"):
-        command(args)
+    ), patch("faffmonkey.runtime.scheduler.Scheduler"), patch("threading.Thread") as thread, patch("signal.signal"):
+        thread.return_value.is_alive.return_value = False
+        with completion:
+            command(args)
     assert loops.call_count == loop_count
     for call in loops.call_args_list:
         registry = call.kwargs["tool_registry"]
@@ -252,6 +258,47 @@ def test_run_reports_when_every_enabled_channel_fails_to_build(
     assert "channel 'telegram' failed to start: missing telegram package" in captured.err
 
 
+def test_run_exits_when_a_channel_stops_beside_an_open_channel(
+    tmp_path: Path, conversation_runtime: Runtime, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """faff run names a channel that stops and exits 1 while another channel is still open."""
+    open_channel = FakeChannel(keep_open=True)
+    closed_channel = FakeChannel()
+    args = argparse.Namespace(
+        state_dir=str(tmp_path / "state"), workspace_dir=str(tmp_path / "workspace"),
+        allow_overflow=False,
+    )
+    logging.getLogger().handlers.clear()
+
+    def stop_scheduler(timeout: float) -> None:
+        assert not open_channel.is_closed()
+        open_channel.stop()
+
+    # Stops the open channel if faff run never exits, so a failing test cannot hang the suite.
+    watchdog = Timer(5, open_channel.stop)
+    watchdog.start()
+    try:
+        with (
+            patch("faffmonkey.wiring.wire", return_value=conversation_runtime),
+            patch("faffmonkey.wiring._build_channels", return_value=[
+                ("discord", open_channel), ("telegram", closed_channel),
+            ]),
+            patch("faffmonkey.runtime.scheduler.Scheduler") as scheduler,
+            patch("signal.signal"),
+            pytest.raises(SystemExit) as exc,
+        ):
+            scheduler.return_value.stop_and_wait.side_effect = stop_scheduler
+            cmd_run(args)
+        assert exc.value.code == 1
+        scheduler.return_value.stop_and_wait.assert_called_once()
+        assert open_channel.started
+        assert "ERROR faffmonkey.cli.__main__: channel 'telegram' stopped" in capsys.readouterr().err
+    finally:
+        watchdog.cancel()
+        watchdog.join()
+        open_channel.stop()
+
+
 def test_run_reports_no_channels_configured_when_none_enabled(
     tmp_path: Path, conversation_runtime: Runtime, capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -315,10 +362,12 @@ def test_run_logs_startup_and_channel_warnings_to_stderr(
         patch("faffmonkey.wiring._import_class", side_effect=[FakeChannel, RuntimeError("test failure")]),
         patch("faffmonkey.cli.__main__._build_agent_loop"),
         patch("faffmonkey.runtime.scheduler.Scheduler"),
-        patch("threading.Thread"),
+        patch("threading.Thread") as thread,
         patch("signal.signal"),
     ):
-        cmd_run(args)
+        thread.return_value.is_alive.return_value = False
+        with pytest.raises(SystemExit, match="1"):
+            cmd_run(args)
     logging.getLogger("faffmonkey.cli.__main__").debug("debug enabled")
     http_logger.info("polling request")
     http_logger.debug("polling details")
@@ -329,7 +378,7 @@ def test_run_logs_startup_and_channel_warnings_to_stderr(
     lines = captured.err.splitlines()
     for line in lines:
         assert re.fullmatch(
-            r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} (DEBUG|INFO|WARNING) [\w.]+: .+", line,
+            r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} (DEBUG|INFO|WARNING|ERROR) [\w.]+: .+", line,
         ), line
     info = [line for line in lines if " INFO " in line]
     assert [line.split("INFO ", 1)[1] for line in info] == [
@@ -359,9 +408,11 @@ def test_run_bootstrap_uses_each_channels_own_live_registry(
         patch("faffmonkey.wiring._build_channels", return_value=channels),
         patch("faffmonkey.runtime.loop.AgentLoop") as loops,
         patch("faffmonkey.runtime.scheduler.Scheduler"),
-        patch("threading.Thread"), patch("signal.signal"),
+        patch("threading.Thread") as thread, patch("signal.signal"),
     ):
-        cmd_run(args)
+        thread.return_value.is_alive.return_value = False
+        with pytest.raises(SystemExit, match="1"):
+            cmd_run(args)
         assert loops.call_count == 2
         first, second = [call.kwargs for call in loops.call_args_list]
         assert first["tool_registry"] is not second["tool_registry"]

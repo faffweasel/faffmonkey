@@ -86,7 +86,7 @@ Paths are in the data root.
 - **Tool call denied**: check `tools` in `state/config.json`. `shell_exec` asks first; answer `/approve` or `/decline`. Scheduled work cannot ask.
 - **Cron jobs not firing**: `docker compose exec faffmonkey faff cron list` for the id, then `docker compose exec faffmonkey faff cron history <id>`
 - **"preflight failed"**: the model's `base_url` did not answer; in the container, `localhost` is the container ([Local Ollama](docs/configuration.md#local-ollama))
-- **Container keeps restarting**: no channel is configured, or every channel failed. `docker compose logs --tail=30 faffmonkey` says which.
+- **Container keeps restarting**: no channel is configured, every channel failed, or a channel stopped. `docker compose logs --tail=30 faffmonkey` says which.
 
 ## License
 

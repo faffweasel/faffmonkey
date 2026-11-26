@@ -37,10 +37,12 @@ To apply a change:
 | A pip requirement ([extensions.md](extensions.md#writing-your-own)) | `docker compose stop`, `./bin/faff update`, `docker compose build`, `docker compose up -d` |
 
 `faff run` is what the container runs: every enabled channel and the
-cron scheduler in one process. It exits when no channel can start or
-when every channel has stopped, and compose restarts it. A channel that
-fails to start beside a working one leaves the agent running, with a
-warning in the log. To find the cause, run
+cron scheduler in one process. It exits when no channel can be loaded
+or when any channel stops, and compose restarts it. A channel that
+cannot be loaded beside a working one leaves the agent running, with a
+warning in the log. A channel that stops, such as Telegram after its
+token is revoked, is named in the log before the exit. To find the
+cause, run
 `docker compose logs --tail=30 faffmonkey`; for more, run
 `docker compose stop`, then
 `docker compose run --rm faffmonkey faff doctor`, fix the problem, and
