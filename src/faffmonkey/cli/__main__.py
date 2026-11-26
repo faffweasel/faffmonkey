@@ -498,7 +498,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     restore_parser = sub.add_parser("restore", help="restore state from a backup tarball")
     restore_parser.add_argument(
-        "snapshot", help="snapshot filename in state/backups/, or a path"
+        "snapshot", help="snapshot filename in backups/ under the data root, or an absolute path"
     )
     restore_parser.add_argument(
         "--base-dir", default=None, help="data root (default: $FAFF_HOME, i.e. ~/.faffmonkey)"
