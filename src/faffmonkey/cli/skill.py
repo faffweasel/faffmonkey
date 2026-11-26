@@ -11,7 +11,7 @@ from faffmonkey.config import read_compose_env
 from faffmonkey.runtime.skills import (
     load_commands,
     parse_frontmatter,
-    scan_skills,
+    scan_installed_skills,
     skill_requirements,
 )
 
@@ -189,13 +189,15 @@ def _print_setup_checklist(dest: Path, workspace_dir: Path) -> None:
 
 
 def run_skill_list(workspace_dir: Path) -> int:
-    installed = scan_skills(workspace_dir, workspace_dir.parent / "state")
-    installed_names = {name for name, _desc in installed}
+    installed = scan_installed_skills(workspace_dir, workspace_dir.parent / "state")
+    installed_names = {skill.name for skill in installed}
 
     print("Installed (workspace/skills/):")
     if installed:
-        for name, desc in installed:
-            print(f"  {name:20s} {desc}")
+        for skill in installed:
+            missing = [entry.removeprefix("env ") for entry in skill.unmet_requirements]
+            note = f"(needs {', '.join(missing)}) " if missing else ""
+            print(f"  {skill.name:20s} {note}{skill.description}")
     else:
         print("  none")
 

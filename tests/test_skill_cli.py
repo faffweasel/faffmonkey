@@ -152,7 +152,14 @@ class TestSkillInstall:
 
 
 class TestSkillList:
-    def test_lists_installed_and_available(self, project_root, workspace, capsys):
+    def test_lists_installed_and_available(self, project_root, workspace, capsys, monkeypatch):
+        monkeypatch.delenv("OPENWEATHERMAP_API_KEY", raising=False)
+        weather_md = project_root / "contrib" / "skills" / "weather" / "SKILL.md"
+        weather_md.write_text(
+            "---\nname: weather\ndescription: Weather lookups\n"
+            'metadata: {"faffmonkey":{"requires":{"env":["OPENWEATHERMAP_API_KEY"]}}}\n'
+            "---\nbody\n"
+        )
         other = project_root / "contrib" / "skills" / "other"
         other.mkdir()
         (other / "SKILL.md").write_text("---\nname: other\ndescription: Other lookups\n---\n")
@@ -167,7 +174,7 @@ class TestSkillList:
         installed, available = out.split("\nAvailable (contrib/skills/):\n")
         assert installed.splitlines()[0] == "Installed (workspace/skills/):"
         assert [line.split() for line in installed.splitlines()[1:]] == [
-            ["weather", "Weather", "lookups"],
+            ["weather", "(needs", "OPENWEATHERMAP_API_KEY)", "Weather", "lookups"],
         ]
         rows = [line.split() for line in available.splitlines()]
         assert ["weather", "(installed)", "Weather", "lookups"] in rows

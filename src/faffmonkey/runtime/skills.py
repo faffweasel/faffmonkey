@@ -148,11 +148,18 @@ def unmet_requirements(
     return missing
 
 
-def scan_skills(
+@dataclass
+class InstalledSkill:
+    name: str
+    description: str
+    unmet_requirements: list[str]
+
+
+def scan_installed_skills(
     workspace: Path, state_dir: Path | None = None,
-) -> list[tuple[str, str]]:
+) -> list[InstalledSkill]:
     skills_dir = workspace / "skills"
-    skills: list[tuple[str, str]] = []
+    skills: list[InstalledSkill] = []
     if not skills_dir.is_dir():
         return skills
     # Same default as invoke(), so the catalog and the invocation agree on
@@ -172,15 +179,26 @@ def scan_skills(
         if not skill_md.exists():
             continue
         fm = parse_frontmatter(skill_md.read_text())
-        name = fm.get("name", skill_dir.name)
-        missing = unmet_requirements(fm, commands)
-        if missing:
+        skills.append(InstalledSkill(
+            name=fm.get("name", skill_dir.name),
+            description=fm.get("description", ""),
+            unmet_requirements=unmet_requirements(fm, commands),
+        ))
+    return skills
+
+
+def scan_skills(
+    workspace: Path, state_dir: Path | None = None,
+) -> list[tuple[str, str]]:
+    skills: list[tuple[str, str]] = []
+    for skill in scan_installed_skills(workspace, state_dir):
+        if skill.unmet_requirements:
             logger.info(
-                "skill %s not offered: missing %s", name, ", ".join(missing),
+                "skill %s not offered: missing %s", skill.name,
+                ", ".join(skill.unmet_requirements),
             )
             continue
-        desc = fm.get("description", "")
-        skills.append((name, desc))
+        skills.append((skill.name, skill.description))
     return skills
 
 
