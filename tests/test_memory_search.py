@@ -1197,6 +1197,18 @@ class TestEmbeddingDiagnostics:
         if as_json:
             assert len(json.loads(captured.out)) == 1
 
+    def test_hybrid_returns_semantic_matches_without_keyword_matches(
+        self, install, configured_embedding, embedding_server, monkeypatch, capsys,
+    ) -> None:
+        """Hybrid search returns a matching note even without a shared query word."""
+        workspace, skill_data, _ = install
+        run_index(workspace, skill_data)
+        monkeypatch.setattr(sys, "argv", ["search.py", "passport", "--mode", "hybrid"])
+
+        search_main()
+
+        assert "Private visa appointment" in capsys.readouterr().out
+
     @pytest.mark.parametrize("configured", [False, True])
     def test_keyword_search_has_no_semantic_availability_message(
         self, install, configured_embedding, embedding_server, monkeypatch,

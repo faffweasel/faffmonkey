@@ -305,7 +305,7 @@ def main() -> None:
     if effective_mode in ("vector", "hybrid") and query_vec is not None:
         vec_results = vector_search(conn, query_vec, top_k, today=today, half_life_days=half_life)
 
-    if effective_mode == "hybrid" and fts_results and vec_results:
+    if effective_mode == "hybrid" and vec_results:
         results = rrf_merge(fts_results, vec_results, top_k)
     elif effective_mode == "vector" and vec_results:
         results = vec_results
