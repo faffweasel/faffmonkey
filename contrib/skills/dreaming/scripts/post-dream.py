@@ -85,6 +85,7 @@ def add_to_preconscious(summary: str, intensity: int) -> None:
         result = subprocess.run(
             ["python3", str(add_script), f"Dream: {summary}", "5", str(importance)],
             capture_output=True, text=True, timeout=30, cwd=str(WORKSPACE),
+            env={**os.environ, "SKILL_DATA": str(WORKSPACE / "skills-data" / "preconscious")},
         )
     except (subprocess.TimeoutExpired, OSError) as e:
         print(f"preconscious add failed: {e}", file=sys.stderr)

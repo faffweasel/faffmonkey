@@ -103,6 +103,7 @@ def read_preconscious() -> str:
         result = subprocess.run(
             ["python3", str(read_script)],
             capture_output=True, text=True, timeout=15, cwd=str(WORKSPACE),
+            env={**os.environ, "SKILL_DATA": str(WORKSPACE / "skills-data" / "preconscious")},
         )
     except (subprocess.TimeoutExpired, OSError):
         return ""

@@ -2,6 +2,7 @@
 
 import json
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -3678,6 +3679,16 @@ class TestDreaming:
         projects = tmp_path / "memory" / "projects"
         projects.mkdir()
         (projects / "orchard.md").write_text("The orchard has a stone wall.\n")
+        shutil.copytree(
+            _CONTRIB_SKILLS.parent.parent / "templates/workspace/skills/preconscious/scripts",
+            tmp_path / "skills" / "preconscious" / "scripts",
+        )
+        preconscious = tmp_path / "skills-data" / "preconscious"
+        preconscious.mkdir()
+        (preconscious / "buffer.json").write_text(json.dumps({
+            "items": [{"description": "The pear tree needs watering.", "c": 5, "i": 4}],
+        }))
+        dream_env["SKILL_DATA"] = str(tmp_path / "skills-data" / "dreaming")
 
         result = _run("dreaming", "should-dream.py", [], dream_env)
 
@@ -3685,6 +3696,7 @@ class TestDreaming:
         seeds = json.loads(result.stdout)["seeds"]
         assert "Yesterday we planted a pear tree." in seeds["yesterday"]
         assert seeds["archival"] == "The orchard has a stone wall."
+        assert "The pear tree needs watering." in seeds["preconscious"]
 
     def test_yesterday_alone_is_not_an_archival_seed(self, tmp_path, dream_env):
         yesterday = (datetime.now(ZoneInfo(dream_env["TZ"])) - timedelta(days=1)).date()
@@ -3969,13 +3981,11 @@ class TestDreaming:
 
     def test_summary_is_separate_from_image_prompt(self, tmp_path, dream_image_env, dream_file):
         """Preconscious keeps the dream's meaning while the image command receives its own prose."""
-        add_script = tmp_path / "skills" / "preconscious" / "scripts" / "add.py"
-        add_script.parent.mkdir(parents=True)
-        add_script.write_text(
-            "import json, sys\n"
-            "from pathlib import Path\n"
-            "Path('preconscious-args.json').write_text(json.dumps(sys.argv[1:]))\n"
+        shutil.copytree(
+            _CONTRIB_SKILLS.parent.parent / "templates/workspace/skills/preconscious/scripts",
+            tmp_path / "skills" / "preconscious" / "scripts",
         )
+        dream_image_env["SKILL_DATA"] = str(tmp_path / "skills-data" / "dreaming")
         summary = "The dream was about the fear of losing a familiar belonging."
         prompt = "Gravity turns turquoise."
         result = self._post(
@@ -3984,8 +3994,13 @@ class TestDreaming:
         )
 
         assert result.returncode == 0, result.stderr
-        preconscious = json.loads((tmp_path / "preconscious-args.json").read_text())
-        assert preconscious == [f"Dream: {summary}", "5", "4"]
+        preconscious = json.loads(
+            (tmp_path / "skills-data" / "preconscious" / "buffer.json").read_text(),
+        )
+        [item] = preconscious["items"]
+        assert item["description"] == f"Dream: {summary}"
+        assert item["c"] == 5
+        assert item["i"] == 4
         arguments = json.loads((tmp_path / "image-args.json").read_text())["args"]
         assert arguments[arguments.index("--prompt") + 1] == "Gravity turns turquoise. Rich colour and crisp brushwork"
 
