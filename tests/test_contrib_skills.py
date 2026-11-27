@@ -2013,7 +2013,7 @@ class TestReminders:
             assert sorted(path.name for path in tray.iterdir()) == ["reminders-rem_001.json", "reminders-rem_002.json"]
             assert json.loads((tray / "reminders-rem_001.json").read_text()) == {
                 "at": "2026-08-05T14:00:00+00:00", "source": "reminders", "kind": "occasion",
-                "text": "Reminder just delivered: one shot",
+                "text": "Reminder due: one shot",
             }
             saved = r.REMINDERS_FILE.read_bytes()
             assert r.cmd_check() == 0

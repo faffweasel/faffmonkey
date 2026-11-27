@@ -295,8 +295,8 @@ def cmd_remove(reminder_id: str) -> int:
 
 
 def _drop_heartbeat_trigger(reminder: dict) -> None:
-    """Tell the heartbeat a reminder just went out, so its next wake can add
-    advice if the readings argue with it. Delivery never depends on this."""
+    """Tell the heartbeat a reminder is due, so its next wake can add advice
+    if the readings argue with it. Delivery never depends on this."""
     tray = Path(WORKSPACE) / "skills-data" / "heartbeat" / "triggers.d"
     try:
         tray.mkdir(parents=True, exist_ok=True)
@@ -304,7 +304,7 @@ def _drop_heartbeat_trigger(reminder: dict) -> None:
             "at": datetime.now(local_tz()).isoformat(timespec="seconds"),
             "source": "reminders",
             "kind": "occasion",
-            "text": f"Reminder just delivered: {reminder['text']}",
+            "text": f"Reminder due: {reminder['text']}",
         }, indent=2) + "\n")
     except OSError as e:
         print(f"could not write heartbeat trigger: {e}", file=sys.stderr)
