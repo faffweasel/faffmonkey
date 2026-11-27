@@ -73,6 +73,9 @@ equivalent published-ICS URLs.
   The replacement appears once at its own start and end, with its own summary
   and location. Replaced occurrences still count towards COUNT. Without a
   matching repeating event, the replacement is listed as an ordinary event.
+- Cancelled events: an event with `STATUS:CANCELLED` is left out. A
+  cancelled VEVENT with RECURRENCE-ID removes that occurrence of its
+  repeating event.
 - EXDATE and RECURRENCE-ID match timed starts by instant and all-day starts
   by date. Values without a timezone use your local timezone. RECURRENCE-ID's
   RANGE parameter is unsupported; only the named occurrence is replaced.

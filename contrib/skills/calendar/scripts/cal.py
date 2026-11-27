@@ -176,7 +176,7 @@ def parse_ics(text: str, default_tz: ZoneInfo) -> list[dict]:
                     print(f"warning: bad EXDATE: {item!r}", file=sys.stderr)
                     continue
                 current.setdefault("EXDATE", []).append(excluded)
-        elif name in ("UID", "SUMMARY", "LOCATION", "DESCRIPTION"):
+        elif name in ("UID", "SUMMARY", "LOCATION", "DESCRIPTION", "STATUS"):
             current[name] = _unescape(value)
         elif name == "RRULE":
             current["RRULE"] = parse_rrule(value)
@@ -527,6 +527,8 @@ def events_in_window(window_start: datetime, window_end: datetime) -> list[dict]
             if uid and recurrence_id:
                 replacements.setdefault(uid, []).append(recurrence_id[0])
         for raw_event in raw_events:
+            if raw_event.get("STATUS") == "CANCELLED":
+                continue
             if raw_event.get("RRULE") and "RECURRENCE-ID" not in raw_event:
                 # Collect replacements before window filtering: a move can cross its edges.
                 raw_event.setdefault("EXDATE", []).extend(

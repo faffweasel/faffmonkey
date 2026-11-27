@@ -2305,6 +2305,31 @@ END:VCALENDAR
         assert [event["summary"] for event in listed] == ["Second"]
         assert listed[0]["start"] == datetime(2026, 8, 4, 9, tzinfo=timezone.utc)
 
+    def test_cancelled_recurrence_id_omits_occurrence(self, monkeypatch, tmp_path):
+        """A cancelled override removes only its named occurrence from the series."""
+        cal = self._import(monkeypatch, tmp_path)
+        text = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:daily@example.test
+DTSTART:20260803T090000Z
+RRULE:FREQ=DAILY;COUNT=3
+SUMMARY:Daily
+END:VEVENT
+BEGIN:VEVENT
+UID:daily@example.test
+RECURRENCE-ID:20260804T090000Z
+DTSTART:20260804T150000Z
+SUMMARY:Cancelled meeting
+STATUS:CANCELLED
+END:VEVENT
+END:VCALENDAR
+"""
+        assert self._events_for_ics(cal, text, "2026-08-04") == []
+        listed = self._events_for_ics(cal, text, "2026-08-05")
+        assert [event["summary"] for event in listed] == ["Daily"]
+        assert listed[0]["start"] == datetime(2026, 8, 5, 9, tzinfo=timezone.utc)
+
     def test_recurrence_id_without_master_is_ordinary_event(self, monkeypatch, tmp_path):
         """An unmatched RECURRENCE-ID retains its event at its own DTSTART."""
         cal = self._import(monkeypatch, tmp_path)
