@@ -3167,6 +3167,26 @@ END:VCALENDAR
         ]
         assert all(occ["start"].tzinfo == tz for occ in occurrences)
 
+    def test_timed_recurrence_keeps_elapsed_duration_across_clock_change(
+        self, monkeypatch, tmp_path,
+    ):
+        """Timed occurrences keep their elapsed duration and show real local end times."""
+        cal = self._import(monkeypatch, tmp_path)
+        tz = ZoneInfo("America/New_York")
+        text = (
+            "BEGIN:VEVENT\nDTSTART;TZID=America/New_York:20260307T013000\n"
+            "DTEND;TZID=America/New_York:20260307T023000\n"
+            "RRULE:FREQ=DAILY;COUNT=2\nEND:VEVENT\n"
+        )
+        event = cal.parse_ics(text, tz)[0]
+        occurrences = cal.expand_event(
+            event, datetime(2026, 3, 7, tzinfo=tz), datetime(2026, 3, 9, tzinfo=tz), tz,
+        )
+        assert [(occ["start"].isoformat(), occ["end"].isoformat()) for occ in occurrences] == [
+            ("2026-03-07T01:30:00-05:00", "2026-03-07T02:30:00-05:00"),
+            ("2026-03-08T01:30:00-05:00", "2026-03-08T03:30:00-04:00"),
+        ]
+
     def test_monthly_timed_exdate_and_recurrence_id(self, monkeypatch, tmp_path):
         """Timed monthly exceptions match instants after a clock change without extending COUNT."""
         cal = self._import(monkeypatch, tmp_path)

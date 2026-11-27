@@ -292,8 +292,12 @@ def expand_event(event: dict, window_start, window_end, default_tz: ZoneInfo) ->
     datetimes."""
     start, all_day = event["DTSTART"]
     dtend = event.get("DTEND")
+    arithmetic_tz = default_tz if all_day else timezone.utc
     if dtend:
-        duration = _as_dt(dtend[0], default_tz) - _as_dt(start, default_tz)
+        duration = (
+            _as_dt(dtend[0], default_tz).astimezone(arithmetic_tz)
+            - _as_dt(start, default_tz).astimezone(arithmetic_tz)
+        )
     else:
         duration = timedelta(days=1) if all_day else timedelta(hours=1)
 
@@ -334,7 +338,7 @@ def expand_event(event: dict, window_start, window_end, default_tz: ZoneInfo) ->
         emitted = 0
         if count is None or freq in ("DAILY", "WEEKLY"):
             try:
-                cutoff = window_start.astimezone(default_tz) - duration
+                cutoff = window_start.astimezone(arithmetic_tz) - duration
                 if isinstance(start, datetime):
                     cutoff = cutoff.astimezone(start.tzinfo)
             except OverflowError:
@@ -416,7 +420,7 @@ def expand_event(event: dict, window_start, window_end, default_tz: ZoneInfo) ->
                     break
                 emitted += 1
                 # COUNT includes history, even when its occurrences cannot overlap the window.
-                if occ_start + duration > window_start:
+                if occ_start.astimezone(arithmetic_tz) + duration > window_start:
                     occurrences.append(occ)
             if stop:
                 break
@@ -431,7 +435,7 @@ def expand_event(event: dict, window_start, window_end, default_tz: ZoneInfo) ->
         if _occurrence_key(occ) in excluded:
             continue
         occ_start = _as_dt(occ, default_tz)
-        occ_end = occ_start + duration
+        occ_end = (occ_start.astimezone(arithmetic_tz) + duration).astimezone(default_tz)
         if occ_end <= window_start or occ_start >= window_end:
             continue
         results.append({
