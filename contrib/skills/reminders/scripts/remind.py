@@ -232,7 +232,9 @@ def load_reminders() -> dict:
 
 def save_reminders(data: dict) -> None:
     REMINDERS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    REMINDERS_FILE.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    tmp = REMINDERS_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, REMINDERS_FILE)
 
 
 def _new_id(data: dict) -> str:

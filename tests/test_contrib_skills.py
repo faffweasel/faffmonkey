@@ -2020,6 +2020,33 @@ class TestReminders:
             assert capsys.readouterr().out.strip() == "NO_REPLY"
             assert r.REMINDERS_FILE.read_bytes() == saved
 
+    def test_failed_write_preserves_reminders(self, tmp_path):
+        """A failed check save leaves pending reminders intact."""
+        import resource
+
+        reminders_path = tmp_path / "skills-data" / "reminders" / "reminders.json"
+        reminders_path.parent.mkdir(parents=True)
+        future = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(timespec="seconds")
+        original = (json.dumps({"reminders": [
+            {"id": "rem_001", "text": "keep me", "fire_at": future},
+        ]}, indent=2) + "\n").encode("utf-8")
+        reminders_path.write_bytes(original)
+
+        def limit_file_size() -> None:
+            limit = len(original) // 2
+            resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+
+        result = subprocess.run(
+            [sys.executable, str(_CONTRIB_SKILLS / "reminders" / "scripts" / "remind.py"), "check"],
+            capture_output=True, text=True, timeout=30,
+            env={"PATH": "/usr/bin:/bin", "WORKSPACE": str(tmp_path)},
+            preexec_fn=limit_file_size,
+        )
+
+        assert result.returncode == 1
+        assert "OSError: [Errno 27] File too large" in result.stderr
+        assert reminders_path.read_bytes() == original
+
     def test_read_error_preserves_reminders(self, tmp_path):
         """Check refuses an unreadable reminders file without losing pending reminders."""
         reminders_path = tmp_path / "skills-data" / "reminders" / "reminders.json"
