@@ -1373,6 +1373,162 @@ class TestVeniceMedia:
         ]
         assert not (tmp_path / "ignored").exists()
 
+    def _video_api(self, out_dir, retrievals, completion=b'{"success": true}'):
+        from io import BytesIO
+
+        replies = {
+            "queue": iter([(b'{"queue_id": "paid-video"}', "application/json")]),
+            "retrieve": iter(retrievals),
+            "complete": iter([(completion, "application/json")]),
+        }
+        requests = []
+        saved_at_complete = []
+
+        def urlopen(request, **kwargs):
+            endpoint = request.full_url.removeprefix("https://api.venice.ai/api/v1/video/")
+            requests.append((endpoint, json.loads(request.data)))
+            if endpoint == "complete":
+                saved_at_complete.append([path.read_bytes() for path in out_dir.glob("*.mp4")])
+            body, content_type = next(replies[endpoint])
+            if isinstance(body, Exception):
+                raise body
+            response = BytesIO(body)
+            response.headers = {"Content-Type": content_type}
+            return response
+
+        return urlopen, requests, saved_at_complete
+
+    @pytest.mark.parametrize("args, endpoints, saved, suffixes", [
+        (["--prompt", "A fox", "--image", "https://example.com/fox.png", "--no-validate"],
+         ["queue", "retrieve", "retrieve", "complete"], [[b"video-bytes"]], [".json", ".mp4"]),
+        (["--retrieve", "paid-video"],
+         ["retrieve", "retrieve", "complete"], [[b"video-bytes"]], [".mp4"]),
+        (["--retrieve", "paid-video", "--no-delete"],
+         ["retrieve", "retrieve"], [], [".mp4"]),
+    ], ids=["new-video", "retrieve", "retrieve-no-delete"])
+    def test_video_is_saved_before_server_deletion(
+        self, monkeypatch, tmp_path, capsys, args, endpoints, saved, suffixes,
+    ):
+        """A new video and a --retrieve download stay on Venice until saved, and are deleted there after unless --no-delete."""
+        from unittest.mock import patch
+
+        mod = self._load_venice_script(monkeypatch, tmp_path, "venice-video")
+        capsys.readouterr()
+        monkeypatch.setenv("VENICE_API_KEY", "test-key")
+        monkeypatch.setenv("MEDIA_PREFIX", "MEDIA-" + "b" * 32 + ":")
+        out_dir = tmp_path / "videos"
+        monkeypatch.setattr(sys, "argv", [
+            "venice-video", "--model", "custom-video", "--out-dir", str(out_dir),
+            "--poll-interval", "0", *args,
+        ])
+        urlopen, requests, saved_at_complete = self._video_api(out_dir, [
+            (b'{"status": "PROCESSING"}', "application/json"),
+            (b"video-bytes", "video/mp4"),
+        ])
+        with patch("urllib.request.urlopen", side_effect=urlopen):
+            assert mod.main() == 0
+
+        assert [endpoint for endpoint, _ in requests] == endpoints
+        assert [payload for endpoint, payload in requests if endpoint == "retrieve"] == [
+            {"model": "custom-video", "queue_id": "paid-video", "delete_media_on_completion": False},
+        ] * 2
+        assert [payload for endpoint, payload in requests if endpoint == "complete"] == [
+            {"model": "custom-video", "queue_id": "paid-video"} for _ in saved
+        ]
+        assert saved_at_complete == saved
+        assert sorted(path.suffix for path in out_dir.iterdir()) == suffixes
+        video, = out_dir.glob("*.mp4")
+        assert video.read_bytes() == b"video-bytes"
+        output = capsys.readouterr()
+        assert output.err == ""
+        assert f"Video saved: {video}" in output.out
+        assert "Size:" in output.out
+        assert f"MEDIA-{'b' * 32}: {video}\n" in output.out
+
+    def test_failed_video_save_keeps_server_copy(self, monkeypatch, tmp_path, capsys):
+        """A destination that cannot be created leaves the paid video retrievable."""
+        from unittest.mock import patch
+
+        mod = self._load_venice_script(monkeypatch, tmp_path, "venice-video")
+        capsys.readouterr()
+        monkeypatch.setenv("VENICE_API_KEY", "test-key")
+        out_dir = tmp_path / "occupied"
+        out_dir.write_text("existing file")
+        monkeypatch.setattr(sys, "argv", [
+            "venice-video", "--model", "custom-video", "--no-validate",
+            "--prompt", "A fox", "--image", "https://example.com/fox.png", "--out-dir", str(out_dir),
+        ])
+        urlopen, requests, _ = self._video_api(out_dir, [(b"video-bytes", "video/mp4")])
+        with patch("urllib.request.urlopen", side_effect=urlopen):
+            assert mod.main() == 1
+
+        assert [endpoint for endpoint, _ in requests] == ["queue", "retrieve"]
+        output = capsys.readouterr()
+        assert output.err.startswith("Error saving video: ")
+        assert output.err.endswith(
+            ". The video is kept on Venice; download it with --retrieve paid-video --model custom-video\n"
+        )
+
+    def test_video_timeout_names_retrieval_command(self, monkeypatch, tmp_path, capsys):
+        """A poll timeout gives the --retrieve command for the queued video."""
+        import itertools
+        from unittest.mock import patch
+
+        mod = self._load_venice_script(monkeypatch, tmp_path, "venice-video")
+        capsys.readouterr()
+        monkeypatch.setenv("VENICE_API_KEY", "test-key")
+        out_dir = tmp_path / "videos"
+        monkeypatch.setattr(sys, "argv", [
+            "venice-video", "--model", "custom-video", "--no-validate",
+            "--prompt", "A fox", "--image", "https://example.com/fox.png", "--out-dir", str(out_dir),
+            "--timeout", "1", "--poll-interval", "0",
+        ])
+        urlopen, requests, _ = self._video_api(out_dir, [])
+        with (
+            patch("urllib.request.urlopen", side_effect=urlopen),
+            patch.object(mod.time, "time", side_effect=itertools.count(0, 2)),
+        ):
+            assert mod.main() == 1
+
+        assert [endpoint for endpoint, _ in requests] == ["queue"]
+        output = capsys.readouterr()
+        assert output.err == (
+            "Timeout after 1s. The video may still finish on Venice; download it later "
+            "with --retrieve paid-video --model custom-video\n"
+        )
+
+    @pytest.mark.parametrize("completion, reason", [
+        (b'{"success": false}', "server did not report success"),
+        (OSError("connection lost"), "Venice API unreachable: connection lost"),
+    ], ids=["unsuccessful-response", "request-error"])
+    def test_video_cleanup_failure_still_attaches_saved_video(
+        self, monkeypatch, tmp_path, capsys, completion, reason,
+    ):
+        """A failed server cleanup warns without failing a saved download."""
+        from unittest.mock import patch
+
+        mod = self._load_venice_script(monkeypatch, tmp_path, "venice-video")
+        capsys.readouterr()
+        monkeypatch.setenv("VENICE_API_KEY", "test-key")
+        monkeypatch.setenv("MEDIA_PREFIX", "MEDIA-" + "b" * 32 + ":")
+        out_dir = tmp_path / "videos"
+        monkeypatch.setattr(sys, "argv", [
+            "venice-video", "--model", "custom-video", "--no-validate",
+            "--prompt", "A fox", "--image", "https://example.com/fox.png", "--out-dir", str(out_dir),
+        ])
+        urlopen, requests, _ = self._video_api(out_dir, [(b"video-bytes", "video/mp4")], completion)
+        with patch("urllib.request.urlopen", side_effect=urlopen):
+            assert mod.main() == 0
+
+        assert [endpoint for endpoint, _ in requests] == ["queue", "retrieve", "complete"]
+        video, = out_dir.glob("*.mp4")
+        output = capsys.readouterr()
+        assert f"MEDIA-{'b' * 32}: {video}\n" in output.out
+        assert output.err == (
+            f"Warning: could not delete the video from Venice ({reason}). "
+            "Delete it with --complete paid-video --model custom-video\n"
+        )
+
     @pytest.mark.parametrize("command", ["edit", "upscale"])
     @pytest.mark.parametrize("source, destination, suffix, result, extension", [
         pytest.param("url", "default", ".jpg", b"\xff\xd8\xffresult", ".jpg", id="url-default-jpeg"),

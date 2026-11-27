@@ -99,7 +99,6 @@ def retrieve_video(
     api_key: str,
     model: str,
     queue_id: str,
-    delete_on_completion: bool = True,
 ) -> tuple[str, bytes | None, dict]:
     """
     Check video status and retrieve if complete.
@@ -111,7 +110,7 @@ def retrieve_video(
     payload = {
         "model": model,
         "queue_id": queue_id,
-        "delete_media_on_completion": delete_on_completion,
+        "delete_media_on_completion": False,
     }
 
     body = json.dumps(payload).encode("utf-8")
@@ -185,6 +184,7 @@ def main() -> int:
     ap.add_argument("--poll-interval", type=int, default=10, help="Status check interval in seconds (default: 10)")
     ap.add_argument("--timeout", type=int, default=600, help="Max wait time in seconds (default: 600)")
     ap.add_argument("--no-delete", action="store_true", help="Don't delete server media after download")
+    ap.add_argument("--retrieve", metavar="QUEUE_ID", help="Download a queued video (use with --model)")
     ap.add_argument("--complete", metavar="QUEUE_ID", help="Clean up a previously downloaded video (use with --model)")
     ap.add_argument("--list-models", action="store_true", help="List available video models and exit")
     ap.add_argument("--quote", action="store_true", help="Show price estimate and exit (no generation)")
@@ -248,78 +248,77 @@ def main() -> int:
             print(f"Error getting quote: {e}", file=sys.stderr)
             return 1
 
-    if not args.prompt:
-        print("Error: --prompt is required", file=sys.stderr)
-        return 2
-
-    if not args.image:
-        print("Error: --image is required", file=sys.stderr)
-        return 2
-
-    if not args.no_validate:
-        exists, available = validate_model(api_key, args.model, "video")
-        if not exists and available:
-            print(f"Error: Model '{args.model}' not found or unavailable.", file=sys.stderr)
-            print(f"Available video models: {', '.join(available)}", file=sys.stderr)
+    if args.retrieve:
+        queue_id = args.retrieve
+    else:
+        if not args.prompt:
+            print("Error: --prompt is required", file=sys.stderr)
             return 2
 
-    # Created lazily at download time, so a queue or poll failure leaves
-    # no empty folder behind.
-    out_dir = Path(args.out_dir).expanduser() if args.out_dir else default_out_dir("venice-video")
+        if not args.image:
+            print("Error: --image is required", file=sys.stderr)
+            return 2
 
-    image_url = None
-    audio_url = None
+        if not args.no_validate:
+            exists, available = validate_model(api_key, args.model, "video")
+            if not exists and available:
+                print(f"Error: Model '{args.model}' not found or unavailable.", file=sys.stderr)
+                print(f"Available video models: {', '.join(available)}", file=sys.stderr)
+                return 2
 
-    try:
-        if args.image:
-            print(f"Loading image: {args.image}", flush=True)
-            image_url = resolve_media_url(args.image)
-            if image_url.startswith("data:"):
-                print(f"  Encoded as data URL ({len(image_url) // 1024}KB)")
+        image_url = None
+        audio_url = None
 
-        if args.audio_url:
-            print(f"Loading audio: {args.audio_url}", flush=True)
-            audio_url = resolve_media_url(args.audio_url)
-            if audio_url.startswith("data:"):
-                print(f"  Encoded as data URL ({len(audio_url) // 1024}KB)")
+        try:
+            if args.image:
+                print(f"Loading image: {args.image}", flush=True)
+                image_url = resolve_media_url(args.image)
+                if image_url.startswith("data:"):
+                    print(f"  Encoded as data URL ({len(image_url) // 1024}KB)")
 
-    except FileNotFoundError as e:
-        print(f"Error: {e}", file=sys.stderr)
-        return 2
+            if args.audio_url:
+                print(f"Loading audio: {args.audio_url}", flush=True)
+                audio_url = resolve_media_url(args.audio_url)
+                if audio_url.startswith("data:"):
+                    print(f"  Encoded as data URL ({len(audio_url) // 1024}KB)")
 
-    audio_param = None if args.skip_audio_param else (args.audio if args.audio is not None else True)
+        except FileNotFoundError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            return 2
+
+        audio_param = None if args.skip_audio_param else (args.audio if args.audio is not None else True)
     
-    print("\nQueuing video generation...", flush=True)
-    print(f"  Model: {args.model}")
-    print(f"  Duration: {args.duration}")
-    print(f"  Resolution: {args.resolution}")
-    print(f"  Audio: {audio_param if audio_param is not None else '(skipped)'}")
-    print(f"  Prompt: {args.prompt[:100]}{'...' if len(args.prompt) > 100 else ''}")
+        print("\nQueuing video generation...", flush=True)
+        print(f"  Model: {args.model}")
+        print(f"  Duration: {args.duration}")
+        print(f"  Resolution: {args.resolution}")
+        print(f"  Audio: {audio_param if audio_param is not None else '(skipped)'}")
+        print(f"  Prompt: {args.prompt[:100]}{'...' if len(args.prompt) > 100 else ''}")
 
-    try:
-        queue_result = queue_video(
-            api_key=api_key,
-            model=args.model,
-            prompt=args.prompt,
-            duration=args.duration,
-            image_url=image_url,
-            negative_prompt=args.negative_prompt,
-            aspect_ratio=args.aspect_ratio,
-            resolution=args.resolution,
-            audio=audio_param,
-            audio_url=audio_url,
-        )
-    except RuntimeError as e:
-        print(f"\nError queuing video: {e}", file=sys.stderr)
-        return 1
+        try:
+            queue_result = queue_video(
+                api_key=api_key,
+                model=args.model,
+                prompt=args.prompt,
+                duration=args.duration,
+                image_url=image_url,
+                negative_prompt=args.negative_prompt,
+                aspect_ratio=args.aspect_ratio,
+                resolution=args.resolution,
+                audio=audio_param,
+                audio_url=audio_url,
+            )
+        except RuntimeError as e:
+            print(f"\nError queuing video: {e}", file=sys.stderr)
+            return 1
 
-    queue_id = queue_result.get("queue_id")
-    if not queue_id:
-        print(f"Error: No queue_id in response: {queue_result}", file=sys.stderr)
-        return 1
+        queue_id = queue_result.get("queue_id")
+        if not queue_id:
+            print(f"Error: No queue_id in response: {queue_result}", file=sys.stderr)
+            return 1
 
-    print("\nQueued successfully!", flush=True)
-    print(f"  Queue ID: {queue_id}")
+        print("\nQueued successfully!", flush=True)
+        print(f"  Queue ID: {queue_id}")
 
     print(f"\nWaiting for video generation (polling every {args.poll_interval}s, timeout {args.timeout}s)...")
 
@@ -330,7 +329,11 @@ def main() -> int:
     while True:
         elapsed = time.time() - start_time
         if elapsed > args.timeout:
-            print(f"\nTimeout after {args.timeout}s", file=sys.stderr)
+            print(
+                f"Timeout after {args.timeout}s. The video may still finish on Venice; "
+                f"download it later with --retrieve {queue_id} --model {args.model}",
+                file=sys.stderr,
+            )
             return 1
 
         try:
@@ -338,7 +341,6 @@ def main() -> int:
                 api_key=api_key,
                 model=args.model,
                 queue_id=queue_id,
-                delete_on_completion=not args.no_delete,
             )
         except RuntimeError as e:
             print(f"\nError retrieving video: {e}", file=sys.stderr)
@@ -362,23 +364,46 @@ def main() -> int:
         if status == "COMPLETED" and video_data:
             timestamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
             filename = f"video-{timestamp}.mp4"
-            out_dir.mkdir(parents=True, exist_ok=True)
-            filepath = out_dir / filename
-            filepath.write_bytes(video_data)
+            try:
+                out_dir = Path(args.out_dir).expanduser() if args.out_dir else default_out_dir("venice-video")
+                out_dir.mkdir(parents=True, exist_ok=True)
+                filepath = out_dir / filename
+                filepath.write_bytes(video_data)
+            except OSError as e:
+                print(
+                    f"Error saving video: {e}. The video is kept on Venice; "
+                    f"download it with --retrieve {queue_id} --model {args.model}",
+                    file=sys.stderr,
+                )
+                return 1
 
-            metadata = {
-                "queue_id": queue_id,
-                "model": args.model,
-                "prompt": args.prompt,
-                "duration": args.duration,
-                "resolution": args.resolution,
-                "audio": audio_param,
-                "source_image": args.image,
-                "generated_at": dt.datetime.now().isoformat(),
-            }
-            (out_dir / "metadata.json").write_text(
-                json.dumps(metadata, indent=2), encoding="utf-8"
-            )
+            if not args.retrieve:
+                metadata = {
+                    "queue_id": queue_id,
+                    "model": args.model,
+                    "prompt": args.prompt,
+                    "duration": args.duration,
+                    "resolution": args.resolution,
+                    "audio": audio_param,
+                    "source_image": args.image,
+                    "generated_at": dt.datetime.now().isoformat(),
+                }
+                (out_dir / "metadata.json").write_text(
+                    json.dumps(metadata, indent=2), encoding="utf-8"
+                )
+
+            if not args.no_delete:
+                try:
+                    success = complete_video(api_key, args.model, queue_id)
+                    delete_error = None if success else "server did not report success"
+                except Exception as e:
+                    delete_error = str(e)
+                if delete_error is not None:
+                    print(
+                        f"Warning: could not delete the video from Venice ({delete_error}). "
+                        f"Delete it with --complete {queue_id} --model {args.model}",
+                        file=sys.stderr,
+                    )
 
             print(f"\nVideo saved: {filepath.as_posix()}")
             print(f"Size: {len(video_data) / 1024 / 1024:.1f}MB")
