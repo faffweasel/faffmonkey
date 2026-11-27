@@ -359,6 +359,8 @@ class TestChatIdSurvivesRestart:
         assert ch._last_chat_id is None
         update = _update("1", chat_id=4242)
         update.effective_message.text = "hello"
+        ch._app = MagicMock()
+        ch._app.bot.username = "faffbot"
         asyncio.run(ch._on_text(update, None))
         assert ch.receive().text == "hello"
 
@@ -423,12 +425,15 @@ class TestSlashCommands:
 
     @pytest.mark.parametrize("text, expected", [
         ("/help@faffbot", "/help"),
+        ("/help@FaffBot", "/help"),
         ("/model@faffbot main gpt-4o", "/model main gpt-4o"),
         ("/help", "/help"),
         ("email me@example.com", "email me@example.com"),
     ])
     def test_group_command_suffix_is_stripped(self, text, expected):
         ch = _make_channel()
+        ch._app = MagicMock()
+        ch._app.bot.username = "faffbot"
         update = _update("1", chat_id=-100)
         update.effective_chat.type = "supergroup"
         update.effective_message.text = text
@@ -439,6 +444,17 @@ class TestSlashCommands:
             expected, "1", "telegram", "-100",
         )
 
+    def test_group_command_addressed_to_another_bot_is_not_queued(self):
+        """An allowed user's command for another bot never reaches the runtime."""
+        ch = _make_channel()
+        ch._app = MagicMock()
+        ch._app.bot.username = "faffbot"
+        update = _update("1", chat_id=-100)
+        update.effective_chat.type = "group"
+        update.effective_message.text = "/help@otherbot"
+        asyncio.run(ch._on_text(update, None))
+        assert ch.receive() is None
+
     @pytest.mark.parametrize("text, expected", [
         ("/start", "/help"),
         ("/start@faffbot", "/help"),
@@ -448,6 +464,8 @@ class TestSlashCommands:
     def test_start_button_is_answered_with_help(self, text, expected):
         """Telegram's Start button sends /start, which maps to /help."""
         ch = _make_channel()
+        ch._app = MagicMock()
+        ch._app.bot.username = "faffbot"
         update = _update("1")
         update.effective_message.text = text
         asyncio.run(ch._on_text(update, None))

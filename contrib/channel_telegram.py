@@ -73,15 +73,20 @@ def _group_id(update: Update) -> str | None:
     return str(chat.id)
 
 
-def _normalise_command(text: str) -> str:
-    """In groups Telegram sends commands as /help@botname; the runtime
-    matches on the bare command. /start is what the Start button sends on
-    first contact and the runtime has no such command, so it maps to
-    /help."""
+def _normalise_command(text: str, username: str) -> str | None:
+    """Telegram sends a group command as /help@botname and the runtime
+    matches the bare command, so this bot's name is removed. A command
+    addressed to another bot returns None and is dropped.
+
+    /start is what the Start button sends on first contact and the
+    runtime has no such command, so it maps to /help.
+    """
     if not text.startswith("/"):
         return text
     head, sep, rest = text.partition(" ")
-    head = head.split("@", 1)[0]
+    head, addressed, target = head.partition("@")
+    if addressed and target.lower() != username.lower():
+        return None
     if head == "/start":
         head = "/help"
     return head + sep + rest
@@ -320,9 +325,12 @@ class TelegramChannel:
         sender_id = self._accept(update)
         if sender_id is None:
             return
+        text = _normalise_command(update.effective_message.text or "", self._app.bot.username)
+        if text is None:
+            return
         self._queue.put(InboundMessage(
             sender_id=sender_id,
-            text=_normalise_command(update.effective_message.text or ""),
+            text=text,
             channel_id=self.channel_id,
             timestamp=datetime.now(timezone.utc),
             group_id=_group_id(update),

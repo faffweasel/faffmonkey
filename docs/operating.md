@@ -112,7 +112,8 @@ channels the `group_policy` applies:
 answers everything, `dm_only` never answers in a guild. Replies in a
 guild channel are visible to everyone there. Telegram has no
 `group_policy`: in a group it answers every message from an allowed
-user that Telegram passes to it. A group conversation gets the same
+user that Telegram passes to it, except a command addressed to another
+bot, such as `/clear@otherbot`. A group conversation gets the same
 system prompt as yours, MEMORY.md, USER.md and the daily logs included;
 if a room has people you would not show those to, set Discord's
 `group_policy` to `dm_only` or keep the bot out of it. Scheduled
