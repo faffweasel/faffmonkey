@@ -842,6 +842,7 @@ class _Reader:
                     if id(form) in active:
                         raise ValueError("cyclic PDF form XObject")
                     if id(form) in seen_forms:
+                        self.reasons.append("a PDF form drawn more than once on a page was read once")
                         operands.clear()
                         continue
                     if len(active) >= 16:

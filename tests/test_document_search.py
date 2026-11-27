@@ -952,7 +952,10 @@ class TestPdfLimits:
             pdf_reader.read_pdf(path, max_unpacked_bytes=64 * 1024 * 1024)
 
     def test_repeated_forms_do_not_multiply_work(self, workspace, document_index):
-        """Repeated draws at every form depth preserve text within one unpacked allowance."""
+        """Repeated draws at every form depth preserve text within one unpacked allowance.
+
+        The file records the reason for skipped repeats exactly once.
+        """
         path = workspace / "shared/inbox/forms.pdf"
         path.parent.mkdir(parents=True)
         _write_form_pdf(path, 16, repeats=4)
@@ -960,7 +963,11 @@ class TestPdfLimits:
         assert path.stat().st_size < 0.02 * 1024 * 1024
 
         assert document_index.extract_text(path, max_file_mb=0.02) == [("page 1", "leaf")]
-        assert document_index.index_documents() == 0
+        assert document_index.index_documents() == 1
+        with sqlite3.connect(document_index.DB_PATH) as conn:
+            assert conn.execute(
+                "SELECT reason FROM files WHERE source_file = ?", ("shared/inbox/forms.pdf",),
+            ).fetchone() == ("a PDF form drawn more than once on a page was read once",)
 
     def test_deadline_interrupts_a_single_text_operator(self, workspace, document_index, pdf_reader, capsys):
         """Time spent decoding one long text operand still counts toward the PDF deadline."""
