@@ -388,7 +388,7 @@ def main() -> int:
                     "source_image": args.image,
                     "generated_at": dt.datetime.now().isoformat(),
                 }
-                (out_dir / "metadata.json").write_text(
+                filepath.with_suffix(".json").write_text(
                     json.dumps(metadata, indent=2), encoding="utf-8"
                 )
 

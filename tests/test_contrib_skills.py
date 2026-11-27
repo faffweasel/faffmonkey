@@ -1436,8 +1436,10 @@ class TestVeniceMedia:
             {"model": "custom-video", "queue_id": "paid-video"} for _ in saved
         ]
         assert saved_at_complete == saved
-        assert sorted(path.suffix for path in out_dir.iterdir()) == suffixes
         video, = out_dir.glob("*.mp4")
+        assert sorted(path.name for path in out_dir.iterdir()) == [
+            f"{video.stem}{suffix}" for suffix in suffixes
+        ]
         assert video.read_bytes() == b"video-bytes"
         output = capsys.readouterr()
         assert output.err == ""
