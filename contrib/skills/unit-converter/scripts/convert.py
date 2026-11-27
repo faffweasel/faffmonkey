@@ -220,14 +220,14 @@ CONVERSIONS = {
     ("tsp", "tbsp"): lambda x: x / 3,
 
     # Data storage
-    ("gb", "tb"): lambda x: x / 1024,
-    ("tb", "gb"): lambda x: x * 1024,
-    ("mb", "gb"): lambda x: x / 1024,
-    ("gb", "mb"): lambda x: x * 1024,
-    ("kb", "mb"): lambda x: x / 1024,
-    ("mb", "kb"): lambda x: x * 1024,
-    ("tb", "pb"): lambda x: x / 1024,
-    ("pb", "tb"): lambda x: x * 1024,
+    ("gb", "tb"): lambda x: x / 1000,
+    ("tb", "gb"): lambda x: x * 1000,
+    ("mb", "gb"): lambda x: x / 1000,
+    ("gb", "mb"): lambda x: x * 1000,
+    ("kb", "mb"): lambda x: x / 1000,
+    ("mb", "kb"): lambda x: x * 1000,
+    ("tb", "pb"): lambda x: x / 1000,
+    ("pb", "tb"): lambda x: x * 1000,
 
     # Speed
     ("kmh", "mph"): lambda x: x * 0.621371,

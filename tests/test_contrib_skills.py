@@ -4613,7 +4613,7 @@ class TestUnitConverter:
         (["1000", "kg", "lb"], "1000 kg = 2,204.6 lb\n"),
         (["0.1", "l", "ml"], "0.1 l = 100.0 ml\n"),
         (["72", "f", "c"], "72 f = 22.22 c\n"),
-        (["1000", "ml", "l"], "1000 ml = 1.00 l\n"),
+        (["1000", "gb", "tb"], "1000 gb = 1.00 tb\n"),
         (["1", "g", "oz"], "1 g = 0.0353 oz\n"),
         (["-40", "c", "f"], "-40 c = -40.00 f\n"),
     ], ids=["thousands", "exactly-100", "between-1-and-100", "exactly-1", "below-1", "negative"])
