@@ -142,7 +142,7 @@ class TelegramChannel:
         try:
             # stop_signals=None: run_polling is on a worker thread, where
             # signal handlers cannot be registered.
-            self._app.run_polling(drop_pending_updates=True, stop_signals=None)
+            self._app.run_polling(stop_signals=None)
         except Exception:
             logger.exception("telegram polling stopped")
         finally:

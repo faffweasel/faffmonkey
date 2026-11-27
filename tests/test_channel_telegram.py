@@ -381,7 +381,7 @@ class TestChatIdSurvivesRestart:
 class TestPollingThread:
     def test_worker_thread_has_an_event_loop_when_polling_starts(self):
         """The polling worker initialises the event loop required by
-        run_polling."""
+        run_polling and keeps pending Telegram updates."""
         import asyncio
         import threading
 
@@ -404,6 +404,7 @@ class TestPollingThread:
         assert "error" not in seen, seen.get("error")
         assert isinstance(seen["loop"], asyncio.AbstractEventLoop)
         seen["loop"].close()
+        assert not ch._app.run_polling.call_args.kwargs.get("drop_pending_updates", False)
 
 
 class TestSlashCommands:
