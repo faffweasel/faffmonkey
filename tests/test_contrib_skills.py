@@ -2020,6 +2020,28 @@ class TestReminders:
             assert capsys.readouterr().out.strip() == "NO_REPLY"
             assert r.REMINDERS_FILE.read_bytes() == saved
 
+    def test_read_error_preserves_reminders(self, tmp_path):
+        """Check refuses an unreadable reminders file without losing pending reminders."""
+        reminders_path = tmp_path / "skills-data" / "reminders" / "reminders.json"
+        reminders_path.parent.mkdir(parents=True)
+        original = json.dumps({"reminders": [
+            {"id": "rem_001", "text": "keep me", "fire_at": "2020-01-01T09:00:00+00:00"},
+        ]}).encode("utf-8")
+        reminders_path.write_bytes(original)
+        original_mode = reminders_path.stat().st_mode
+        reminders_path.chmod(0o200)
+        try:
+            result = _run("reminders", "remind.py", ["check"], {"WORKSPACE": str(tmp_path)})
+        finally:
+            reminders_path.chmod(original_mode)
+
+        assert result.returncode == 1
+        assert result.stdout == ""
+        assert result.stderr == (
+            f"Cannot read {reminders_path}: [Errno 13] Permission denied: '{reminders_path}'\n"
+        )
+        assert reminders_path.read_bytes() == original
+
     def test_timezone_from_location_json(self, monkeypatch, tmp_path):
         (tmp_path / "config").mkdir(exist_ok=True)
         (tmp_path / "config" / "location.json").write_text(json.dumps(
