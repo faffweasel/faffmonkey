@@ -3800,6 +3800,29 @@ class TestDreaming:
         assert state.read_bytes() == original_state
         assert json.loads(original_state)["dreamsTonight"] == 1
 
+    def test_failed_header_write_preserves_dream(self, dream_env, dream_file):
+        """A failed header write leaves the dream intact."""
+        import resource
+
+        original = dream_file.read_bytes()
+
+        def limit_file_size() -> None:
+            limit = len(original) // 2
+            resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+
+        result = subprocess.run(
+            [
+                sys.executable, str(_CONTRIB_SKILLS / "dreaming" / "scripts" / "post-dream.py"),
+                "--dream-file", str(dream_file), "--dream-index", "1",
+                "--intensity", "4", "--mood", "curious",
+            ],
+            capture_output=True, text=True, timeout=30, env=dream_env,
+            preexec_fn=limit_file_size,
+        )
+
+        assert result.returncode == 1
+        assert dream_file.read_bytes() == original
+
     @pytest.mark.parametrize("kind", ["absolute", "parent", "symlink", "directory-symlink"])
     def test_outside_dream_files_are_refused_without_writes(self, tmp_path, dream_env, kind):
         workspace = tmp_path / "workspace"

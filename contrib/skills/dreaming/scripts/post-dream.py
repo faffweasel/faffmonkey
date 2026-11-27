@@ -51,7 +51,9 @@ def insert_header(dream_file: Path, intensity: int, mood: str, medium: str | Non
     if idx + 1 < len(lines) and lines[idx + 1].startswith("**Intensity:**"):
         return False
     lines.insert(idx + 1, header_line)
-    dream_file.write_text("\n".join(lines), encoding="utf-8")
+    tmp = dream_file.with_suffix(".md.tmp")
+    tmp.write_text("\n".join(lines), encoding="utf-8")
+    os.replace(tmp, dream_file)
     return True
 
 
