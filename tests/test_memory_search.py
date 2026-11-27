@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import sqlite3
@@ -1047,6 +1048,7 @@ class TestEmbeddingDiagnostics:
         ("empty-key", "API key variable is empty", "openai", 0),
         ("timeout", "embedding server timed out", "openai", 1),
         ("bad-json", "JSON response", "openai", 1),
+        ("incomplete", "incomplete or invalid response", "openai", 1),
     ])
     def test_index_and_search_explain_failures_without_the_key(
         self, install, configured_embedding, embedding_server, monkeypatch,
@@ -1071,6 +1073,10 @@ class TestEmbeddingDiagnostics:
             monkeypatch.setenv("EMBEDDING_API_KEY", " \t ")
         elif failure == "timeout":
             embedding_server.side_effect = TimeoutError(key)
+        elif failure == "incomplete":
+            embedding_server.return_value.__enter__.return_value.read.side_effect = (
+                http.client.IncompleteRead(key.encode())
+            )
         else:
             embedding_server.return_value.__enter__.return_value.read.return_value = key.encode()
 

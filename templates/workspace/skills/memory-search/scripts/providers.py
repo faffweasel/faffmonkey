@@ -6,6 +6,7 @@ EmbeddingError with a reason safe to include in search and index output.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import os
@@ -69,6 +70,8 @@ def embed(text: str, embedding_config: dict, timeout: float = 30) -> list[float]
         raise EmbeddingError("embedding server unreachable") from None
     except ValueError:
         raise EmbeddingError("invalid embedding endpoint or JSON response") from None
+    except http.client.HTTPException:
+        raise EmbeddingError("embedding server sent an incomplete or invalid response") from None
 
     try:
         vec = data["data"][0]["embedding"] if fmt == "openai" else data["embeddings"][0]
