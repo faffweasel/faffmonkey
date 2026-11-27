@@ -27,7 +27,7 @@ cal refresh          force re-fetch of URL calendars
 cal list             configured calendars with event counts
 ```
 
-`cal next` shows `Now:` (timed events running now, and all-day events that start today) and `Next:` (the first other event starting at or after now, within 90 days). An all-day event that began on an earlier day is left out; `today` and `week` still show it. A part with nothing in it is left out.
+`cal next` shows `Now:` (timed events running now, and all-day events under way today) and `Next:` (the first other event starting at or after now, within 90 days). A part with nothing in it is left out.
 `cal next --json` returns `{"now": [<event>, ...], "next": <event> or null}`, each event with the same fields as the other commands' JSON.
 
 Times display in the user's timezone; one-day all-day events show `[all day]`, and all-day events lasting more than one day show their last day, for example `[all day, to Fri 07]`. Events with exotic recurrence rules are skipped with a warning on stderr; if the user insists an event is missing, mention that limitation and suggest checking the provider.

@@ -2457,7 +2457,7 @@ END:VCALENDAR
         }]
 
     def test_next_keeps_selection_and_shows_last_day(self, monkeypatch, tmp_path, capsys):
-        """Next omits an earlier all-day start and labels the upcoming event's last day."""
+        """Now holds an all-day event under way and Next labels the upcoming event's last day."""
         text = """BEGIN:VCALENDAR
 VERSION:2.0
 BEGIN:VEVENT
@@ -2474,6 +2474,8 @@ END:VCALENDAR
 """
         out = self._print_window(monkeypatch, tmp_path, capsys, text, ["next"])
         assert out == (
+            "Now:\nWednesday 05 August:\n"
+            "  [all day, to Sat 08] Ongoing holiday (P)\n"
             "Next:\nFriday 07 August:\n"
             "  [all day, to Sat 08] Upcoming holiday (P)\n"
         )
@@ -2506,12 +2508,14 @@ END:VCALENDAR
 
     @pytest.mark.parametrize(("names", "expected"), [
         pytest.param(["holiday", "sailing", "dinner"], (
-            "Now:\nWednesday 05 August:\n  [all day] Sailing (P)\n"
+            "Now:\nWednesday 05 August:\n  [all day, to Fri 07] Holiday (P)\n"
+            "  [all day] Sailing (P)\n"
             "    Location: Harbour\nNext:\nThursday 06 August:\n"
             "  [19:00-21:00] Dinner (P)\n"
         ), id="sailing-and-dinner"),
         pytest.param(["holiday", "sailing"], (
-            "Now:\nWednesday 05 August:\n  [all day] Sailing (P)\n"
+            "Now:\nWednesday 05 August:\n  [all day, to Fri 07] Holiday (P)\n"
+            "  [all day] Sailing (P)\n"
             "    Location: Harbour\n"
         ), id="sailing-only"),
         pytest.param(["morning", "afternoon"], (
@@ -2521,7 +2525,9 @@ END:VCALENDAR
         pytest.param(["afternoon"], (
             "Next:\nWednesday 05 August:\n  [15:00-16:00] Afternoon meeting (P)\n"
         ), id="later-meeting-only"),
-        pytest.param(["holiday"], "No upcoming events.\n", id="earlier-all-day-start"),
+        pytest.param(["holiday"], (
+            "Now:\nWednesday 05 August:\n  [all day, to Fri 07] Holiday (P)\n"
+        ), id="earlier-all-day-start"),
         pytest.param([], "No upcoming events.\n", id="empty-calendar"),
     ])
     def test_next_now_and_next_text(
@@ -2546,6 +2552,10 @@ END:VCALENDAR
         out = self._print_window(monkeypatch, tmp_path, capsys, text, ["next", "--json"])
         assert json.loads(out) == {
             "now": [{
+                "summary": "Holiday", "location": "", "description": "",
+                "start": "2026-08-03T00:00:00+00:00", "end": "2026-08-08T00:00:00+00:00",
+                "all_day": True, "calendar": "P",
+            }, {
                 "summary": "Sailing", "location": "Harbour", "description": "Sailing lesson",
                 "start": "2026-08-05T00:00:00+00:00", "end": "2026-08-06T00:00:00+00:00",
                 "all_day": True, "calendar": "P",
@@ -2557,11 +2567,9 @@ END:VCALENDAR
             } if with_dinner else None,
         }
 
-    @pytest.mark.parametrize("names", [[], ["holiday"]])
-    def test_next_json_empty(self, monkeypatch, tmp_path, capsys, next_events, names):
-        """An empty selection stays a JSON object, including with an earlier all-day start."""
-        text = "BEGIN:VCALENDAR\nVERSION:2.0\n"
-        text += "".join(next_events[name] for name in names) + "END:VCALENDAR\n"
+    def test_next_json_empty(self, monkeypatch, tmp_path, capsys):
+        """An empty selection stays a JSON object."""
+        text = "BEGIN:VCALENDAR\nVERSION:2.0\nEND:VCALENDAR\n"
         out = self._print_window(monkeypatch, tmp_path, capsys, text, ["next", "--json"])
         assert json.loads(out) == {"now": [], "next": None}
 

@@ -638,7 +638,7 @@ def main() -> int:
         next_event = None
         for event in events_in_window(start, end):
             if (
-                event["all_day"] and event["start"].date() == now.date()
+                event["all_day"] and event["start"].date() <= now.date() < event["end"].date()
                 or not event["all_day"] and event["start"] <= now < event["end"]
             ):
                 now_events.append(event)
