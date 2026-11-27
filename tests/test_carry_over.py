@@ -82,6 +82,22 @@ class TestAdd:
         assert len(queue) == 1
         assert queue[0]["message"] == "recovery"
 
+    def test_read_error_preserves_queue(self, skill_data):
+        """Add refuses an unreadable queue without losing pending items."""
+        queue_path = skill_data / "queue.json"
+        original = json.dumps([{"message": "keep me", "status": "pending"}])
+        queue_path.write_text(original)
+        original_mode = queue_path.stat().st_mode
+        queue_path.chmod(0o000)
+        try:
+            result = _run_script(skill_data, "add.py", ["new item"])
+        finally:
+            queue_path.chmod(original_mode)
+
+        assert result.returncode == 1
+        assert result.stderr.startswith(f"error: cannot read {queue_path}: ")
+        assert queue_path.read_bytes() == original.encode()
+
     @pytest.mark.parametrize("priority", ["critical", "", "Normal", "urgent "])
     def test_invalid_priority(self, skill_data, priority):
         result = _run_script(skill_data, "add.py", ["--priority", priority, "nope"])

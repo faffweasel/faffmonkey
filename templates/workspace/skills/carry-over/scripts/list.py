@@ -20,9 +20,12 @@ def main() -> None:
 
     try:
         queue = json.loads(queue_path.read_text())
-    except (json.JSONDecodeError, OSError):
+    except json.JSONDecodeError:
         print("No carry-over items.")
         return
+    except OSError as error:
+        print(f"error: cannot read {queue_path}: {error}", file=sys.stderr)
+        sys.exit(1)
 
     pending = sorted_pending(queue)
     if not pending:

@@ -8,6 +8,7 @@ lose each other's write.
 import fcntl
 import json
 import os
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -31,7 +32,8 @@ def locked_queue(queue_path: Path):
     """Yield the queue list, then a writer callback, under an exclusive lock.
 
     Yields (queue, write) where write(new_queue) persists atomically.
-    The queue is [] when the file is missing or unreadable.
+    The queue is [] when the file is missing or contains invalid JSON.
+    A read error stops the script before any queue update.
     """
     lock_path = queue_path.with_suffix(".lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -44,8 +46,11 @@ def locked_queue(queue_path: Path):
                 loaded = json.loads(queue_path.read_text())
                 if isinstance(loaded, list):
                     queue = [i for i in loaded if isinstance(i, dict)]
-            except (json.JSONDecodeError, OSError):
+            except json.JSONDecodeError:
                 queue = []
+            except OSError as error:
+                print(f"error: cannot read {queue_path}: {error}", file=sys.stderr)
+                sys.exit(1)
 
         def write(new_queue: list[dict]) -> None:
             queue_path.parent.mkdir(parents=True, exist_ok=True)
