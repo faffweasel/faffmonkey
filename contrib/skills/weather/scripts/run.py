@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -44,8 +45,8 @@ def _load_json(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def append_reading(workspace: Path, source: str, reading: dict, now: datetime) -> None:
-    """One line per run; lines older than READINGS_KEEP_DAYS are dropped."""
+def append_reading(workspace: Path, source: str, reading: dict, now: datetime) -> bool:
+    """Append and trim old lines; return False if existing readings cannot be read."""
     path = workspace / "readings" / f"{source}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     cutoff = (now - timedelta(days=READINGS_KEEP_DAYS)).isoformat()
@@ -57,10 +58,14 @@ def append_reading(workspace: Path, source: str, reading: dict, now: datetime) -
                     kept.append(line)
             except (json.JSONDecodeError, AttributeError):
                 continue
-    except OSError:
+    except FileNotFoundError:
         pass
+    except OSError as e:
+        print(f"error: cannot read {path}: {e}", file=sys.stderr)
+        return False
     kept.append(json.dumps(reading))
     path.write_text("\n".join(kept) + "\n")
+    return True
 
 
 def write_trigger(workspace: Path, name: str, trigger: dict) -> None:
@@ -119,7 +124,7 @@ def main() -> int:
         f"humidity {main_block.get('humidity', '?')}%, wind {wind.get('speed', '?')} m/s at {label} "
         f"(observed {observed} at {place}); next {lookahead}h: {outlook}"
     )
-    append_reading(workspace, "weather", {
+    if not append_reading(workspace, "weather", {
         "at": now.isoformat(timespec="seconds"),
         "summary": summary,
         "data": {
@@ -133,7 +138,8 @@ def main() -> int:
             "rain_likely": wet,
             "rain_outlook": outlook,
         },
-    }, now)
+    }, now):
+        return 1
 
     state_path = skill_data / "watch.json"
     state = _load_json(state_path)

@@ -584,6 +584,26 @@ class TestAqi:
         finally:
             sys.path.pop(0)
 
+    def test_read_error_preserves_pin_config(self, tmp_path):
+        """Unpin refuses unreadable configuration without losing other settings."""
+        config_path = tmp_path / "skills-data" / "aqi" / "config.json"
+        config_path.parent.mkdir(parents=True)
+        original = b'{"watch_threshold": 180}'
+        config_path.write_bytes(original)
+        original_mode = config_path.stat().st_mode
+        config_path.chmod(0o200)
+        try:
+            result = _run("aqi", "aqi.py", ["unpin"], {"WORKSPACE": str(tmp_path)})
+        finally:
+            config_path.chmod(original_mode)
+
+        assert result.returncode == 1
+        assert result.stdout == (
+            f"Error: cannot read {config_path}: [Errno 13] Permission denied: '{config_path}'\n"
+        )
+        assert result.stderr == ""
+        assert config_path.read_bytes() == original
+
     def test_pin_refuses_a_station_it_cannot_read(self, tmp_path):
         data_dir = tmp_path / "skills-data" / "aqi"
         env = {"AQICN_API_KEY": "", "WORKSPACE": str(tmp_path), "SKILL_DATA": str(data_dir)}
@@ -4800,6 +4820,35 @@ class TestAqiSensor:
         reading = json.loads((tmp_path / "readings" / "aqi.jsonl").read_text())
         assert reading["data"]["aqi"] == 101 and reading["data"]["city"] == "Riverside Park"
 
+    def test_read_error_preserves_readings(self, monkeypatch, tmp_path, capsys):
+        """Unreadable readings stop the sensor before it changes watch state or alerts."""
+        sensor, patched = self._sensor(
+            monkeypatch, tmp_path, {"city": "Hoan Kiem", "aqi": 192, "dominant": "pm25"},
+        )
+        readings_path = tmp_path / "readings" / "aqi.jsonl"
+        readings_path.parent.mkdir(parents=True)
+        original = (json.dumps({
+            "at": datetime.now(timezone.utc).isoformat(), "summary": "earlier AQI reading",
+        }) + "\n").encode("utf-8")
+        readings_path.write_bytes(original)
+        original_mode = readings_path.stat().st_mode
+        readings_path.chmod(0o200)
+        try:
+            with patched:
+                result = sensor.main()
+        finally:
+            readings_path.chmod(original_mode)
+
+        assert result == 1
+        output = capsys.readouterr()
+        assert output.err == (
+            f"error: cannot read {readings_path}: [Errno 13] Permission denied: '{readings_path}'\n"
+        )
+        assert output.out == ""
+        assert readings_path.read_bytes() == original
+        assert not (tmp_path / "skills-data" / "aqi" / "watch.json").exists()
+        assert not self._trigger(tmp_path).exists()
+
     def test_error_result_fails_the_run(self, monkeypatch, tmp_path, capsys):
         sensor, patched = self._sensor(monkeypatch, tmp_path, {"error": "No location configured"})
         with patched:
@@ -4855,6 +4904,32 @@ class TestWeatherSensor:
         assert reading["data"]["place"] == "unnamed point (0, 0)"
         assert reading["data"]["observed"] == "10:05"
         assert "at Hanoi (observed 10:05 at unnamed point (0, 0))" in reading["summary"]
+
+    def test_read_error_preserves_readings(self, monkeypatch, tmp_path, capsys):
+        """Unreadable readings stop the sensor before it changes watch state or alerts."""
+        sensor = self._sensor(monkeypatch, tmp_path)
+        readings_path = tmp_path / "readings" / "weather.jsonl"
+        readings_path.parent.mkdir(parents=True)
+        original = (json.dumps({
+            "at": datetime.now(timezone.utc).isoformat(), "summary": "earlier weather reading",
+        }) + "\n").encode("utf-8")
+        readings_path.write_bytes(original)
+        original_mode = readings_path.stat().st_mode
+        readings_path.chmod(0o200)
+        try:
+            result = self._run(sensor, 0.7)
+        finally:
+            readings_path.chmod(original_mode)
+
+        assert result == 1
+        output = capsys.readouterr()
+        assert output.err == (
+            f"error: cannot read {readings_path}: [Errno 13] Permission denied: '{readings_path}'\n"
+        )
+        assert output.out == ""
+        assert readings_path.read_bytes() == original
+        assert not (tmp_path / "skills-data" / "weather" / "watch.json").exists()
+        assert not self._trigger(tmp_path).exists()
 
     def test_rain_ahead_triggers_once_per_transition(self, monkeypatch, tmp_path):
         sensor = self._sensor(monkeypatch, tmp_path)

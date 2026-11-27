@@ -212,8 +212,11 @@ def save_pin(pin):
             loaded = json.load(f)
         if isinstance(loaded, dict):
             data = loaded
-    except (OSError, json.JSONDecodeError):
+    except (FileNotFoundError, json.JSONDecodeError):
         pass
+    except OSError as e:
+        print(f"Error: cannot read {path}: {e}")
+        sys.exit(1)
     if pin is None:
         data.pop("pinned_station", None)
     else:

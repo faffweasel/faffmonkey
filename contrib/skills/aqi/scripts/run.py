@@ -42,8 +42,8 @@ def _load_json(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def append_reading(workspace: Path, source: str, reading: dict, now: datetime) -> None:
-    """One line per run; lines older than READINGS_KEEP_DAYS are dropped."""
+def append_reading(workspace: Path, source: str, reading: dict, now: datetime) -> bool:
+    """Append and trim old lines; return False if existing readings cannot be read."""
     path = workspace / "readings" / f"{source}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     cutoff = (now - timedelta(days=READINGS_KEEP_DAYS)).isoformat()
@@ -55,10 +55,14 @@ def append_reading(workspace: Path, source: str, reading: dict, now: datetime) -
                     kept.append(line)
             except (json.JSONDecodeError, AttributeError):
                 continue
-    except OSError:
+    except FileNotFoundError:
         pass
+    except OSError as e:
+        print(f"error: cannot read {path}: {e}", file=sys.stderr)
+        return False
     kept.append(json.dumps(reading))
     path.write_text("\n".join(kept) + "\n")
+    return True
 
 
 def write_trigger(workspace: Path, name: str, trigger: dict) -> None:
@@ -87,11 +91,12 @@ def main() -> int:
     else:
         print(f"error: no AQI value in reading: {result}", file=sys.stderr)
         return 1
-    append_reading(workspace, "aqi", {
+    if not append_reading(workspace, "aqi", {
         "at": now.isoformat(timespec="seconds"),
         "summary": summary,
         "data": data,
-    }, now)
+    }, now):
+        return 1
 
     threshold = _load_json(skill_data / "config.json").get("watch_threshold")
     if not isinstance(threshold, (int, float)):
