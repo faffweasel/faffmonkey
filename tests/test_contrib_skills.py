@@ -3477,6 +3477,33 @@ class TestWordDaily:
         assert state["words"][picked["id"]]["interval"] == 1
         assert state["words"][picked["id"]]["ease"] == 2.36
 
+    def test_failed_write_preserves_word_state(self, tmp_path):
+        """A failed feedback save leaves word progress byte for byte intact."""
+        import resource
+
+        self._write_words(tmp_path, ["one"])
+        picked = self._run_pick(tmp_path)
+        assert picked.returncode == 0, picked.stderr
+        state_path = self._state_path(tmp_path)
+        original = state_path.read_bytes()
+
+        def limit_file_size() -> None:
+            limit = len(original) // 2
+            resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+
+        result = subprocess.run(
+            [sys.executable, str(_CONTRIB_SKILLS / "word-daily" / "scripts" / "pick_word.py"),
+             "--feedback", "last", "3"],
+            capture_output=True, text=True, timeout=30,
+            env={"PATH": "/usr/bin:/bin", "WORKSPACE": str(tmp_path),
+                 "SKILL_DATA": str(tmp_path / "sd")},
+            preexec_fn=limit_file_size,
+        )
+
+        assert result.returncode == 1
+        assert "OSError: [Errno 27] File too large" in result.stderr
+        assert state_path.read_bytes() == original
+
     def test_hard_word_returns_next_day(self, tmp_path):
         self._write_words(tmp_path, ["one"])
         picked = json.loads(self._run_pick(tmp_path).stdout)
