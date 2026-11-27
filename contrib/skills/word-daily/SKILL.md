@@ -1,6 +1,6 @@
 ---
 name: word-daily
-description: Daily vocabulary with SM-2 spaced repetition for any language pair. Picks one word per day; the user scores it 0-5 and hard words resurface sooner. Use for the daily word cron, when the user asks for today's word, replies with a score, or asks about learning progress.
+description: Daily vocabulary with SM-2 spaced repetition for any language pair. Picks one word per day; the user scores it 0-5 and hard words resurface sooner. A bare 0-5 reply after the daily word is its score: run `pick_word --feedback last N`, N being that number. Use for the daily word cron, when the user asks for today's word, replies with a score, or asks about learning progress.
 metadata: '{"faffmonkey":{"requires":{"bins":["python3"]}}}'
 actions: pick_word
 ---
