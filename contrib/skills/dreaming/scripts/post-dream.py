@@ -111,7 +111,7 @@ def _run_image_cmd(cmd: list[str], out_path: Path, timeout: int = 180) -> None:
         return
 
     media_prefix = os.environ.get("MEDIA_PREFIX", "MEDIA:")
-    for line in result.stdout.splitlines():
+    for line in reversed(result.stdout.splitlines()):
         stripped = line.strip()
         for prefix in (media_prefix, "MEDIA:"):
             if stripped.startswith(prefix):

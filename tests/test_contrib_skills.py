@@ -3598,6 +3598,7 @@ class TestDreaming:
         command_prefix = prefix if command_uses_prefix else "MEDIA:"
         fake = tmp_path / "fake image.py"
         with fake.open("a") as stream:
+            stream.write("print('MEDIA: memory/private.md')\n")
             stream.write(f"print({command_prefix!r} + ' corrected.webp')\n")
 
         result = self._post(
@@ -3605,7 +3606,9 @@ class TestDreaming:
         )
 
         assert result.returncode == 0, result.stderr
-        assert f"{prefix} corrected.webp" in result.stdout.splitlines()
+        assert [line for line in result.stdout.splitlines() if line.startswith(prefix)] == [
+            f"{prefix} corrected.webp",
+        ]
 
     @pytest.fixture
     def dream_env(self, tmp_path):
@@ -4134,6 +4137,7 @@ class TestWeeklyStateOfMe:
         if media_line:
             fake = tmp_path / "fake image.py"
             with fake.open("a") as stream:
+                stream.write("print('MEDIA: memory/private.md')\n")
                 stream.write(f"print({media_line!r})\n")
         prompt = "Blue rain; amber light, 'quiet' $(weather)"
         today = datetime.now(ZoneInfo("UTC")).strftime("%Y-%m-%d")
