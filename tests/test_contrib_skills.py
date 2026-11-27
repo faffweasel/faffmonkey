@@ -1909,6 +1909,12 @@ class TestReminders:
         fire, rec = r.parse_when("in 30 minutes", now)
         assert (fire - now).total_seconds() == 1800
 
+        london = ZoneInfo("Europe/London")
+        fire, _ = r.parse_when("in 3 days", datetime(2026, 3, 28, 10, tzinfo=london))
+        assert fire.timestamp() == datetime(2026, 3, 31, 10, tzinfo=london).timestamp()
+        fire, _ = r.parse_when("in 3 hours", datetime(2026, 3, 28, 23, 30, tzinfo=london))
+        assert fire.timestamp() == datetime(2026, 3, 29, 2, 30, tzinfo=timezone.utc).timestamp()
+
     def test_parse_day_words(self, monkeypatch, tmp_path):
         r = self._import(monkeypatch, tmp_path)
         now = self._now()

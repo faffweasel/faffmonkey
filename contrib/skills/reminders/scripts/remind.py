@@ -20,7 +20,7 @@ import json
 import os
 import re
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -98,7 +98,10 @@ def parse_when(text: str, now: datetime) -> tuple[datetime, str | None]:
         unit = m.group(2)
         if unit not in _UNIT_SECONDS:
             raise ValueError(f"unknown time unit: {unit!r}")
-        return now + timedelta(seconds=int(m.group(1)) * _UNIT_SECONDS[unit]), None
+        duration = timedelta(seconds=int(m.group(1)) * _UNIT_SECONDS[unit])
+        if unit in ("day", "days", "d"):
+            return now + duration, None
+        return (now.astimezone(timezone.utc) + duration).astimezone(now.tzinfo), None
 
     # every day / every <weekday> [time]
     m = re.fullmatch(r"every\s+(\w+)(?:\s+(.*))?", s)
