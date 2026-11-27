@@ -3582,10 +3582,21 @@ class TestWordDaily:
         assert "error" in out
 
     def test_invalid_feedback_rejected(self, tmp_path):
+        """An invalid score or an unknown word id is refused, and an unknown id saves nothing."""
         self._write_words(tmp_path, ["g01"])
-        self._run_pick(tmp_path)
+        picked = self._run_pick(tmp_path)
+        assert picked.returncode == 0, picked.stderr
         result = self._run_pick(tmp_path, ["--feedback", "g01", "9"])
         assert "error" in json.loads(result.stdout)
+
+        state_path = self._state_path(tmp_path)
+        original = state_path.read_bytes()
+        result = self._run_pick(tmp_path, ["--feedback", "g10", "5"])
+        assert json.loads(result.stdout) == {
+            "error": "Unknown word id: g10. It is not in words.json; "
+                     "to score the last word sent, use last.",
+        }
+        assert state_path.read_bytes() == original
 
     def test_stats_shape(self, tmp_path):
         self._write_words(tmp_path, ["one", "two"])

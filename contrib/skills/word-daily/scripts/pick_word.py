@@ -168,13 +168,18 @@ def pick_word(words: dict, state: dict):
     return None, None
 
 
-def apply_feedback(state: dict, word_id: str, feedback: str) -> dict:
+def apply_feedback(words: dict, state: dict, word_id: str, feedback: str) -> dict:
     # The daily word is sent from a cron session, so the session handling
     # the score reply has not seen its id; "last" resolves to what was sent.
     if word_id == "last":
         word_id = state["stats"].get("last_word_id")
         if not word_id:
             return {"error": "No word has been sent yet"}
+    if word_id not in words:
+        return {
+            "error": f"Unknown word id: {word_id}. It is not in words.json; "
+                     "to score the last word sent, use last.",
+        }
     ws = state["words"].get(word_id, {})
     feedback = feedback.strip()
     try:
@@ -303,7 +308,7 @@ def main() -> None:
             print("Usage: pick_word.py --feedback WORD_ID|last SCORE  (0=skip, 1-5)")
             sys.exit(1)
         print(json.dumps(
-            apply_feedback(state, args[idx + 1], args[idx + 2]),
+            apply_feedback(words, state, args[idx + 1], args[idx + 2]),
             ensure_ascii=False,
         ))
         return
