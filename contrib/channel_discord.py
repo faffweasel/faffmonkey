@@ -314,6 +314,14 @@ class DiscordChannel:
             )
         return self._reply_channel
 
+    def _submit(self, coro: object) -> None:
+        future = asyncio.run_coroutine_threadsafe(coro, self._loop)
+        try:
+            future.result(timeout=30)
+        except TimeoutError:
+            future.cancel()
+            raise
+
     def send(self, message: OutboundMessage) -> None:
         """Deliver on the client's loop, raising on the first part that
         fails: a send that cannot fail is recorded as delivered by every
@@ -326,9 +334,7 @@ class DiscordChannel:
         # retained cron delivery can resume after a partial send.
         chunks = _split_message(message.text)
         for index, chunk in enumerate(chunks):
-            asyncio.run_coroutine_threadsafe(
-                target.send(chunk), self._loop,
-            ).result(timeout=30)
+            self._submit(target.send(chunk))
             message.text = message.text[len(chunk):]
             if index + 1 < len(chunks):
                 message.text = message.text[message.text.index(chunks[index + 1]):]
@@ -337,12 +343,8 @@ class DiscordChannel:
             voice_file = discord.File(
                 io.BytesIO(message.audio), filename=f"voice-reply.{ext}",
             )
-            asyncio.run_coroutine_threadsafe(
-                target.send(file=voice_file), self._loop,
-            ).result(timeout=30)
+            self._submit(target.send(file=voice_file))
         while message.attachments:
             path = message.attachments[0]
-            asyncio.run_coroutine_threadsafe(
-                target.send(file=discord.File(str(path))), self._loop,
-            ).result(timeout=30)
+            self._submit(target.send(file=discord.File(str(path))))
             del message.attachments[0]

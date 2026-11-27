@@ -201,7 +201,11 @@ class TelegramChannel:
         for attempt in range(SEND_ATTEMPTS):
             try:
                 future = asyncio.run_coroutine_threadsafe(make_coro(), self._loop)
-                future.result(timeout=SEND_RESULT_TIMEOUT)
+                try:
+                    future.result(timeout=SEND_RESULT_TIMEOUT)
+                except TimeoutError:
+                    future.cancel()
+                    raise
                 return
             except Exception as e:
                 last = e

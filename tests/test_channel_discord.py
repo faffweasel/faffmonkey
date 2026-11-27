@@ -122,7 +122,8 @@ class TestSend:
             ch.send(OutboundMessage(text="hello"))
 
     def test_an_undeliverable_send_raises(self):
-        """A send that never reaches Discord raises.
+        """A send that never reaches Discord raises, cancelling each
+        timed-out future before raising.
 
         Both callers record a delivery unless send() raises, so a channel
         that swallows the error reports a lost reply as delivered.
@@ -139,6 +140,7 @@ class TestSend:
         ):
             with pytest.raises(TimeoutError):
                 ch.send(OutboundMessage(text="hello"))
+        mock_future.cancel.assert_called_once_with()
 
     @pytest.mark.parametrize("failure,split", [
         ("text", "hard-cut"), ("text", "newline"), ("file", "hard-cut"),

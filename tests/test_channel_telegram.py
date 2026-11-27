@@ -94,19 +94,24 @@ class TestSend:
 
     def test_a_send_that_fails_first_still_gets_through(self):
         """One failed attempt is not a lost message: a later attempt that
-        succeeds delivers it and send() returns normally."""
+        succeeds delivers it and send() returns normally. Every timed-out
+        future is cancelled before retrying.
+        """
         ch = self._sending_channel()
-        failed = MagicMock()
-        failed.result.side_effect = TimeoutError("no reply")
+        failed = [MagicMock(), MagicMock()]
+        for future in failed:
+            future.result.side_effect = TimeoutError("no reply")
         delivered = MagicMock()
         delivered.result.return_value = None
         with patch("contrib.channel_telegram.time.sleep"), patch(
             "contrib.channel_telegram.asyncio.run_coroutine_threadsafe",
-            side_effect=[failed, failed, delivered],
+            side_effect=[*failed, delivered],
         ) as mock_rcts:
             ch.send(OutboundMessage(text="reply"))
         assert mock_rcts.call_count == 3
         assert ch._app.bot.send_message.call_count == 3
+        for future in failed:
+            future.cancel.assert_called_once_with()
 
     def test_each_attempt_builds_its_own_payload(self):
         """A retry cannot re-read a buffer the attempt before it consumed,
