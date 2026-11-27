@@ -1979,9 +1979,11 @@ class TestWeather:
         assert w.group_forecast({"city": {"timezone": 7200}, "list": entries}) == [
             ("2026-11-22 (Sunday)", {
                 "high": 20, "low": 10, "conditions": {"clouds": 1, "clear sky": 1}, "rain_prob": 0.4,
+                "precipitation": "rain",
             }),
             ("2026-11-23 (Monday)", {
                 "high": 21, "low": 11, "conditions": {"clear sky": 1, "rain": 1}, "rain_prob": 0.6,
+                "precipitation": "rain",
             }),
         ]
 
@@ -4879,6 +4881,35 @@ class TestWeatherSensor:
         item = json.loads(self._trigger(tmp_path).read_text())
         assert item["kind"] == "alert" and "80%" in item["text"]
 
+    def test_snow_slot_labels_the_alert_reading_and_forecast(self, monkeypatch, tmp_path):
+        """A snow slot labels its precipitation chance as snow in every output."""
+        from unittest.mock import patch
+        sensor = self._sensor(monkeypatch, tmp_path)
+        now = datetime(2026, 11, 22, 12, tzinfo=timezone.utc)
+        forecast = {"city": {"timezone": 0}, "list": [{
+            "dt": int((now + timedelta(hours=3)).timestamp()), "pop": 0.8,
+            "main": {"temp": -2},
+            "weather": [{"main": "Snow", "description": "light snow"}],
+        }]}
+        with (
+            patch.object(sensor, "datetime", wraps=datetime) as clock,
+            patch.object(sensor.weather, "resolve_target", return_value=(1.0, 2.0, "Testville")),
+            patch.object(sensor.weather, "get_current", return_value=_NULL_ISLAND),
+            patch.object(sensor.weather, "get_forecast", return_value=forecast),
+        ):
+            clock.now.return_value = now
+            assert sensor.main() == 0
+
+        trigger = json.loads(self._trigger(tmp_path).read_text())
+        assert trigger["text"] == (
+            "Snow likely within 3h: 80% chance of snow around 15:00 (light snow)"
+        )
+        reading = json.loads((tmp_path / "readings" / "weather.jsonl").read_text())
+        assert reading["data"]["rain_outlook"] == "80% chance of snow around 15:00 (light snow)"
+        assert sensor.weather.format_forecast(forecast, "Testville").splitlines()[1] == (
+            "  2026-11-22 (Sunday): -2--2C, light snow, snow 80%"
+        )
+
     @pytest.mark.parametrize("offset,wet", [
         (-10801, False), (-10800, True), (10800, True), (10801, False),
     ], ids=["past-slot-expired", "past-slot-boundary", "horizon-boundary", "beyond-horizon"])
@@ -4889,6 +4920,6 @@ class TestWeatherSensor:
         forecast = {"city": {"timezone": 0}, "list": [
             {"dt": int(now) + offset, "pop": 0.9, "weather": [{"description": "rain"}]},
         ]}
-        actual, phrase = sensor.rain_outlook(forecast, now, 3, 0.5)
+        actual, phrase, _ = sensor.rain_outlook(forecast, now, 3, 0.5)
         assert actual is wet
         assert ("90% chance of rain" in phrase) is wet

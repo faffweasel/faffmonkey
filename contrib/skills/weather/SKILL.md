@@ -19,7 +19,7 @@ For air quality questions, use the aqi skill, not this one.
 
 ```
 weather now [city]         current conditions (default city: config/location.json)
-weather forecast [city]    5 days, grouped by day with high/low, conditions, rain %
+weather forecast [city]    5 days, grouped by day with high/low, conditions, rain or snow %
 weather tomorrow [city]    tomorrow only
 weather advice [city]      current + next two days together
 ```

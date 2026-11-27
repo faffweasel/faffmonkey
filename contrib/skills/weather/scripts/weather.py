@@ -209,7 +209,7 @@ def format_current(data: dict, label: str) -> str:
 def group_forecast(data: dict) -> list[tuple[str, dict]]:
     """Group 3-hour forecast entries into per-day summaries.
 
-    Returns [(date_str, {high, low, conditions, rain_prob})] in date order.
+    Returns [(date_str, {high, low, conditions, rain_prob, precipitation})] in date order.
     """
     offset = data.get("city", {}).get("timezone", 0)
     days: dict[str, dict] = {}
@@ -220,7 +220,7 @@ def group_forecast(data: dict) -> list[tuple[str, dict]]:
         weather = (entry.get("weather") or [{}])[0]
         day = days.setdefault(key, {
             "high": float("-inf"), "low": float("inf"),
-            "conditions": {}, "rain_prob": 0.0,
+            "conditions": {}, "rain_prob": 0.0, "precipitation": "rain",
         })
         temp = main.get("temp")
         if temp is not None:
@@ -230,8 +230,9 @@ def group_forecast(data: dict) -> list[tuple[str, dict]]:
         if desc:
             day["conditions"][desc] = day["conditions"].get(desc, 0) + 1
         pop = entry.get("pop")
-        if pop is not None:
-            day["rain_prob"] = max(day["rain_prob"], float(pop))
+        if pop is not None and float(pop) > day["rain_prob"]:
+            day["rain_prob"] = float(pop)
+            day["precipitation"] = "snow" if weather.get("main") == "Snow" else "rain"
     return sorted(days.items())
 
 
@@ -249,9 +250,10 @@ def format_forecast(data: dict, label: str, limit_days: int | None = None,
     for date_str, day in grouped:
         conditions = max(day["conditions"], key=day["conditions"].get) \
             if day["conditions"] else "unknown"
-        rain = f", rain {int(day['rain_prob'] * 100)}%" if day["rain_prob"] > 0 else ""
+        chance = f", {day['precipitation']} {int(day['rain_prob'] * 100)}%" \
+            if day["rain_prob"] > 0 else ""
         lines.append(
-            f"  {date_str}: {day['low']:.0f}-{day['high']:.0f}C, {conditions}{rain}"
+            f"  {date_str}: {day['low']:.0f}-{day['high']:.0f}C, {conditions}{chance}"
         )
     lines.append(f"  {ATTRIBUTION}")
     return "\n".join(lines)

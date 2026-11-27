@@ -1,10 +1,10 @@
 """Sensor entry point: what a session "none" cron job runs.
 
-Appends the current conditions and the short-range rain outlook to
-workspace/readings/weather.jsonl, and drops a heartbeat trigger when rain
-becomes likely within the lookahead. The trigger fires on the dry-to-wet
-transition and re-arms once the outlook is dry again, so a showery day
-warns once per shower, not once per run.
+Appends the current conditions and the short-range precipitation outlook
+to workspace/readings/weather.jsonl, and drops a heartbeat trigger when
+precipitation becomes likely within the lookahead. The trigger fires on
+the dry-to-wet transition and re-arms once the outlook is dry again, so
+a showery day warns once per shower, not once per run.
 
 Config in skills-data/weather/config.json (all optional):
 
@@ -69,30 +69,32 @@ def write_trigger(workspace: Path, name: str, trigger: dict) -> None:
     (tray / f"{name}.json").write_text(json.dumps(trigger, indent=2) + "\n")
 
 
-def rain_outlook(forecast: dict, now_ts: float, lookahead_hours: int, threshold: float) -> tuple[bool, str]:
-    """Whether rain is likely within the lookahead, and a phrase saying so.
+def rain_outlook(forecast: dict, now_ts: float, lookahead_hours: int, threshold: float) -> tuple[bool, str, str]:
+    """Whether precipitation is likely, a phrase saying so, and its type.
 
     Forecast slots are three-hourly, so the slot that started before now
     still counts: it is the one describing the next hour or two.
     """
     offset = forecast.get("city", {}).get("timezone", 0)
     horizon = now_ts + lookahead_hours * 3600
-    best: tuple[float, int, str] | None = None
+    best: tuple[float, int, str, str] | None = None
     for entry in forecast.get("list", []):
         dt = int(entry.get("dt", 0))
         if dt < now_ts - FORECAST_STEP_SECONDS or dt > horizon:
             continue
         pop = float(entry.get("pop") or 0)
         if best is None or pop > best[0]:
-            best = (pop, dt, (entry.get("weather") or [{}])[0].get("description", ""))
+            conditions = (entry.get("weather") or [{}])[0]
+            precipitation = "snow" if conditions.get("main") == "Snow" else "rain"
+            best = (pop, dt, conditions.get("description", ""), precipitation)
     if best is None:
-        return False, "no forecast slots within the lookahead"
-    pop, dt, description = best
+        return False, "no forecast slots within the lookahead", "rain"
+    pop, dt, description, precipitation = best
     when = weather._local(dt, offset).strftime("%H:%M")
-    phrase = f"{int(pop * 100)}% chance of rain around {when}"
+    phrase = f"{int(pop * 100)}% chance of {precipitation} around {when}"
     if description:
         phrase += f" ({description})"
-    return pop >= threshold, phrase
+    return pop >= threshold, phrase, precipitation
 
 
 def main() -> int:
@@ -110,7 +112,7 @@ def main() -> int:
     main_block = current.get("main", {})
     conditions = (current.get("weather") or [{}])[0].get("description", "unknown")
     wind = current.get("wind", {})
-    wet, outlook = rain_outlook(forecast, now.timestamp(), lookahead, probability)
+    wet, outlook, precipitation = rain_outlook(forecast, now.timestamp(), lookahead, probability)
     place, observed = weather.observation(current)
     summary = (
         f"{conditions}, {main_block.get('temp', '?')}C feels {main_block.get('feels_like', '?')}C, "
@@ -145,7 +147,7 @@ def main() -> int:
             "at": now.isoformat(timespec="seconds"),
             "source": "weather",
             "kind": "alert",
-            "text": f"Rain likely within {lookahead}h: {outlook}",
+            "text": f"{precipitation.capitalize()} likely within {lookahead}h: {outlook}",
         })
         print(f"reading: {summary}; trigger written")
         return 0
