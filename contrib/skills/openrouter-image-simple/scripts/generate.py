@@ -6,7 +6,7 @@ Routes through OpenRouter for spend control via credit balance.
 Usage:
     python3 generate.py "prompt" output.png
     python3 generate.py "edit instructions" output.png --input original.png
-    python3 generate.py "prompt" output.png --model gemini-pro
+    python3 generate.py "prompt" output.png --model nano-banana-2
     python3 generate.py --check
 
 Requires OPENROUTER_API_KEY environment variable.
@@ -31,21 +31,10 @@ from openrouter_common import (
     post_chat,
 )
 
-_FALLBACK_ALIASES = {
-    "gemini": "google/gemini-2.5-flash-image",
-    "gemini-3.1": "google/gemini-3.1-flash-image-preview",
-    "gemini-pro": "google/gemini-3-pro-image-preview",
-    "sourceful": "sourceful/riverflow-v2-fast",
-    "sourceful-pro": "sourceful/riverflow-v2-pro",
-    "seedream": "bytedance-seed/seedream-4.5",
-    "flux": "sourceful/riverflow-v2-fast",
-}
-
-
 _config = load_config()
 _gen_cfg = _config.get("generation", {})
 DEFAULT_MODEL = _gen_cfg.get("model", "")
-ALIASES = _gen_cfg.get("aliases", _FALLBACK_ALIASES)
+ALIASES = _gen_cfg.get("aliases", {})
 API_URL = _config.get("apiUrl", DEFAULT_API_URL)
 MODELS_URL = "https://openrouter.ai/api/v1/models?output_modalities=image"
 

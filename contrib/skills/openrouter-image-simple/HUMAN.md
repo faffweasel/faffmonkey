@@ -60,7 +60,7 @@ Gemini 3.6 Flash for vision), and is the only config the scripts read
 after that. Edit it, not the seed: the seed is never consulted again,
 and changing anything in the installed skill directory only makes
 `faff update` report the skill as modified. No model id lives in code.
-Aliases let you say `--model gemini-pro` instead of full IDs.
+Aliases let you say `--model nano-banana-2` instead of full IDs.
 
 ## Output
 

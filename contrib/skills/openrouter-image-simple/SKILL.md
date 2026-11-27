@@ -19,7 +19,7 @@ timeout: 600
 generate --prompt "text"                                 text-to-image, saved to shared/media/openrouter/<date>-<time>.png
 generate --prompt "text" --output path.png               text-to-image to a path the user named
 generate --prompt "text" --input in.png                  image editing
-generate ... --model gemini-pro                         alias or full model ID
+generate ... --model nano-banana-2                      alias or full model ID
 generate --check                                        account and model diagnostics
 analyze image.png "Describe what you see"               vision analysis
 ```
