@@ -1,6 +1,7 @@
 """Offline tests for contrib skill scripts (no network)."""
 
 import json
+import re
 import shlex
 import shutil
 import subprocess
@@ -124,10 +125,27 @@ class TestSelfie:
         args = json.loads((tmp_path / "edit-args.json").read_text())
         output = Path(args["output"])
         assert output.parent == Path(selfie_env["WORKSPACE"]) / "shared" / "selfies"
-        datetime.strptime(output.name[:10], "%Y-%m-%d")
-        assert output.name[10:] == suffix
+        datetime.strptime(output.name[:17], "%Y-%m-%d-%H%M%S")
+        assert output.name[17:] == suffix
         assert output.read_bytes() == b"generated image"
         assert result.stdout.strip() == f"MEDIA: {output}"
+
+    def test_repeated_default_output_keeps_both_selfies(self, selfie_env):
+        """Repeated selfies of the same scene keep separate files under shared/selfies."""
+        first = _run("selfie", "selfie.py", ["--prompt", "at a desk"], selfie_env)
+        assert first.returncode == 0, first.stderr
+        first_path = Path(first.stdout.strip().removeprefix("MEDIA: "))
+
+        second = _run("selfie", "selfie.py", ["--prompt", "at a desk"], selfie_env)
+        assert second.returncode == 0, second.stderr
+        second_path = Path(second.stdout.strip().removeprefix("MEDIA: "))
+
+        assert first_path != second_path
+        assert first_path.parent == second_path.parent == (
+            Path(selfie_env["WORKSPACE"]) / "shared" / "selfies"
+        )
+        assert first_path.is_file()
+        assert second_path.is_file()
 
     @pytest.mark.parametrize("escape", ["absolute", "parent", "symlink", "symlink_directory"])
     @pytest.mark.parametrize("existing", [False, True])
@@ -359,7 +377,10 @@ class TestSelfie:
             args = json.loads((tmp_path / "edit-args.json").read_text())
             assert f"at a desk, {expression}. close-up, head and shoulders" in args["prompt"]
             assert "since morning" not in args["prompt"]
-            assert Path(args["output"]).name[10:] == suffix
+            assert re.fullmatch(
+                re.escape(suffix.removesuffix(".png")) + r"(?:-\d+)?\.png",
+                Path(args["output"]).name[17:],
+            )
             assert f"generating selfie (close-up, {expression})" in result.stderr
 
     @pytest.mark.parametrize("content,scene", [

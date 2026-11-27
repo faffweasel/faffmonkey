@@ -103,9 +103,9 @@ passes it on every selfie call so waking state does not enter dream images.
 
 ## Output
 
-Defaults to `workspace/shared/selfies/DATE-<slugified mood>-<slugified prompt>.png`
-when `--mood` is given, or `DATE-<slugified prompt>.png` otherwise, so channels
-can deliver it. Other skills (dreaming) pass explicit `--output` paths.
+Defaults to `workspace/shared/selfies/DATE-HHMMSS-<slugified mood>-<slugified prompt>.png`
+when `--mood` is given, or `DATE-HHMMSS-<slugified prompt>.png` otherwise, so
+channels can deliver it. Other skills (dreaming) pass explicit `--output` paths.
 NOW.md's mood does not enter the filename.
 All output paths must resolve inside the workspace, including symlink targets.
 Relative paths start at the workspace root; an outside path is refused before
