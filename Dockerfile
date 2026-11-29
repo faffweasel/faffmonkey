@@ -6,7 +6,16 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential \
     && rm -rf /var/lib/apt/lists/*
 
+WORKDIR /app
+COPY requirements.extra.txt* ./
+RUN mkdir -p /install \
+    && if [ -f requirements.extra.txt ]; then \
+        pip install --no-cache-dir --prefix=/install -r requirements.extra.txt; \
+    fi
+
 FROM python:3.14-slim@sha256:a7fb1e634c4a578f9e0bd6327f11a3cde11b7a9395f48e24360c0988bcc5c2bc
+
+COPY --from=builder /install/ /usr/local/
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends tzdata \
@@ -33,9 +42,6 @@ RUN chmod -R a+rX,go-w pyproject.toml src bin templates contrib \
     && chmod +x bin/faff && ln -s /app/bin/faff /usr/local/bin/faff
 
 COPY requirements.extra.txt* ./
-RUN if [ -f requirements.extra.txt ]; then \
-        pip install --no-cache-dir -r requirements.extra.txt; \
-    fi
 
 # Data root inside the container: compose mounts the host's FAFF_HOME
 # (default ~/.faffmonkey) at these paths.
