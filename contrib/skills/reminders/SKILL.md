@@ -1,6 +1,6 @@
 ---
 name: reminders
-description: Natural language reminders with timezone awareness, one-shot and recurring, delivered via cron. Use whenever the user says remind me, set a reminder, don't let me forget, or gives a task with a time attached.
+description: Natural language reminders with timezone awareness, one-shot and recurring, delivered via cron. Use whenever the user says remind me, set a reminder or don't let me forget. Scheduled work that has to check, fetch or decide something goes to cron-manager.
 metadata: '{"faffmonkey":{"requires":{"bins":["python3"]}}}'
 actions: remind, run
 ---

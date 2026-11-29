@@ -31,7 +31,7 @@ Add the cron job to `workspace/config/jobs.json`:
   "schedule": "0 8 * * 0",
   "session": "agent",
   "prompt": "Run the weekly-state-of-me skill: invoke its generate action, then follow skills/weekly-state-of-me/SKILL.md to fill the reflection.",
-  "deliver": { "mode": "announce", "channel": "telegram" },
+  "deliver": { "mode": "announce", "channel": "last" },
   "enabled": true
 }
 ```

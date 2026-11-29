@@ -51,7 +51,7 @@ by your 0-5 replies. Works for any language pair.
      "schedule": "0 8 * * *",
      "session": "agent",
      "prompt": "Run the word-daily skill's pick_word action and compose today's word message per skills/word-daily/SKILL.md.",
-     "deliver": { "mode": "announce", "channel": "telegram" },
+     "deliver": { "mode": "announce", "channel": "last" },
      "enabled": true
    }
    ```

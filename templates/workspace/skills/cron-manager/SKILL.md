@@ -1,12 +1,11 @@
 ---
 name: cron-manager
-description: Schedule, list, and manage recurring tasks, one-shot reminders and watches. Use when the user says 'every morning', 'remind me on Tuesday', 'check X daily', 'tell me if X goes above Y', or wants to automate any periodic task. Also use to list, change, disable, re-enable, or remove existing jobs, and to check whether a job has been running.
+description: Schedule, list, and manage recurring tasks, one-shot reminders and watches. Use when the user says 'every morning', 'remind me on Tuesday', 'check X daily', 'tell me if X goes above Y', or wants to automate any periodic task. When the reminders skill is installed, simple reminders go there. Also use to list, change, disable, re-enable, or remove existing jobs, and to check whether a job has been running.
+metadata: '{"faffmonkey":{"requires":{"bins":["python3"]}}}'
 actions: list, add, update, remove, disable, enable, history, status
 ---
 
 ## When to use
-
-Use when the user expresses scheduling intent: "every morning", "remind me on Tuesday", "check X daily", "run this weekly". Also use to list, change, disable, re-enable, or remove existing jobs, and `status` and `history` when the user asks whether a job fired, why nothing arrived, or what went wrong.
 
 Do not use for running jobs manually; the user runs `docker compose exec faffmonkey faff cron run <jobId>`.
 
@@ -20,7 +19,7 @@ each payload as one string without shell quoting; `input` is split with
 shell quoting rules, which can reject or strip apostrophes in prompts
 such as "today's word".
 
-**list**, show all jobs with id, schedule, session mode, enabled status, next fire time, and prompt/skill summary:
+**list**, show all jobs with id, schedule, session mode, enabled status, delivery channel, and prompt/skill summary:
 
 ```
 args: ["list"]
@@ -52,7 +51,7 @@ args: ["disable", "daily-summary"]
 args: ["enable", "daily-summary"]
 ```
 
-**history**, the last recorded runs of a job, newest first, with status, duration and the reason for any skip or error. Optional limit, default 10, max 50. Logs retain up to 14 days and at most 2,000 rows per job. No rows means no recorded runs, not proof the job never came due: older logs expire, and heartbeat ticks with nothing to wake for write no row. `skipped` rows name the cause (`outside-active-hours`, `heartbeat-disabled`). A `success` row does not prove a message was delivered; check the delivery settings and whether the job answered NO_REPLY:
+**history**, the last recorded runs of a job, newest first, with status, duration and the reason for any skip or error. Optional limit, default 10, max 50. Logs retain up to 14 days and at most 2,000 rows per job. No rows means no recorded runs, not proof the job never came due: older logs expire, and heartbeat ticks with nothing to wake for write no row. `skipped` rows name the cause. A `success` row does not prove a message was delivered; check the delivery settings and whether the job answered NO_REPLY:
 
 ```
 args: ["history", "heartbeat"]
@@ -131,19 +130,19 @@ args: ["update", "backup", "{\"on_failure\": {\"alert_after\": 1, \"remind_every
 Daily summary (agent session for live lookups, cheap model, announced):
 
 ```
-args: ["add", "{\"id\": \"daily-summary\", \"schedule\": \"0 7 * * *\", \"prompt\": \"Check AQI for Hanoi and summarise top posts on r/LocalLLaMA.\", \"session\": \"agent\", \"model\": \"cheap\", \"deliver\": {\"mode\": \"announce\", \"channel\": \"telegram\"}}"]
+args: ["add", "{\"id\": \"daily-summary\", \"schedule\": \"0 7 * * *\", \"prompt\": \"Check AQI for Hanoi and summarise top posts on r/LocalLLaMA.\", \"session\": \"agent\", \"model\": \"cheap\", \"deliver\": {\"mode\": \"announce\", \"channel\": \"last\"}}"]
 ```
 
 One-shot reminder (auto-deletes after success):
 
 ```
-args: ["add", "{\"id\": \"visa-reminder\", \"at\": \"2026-05-15 09:00\", \"prompt\": \"Remind me about the visa appointment tomorrow.\", \"session\": \"isolated\", \"deliver\": {\"mode\": \"announce\", \"channel\": \"telegram\"}}"]
+args: ["add", "{\"id\": \"visa-reminder\", \"at\": \"2026-05-15 09:00\", \"prompt\": \"Remind me about the visa appointment tomorrow.\", \"session\": \"isolated\", \"deliver\": {\"mode\": \"announce\", \"channel\": \"last\"}}"]
 ```
 
 Tool-capable job (agent session, invokes skills):
 
 ```
-args: ["add", "{\"id\": \"morning-weather\", \"schedule\": \"0 7 * * *\", \"prompt\": \"Run weather advice and fold anything notable into a short greeting.\", \"session\": \"agent\", \"model\": \"cheap\", \"deliver\": {\"mode\": \"announce\", \"channel\": \"telegram\"}}"]
+args: ["add", "{\"id\": \"morning-weather\", \"schedule\": \"0 7 * * *\", \"prompt\": \"Run weather advice and fold anything notable into a short greeting.\", \"session\": \"agent\", \"model\": \"cheap\", \"deliver\": {\"mode\": \"announce\", \"channel\": \"last\"}}"]
 ```
 
 Sensor (no LLM; the skill's `run` script records a reading and drops a heartbeat trigger when its rule fires; the heartbeat does the talking):

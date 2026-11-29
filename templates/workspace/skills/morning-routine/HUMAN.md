@@ -32,7 +32,7 @@ read data files. Example `workspace/config/jobs.json` entry:
   "prompt": "Invoke the morning-routine skill and follow its procedure.",
   "session": "agent",
   "model": "cheap",
-  "deliver": {"mode": "announce", "channel": "telegram"}
+  "deliver": {"mode": "announce", "channel": "last"}
 }
 ```
 
