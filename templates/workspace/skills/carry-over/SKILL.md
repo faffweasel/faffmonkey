@@ -1,16 +1,11 @@
 ---
 name: carry-over
 description: A shared to-do list between you and the user, carried across sessions. Use when: you think of something important but the current conversation is about something else, a cron job produces a finding worth surfacing, you want to remind the user about a follow-up, or you notice something worth mentioning next time. Items stay on the list until one of you marks them done. Do not use for things the user needs to know right now.
+metadata: '{"faffmonkey":{"requires":{"bins":["python3"]}}}'
 actions: add, list, get, done, clear
 ---
 
-## When to use
-
-- You have something the user should hear at the start of a future session: a follow-up reminder, an incomplete task note, a finding from this session
-- A cron job produced a result worth surfacing next time the user talks to you
-- Something is worth mentioning but the current conversation is about something else
-
-Do not use for information the user needs right now; just tell them directly. carry-over is agent-to-user messages for the next session. preconscious is agent-to-agent internal state. Memory files are persistent facts.
+carry-over is agent-to-user messages for the next session. preconscious is agent-to-agent internal state. Memory files are persistent facts.
 
 Queued items appear in your context at the start of every session, sorted by priority then age, and they stay there until someone marks them done. This is a shared to-do list, not an outbox: an item you mentioned once and nobody acted on is still outstanding, and it is still your job to remember it.
 

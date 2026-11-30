@@ -8,9 +8,9 @@ No setup required; installed and working by default.
 - The queue lives at `workspace/skills-data/carry-over/queue.json`.
 - `add` appends an item with status `pending`, a UTC timestamp, and a
   priority (`urgent`, `normal`, `curious`, `simmering`).
-- At session start, bootstrap reads pending items into the system prompt,
-  sorted by priority then age. `simmering` items auto-promote to `normal`
-  after 3 days.
+- Before every message, bootstrap reads pending items into the system
+  prompt, sorted by priority then age. `simmering` items auto-promote to
+  `normal` after 3 days.
 - Items stay pending until somebody marks them done. Nothing about the
   agent replying, or the session ending, removes an item.
 - Resolved items stay in queue.json with status `done` as a log; future
