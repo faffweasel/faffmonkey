@@ -29,7 +29,7 @@ The buffer holds at most **5 items** and is loaded into your system prompt at se
 Each item has two scores you choose when adding:
 
 - **C (Currency)**, how fresh, 1-5. Decays by 1 daily.
-- **I (Importance)**, how much it matters regardless of freshness, 1-5. Never changes.
+- **I (Importance)**, how much it matters regardless of freshness, 1-5. Does not decay.
 
 Effective score is C + I, used for ranking. Items are dropped when expired AND unimportant (C at 0, I at 2 or below), or displaced by a higher-scoring item when the buffer is full. High-I items (3+) survive many decay cycles; use I 4-5 only for genuine ongoing concerns, since they persist until displaced.
 
@@ -60,8 +60,10 @@ run
 drop_lowest
 ```
 
+To drop a particular item, add its exact description again with `1 1`; the next daily decay drops it.
+
 ## Limitations
 
 - Max 5 items; adding a 6th drops the lowest-scoring item, or refuses the new one if it scores lowest; the result says which.
 - An I:5 item at C:0 persists indefinitely until manually dropped or displaced. Intentional, but choose I honestly.
-- Not for durable facts (MEMORY.md), user reminders (carry-over), or scheduled checks (cron).
+- Not for scheduled checks; use cron-manager.
