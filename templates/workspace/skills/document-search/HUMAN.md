@@ -37,9 +37,10 @@ Supported formats: `.md`, `.txt`, `.csv`, `.xlsx`, `.pdf`.
   call. At least one whole passage is returned, even when it exceeds that
   setting. Parts stop earlier to keep the complete output below 2,000 lines
   and 50 KB in UTF-8. Invalid limits fall back to their defaults.
-- A file that cannot be read is not tried again until it changes. `index` lists
-  the first 50 files not read in full by path, with the reason, then `and N more`
-  if any remain.
+- A file over `max_file_mb`, or one that could not be opened, is tried again
+  each time the index updates. A file whose reading failed is not tried again
+  until it changes or the index is deleted. `index` lists the first 50 files
+  not read in full by path, with the reason, then `and N more` if any remain.
 - PDFs are read page by page with a standard-library reader, and results name
   the page. An encrypted PDF, one whose page list cannot be found, and one
   over a reading limit (more than 100,000 objects, forms nested more than 16
