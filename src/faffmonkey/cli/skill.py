@@ -77,13 +77,19 @@ def run_skill_install(workspace_dir: Path, name: str, force: bool = False) -> in
         print(f"Invalid skill name: {name!r}")
         return 1
 
-    src = _contrib_skills_dir() / name
+    builtin_dir = _find_project_root() / "templates" / "workspace" / "skills"
+    contrib_dir = _contrib_skills_dir()
+    src = builtin_dir / name
+    builtin = src.is_dir() and (src / "SKILL.md").is_file()
+    if not builtin:
+        src = contrib_dir / name
     if not src.is_dir() or not (src / "SKILL.md").is_file():
-        print(f"Skill not found in contrib/skills/: {name}")
-        contrib_dir = _contrib_skills_dir()
-        available = sorted(
-            p.parent.name for p in contrib_dir.glob("*/SKILL.md")
-        ) if contrib_dir.is_dir() else []
+        print(f"Skill not found in templates/workspace/skills/ or contrib/skills/: {name}")
+        available = sorted({
+            p.parent.name
+            for skills_dir in (builtin_dir, contrib_dir)
+            for p in skills_dir.glob("*/SKILL.md")
+        })
         if available:
             print(f"Available: {', '.join(available)}")
         return 1
@@ -105,7 +111,7 @@ def run_skill_install(workspace_dir: Path, name: str, force: bool = False) -> in
         entry = origin.get(name)
         if entry is None:
             print(
-                f"{dest} already exists and did not come from contrib. "
+                f"{dest} already exists and did not come from contrib or templates. "
                 f"Rename or remove it to resolve the collision."
             )
             return 1
@@ -121,13 +127,17 @@ def run_skill_install(workspace_dir: Path, name: str, force: bool = False) -> in
             return 1
     skills_dir.mkdir(parents=True, exist_ok=True)
     _replace_tree(src, dest)
-    print(f"  Installed contrib/skills/{name} -> {dest}")
+    if builtin:
+        from faffmonkey.cli.update import _builtin_origin_entry
 
-    origin[name] = {
-        "source": f"contrib/skills/{name}",
-        "copied_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "contrib_source_hash": _dir_hash(src),
-    }
+        origin[name] = _builtin_origin_entry(name, _dir_hash(src))
+    else:
+        origin[name] = {
+            "source": f"contrib/skills/{name}",
+            "copied_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "contrib_source_hash": _dir_hash(src),
+        }
+    print(f"  Installed {origin[name]['source']} -> {dest}")
     origin_path.write_text(json.dumps(origin, indent=2) + "\n")
 
     _print_setup_checklist(dest, workspace_dir)

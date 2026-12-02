@@ -403,7 +403,7 @@ class TestSyncBuiltinSkills:
         assert installed.read_bytes() == b"---\nname: sk\n---\ncustomised\n"
         out = capsys.readouterr().out
         assert "modified locally" in out
-        assert "delete workspace/skills/sk" in out
+        assert "(faff skill install sk --force resets it)" in out
 
     def test_modified_copy_silent_when_template_unchanged(self, tmp_path, capsys, monkeypatch):
         workspace, _skill_dir = self._setup(tmp_path, monkeypatch)

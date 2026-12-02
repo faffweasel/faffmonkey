@@ -277,8 +277,8 @@ def _sync_builtin_skills(template_skills: Path, workspace: Path, root: Path) -> 
             else:
                 print(
                     f"  !! skill {name}: no provenance and differs from the "
-                    f"current template (customised or stale; delete "
-                    f"workspace/skills/{name} to re-sync)"
+                    f"current template, customised or stale "
+                    f"(remove workspace/skills/{name}, then faff skill install {name})"
                 )
             continue
 
@@ -293,7 +293,7 @@ def _sync_builtin_skills(template_skills: Path, workspace: Path, root: Path) -> 
         elif template_hash != recorded_hash:
             print(
                 f"  !! skill {name}: modified locally and the template has "
-                f"changed (delete workspace/skills/{name} to re-sync)"
+                f"changed (faff skill install {name} --force resets it)"
             )
 
     if origin_changed:

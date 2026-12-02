@@ -71,7 +71,7 @@ never delivers to `faff chat`.
 | `faff cron list` | container | Jobs with next fire time |
 | `faff cron run <id>` | container | Run a job now and print its output. Never delivers to a channel |
 | `faff cron history <id>` | container | Last 20 runs with status and duration; `rollover` for nightly rollover; the log keeps 14 days |
-| `faff skill install <name>` / `faff skill list` | container | Optional skills from `contrib/skills/` ([skills.md](skills.md#contrib-skills)); install from the host after a pull |
+| `faff skill install <name>` / `faff skill list` | container | Optional skills from `contrib/skills/` ([skills.md](skills.md#contrib-skills)), and built-ins to reset one; install from the host after a pull |
 | `faff export [--session ID] [--format json\|openai] [--output FILE]` | container | Conversation history as JSON, including compacted messages; without `--session`, your main conversation |
 | `faff export --list` | container | Every session with channel, active or retired status, first and last message times, and message count; ends with the retention period |
 | `faff backup` | container | Tarball of the whole data root into `$FAFF_HOME/backups/` |

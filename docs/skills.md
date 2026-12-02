@@ -38,13 +38,10 @@ These ship in `templates/workspace/skills/` and are installed by `faff init`.
 - **Modified locally**: left unchanged. If the template has also changed, update prints a warning.
 - **No install record and differs from the template**: left alone and reported.
 
-To reset a built-in to its template version, discarding your edits, delete its directory and run update:
+To reset a built-in to its template version, discarding your edits:
 
 ```bash
-rm -rf ~/.faffmonkey/workspace/skills/memory-search
-docker compose stop
-./bin/faff update
-docker compose up -d
+docker compose exec faffmonkey faff skill install memory-search --force
 ```
 
 ## Contrib skills

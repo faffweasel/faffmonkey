@@ -9,7 +9,7 @@ from faffmonkey.cli.skill import (
     run_skill_install,
     run_skill_list,
 )
-from faffmonkey.cli.update import _check_skill_staleness
+from faffmonkey.cli.update import _check_skill_staleness, _sync_builtin_skills
 
 
 @pytest.fixture
@@ -23,6 +23,11 @@ def project_root(tmp_path: Path) -> Path:
     )
     (weather / "HUMAN.md").write_text("# Weather setup\n")
     (weather / "scripts" / "weather.py").write_text("print('rain')\n")
+    builtin = root / "templates" / "workspace" / "skills" / "memory-search"
+    builtin.mkdir(parents=True)
+    (builtin / "SKILL.md").write_text(
+        "---\nname: memory-search\ndescription: Search memory\n---\nbody\n"
+    )
     return root
 
 
@@ -140,6 +145,17 @@ class TestSkillInstall:
 
         assert _install(project_root, workspace, "weather", force=True) == 0
         assert deployed.read_text() == "print('rain')\n"
+
+    def test_builtin_install_is_updated_when_template_changes(self, project_root, workspace):
+        """A built-in installed by name follows template updates like an init install."""
+        assert _install(project_root, workspace, "memory-search") == 0
+        template = project_root / "templates/workspace/skills/memory-search/SKILL.md"
+        updated = "---\nname: memory-search\ndescription: Search memory\n---\nv2\n"
+        template.write_text(updated)
+
+        _sync_builtin_skills(project_root / "templates/workspace/skills", workspace, workspace.parent)
+
+        assert (workspace / "skills/memory-search/SKILL.md").read_text() == updated
 
     def test_refuses_symlinked_source(self, project_root, workspace, tmp_path):
         src = project_root / "contrib" / "skills" / "weather"
@@ -273,21 +289,23 @@ class TestInstallRecovery:
         assert not (workspace / "skills" / "weather.new").exists()
         assert not (workspace / "skills" / "weather.old").exists()
 
-    def test_builtin_provenance_key_is_honoured(self, project_root, workspace, capsys):
-        assert _install(project_root, workspace, "weather") == 0
+    def test_edited_builtin_requires_force_to_reset(self, project_root, workspace, capsys):
+        """Resetting an edited built-in requires force and restores its template."""
+        _sync_builtin_skills(project_root / "templates/workspace/skills", workspace, workspace.parent)
         origin_path = workspace / "skills" / ".origin.json"
-        origin = json.loads(origin_path.read_text())
-        entry = origin["weather"]
-        entry["source"] = "templates/workspace/skills/weather"
-        entry["source_hash"] = entry.pop("contrib_source_hash")
-        origin_path.write_text(json.dumps(origin))
-        deployed = workspace / "skills" / "weather" / "SKILL.md"
+        origin_before = origin_path.read_bytes()
+        deployed = workspace / "skills" / "memory-search" / "SKILL.md"
         deployed.write_text("# locally edited")
         capsys.readouterr()
 
-        assert _install(project_root, workspace, "weather") == 1
+        assert _install(project_root, workspace, "memory-search") == 1
         assert "--force" in capsys.readouterr().out
         assert deployed.read_text() == "# locally edited"
+        assert origin_path.read_bytes() == origin_before
+
+        assert _install(project_root, workspace, "memory-search", force=True) == 0
+        template = project_root / "templates/workspace/skills/memory-search/SKILL.md"
+        assert deployed.read_bytes() == template.read_bytes()
 
 
 class TestInstallSetupChecklist:
