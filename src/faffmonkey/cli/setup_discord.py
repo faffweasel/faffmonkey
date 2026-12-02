@@ -9,7 +9,6 @@ from faffmonkey.cli.setup_provider import (
     _append_env_var,
     _read_input,
     _sanitise_display,
-    ensure_default_jobs,
     install_extension,
     merge_config,
 )
@@ -108,7 +107,6 @@ def run_setup_discord(
         "group_policy": "mention",
     }, subkey="discord")
     print(f"  Config updated: {config_path}")
-    ensure_default_jobs(base_dir / "workspace")
 
     print()
     print("To invite the bot to your server:")

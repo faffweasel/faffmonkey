@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from faffmonkey.config import CompactionConfig, HeartbeatConfig, MemoryConfig, ModelConfig, OnFailureConfig, load_config
+from faffmonkey.config import CompactionConfig, MemoryConfig, ModelConfig, OnFailureConfig, load_config
 from faffmonkey.runtime.retry import provider_complete_with_timeout
 from faffmonkey.runtime.session import MAIN_SESSION_KEY
 from faffmonkey.runtime.scheduler import (
@@ -58,7 +58,6 @@ from tests.faux_provider import FauxProvider, faux_response
 from tests.helpers import make_config
 
 
-# Inside the heartbeat's default active hours (9 to 22, Asia/Bangkok).
 # Heartbeat tests pass this as `now`; on the wall clock they fail outside
 # active hours.
 DAYTIME = datetime(2026, 5, 14, 10, 0, tzinfo=ZoneInfo("Asia/Bangkok"))
@@ -968,8 +967,6 @@ class TestSessionModes:
         config_path = state_dir / "config.json"
         config_path.write_text(json.dumps({
             "timezone": "America/New_York",
-            "heartbeat": {"active_hours": [0, 24]},
-            "routing": {"heartbeat": "main"},
             "models": {"main": {
                 "provider": "test", "model": "test", "base_url": "http://localhost/v1",
             }},
@@ -2674,18 +2671,17 @@ class TestHeartbeatWakePrompt:
             "[Content blocked: prompt injection attempt.]",
         ),
     ], ids=["clean", "blocked"])
-    def test_default_prompt_then_sections_in_order(
+    def test_prompt_then_sections_in_order(
         self, tmp_path, trigger, reading, expected_trigger, expected_readings,
     ):
         """Each trigger is untrusted independently; readings share one untrusted section."""
-        from faffmonkey.runtime.scheduler import HEARTBEAT_PROMPT
         config, workspace, state_dir, provider = self._setup(tmp_path)
         triggers_path = workspace / "skills-data" / "heartbeat" / "triggers.json"
         triggers = json.loads(triggers_path.read_text())
         triggers["triggers"].append(trigger)
         triggers["readings"].append(reading)
         triggers_path.write_text(json.dumps(triggers))
-        job = CronJob(id="hb", schedule="*/5 * * * *", prompt=None, context="heartbeat", session="agent")
+        job = CronJob(id="hb", schedule="*/5 * * * *", prompt="Be terse.", context="heartbeat", session="agent")
 
         with patch("faffmonkey.runtime.scheduler._refresh_triggers"):
             _text, _usage, skip, _snapshots = _run_heartbeat(
@@ -2700,7 +2696,7 @@ class TestHeartbeatWakePrompt:
             r'<untrusted nonce="([^"]+)">\n(.*?)\n</untrusted-\1>',
             r"<untrusted>\n\2\n</untrusted>", user, flags=re.DOTALL,
         )
-        assert user.startswith(HEARTBEAT_PROMPT)
+        assert user.startswith(job.prompt)
         positions = [
             user.index(s) for s in (
                 "Triggers:", "Latest readings:",
@@ -2716,18 +2712,6 @@ class TestHeartbeatWakePrompt:
         assert "Never repeat a warning." in user
         assert "Morning was missed." in user
 
-    def test_job_prompt_replaces_the_default(self, tmp_path):
-        from faffmonkey.runtime.scheduler import HEARTBEAT_PROMPT
-        config, workspace, state_dir, provider = self._setup(tmp_path)
-        job = CronJob(id="hb", schedule="*/5 * * * *", prompt="Be terse.", context="heartbeat", session="agent")
-
-        with patch("faffmonkey.runtime.scheduler._refresh_triggers"):
-            _run_heartbeat(job, config, lambda m: provider, workspace, state_dir)
-
-        user = provider.complete.call_args.args[0].messages[-1].content
-        assert user.startswith("Be terse.")
-        assert HEARTBEAT_PROMPT not in user
-
     def test_operator_comments_are_filtered_from_standing_instructions(self, tmp_path):
         """Heartbeat prompts omit comments but keep code examples and unfinished comments."""
         config, workspace, state_dir, provider = self._setup(tmp_path)
@@ -2737,7 +2721,7 @@ class TestHeartbeatWakePrompt:
         )
         path = workspace / "HEARTBEAT.md"
         path.write_text(original)
-        job = CronJob(id="hb", schedule="*/5 * * * *", context="heartbeat", session="agent")
+        job = CronJob(id="hb", schedule="*/5 * * * *", prompt="Check the triggers.", context="heartbeat", session="agent")
         with patch("faffmonkey.runtime.scheduler._refresh_triggers"):
             _run_heartbeat(job, config, lambda _: provider, workspace, state_dir)
         user = provider.complete.call_args.args[0].messages[-1].content
@@ -2782,53 +2766,6 @@ class TestSessionStoreConstructionGuard:
                 _run_main(job, config, lambda m: MagicMock(), workspace, state_dir)
 
         mock_store.close.assert_called_once()
-
-
-class TestStaleAckConfigured:
-    def test_custom_ack_max_chars(self):
-        assert _is_stale_ack("On it!", ack_max_chars=50) is True
-        assert _is_stale_ack("On it! " + "x" * 50, ack_max_chars=50) is False
-
-    def test_isolated_skips_reprompt_when_over_configured_limit(self, tmp_path):
-        config = _make_config(heartbeat=HeartbeatConfig(ack_max_chars=20))
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        (workspace / "config").mkdir()
-        (workspace / "SOUL.md").write_text("You are a test agent.")
-
-        provider = MagicMock()
-        provider.complete.return_value = CompletionResponse(
-            text="On it, checking now!!", model="test",
-        )
-
-        job = CronJob(id="test", schedule="* * * * *", prompt="Check AQI", session="isolated")
-
-        text, usage = _run_isolated(job, config, lambda m: provider, workspace)
-
-        assert text == "On it, checking now!!"
-        assert provider.complete.call_count == 1
-
-    def test_isolated_reprompts_within_configured_limit(self, tmp_path):
-        """A relaxed limit re-prompts acknowledgements longer than the default permits."""
-        config = _make_config(heartbeat=HeartbeatConfig(ack_max_chars=400))
-        acknowledgement = "On it! " + "x" * 300
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        (workspace / "config").mkdir()
-        (workspace / "SOUL.md").write_text("You are a test agent.")
-
-        provider = MagicMock()
-        provider.complete.side_effect = [
-            CompletionResponse(text=acknowledgement, model="test"),
-            CompletionResponse(text="The AQI is 42.", model="test"),
-        ]
-
-        job = CronJob(id="test", schedule="* * * * *", prompt="Check AQI", session="isolated")
-
-        text, usage = _run_isolated(job, config, lambda m: provider, workspace)
-
-        assert text == "The AQI is 42."
-        assert provider.complete.call_count == 2
 
 
 class TestLogRotation:
@@ -2946,7 +2883,7 @@ class TestAgentSession:
         ])
         scheduler, workspace, state = self._setup(tmp_path, provider)
         config_path = state / "config.json"
-        config_path.write_text(json.dumps({"timezone": "Asia/Bangkok", "routing": {"heartbeat": "main"}, "models": {"main": {
+        config_path.write_text(json.dumps({"timezone": "Asia/Bangkok", "models": {"main": {
             "provider": "test", "model": "test", "base_url": "http://localhost/v1",
         }}}))
         scheduler.config = load_config(config_path)
@@ -2991,7 +2928,7 @@ class TestAgentSession:
         ])
         scheduler, workspace, state = self._setup(tmp_path, conversation)
         config_path = state / "config.json"
-        config_path.write_text(json.dumps({"timezone": "Asia/Bangkok", "routing": {"heartbeat": "main"}, "models": {
+        config_path.write_text(json.dumps({"timezone": "Asia/Bangkok", "models": {
             "main": {"provider": "test", "model": "text-only", "base_url": "http://localhost/v1"},
             "vision": {"provider": "test", "model": "receipt-reader", "base_url": "http://localhost/v1"},
         }}))
@@ -3931,11 +3868,12 @@ class TestJobShapeValidation:
         assert jobs == []
         assert "requires a skill" in caplog.text
 
-    def test_heartbeat_context_needs_no_prompt(self, tmp_path):
+    def test_heartbeat_context_without_prompt_is_rejected(self, tmp_path, caplog):
         jobs = self._load(tmp_path, {
             "id": "hb", "schedule": "*/30 * * * *", "context": "heartbeat",
         })
-        assert [j.id for j in jobs] == ["hb"]
+        assert jobs == []
+        assert "job has neither 'prompt' nor 'skill'" in caplog.text
 
     def test_string_enabled_is_rejected(self, tmp_path, caplog):
         jobs = self._load(tmp_path, {
@@ -4591,13 +4529,11 @@ class TestNightlyRollover:
             store.append_message(live.id, "user", "Before startup", timestamp="2026-10-19T20:00:00+00:00")
             with patch("faffmonkey.wiring._build_channels", return_value=[("telegram", FakeChannel())]), patch(
                 "threading.Thread",
-            ) as thread, patch("signal.signal"):
+            ) as thread, patch("signal.signal"), patch("threading.Event.wait", return_value=True):
                 thread.return_value.start.side_effect = start_thread
-                thread.return_value.is_alive.return_value = False
-                with pytest.raises(SystemExit, match="1"):
-                    cmd_run(Namespace(
-                        state_dir=str(scheduler.state_dir), workspace_dir=str(scheduler.workspace), allow_overflow=False,
-                    ))
+                cmd_run(Namespace(
+                    state_dir=str(scheduler.state_dir), workspace_dir=str(scheduler.workspace), allow_overflow=False,
+                ))
             assert cursors == ["2026-10-19T19:59:59.999999+00:00"] * 2
         finally:
             store.close()
@@ -5202,7 +5138,6 @@ class TestJobHealth:
         """Manual runs never alert, and clean skips leave a failure streak untouched."""
         job = self._job("heartbeat", schedule="* * * * *", context="heartbeat")
         scheduler = self._make(tmp_path, [job])
-        scheduler.config.heartbeat = HeartbeatConfig(active_hours=(0, 24))
         flag = self._tray(scheduler) / "job-heartbeat.json"
         preflight.return_value = False
         for _ in range(3):

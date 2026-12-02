@@ -37,16 +37,15 @@ To apply a change:
 | A pip requirement ([extensions.md](extensions.md#writing-your-own)) | `docker compose stop`, `./bin/faff update`, `docker compose build`, `docker compose up -d` |
 
 `faff run` is what the container runs: every enabled channel and the
-cron scheduler in one process. It exits when no channel can be loaded
-or when any channel stops, and compose restarts it. A channel that
-cannot be loaded beside a working one leaves the agent running, with a
-warning in the log. A channel that stops, such as Telegram after its
-token is revoked, is named in the log before the exit. To find the
-cause, run
-`docker compose logs --tail=30 faffmonkey`; for more, run
-`docker compose stop`, then
-`docker compose run --rm faffmonkey faff doctor`, fix the problem, and
-run `docker compose up -d`. With no channel at all, chat with
+cron scheduler in one process. It keeps running with no channel. A
+channel that fails to start or stops, such as Telegram when the
+network is not up at boot, is started again after 10 seconds, then
+after a wait that doubles each time up to 5 minutes. A channel that
+cannot be loaded, such as one with no token set, is not tried again
+until the container restarts. `docker compose exec faffmonkey faff
+status` shows whether each channel is up, and `docker compose logs
+--tail=30 faffmonkey` shows why one is not. Fix the problem and apply
+it as the table above says. With no channel at all, chat with
 `docker compose run --rm faffmonkey faff chat`
 ([Terminal only](installation.md#terminal-only)).
 
@@ -67,7 +66,7 @@ never delivers to `faff chat`.
 | `faff setup telegram\|discord\|search\|voice` | host | Install a contrib extension and write its config |
 | `faff chat` | container | Interactive terminal session |
 | `faff run` | container | Channels plus scheduler; what the container runs |
-| `faff status` | container | Model slots, last heartbeat, last ten cron runs |
+| `faff status` | container | Model slots, channels, last heartbeat, last ten cron runs |
 | `faff doctor` | container | Check everything; exits non-zero on a red |
 | `faff cron list` | container | Jobs with next fire time |
 | `faff cron run <id>` | container | Run a job now and print its output. Never delivers to a channel |
@@ -194,17 +193,17 @@ without a restart.
 | `on_failure` | no | `alert_after` and `remind_every_hours` for this job ([on_failure](configuration.md#on_failure)); a key left out takes the agent default |
 | `context` | no | `"heartbeat"` for the heartbeat job |
 
-The first channel wizard creates three jobs, the day's skeleton:
+`faff init` creates three jobs, the day's skeleton:
 
 | Job | When | What |
 |---|---|---|
-| `heartbeat` | every 5 min | Runs the watchdog; wakes the agent only when a sensor or health check dropped a trigger (below) |
+| `heartbeat` | every 5 min, in the hours you give `faff init` | Runs the watchdog; wakes the agent only when a sensor or health check dropped a trigger (below) |
 | `morning` | 07:05 | Runs the morning-routine skill: carry-over, preconscious buffer, overnight skill output, a greeting |
 | `preconscious-decay` | 06:01 | Runs the preconscious skill's decay script with no model call, so the top-of-mind buffer fades as designed; delivers nothing |
 
 Heartbeat and morning announce to `last`. Preconscious decay is silent.
-Edit or remove these jobs like any other job. The channel wizards add
-missing defaults and leave existing jobs unchanged.
+Edit or remove these jobs like any other job. `faff init` writes them
+only when `workspace/config/jobs.json` does not exist.
 
 Three ways to manage jobs: ask the agent (it uses the cron-manager
 skill: `list`, `add`, `update`, `remove`, `enable`, `disable`,
@@ -234,7 +233,7 @@ Behaviour worth knowing:
 - Failure alerts, reminders and recovery messages follow
   [on_failure](configuration.md#on_failure). They, missed scheduled
   fires beyond eleven minutes, and rejected jobs reach you through the
-  heartbeat while it is enabled and within active hours.
+  heartbeat on its next tick.
 - A restart replays at most the last eleven minutes of missed
   scheduled fires. A one-shot whose time passed while `faff run` was
   down runs on the first tick after the restart.
@@ -243,10 +242,11 @@ Behaviour worth knowing:
   It cannot run the built-in rollover. Nightly rollover's runs appear
   under `faff cron history rollover` and in `faff status`; its schedule
   comes from `memory.rollover_at`, not jobs.json.
-- A job can only deliver to a channel that `faff run` started. An
-  `announce` job pointing at a channel that is not running logs an
+- A job can only deliver to a channel that `faff run` loaded. An
+  `announce` job pointing at a channel that is not loaded logs an
   error and its output goes nowhere; a one-shot is deleted with an
-  error.
+  error. A delivery to a channel that is down fails as any send
+  does, and is resent as above.
 
 ## Heartbeat
 
@@ -255,28 +255,28 @@ The heartbeat is one cron job (`id: heartbeat`, every five minutes,
 nothing is happening: a script decides whether to wake the agent, and
 the agent decides what to say.
 
+The hours in its schedule are when it may message you; `faff init`
+asks for them. To change them, or to pause it, ask the agent or edit
+the job.
+
 What happens on a tick, in order:
 
-1. Skipped if `heartbeat.enabled` is false or the hour is outside
-   [`heartbeat.active_hours`](configuration.md#heartbeat). Recorded as
-   `skipped` with the reason.
-2. The watchdog script runs (no model call). It raises a missed
+1. The watchdog script runs (no model call). It raises a missed
    morning, once a day, when the morning routine has not run by 08:00
    (`morning_deadline_hour` in
    `workspace/skills-data/heartbeat/config.json`), then collects every
    trigger a sensor has dropped in
    `workspace/skills-data/heartbeat/triggers.d/` and the latest line of
    every `workspace/readings/*.jsonl`.
-3. No triggers: the tick ends unrecorded, so `faff cron history
+2. No triggers: the tick ends unrecorded, so `faff cron history
    heartbeat` lists only wakes, skips and errors; `faff status` shows
    the last tick.
-4. Triggers: one agent turn with tools, using the
-   [heartbeat model selection](configuration.md#routing). It is given
-   the triggers, the readings,
-   `workspace/HEARTBEAT.md` as standing instructions, and what the
-   heartbeat sent in the last two days, and replies with one message,
-   delivered to the job's `deliver.channel`, or `NO_REPLY`. The triggers
-   it saw are then deleted.
+3. Triggers: one agent turn with tools, on the job's `model`, else
+   `routing.cron_default`. It is given the job's `prompt`, the triggers,
+   the readings, `workspace/HEARTBEAT.md` as standing instructions, and
+   what the heartbeat sent in the last two days, and replies with one
+   message, delivered to the job's `deliver.channel`, or `NO_REPLY`. The
+   triggers it saw are then deleted.
 
 `HEARTBEAT.md` is where your preferences go, in plain English: when to
 speak, when to stay quiet, "don't warn me about rain at night". It is
@@ -299,26 +299,17 @@ on time, and each one also drops a trigger, so the next wake can add
 "rain by four, take the bike tomorrow" when the readings argue with what
 you planned.
 
-For a look-around with no sensor involved, ask the agent to add a job
-like this one, which wakes it three times a day:
-
-```json
-{"id": "look-around", "schedule": "0 7,13,19 * * *",
- "prompt": "Invoke the heartbeat skill's poke action with no arguments and reply NO_REPLY.",
- "session": "agent", "model": "cheap", "deliver": {"mode": "none"}}
-```
-
 ### When the heartbeat never messages you
 
-- **No sensors and no pokes.** Nothing wakes it. Set up a sensor job or
-  a scheduled poke.
-- **Wrong channel.** A wizard-created job delivers to `last`, the
+- **No triggers.** It wakes only when something has dropped a trigger.
+  To watch something, set up a sensor job.
+- **Wrong channel.** A job `faff init` created delivers to `last`, the
   channel you most recently sent a direct message on; a job that names
   a channel delivers there. `/skill cron-manager list` shows where each
   job delivers; to change it, ask the agent, for example to deliver the
   heartbeat to `telegram`, or edit `jobs.json`.
-- **Outside active hours.** `faff cron history heartbeat` shows
-  `skipped outside-active-hours`.
+- **Outside its hours.** The heartbeat job's `schedule` does not run at
+  this hour.
 - **The wake said NO_REPLY.** `docker compose logs faffmonkey` has a
   `heartbeat answered` line for each wake: `NO_REPLY`, or the length of
   what it sent.

@@ -55,7 +55,7 @@ class TestSetupTelegramRun:
     @patch("faffmonkey.cli.setup_telegram.getpass.getpass", return_value="token123")
     @patch("builtins.input")
     @patch("faffmonkey.cli.setup_provider._find_project_root")
-    def test_adds_the_heartbeat_job_for_telegram(
+    def test_installs_extension_and_records_provenance(
         self,
         mock_root: MagicMock,
         mock_input: MagicMock,
@@ -74,9 +74,6 @@ class TestSetupTelegramRun:
         (state_dir / "config.json").write_text(json.dumps(
             {"models": {"main": {"provider": "t", "model": "m", "base_url": "http://x"}}}
         ))
-        workspace_config = base_dir / "workspace" / "config"
-        workspace_config.mkdir(parents=True)
-        (workspace_config / "jobs.json").write_text("[]\n")
         requirements_path = base_dir / "requirements.extra.txt"
         requirements_path.write_text("somepkg==1")
         mock_input.side_effect = ["", "111222333"]
@@ -87,10 +84,6 @@ class TestSetupTelegramRun:
         assert requirements_path.read_text() == "somepkg==1\npython-telegram-bot>=21,<22\n"
         origin = json.loads((base_dir / "extensions" / ".origin.json").read_text())
         assert origin["channel_telegram.py"]["source"] == "contrib/channel_telegram.py"
-        jobs = json.loads((base_dir / "workspace" / "config" / "jobs.json").read_text())
-        assert [j["id"] for j in jobs] == ["heartbeat", "morning", "preconscious-decay"]
-        assert jobs[0]["context"] == "heartbeat"
-        assert jobs[0]["deliver"] == {"mode": "announce", "channel": "last"}
 
 
 class TestSetupTelegramDispatcher:

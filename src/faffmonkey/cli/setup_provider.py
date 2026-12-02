@@ -20,9 +20,7 @@ from faffmonkey.config import (
     validate_base_url,
     write_json_object,
 )
-from faffmonkey.runtime.scheduler import HEARTBEAT_PROMPT, LAST_CHANNEL
 from faffmonkey.runtime.redaction import redact
-from faffmonkey.runtime.tools import _safe_write_text
 from faffmonkey.seams.provider_openai_compat import OpenAICompatProvider
 from faffmonkey.types import (
     AuthError,
@@ -336,95 +334,6 @@ def _append_env_var(env_path: Path, key: str, value: str) -> None:
         except OSError:
             pass
         raise
-
-
-# Every five minutes because a quiet tick costs nothing (the watchdog is a
-# script) and the wake has to be prompt enough to comment on a reminder
-# that just went out.
-HEARTBEAT_JOB = {
-    "id": "heartbeat",
-    "schedule": "*/5 * * * *",
-    "prompt": HEARTBEAT_PROMPT,
-    "context": "heartbeat",
-    "session": "agent",
-    "model": "cheap",
-    "deliver": {"mode": "announce", "channel": LAST_CHANNEL},
-}
-
-MORNING_JOB = {
-    "id": "morning",
-    "schedule": "5 7 * * *",
-    "prompt": "Invoke the morning-routine skill and follow its procedure.",
-    "session": "agent",
-    "model": "cheap",
-    "deliver": {"mode": "announce", "channel": LAST_CHANNEL},
-}
-
-# The preconscious buffer decays only by a daily run of its decay script,
-# so this wizard creates the job. No LLM, no delivery: its product is the
-# updated buffer. 06:01 keeps the buffer fresh for the 07:05 morning
-# routine.
-PRECONSCIOUS_DECAY_JOB = {
-    "id": "preconscious-decay",
-    "schedule": "1 6 * * *",
-    "skill": "preconscious",
-    "session": "none",
-    "deliver": {"mode": "none"},
-}
-
-DEFAULT_JOBS = (HEARTBEAT_JOB, MORNING_JOB, PRECONSCIOUS_DECAY_JOB)
-
-
-def _has_job(jobs: list, default: dict) -> dict | None:
-    for job in jobs:
-        if not isinstance(job, dict):
-            continue
-        if job.get("id") == default["id"]:
-            return job
-        if default["id"] == "heartbeat" and job.get("context") == "heartbeat":
-            return job
-    return None
-
-
-def ensure_default_jobs(workspace: Path) -> None:
-    """Add the daily skeleton (heartbeat, morning, preconscious decay) where missing.
-
-    init cannot create the heartbeat and morning jobs: they deliver to a
-    channel and the first channel wizard is the first time one exists.
-    Both deliver to "last", the channel the user most recently spoke on,
-    so a second wizard run or a second channel changes nothing and never
-    adds a duplicate. A job the
-    operator has written with the same id, or any heartbeat job, is left
-    exactly as it is.
-    """
-    jobs_path = workspace / "config" / "jobs.json"
-    jobs: list = []
-    if jobs_path.exists():
-        try:
-            jobs = json.loads(jobs_path.read_text())
-        except (json.JSONDecodeError, OSError) as e:
-            print(f"  Not adding default jobs: {jobs_path} is unreadable ({e})")
-            return
-        if not isinstance(jobs, list):
-            print(f"  Not adding default jobs: {jobs_path} is not a JSON array")
-            return
-    added: list[str] = []
-    for default in DEFAULT_JOBS:
-        existing = _has_job(jobs, default)
-        if existing is not None:
-            print(f"  Job {existing.get('id')!r} already present, left as is")
-            continue
-        jobs.append(dict(default))
-        added.append(default["id"])
-    if not added:
-        return
-    jobs_path.parent.mkdir(parents=True, exist_ok=True)
-    _safe_write_text(jobs_path, json.dumps(jobs, indent=2) + "\n")
-    print(
-        f"  Added to {jobs_path}: {', '.join(added)} (heartbeat every five minutes, morning "
-        f"07:05, preconscious decay 06:01; announcements go "
-        f"to the channel you last used)"
-    )
 
 
 def merge_config(

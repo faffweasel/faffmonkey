@@ -65,12 +65,12 @@ docker compose run --rm faffmonkey faff setup provider
 so type a city or zone name), the heartbeat's active hours, names,
 role, one thing to remember and your city; Enter skips a question.
 
-Re-running init offers the configured values as defaults and asks only
-for identity files that are missing. It keeps every existing file,
-except that built-in skills you have not changed are updated,
-`state/config.json` gets the timezone and active hours you answer, and
-an unreadable `config.json` is kept as `config.json.corrupt` and
-replaced.
+Re-running init offers the configured timezone as the default, and
+asks only for identity files that are missing and, when
+`workspace/config/jobs.json` is missing, the heartbeat's hours. It keeps
+every existing file, except that built-in skills you have not changed
+are updated, `state/config.json` gets the timezone you answer, and an
+unreadable `config.json` is kept as `config.json.corrupt` and replaced.
 
 `faff setup provider` walks through LLM provider configuration and
 writes the `main`, `cheap` and `vision` model slots
@@ -83,12 +83,11 @@ docker compose run --rm faffmonkey faff chat
 ```
 
 The same agent and conversation as the channels, in your terminal.
-Cron, the heartbeat and nightly rollover run only under `faff run`,
-which needs a channel.
+Cron, the heartbeat and nightly rollover run only under `faff run`.
 
 ### Channels
 
-`faff run` needs at least one channel. The wizards run on the host:
+The wizards run on the host:
 they install the extension into the data root's `extensions/`, which
 the container mounts read-only, and refuse when run inside it.
 
@@ -100,9 +99,7 @@ docker compose build        # rebuild so the image installs the dependency
 
 Each wizard walks through creating the bot, validates its token, asks
 for your user id and configures access ([Telegram](extensions.md#telegram),
-[Discord](extensions.md#discord)). It also adds any missing default
-jobs (heartbeat, morning and preconscious-decay); see
-[Cron](operating.md#cron).
+[Discord](extensions.md#discord)).
 
 ### Web search (optional)
 
@@ -162,9 +159,9 @@ docker compose exec faffmonkey faff doctor
 `faff doctor` checks the install, prints a hint for the next step, and
 exits non-zero if any check is red.
 
-If the container keeps restarting, `faff run` is exiting because no
-channel is configured or every channel failed to start; `docker compose
-logs --tail=30 faffmonkey` shows the reason, and
+If the bot does not answer, `docker compose exec faffmonkey faff
+status` shows whether each channel is up, and `docker compose logs
+--tail=30 faffmonkey` shows why one is not;
 [Running](operating.md#running) has the next steps.
 
 Send the bot a message. From here, [operating.md](operating.md).
@@ -259,8 +256,8 @@ backups/                Snapshots from faff backup, faff update and restore
 | `workspace/skills/*` | template | Built-in skills |
 | `workspace/MEMORY.md` | template | Index skeleton (key facts, projects, people); the memory question's answer goes under key facts |
 | `workspace/memory/issues.md` | rollover | Issues and recurrence counts, created on the first issue; changes reported through the heartbeat |
-| `workspace/config/jobs.json` | generated | `[]`; the first channel wizard adds the heartbeat, morning and preconscious-decay jobs |
-| `state/config.json` | generated | Defaults with your timezone and active hours |
+| `workspace/config/jobs.json` | generated | The heartbeat, morning and preconscious-decay jobs |
+| `state/config.json` | generated | Defaults with your timezone |
 | `state/.env` | generated | API key template |
 | `state/commands.json` | generated | `{}`; commands skills run, such as `IMAGE_GEN_CMD`, passed to skill scripts as environment variables; not for secrets, keys go in `state/.env` |
 | `state/memory-rules.md` | template | What memory keeps, for rollover and capture |

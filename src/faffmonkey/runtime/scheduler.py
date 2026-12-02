@@ -36,6 +36,7 @@ EMPTY_RESPONSE_RETRIES = 3
 PREFLIGHT_CACHE_SECONDS = 300
 PREFLIGHT_NEGATIVE_CACHE_SECONDS = 60
 STALE_ACK_PATTERNS = ["on it", "checking", "let me", "pulling"]
+STALE_ACK_MAX_CHARS = 300
 _NO_TOOLS_NOTICE = "You have no tools in this run. Answer in plain text only."
 
 # A no-tools completion (isolated, main) that tries to call a tool writes
@@ -51,16 +52,6 @@ _TRIGGER_NAME_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]*")
 
 # deliver.channel value meaning "wherever the user last spoke".
 LAST_CHANNEL = "last"
-
-# What the heartbeat's agent turn is told when the job has no prompt of its
-# own. The setup wizard writes the same text into the job it creates.
-HEARTBEAT_PROMPT = (
-    "The heartbeat woke you because something needs a decision. Below are "
-    "the triggers that woke you, the latest sensor readings, your standing "
-    "instructions from HEARTBEAT.md, and what you have already sent "
-    "recently. Decide whether the user should hear anything now. If so, "
-    "write it plainly as one message. If not, respond with exactly NO_REPLY."
-)
 
 # How much of what a job delivered is remembered for its next wake: enough
 # to know what was already said, not a transcript.
@@ -168,7 +159,7 @@ class RunLog:
 
 
 def _cross_field_error(
-    session: str, context: str | None, prompt: str | None, skill: str | None,
+    session: str, prompt: str | None, skill: str | None,
 ) -> str | None:
     """Reject job shapes that run but cannot do what the author meant.
 
@@ -176,8 +167,6 @@ def _cross_field_error(
     `prompt or ""`, so a skill-only job on any other session would run an
     empty user turn and log success.
     """
-    if context == "heartbeat":
-        return None
     if session == "none":
         if not skill:
             return "session 'none' requires a skill"
@@ -253,9 +242,7 @@ def load_jobs(
             prompt = entry.get("prompt")
             if prompt is not None and not isinstance(prompt, str):
                 raise ValueError("prompt must be a string")
-            reason = _cross_field_error(
-                session, entry.get("context"), prompt, skill,
-            )
+            reason = _cross_field_error(session, prompt, skill)
             if reason is not None:
                 raise ValueError(reason)
             jobs.append(CronJob(
@@ -730,8 +717,8 @@ def clear_preflight_cache() -> None:
 
 # -- stale ack detection --
 
-def _is_stale_ack(text: str, ack_max_chars: int = 300) -> bool:
-    if len(text) >= ack_max_chars:
+def _is_stale_ack(text: str) -> bool:
+    if len(text) >= STALE_ACK_MAX_CHARS:
         return False
     lower = text.lower()
     return any(lower.startswith(p) for p in STALE_ACK_PATTERNS)
@@ -844,7 +831,7 @@ def _run_isolated(
     text = response.text
     usage = response.usage
 
-    if _is_stale_ack(text, ack_max_chars=config.heartbeat.ack_max_chars):
+    if _is_stale_ack(text):
         logger.info("stale ack detected for job %s, re-prompting", job.id)
         messages.append(Message(role="assistant", content=text))
         messages.append(Message(role="user", content="Please provide the actual result, not just an acknowledgement."))
@@ -941,7 +928,7 @@ def _run_main(
             # that a provider can refuse.
             exchange: list[tuple[str, str]] = [("user", prompt)]
 
-            if _is_stale_ack(text, ack_max_chars=config.heartbeat.ack_max_chars):
+            if _is_stale_ack(text):
                 logger.info("stale ack detected for job %s (main session), re-prompting", job.id)
                 reprompt = "Please provide the actual result, not just an acknowledgement."
                 exchange.append(("assistant", _redact_for_history(text, job.id)))
@@ -1022,12 +1009,6 @@ def _record_delivery(
             store.close()
 
 
-def _heartbeat_slot(config: Config, job: CronJob) -> str:
-    """The slot a heartbeat wake runs on: the job's own, else the
-    `heartbeat` route, else cron_default."""
-    return job.model or config.routing.get("heartbeat") or config.routing.get("cron_default", "main")
-
-
 def _refresh_triggers(workspace: Path, state_dir: Path | None, tz: str) -> None:
     """Run the watchdog so triggers.json is current before it is read.
 
@@ -1062,20 +1043,6 @@ def _is_no_reply(text: str) -> bool:
     trailing punctuation, lowercase; an exact match would deliver
     "NO_REPLY." as a message."""
     return text.strip().strip("`'\"*.!\t \n").casefold() == "no_reply"
-
-
-def _heartbeat_skip_reason(config: Config, now: datetime) -> str | None:
-    """Why this heartbeat run should not happen: heartbeat.enabled and
-    active_hours are enforced here and nowhere else.
-    """
-    if not config.heartbeat.enabled:
-        return "heartbeat-disabled"
-    start, end = config.heartbeat.active_hours
-    hour = now.astimezone(config.timezone).hour
-    inside = start <= hour < end if start <= end else (hour >= start or hour < end)
-    if not inside:
-        return "outside-active-hours"
-    return None
 
 
 def write_trigger(workspace: Path, name: str, source: str, text: str) -> None:
@@ -1169,7 +1136,7 @@ def _run_heartbeat(
     else:
         heartbeat_content = strip_html_comments(heartbeat_read.content).strip()
 
-    sections = [job.prompt or HEARTBEAT_PROMPT]
+    sections = [job.prompt]
     sections.append("Triggers:\n" + "\n".join(
         ingest(f"- {t}", label="heartbeat trigger") for t in trigger_lines
     ))
@@ -1189,7 +1156,6 @@ def _run_heartbeat(
         job, config, resolve_provider, workspace, state_dir,
         search_provider=search_provider,
         prompt="\n\n".join(sections),
-        slot=_heartbeat_slot(config, job),
         attachments=attachments,
     )
     logger.info("heartbeat answered %s", _describe_answer(text))
@@ -1300,7 +1266,6 @@ def _run_agent(
     state_dir: Path,
     search_provider: SearchProvider | None = None,
     prompt: str | None = None,
-    slot: str | None = None,
     attachments: list[Path] | None = None,
 ) -> tuple[str, TokenUsage]:
     """One ephemeral tool-capable AgentLoop turn.
@@ -1311,8 +1276,8 @@ def _run_agent(
     The loop's existing budgets (tool calls, LLM round-trips, inactivity
     timeout) bound the turn.
 
-    `prompt` and `slot` override the job's own; the heartbeat assembles its
-    prompt from the watchdog's findings and runs on its own route.
+    `prompt` overrides the job's own; the heartbeat assembles its prompt
+    from the watchdog's findings.
     """
     from faffmonkey.runtime.bootstrap import load_bootstrap
     from faffmonkey.runtime.loop import AgentLoop
@@ -1321,7 +1286,7 @@ def _run_agent(
 
     # The loop resolves the conversation route; cron picks its own slot, so
     # it is passed in rather than routed for.
-    slot = slot or job.model or config.routing.get("cron_default", "main")
+    slot = job.model or config.routing.get("cron_default", "main")
 
     registry = ToolRegistry(
         workspace=workspace,
@@ -1359,7 +1324,7 @@ def _run_agent(
     if loop.last_response_empty:
         raise RuntimeError("empty response after retries")
 
-    if _is_stale_ack(text, ack_max_chars=config.heartbeat.ack_max_chars):
+    if _is_stale_ack(text):
         logger.info("stale ack detected for job %s (agent session), re-prompting", job.id)
         text = loop.handle_message(
             "Please provide the actual result, not just an acknowledgement."
@@ -1762,29 +1727,10 @@ class Scheduler:
         attachments: list[Path] = []
         trigger_snapshots: dict[str, str] = {}
 
-        if job.context == "heartbeat":
-            skip_reason = _heartbeat_skip_reason(self.config, datetime.now(self.config.timezone))
-            if skip_reason is not None:
-                duration = int((time.monotonic() - start) * 1000)
-                run_log = RunLog(
-                    timestamp=now_str, job_id=job.id,
-                    status="skipped", duration_ms=duration,
-                    error=skip_reason,
-                )
-                _log_run(self.state_dir, run_log)
-                return run_log
-
         needs_provider = job.session in ("isolated", "main", "agent") or job.context == "heartbeat"
         if needs_provider and pending is None:
             try:
-                # A heartbeat wake routes through the "heartbeat" slot when
-                # one is configured, so that is the endpoint to probe.
-                if job.context == "heartbeat":
-                    model_config = self.config.resolve_model(
-                        "cron_default", override=_heartbeat_slot(self.config, job),
-                    )
-                else:
-                    model_config = self.config.resolve_model("cron_default", override=job.model)
+                model_config = self.config.resolve_model("cron_default", override=job.model)
             except ConfigError as e:
                 # A job naming a model or slot that does not resolve fails on
                 # its own; raising out of run_job would kill the tick for every

@@ -1,5 +1,8 @@
+import fcntl
 import json
 from pathlib import Path
+
+import pytest
 
 from faffmonkey.cli.status import run_status
 
@@ -34,6 +37,7 @@ class TestStatus:
             "Model config:\n"
             "  main: openrouter (google/gemini-2.5-flash)\n"
             "  cheap: local (small-model)\n\n"
+            "Channels: faff run is not running\n\n"
             "Last heartbeat tick: none\n"
             "Last heartbeat wake: none\n\n"
             "No cron runs recorded.\n"
@@ -116,3 +120,52 @@ class TestStatus:
         run_status(state, base / "workspace")
 
         assert capsys.readouterr().out == 'No config found. Run "faff init" to get started.\n'
+
+
+@pytest.mark.parametrize(("channels", "expected"), [
+    ({}, "Channels: none loaded"),
+    ({"telegram": {"state": "starting", "since": "", "error": ""}},
+     "Channels:\n  telegram: starting"),
+    ({"telegram": {"state": "up", "since": "2026-12-01T21:01:10Z", "error": ""}},
+     "Channels:\n  telegram: up since 2026-12-02 04:01:10"),
+    ({"discord": {"state": "down", "since": "2026-12-01T21:01:10Z", "error": "network sk-aaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
+     "Channels:\n  discord: down since 2026-12-02 04:01:10, retrying: network [REDACTED]"),
+    ({"discord": {"state": "down", "since": "2026-12-01T21:01:10Z", "error": ""}},
+     "Channels:\n  discord: down since 2026-12-02 04:01:10, retrying"),
+    ({"telegram": {"state": "not loaded", "since": "", "error": "token sk-bbbbbbbbbbbbbbbbbbbbbbbbbbb"}},
+     "Channels:\n  telegram: not loaded: token [REDACTED]"),
+])
+def test_running_channel_state(state_and_base, capsys, channels, expected):
+    """Live channel states render in local time with errors redacted."""
+    state, base = state_and_base
+    _make_config(state)
+    (state / "run-channels.json").write_text(json.dumps({"run_id": "active", "channels": channels}))
+    with (state / "run.lock").open("w+") as lock:
+        lock.write("active")
+        lock.flush()
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        run_status(state, base / "workspace")
+    out = capsys.readouterr().out
+    assert out.split("Channels:", 1)[1].split("\n\n", 1)[0] == expected.removeprefix("Channels:")
+
+
+def test_state_left_after_run_exits_is_not_live(state_and_base, capsys):
+    """A released process lock invalidates state even when no cleanup ran."""
+    state, base = state_and_base
+    _make_config(state)
+    with (state / "run.lock").open("w+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock.write("dead")
+        (state / "run-channels.json").write_text(json.dumps({
+            "run_id": "dead", "channels": {
+                "telegram": {"state": "up", "since": "2026-12-01T21:01:10Z", "error": ""},
+            },
+        }))
+        lock.flush()
+        # Another status reader must not look like the running process.
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        run_status(state, base / "workspace")
+    run_status(state, base / "workspace")
+    out = capsys.readouterr().out
+    assert out.count("Channels: faff run is not running\n") == 2
+    assert "telegram" not in out

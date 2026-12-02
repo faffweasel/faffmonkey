@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from faffmonkey.config import CompactionConfig, Config, HeartbeatConfig, MemoryFileLimit, ModelConfig
+from faffmonkey.config import CompactionConfig, Config, MemoryFileLimit, ModelConfig
 from faffmonkey.runtime.rollover import Chunk, build_chunks, main_session_chunks, run_rollover, settle_chunk
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, Session, SessionStore
 from faffmonkey.runtime.tokens import count_tokens, cut_to_budget
@@ -208,7 +208,7 @@ def rollover_config():
         },
         routing={"conversation": "main", "memory": "memory"},
         fallback_models=[], timezone=ZoneInfo("Asia/Bangkok"),
-        heartbeat=HeartbeatConfig(), compaction=CompactionConfig(), channels={},
+        compaction=CompactionConfig(), channels={},
         tool_permissions={},
     )
 

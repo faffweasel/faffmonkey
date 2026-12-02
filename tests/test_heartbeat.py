@@ -9,11 +9,10 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from faffmonkey.config import HeartbeatConfig, ModelConfig
+from faffmonkey.config import ModelConfig
 from faffmonkey.runtime.scheduler import (
     CronJob,
     Scheduler,
-    _heartbeat_skip_reason,
     _load_triggers,
     _run_heartbeat,
     recent_cron_runs,
@@ -42,7 +41,6 @@ watchdog = _load_script("run.py")
 _make_config = partial(make_config, defaults={
     "models": {"main": ModelConfig("test", "test-model", "http://localhost:11434/v1", "")},
     "routing": {"conversation": "main", "cron_default": "main"},
-    "heartbeat": HeartbeatConfig(active_hours=(0, 24)),
 })
 
 
@@ -216,15 +214,15 @@ class TestWatchdogTray:
         (tray / "aqi-high.json").write_text(json.dumps(
             {"source": "aqi", "kind": "alert", "text": "AQI 192, above your 180 threshold"},
         ))
-        (tray / "poke-1.json").write_text(json.dumps({"text": "look around"}))
+        (tray / "rain-soon.json").write_text(json.dumps({"text": "Rain likely within 3h"}))
 
         lines, files = watchdog.collect_triggers(tmp_path)
 
         assert lines == [
             "aqi (alert): AQI 192, above your 180 threshold",
-            "poke-1 (alert): look around",
+            "rain-soon (alert): Rain likely within 3h",
         ]
-        assert files == ["aqi-high.json", "poke-1.json"]
+        assert files == ["aqi-high.json", "rain-soon.json"]
 
     def test_bad_files_are_reported_and_skipped(self, tmp_path, capsys):
         tray = tmp_path / "triggers.d"
@@ -311,42 +309,6 @@ class TestWatchdogReadings:
         assert "broken.jsonl" in capsys.readouterr().err
 
 
-class TestPoke:
-    @pytest.mark.parametrize("words, text", [
-        pytest.param(["Check", "the", "afternoon."], "Check the afternoon.", id="custom-text"),
-        pytest.param([], "Look around: is anything worth telling the user?", id="default-text"),
-    ])
-    def test_writes_an_occasion_trigger(self, tmp_path, monkeypatch, capsys, words, text):
-        poke = _load_script("poke.py")
-        monkeypatch.setenv("SKILL_DATA", str(tmp_path))
-        monkeypatch.setenv("TZ", "UTC")
-        monkeypatch.setattr("sys.argv", ["poke.py", *words])
-
-        poke.main()
-
-        files = list((tmp_path / "triggers.d").glob("poke-*.json"))
-        assert len(files) == 1
-        item = json.loads(files[0].read_text())
-        assert item["kind"] == "occasion" and item["source"] == "poke"
-        assert item["text"] == text
-        assert "trigger written" in capsys.readouterr().out
-
-    def test_two_pokes_in_the_same_second_preserve_both_texts(self, tmp_path, monkeypatch):
-        """Each poke keeps its own trigger when calls share a timestamp."""
-        poke = _load_script("poke.py")
-        monkeypatch.setenv("SKILL_DATA", str(tmp_path))
-        monkeypatch.setenv("TZ", "UTC")
-        with patch.object(poke, "datetime") as clock:
-            clock.now.return_value = datetime(2026, 11, 6, 9, tzinfo=timezone.utc)
-            monkeypatch.setattr("sys.argv", ["poke.py", "A"])
-            poke.main()
-            monkeypatch.setattr("sys.argv", ["poke.py", "B"])
-            poke.main()
-
-        files = list((tmp_path / "triggers.d").glob("*.json"))
-        assert sorted(json.loads(path.read_text())["text"] for path in files) == ["A", "B"]
-
-
 class TestLoadTriggers:
     def test_returns_none_when_missing(self, tmp_path):
         assert _load_triggers(tmp_path) is None
@@ -394,7 +356,7 @@ def _scheduler(tmp_path, answer="noted"):
 
 def _job(**overrides):
     fields = dict(
-        id="heartbeat", schedule="*/5 * * * *", prompt=None, context="heartbeat",
+        id="heartbeat", schedule="*/5 * * * *", prompt="Check the triggers.", context="heartbeat",
         session="agent", deliver_mode="announce", deliver_channel="telegram",
     )
     fields.update(overrides)
@@ -601,6 +563,27 @@ class TestHeartbeatTick:
         assert not (tray / "aqi-high.json").exists()
         assert scheduler.channels["telegram"].sent_text == ["AQI is 192, stay in."]
 
+    def test_watchdog_failure_leaves_the_last_triggers_in_force(self, tmp_path):
+        """A broken watchdog must not silence a trigger that was already
+        written; the tick reads whatever triggers.json is there."""
+        config = _make_config()
+        provider = FauxProvider([faux_response(text="NO_REPLY")])
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        (workspace / "HEARTBEAT.md").write_text("- check the thing")
+        _fake_watchdog(["aqi (alert): 192"])(workspace, "heartbeat", "run")
+
+        with patch(
+            "faffmonkey.runtime.skills.invoke", side_effect=OSError("no such skill"),
+        ):
+            text, usage, skip, _snapshots = _run_heartbeat(
+                _job(deliver_mode="none"), config, lambda m: provider, workspace, tmp_path,
+            )
+
+        assert skip is None
+        request, = provider.calls
+        assert "- aqi (alert): 192" in request.messages[-1].content
+
 
 class TestHeartbeatFileTrust:
     """Heartbeat wakes reject symlinked HEARTBEAT.md files when reading
@@ -615,12 +598,12 @@ class TestHeartbeatFileTrust:
         target.write_text("SYMLINKED_HEARTBEAT")
         (workspace / "HEARTBEAT.md").symlink_to(target)
         job = CronJob(
-            id="hb", schedule="*/5 * * * *", context="heartbeat",
+            id="hb", schedule="*/5 * * * *", prompt="Check the triggers.", context="heartbeat",
             deliver_mode="none",
         )
 
         with (
-            patch("faffmonkey.runtime.skills.invoke", side_effect=_fake_watchdog(["poke (occasion): look"])),
+            patch("faffmonkey.runtime.skills.invoke", side_effect=_fake_watchdog(["aqi (alert): AQI 192"])),
             caplog.at_level(logging.WARNING),
         ):
             text, usage, skip, _snapshots = _run_heartbeat(
@@ -634,82 +617,18 @@ class TestHeartbeatFileTrust:
         assert any("HEARTBEAT.md failed trust check" in r.message for r in caplog.records)
 
 
-class TestHeartbeatConfigIsHonoured:
-    """heartbeat.enabled and active_hours are enforced, not only parsed."""
-
-    def _workspace(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        (workspace / "HEARTBEAT.md").write_text("- check the thing")
-        return workspace
-
-    def test_watchdog_failure_leaves_the_last_triggers_in_force(self, tmp_path):
-        """A broken watchdog must not silence a trigger that was already
-        written; the tick reads whatever triggers.json is there."""
-        config = _make_config()
-        provider = FauxProvider([faux_response(text="NO_REPLY")])
-        workspace = self._workspace(tmp_path)
-        _fake_watchdog(["aqi (alert): 192"])(workspace, "heartbeat", "run")
-
-        with patch(
-            "faffmonkey.runtime.skills.invoke", side_effect=OSError("no such skill"),
-        ):
-            text, usage, skip, _snapshots = _run_heartbeat(
-                _job(deliver_mode="none"), config, lambda m: provider, workspace, tmp_path,
-            )
-
-        assert skip is None
-        request, = provider.calls
-        assert "- aqi (alert): 192" in request.messages[-1].content
-
-    def test_disabled_heartbeat_does_not_run(self, tmp_path):
-        """A disabled heartbeat is skipped before its model is resolved or probed,
-        so a slot that does not exist is not an error.
-        """
-        scheduler, _, _ = _scheduler(tmp_path)
-        scheduler.config.heartbeat.enabled = False
-        result = scheduler.run_job(_job(model="missing", deliver_mode="none"))
-
-        assert (result.status, result.error) == ("skipped", "heartbeat-disabled")
-        logged, = recent_cron_runs(scheduler.state_dir)
-        assert (logged.status, logged.error) == ("skipped", "heartbeat-disabled")
-        assert scheduler._get_backoff("heartbeat").failure_count == 0
-
-    @pytest.mark.parametrize("hours, utc_hour, minute, expected_skip", [
-        pytest.param((9, 22), 1, 59, "outside-active-hours", id="before-start"),
-        pytest.param((9, 22), 2, 0, None, id="at-start"),
-        pytest.param((9, 22), 14, 59, None, id="before-end"),
-        pytest.param((9, 22), 15, 0, "outside-active-hours", id="at-end"),
-        pytest.param((22, 6), 14, 59, "outside-active-hours", id="overnight-before-start"),
-        pytest.param((22, 6), 15, 0, None, id="overnight-at-start"),
-        pytest.param((22, 6), 22, 59, None, id="overnight-before-end"),
-        pytest.param((22, 6), 23, 0, "outside-active-hours", id="overnight-at-end"),
-    ])
-    def test_active_hours_use_local_time(self, hours, utc_hour, minute, expected_skip):
-        """Local start is inclusive and end exclusive, including windows spanning midnight."""
-        config = _make_config(timezone=ZoneInfo("Asia/Bangkok"), heartbeat=HeartbeatConfig(active_hours=hours))
-        skip = _heartbeat_skip_reason(
-            config, datetime(2026, 5, 14, utc_hour, minute, tzinfo=timezone.utc),
-        )
-        assert skip == expected_skip
-
-
 class TestHeartbeatModelSlot:
-    """A wake runs on the `heartbeat` route when one is configured, so the
-    slot that costs every wake is the one the operator chose for it."""
+    """A wake and its probe use the job's model, else cron_default, as any
+    agent job does; a heartbeat route left in config is not read."""
 
     @pytest.mark.parametrize("routing, override, expected_model, endpoint", [
         pytest.param(
-            {"conversation": "main", "cron_default": "main", "heartbeat": "cheap"},
-            None, "cheap-model", "http://localhost:11435/v1", id="heartbeat-route",
-        ),
-        pytest.param(
-            {"conversation": "main", "cron_default": "cheap", "heartbeat": "cheap"},
-            "main", "expensive", "http://localhost:11434/v1", id="job-override",
-        ),
-        pytest.param(
             {"conversation": "main", "cron_default": "cheap"},
-            None, "cheap-model", "http://localhost:11435/v1", id="cron-default",
+            "main", "expensive", "http://localhost:11434/v1", id="job-model",
+        ),
+        pytest.param(
+            {"conversation": "main", "cron_default": "cheap", "heartbeat": "main"},
+            None, "cheap-model", "http://localhost:11435/v1", id="leftover-heartbeat-route",
         ),
     ])
     def test_preflight_and_wake_use_the_selected_model(self, tmp_path, routing, override, expected_model, endpoint):
@@ -728,7 +647,7 @@ class TestHeartbeatModelSlot:
             routing=routing,
         )
         with (
-            patch("faffmonkey.runtime.skills.invoke", side_effect=_fake_watchdog(["poke (occasion): look"])),
+            patch("faffmonkey.runtime.skills.invoke", side_effect=_fake_watchdog(["aqi (alert): AQI 192"])),
             patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True) as probe,
         ):
             assert scheduler.run_job(_job(model=override)).status == "success"

@@ -5,6 +5,7 @@ import inspect
 import logging
 import os
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -172,33 +173,45 @@ def _validate_protocol(instance: object, protocol: type, label: str) -> None:
         )
 
 
+def _build_channel(
+    config: Config, name: str, workspace_dir: Path, base_dir: Path,
+) -> Channel:
+    ch_config = config.channels[name]
+    module = ch_config.module or BUILTIN_CHANNELS.get(name, "")
+    if not module:
+        raise WiringError("no module configured")
+    cls = _import_class(module, workspace=base_dir)
+    kwargs = {"allowed_users": ch_config.allowed_users, "workspace": workspace_dir}
+    # Only Discord takes it; other channel constructors need not accept it.
+    if "group_policy" in inspect.signature(cls).parameters:
+        kwargs["group_policy"] = ch_config.group_policy
+    instance = cls(**kwargs)
+    _validate_protocol(instance, Channel, f"channel({name})")
+    return instance
+
+
 def _build_channels(
     config: Config, workspace_dir: Path, base_dir: Path,
-) -> list[tuple[str, object]]:
-    result: list[tuple[str, object]] = []
+    *, on_failure: Callable[[str, str], None] | None = None,
+) -> list[tuple[str, Channel]]:
+    result: list[tuple[str, Channel]] = []
     for name, ch_config in config.channels.items():
         if not ch_config.enabled:
             continue
         module = ch_config.module or BUILTIN_CHANNELS.get(name, "")
         if not module:
             logger.warning("no module for channel %r, skipping", name)
+            if on_failure is not None:
+                on_failure(name, "no module configured")
             continue
         # A channel that cannot be built is one broken channel, not a dead
         # process; the others still start.
         try:
-            cls = _import_class(module, workspace=base_dir)
-            kwargs = {
-                "allowed_users": ch_config.allowed_users,
-                "workspace": workspace_dir,
-            }
-            # Only Discord takes it, and passing it blindly would break every
-            # other channel's constructor.
-            if "group_policy" in inspect.signature(cls).parameters:
-                kwargs["group_policy"] = ch_config.group_policy
-            instance = cls(**kwargs)
-            _validate_protocol(instance, Channel, f"channel({name})")
+            instance = _build_channel(config, name, workspace_dir, base_dir)
         except Exception as e:
             logger.warning("channel %r failed to start: %s", name, e)
+            if on_failure is not None:
+                on_failure(name, str(e))
             continue
         result.append((name, instance))
     return result

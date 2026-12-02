@@ -16,6 +16,7 @@ where it is; conformance covers it there.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Event
@@ -68,6 +69,7 @@ class FakeChannel:
         allow_all: bool = False,
         send_errors: list[Exception] | None = None,
         keep_open: bool = False,
+        start_error: Exception | None = None,
     ) -> None:
         self.allowed_users = list(allowed_users or [])
         self.workspace = workspace
@@ -75,6 +77,8 @@ class FakeChannel:
         self._allow_all = allow_all
         self._send_errors = list(send_errors or [])
         self._keep_open = keep_open
+        self._start_error = start_error
+        self.on_receive: Callable[[], None] | None = None
         self._stop_event = Event()
         self.sent: list[OutboundMessage] = []
         self.started = False
@@ -82,12 +86,16 @@ class FakeChannel:
 
     def start(self) -> None:
         self.started = True
+        if self._start_error is not None:
+            raise self._start_error
 
     def stop(self) -> None:
         self.stopped = True
         self._stop_event.set()
 
     def receive(self) -> InboundMessage | None:
+        if self.on_receive is not None:
+            self.on_receive()
         if not self._queue:
             if self._keep_open:
                 self._stop_event.wait(timeout=0.01)

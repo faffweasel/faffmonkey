@@ -9,7 +9,6 @@ from faffmonkey.cli.setup_provider import (
     _append_env_var,
     _read_input,
     _sanitise_display,
-    ensure_default_jobs,
     install_extension,
     merge_config,
 )
@@ -96,7 +95,6 @@ def run_setup_telegram(
         "allowed_users": [user_id],
     }, subkey="telegram")
     print(f"  Config updated: {config_path}")
-    ensure_default_jobs(base_dir / "workspace")
 
     print("\nTelegram configured. Rebuild the image and start the agent:")
     print("  docker compose build")

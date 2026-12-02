@@ -90,7 +90,7 @@ MUTATIONS: list[Mutation] = [
     Mutation(
         name="agent-mode-no-stale-ack",
         path="src/faffmonkey/runtime/scheduler.py",
-        old='    if _is_stale_ack(text, ack_max_chars=config.heartbeat.ack_max_chars):\n        logger.info("stale ack detected for job %s (agent session), re-prompting", job.id)',
+        old='    if _is_stale_ack(text):\n        logger.info("stale ack detected for job %s (agent session), re-prompting", job.id)',
         new='    if False:\n        logger.info("stale ack detected for job %s (agent session), re-prompting", job.id)',
         why='A cron job answers "on it" and that is what gets delivered.',
     ),

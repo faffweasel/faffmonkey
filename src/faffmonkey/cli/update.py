@@ -144,7 +144,7 @@ _OLD_HEARTBEAT_PROMPTS = frozenset({
 
 
 def _migrate_heartbeat_job(workspace: Path) -> None:
-    from faffmonkey.runtime.scheduler import HEARTBEAT_PROMPT
+    from faffmonkey.cli.init import HEARTBEAT_JOB
 
     jobs_path = workspace / "config" / "jobs.json"
     try:
@@ -163,7 +163,7 @@ def _migrate_heartbeat_job(workspace: Path) -> None:
         if job.get("schedule") == "0 * * * *":
             job["schedule"] = "*/5 * * * *"
         if str(job.get("prompt") or "").strip().rstrip(".") in _OLD_HEARTBEAT_PROMPTS:
-            job["prompt"] = HEARTBEAT_PROMPT
+            job["prompt"] = HEARTBEAT_JOB["prompt"]
         changed.append(str(job.get("id")))
     if not changed:
         print("  heartbeat job: up to date")

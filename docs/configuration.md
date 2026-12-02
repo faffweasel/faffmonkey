@@ -10,7 +10,7 @@ reload it.
 Startup refuses a bad config with one line: a value of the wrong type,
 an `api_key_env` name that breaks the rule under
 [state/.env](#stateenv), or plain HTTP to a non-local host. A list or
-string where an object belongs (`"heartbeat": []`) can give a Python
+string where an object belongs (`"compaction": []`) can give a Python
 traceback instead. An unknown top-level key is only a warning at
 startup, but the setup wizards refuse to save until you remove it.
 `docker compose run --rm faffmonkey faff doctor` checks the whole file.
@@ -178,10 +178,9 @@ Missing keys take their defaults.
   "max_attachment_mib": 20,
   "log_level": "INFO",
   "models": { "main": {...}, "cheap": {...}, "vision": {...} },
-  "routing": { "conversation": "main", "compaction": "cheap", "heartbeat": "cheap",
-               "cron_default": "main", "image_understanding": "vision", "memory": "main" },
+  "routing": { "conversation": "main", "compaction": "cheap", "cron_default": "main",
+               "image_understanding": "vision", "memory": "main" },
   "fallback_models": [],
-  "heartbeat": { "enabled": true, "active_hours": [9, 22], "ack_max_chars": 300 },
   "compaction": { "threshold": 0.75, "protect_last_n": 20, "hard_message_limit": 400 },
   "daily_note": { "every_turns": 10, "every_minutes": 60 },
   "memory": {
@@ -213,11 +212,10 @@ Missing keys take their defaults.
 
 ### timezone
 
-IANA name. Every cron schedule, `at` time, active-hours window, skill
-script and time faffmonkey shows you uses it. `faff init` detects it
-and asks. A `TZ=` line in `state/.env` does not change it, and
-`workspace/config/location.json` changes what location-aware skills
-report, not when jobs run.
+IANA name. Every cron schedule, `at` time, skill script and time
+faffmonkey shows you uses it. `faff init` detects it and asks. A `TZ=`
+line in `state/.env` does not change it, and `workspace/config/location.json`
+changes what location-aware skills report, not when jobs run.
 
 ### log_level
 
@@ -263,10 +261,12 @@ When failed jobs and nightly rollover raise an alert.
 
 A success after an alert reports the recovery. A job in
 `workspace/config/jobs.json` can override either field with its own
-`on_failure` object; rollover always uses these. Alerts come through
-the heartbeat: outside active hours they wait for the next active tick,
-and with the heartbeat disabled they wait until it is enabled. Alerts
-for missed fires and rejected jobs are not governed by these settings.
+`on_failure` object; rollover always uses these.
+
+Alerts come through the heartbeat. Outside the hours in its job's
+schedule they wait for its next tick, and while the job is disabled
+they wait until it is enabled. Alerts for missed fires and rejected jobs
+are not governed by these settings.
 
 ### models
 
@@ -308,15 +308,9 @@ Several tasks can share a slot.
 |---|---|
 | `conversation` | Normal turns |
 | `compaction` | Summarising the context, chunked to this model's window so a small model works; also tried first for daily-note capture |
-| `heartbeat` | Agent turns the heartbeat starts |
 | `cron_default` | Cron jobs without a `model` |
 | `image_understanding` | Any turn that carries an image, and `image_view` |
 | `memory` | Nightly rollover |
-
-The heartbeat uses its job's `model`, else `routing.heartbeat`. The
-wizard sets that job's `model` to `cheap`, so to change the heartbeat's
-model, change or remove the `model` on the heartbeat job in
-`workspace/config/jobs.json`.
 
 ### fallback_models
 
@@ -331,18 +325,6 @@ moves to the next model. Rate limits, server errors (500, 502, 503),
 timeouts and connection errors retry. Auth errors (401, 403) and a
 refused connection go straight to the next model. Any other HTTP error,
 such as a 404 for an unknown model, fails the request with no fallback.
-
-### heartbeat
-
-| Field | Default | Description |
-|---|---|---|
-| `enabled` | `true` | `false` skips every heartbeat tick |
-| `active_hours` | `[9, 22]` | `[start, end)` hours when it may message you; `[22, 7]` wraps past midnight |
-| `ack_max_chars` | `300` | A scheduled job's reply shorter than this that looks like "on it" is asked once for the actual answer; applies to every cron job, heartbeat included |
-
-The schedule is the heartbeat job's in `workspace/config/jobs.json`;
-the wizard sets every five minutes. [Heartbeat](operating.md#heartbeat)
-says what a tick does.
 
 ### compaction
 

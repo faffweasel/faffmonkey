@@ -13,9 +13,9 @@ from faffmonkey.config import (
     DEFAULT_ROUTING,
     DEFAULT_TOOL_PERMISSIONS,
     CompactionConfig,
-    HeartbeatConfig,
     write_json_object,
 )
+from faffmonkey.runtime.scheduler import LAST_CHANNEL
 
 log = logging.getLogger(__name__)
 
@@ -60,10 +60,52 @@ DEFAULT_CONFIG = {
     "routing": dict(DEFAULT_ROUTING),
     "fallback_models": [],
     "channels": {},
-    "heartbeat": asdict(HeartbeatConfig()),
     "compaction": asdict(CompactionConfig()),
     "tools": dict(DEFAULT_TOOL_PERMISSIONS),
 }
+
+# Every five minutes because a quiet tick costs nothing (the watchdog is a
+# script) and the wake has to be prompt enough to comment on a reminder
+# that just went out.
+HEARTBEAT_JOB = {
+    "id": "heartbeat",
+    "schedule": "*/5 9-21 * * *",
+    "prompt": (
+        "The heartbeat woke you because something needs a decision. Below are "
+        "the triggers that woke you, the latest sensor readings, your standing "
+        "instructions from HEARTBEAT.md, and what you have already sent "
+        "recently. Decide whether the user should hear anything now. If so, "
+        "write it plainly as one message. If not, respond with exactly NO_REPLY."
+    ),
+    "context": "heartbeat",
+    "session": "agent",
+    "model": "cheap",
+    "deliver": {"mode": "announce", "channel": LAST_CHANNEL},
+}
+
+MORNING_JOB = {
+    "id": "morning",
+    "schedule": "5 7 * * *",
+    "prompt": "Invoke the morning-routine skill and follow its procedure.",
+    "session": "agent",
+    "model": "cheap",
+    "deliver": {"mode": "announce", "channel": LAST_CHANNEL},
+}
+
+# The preconscious buffer decays only by a daily run of its decay script,
+# so faff init creates the job. No LLM, no delivery: its product is the
+# updated buffer. 06:01 keeps the buffer fresh for the 07:05 morning
+# routine.
+PRECONSCIOUS_DECAY_JOB = {
+    "id": "preconscious-decay",
+    "schedule": "1 6 * * *",
+    "skill": "preconscious",
+    "session": "none",
+    "deliver": {"mode": "none"},
+}
+
+DEFAULT_JOBS = (HEARTBEAT_JOB, MORNING_JOB, PRECONSCIOUS_DECAY_JOB)
+
 
 ENV_TEMPLATE = """\
 # faffmonkey — API keys and secrets
@@ -230,27 +272,10 @@ def _prompt_timezone(current: str | None = None) -> str:
         _abort()
 
 
-def _existing_active_hours(config_path: Path) -> tuple[int, int] | None:
-    try:
-        existing = json.loads(config_path.read_text())
-    except (json.JSONDecodeError, OSError):
-        return None
-    if not isinstance(existing, dict):
-        return None
-    heartbeat = existing.get("heartbeat")
-    if not isinstance(heartbeat, dict):
-        return None
-    hours = heartbeat.get("active_hours")
-    if _parse_active_hours(f"{hours[0]}-{hours[1]}" if isinstance(hours, list) and len(hours) == 2 else "") is None:
-        return None
-    return (hours[0], hours[1])
-
-
 def _parse_active_hours(text: str) -> tuple[int, int] | None:
     """Accepts '9-22', '09:00-22:00' and overnight ranges like '22-7'.
 
-    Whole hours only: the scheduler compares the current hour, so minutes
-    would be silently ignored rather than honoured.
+    Whole hours only: the range becomes the hour field of a cron schedule.
     """
     parts = text.replace(" ", "").split("-")
     if len(parts) != 2:
@@ -269,8 +294,8 @@ def _parse_active_hours(text: str) -> tuple[int, int] | None:
     return (hours[0], hours[1])
 
 
-def _prompt_active_hours(current: tuple[int, int] | None) -> tuple[int, int]:
-    start, end = current or DEFAULT_CONFIG["heartbeat"]["active_hours"]
+def _prompt_active_hours() -> tuple[int, int]:
+    start, end = 9, 22
     default = f"{start:02d}:00-{end:02d}:00"
     print("\n  The heartbeat may message you between these hours (local time).")
     while True:
@@ -389,9 +414,8 @@ def run_init(base_path: Path) -> None:
     template_workspace = _find_project_root() / "templates" / "workspace"
 
     tz = _prompt_timezone(_existing_timezone(base_path / "state" / "config.json"))
-    active_hours = _prompt_active_hours(
-        _existing_active_hours(base_path / "state" / "config.json")
-    )
+    jobs_path = workspace / "config" / "jobs.json"
+    active_hours = _prompt_active_hours() if not jobs_path.exists() else None
 
     identity_path = workspace / "IDENTITY.md"
     user_path = workspace / "USER.md"
@@ -471,26 +495,17 @@ def run_init(base_path: Path) -> None:
             config_path.replace(damaged)
             print(f"  previous config was unreadable, kept as: {damaged}")
 
-    hours_label = f"{active_hours[0]:02d}:00-{active_hours[1]:02d}:00"
     if existing is not None:
         existing["timezone"] = tz
-        heartbeat = existing.get("heartbeat")
-        if not isinstance(heartbeat, dict):
-            heartbeat = dict(DEFAULT_CONFIG["heartbeat"])
-            existing["heartbeat"] = heartbeat
-        heartbeat["active_hours"] = list(active_hours)
         write_json_object(config_path, existing)
         print(f"  timezone in {config_path}: {tz}")
-        print(f"  heartbeat active hours: {hours_label}")
     else:
         config = {
             **DEFAULT_CONFIG,
             "timezone": tz,
-            "heartbeat": {**DEFAULT_CONFIG["heartbeat"], "active_hours": list(active_hours)},
         }
         write_json_object(config_path, config)
         print(f"  created: {config_path}")
-        print(f"  heartbeat active hours: {hours_label}")
 
     env_path = base_path / "state" / ".env"
     if _write_if_missing(env_path, ENV_TEMPLATE, root=base_path):
@@ -502,7 +517,18 @@ def run_init(base_path: Path) -> None:
             (template_workspace.parent / "state" / name).read_text(encoding="utf-8"),
             root=base_path,
         )
-    _write_if_missing(base_path / "workspace" / "config" / "jobs.json", "[]\n", root=base_path)
+    if active_hours is not None:
+        start, end = active_hours
+        if start < end:
+            hours = f"{start}-{end - 1}"
+        else:
+            hours = f"{start}-23"
+            if end:
+                hours += f",0-{end - 1}"
+        jobs = [dict(job) for job in DEFAULT_JOBS]
+        jobs[0]["schedule"] = f"*/5 {hours} * * *"
+        if _write_if_missing(jobs_path, json.dumps(jobs, indent=2) + "\n", root=base_path):
+            print(f"  heartbeat active hours: {start:02d}:00-{end:02d}:00")
     _write_if_missing(base_path / "requirements.extra.txt", "")
     _write_if_missing(base_path / "extensions" / ".origin.json", "{}\n", root=base_path)
 

@@ -1,3 +1,4 @@
+import fcntl
 import json
 import sqlite3
 from functools import partial
@@ -22,7 +23,7 @@ from faffmonkey.cli.doctor import (
     _safe_url,
     run_doctor,
 )
-from faffmonkey.config import Config, HeartbeatConfig, ModelConfig
+from faffmonkey.config import Config, ModelConfig
 from faffmonkey.runtime.session import SCHEMA_VERSION
 
 from tests.helpers import make_config
@@ -563,34 +564,26 @@ class TestCheckHeartbeat:
         return workspace
 
     def test_enabled_with_a_job_reports_the_real_schedule(self, tmp_path, capsys):
-        config = _make_config(heartbeat=HeartbeatConfig(enabled=True, active_hours=(22, 7)))
         ws = self._workspace(tmp_path, [
-            {"id": "disabled", "schedule": "*/5 * * * *", "context": "heartbeat", "enabled": False},
-            {"id": "hb", "schedule": "0 * * * *", "context": "heartbeat"},
+            {"id": "disabled", "schedule": "*/5 * * * *", "context": "heartbeat", "prompt": "Check the triggers.", "enabled": False},
+            {"id": "hb", "schedule": "0 * * * *", "context": "heartbeat", "prompt": "Check the triggers."},
         ])
-        assert _check_heartbeat(config, ws) == "ok"
+        assert _check_heartbeat(ws) == "ok"
         out = capsys.readouterr().out
         assert "0 * * * *" in out
-        assert "22:00-07:00" in out
         assert "*/5" not in out
 
     def test_enabled_with_no_job_is_not_ok(self, tmp_path, capsys):
-        config = _make_config(heartbeat=HeartbeatConfig(enabled=True))
         ws = self._workspace(tmp_path, [])
-        assert _check_heartbeat(config, ws) == "--"
-        assert "no heartbeat job" in capsys.readouterr().out
+        assert _check_heartbeat(ws) == "--"
+        assert "No heartbeat job" in capsys.readouterr().out
 
     def test_enabled_with_only_disabled_jobs_is_not_ok(self, tmp_path, capsys):
-        config = _make_config(heartbeat=HeartbeatConfig(enabled=True))
         ws = self._workspace(tmp_path, [
-            {"id": "hb", "schedule": "0 * * * *", "context": "heartbeat", "enabled": False},
+            {"id": "hb", "schedule": "0 * * * *", "context": "heartbeat", "prompt": "Check the triggers.", "enabled": False},
         ])
-        assert _check_heartbeat(config, ws) == "--"
-        assert "disabled" in capsys.readouterr().out
-
-    def test_disabled(self, tmp_path, capsys):
-        config = _make_config(heartbeat=HeartbeatConfig(enabled=False))
-        assert _check_heartbeat(config, tmp_path) == "--"
+        assert _check_heartbeat(ws) == "--"
+        assert "Every heartbeat job is disabled" in capsys.readouterr().out
 
 
 class TestCheckSkills:
@@ -611,6 +604,52 @@ class TestCheckSkills:
 
 
 class TestRunDoctor:
+    def test_live_channel_failure_is_red(self, tmp_path, capsys):
+        """Down channels are red; starting channels and stale state use the module check."""
+        state = tmp_path / "state"
+        state.mkdir()
+        (tmp_path / "workspace").mkdir()
+        module = "faffmonkey.seams.channel_noop.NoopChannel"
+        (state / "config.json").write_text(json.dumps({
+            "timezone": "Asia/Ho_Chi_Minh",
+            "models": {"main": {
+                "provider": "test", "model": "test-model", "base_url": "http://localhost:11434/v1",
+            }},
+            "channels": {"telegram": {"enabled": True, "module": module}},
+        }))
+        live_state = {
+            "run_id": "active", "channels": {"telegram": {
+                "state": "starting", "since": "", "error": "",
+            }},
+        }
+        (state / "run-channels.json").write_text(json.dumps(live_state))
+        with (
+            patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True),
+            patch("faffmonkey.cli.doctor.detect_context_window", return_value=None),
+        ):
+            with (state / "run.lock").open("w+") as lock:
+                lock.write("active")
+                lock.flush()
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                assert run_doctor(tmp_path) == 0
+                assert f"telegram               ok  {module} -- loaded" in capsys.readouterr().out
+                live_state["channels"]["telegram"] = {
+                    "state": "down", "since": "2026-12-01T21:01:10Z",
+                    "error": "network sk-aaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                }
+                (state / "run-channels.json").write_text(json.dumps(live_state))
+                assert run_doctor(tmp_path) == 1
+                out = capsys.readouterr().out
+                assert (
+                    "telegram               !!  down since 2026-12-02 04:01:10,"
+                    " retrying: network [REDACTED]"
+                ) in out
+                assert "docker compose logs --tail=30 faffmonkey" in out
+            assert run_doctor(tmp_path) == 0
+        out = capsys.readouterr().out
+        assert f"telegram               ok  {module} -- loaded" in out
+        assert "retrying" not in out
+
     def test_fresh_install_no_state(self, tmp_path, capsys):
         exit_code = run_doctor(tmp_path)
         assert exit_code == 1
@@ -879,7 +918,6 @@ class TestCheckHeartbeatSession:
     as a completion with no tools."""
 
     def test_isolated_heartbeat_job_is_flagged(self, tmp_path, capsys):
-        config = _make_config(heartbeat=HeartbeatConfig(enabled=True))
         workspace = tmp_path / "workspace"
         (workspace / "config").mkdir(parents=True)
         (workspace / "config" / "jobs.json").write_text(json.dumps([
@@ -887,7 +925,7 @@ class TestCheckHeartbeatSession:
              "session": "isolated", "prompt": "check"},
         ]))
 
-        assert _check_heartbeat(config, workspace) == "--"
+        assert _check_heartbeat(workspace) == "--"
 
         out = capsys.readouterr().out
         assert "agent turn" in out and "faff update" in out

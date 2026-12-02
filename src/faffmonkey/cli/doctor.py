@@ -7,6 +7,7 @@ from faffmonkey.cli.setup_provider import (
     _safe_url,
     detect_context_window,
 )
+from faffmonkey.cli.status import read_channel_state
 from faffmonkey.config import DEFAULT_CONTEXT_WINDOW, Config, ConfigError, load_config
 from faffmonkey.runtime.bootstrap import coordinate_problem
 from faffmonkey.runtime.scheduler import load_jobs
@@ -167,10 +168,20 @@ def _check_channels(config: Config, base: Path) -> str:
         _print_check("Channels", YELLOW, "Not configured", "Run: faff setup telegram (optional)")
         return YELLOW
 
+    live = read_channel_state(base / "state")
     worst = GREEN
     for name, ch_config in config.channels.items():
         if not ch_config.enabled:
             _print_check(f"  {name}", YELLOW, "disabled")
+            continue
+
+        state = live.get(name) if live is not None else None
+        if state is not None and state.state in ("down", "not loaded"):
+            _print_check(
+                f"  {name}", RED, state.detail(config.timezone),
+                "docker compose logs --tail=30 faffmonkey",
+            )
+            worst = RED
             continue
 
         module = ch_config.module
@@ -327,27 +338,20 @@ def _check_extensions(base: Path) -> str:
     return GREEN
 
 
-def _check_heartbeat(config: Config, workspace_dir: Path) -> str:
-    if not config.heartbeat.enabled:
-        _print_check("Heartbeat", YELLOW, "Disabled in config")
-        return YELLOW
-
-    # The real schedule is the heartbeat job, not the config; report on
-    # the job so an enabled config with no job is visible.
-    start, end = config.heartbeat.active_hours
+def _check_heartbeat(workspace_dir: Path) -> str:
     jobs = [j for j in load_jobs(workspace_dir) if j.context == "heartbeat"]
     if not jobs:
         _print_check(
             "Heartbeat", YELLOW,
-            f"Enabled ({start:02d}:00-{end:02d}:00) but no heartbeat job",
-            'Add a job with "context": "heartbeat" to workspace/config/jobs.json',
+            "No heartbeat job",
+            "Add the heartbeat job from the heartbeat skill's HUMAN.md to workspace/config/jobs.json",
         )
         return YELLOW
     active = [j for j in jobs if j.enabled]
     if not active:
         _print_check(
             "Heartbeat", YELLOW,
-            f"Enabled ({start:02d}:00-{end:02d}:00) but every heartbeat job is disabled",
+            "Every heartbeat job is disabled",
         )
         return YELLOW
     stale = [j for j in active if j.session != "agent"]
@@ -361,7 +365,7 @@ def _check_heartbeat(config: Config, workspace_dir: Path) -> str:
     schedules = ", ".join(j.schedule or f"at {j.at}" for j in active)
     _print_check(
         "Heartbeat", GREEN,
-        f"Enabled {start:02d}:00-{end:02d}:00, schedule: {schedules}",
+        f"Schedule: {schedules}",
     )
     return GREEN
 
@@ -576,8 +580,7 @@ def run_doctor(base: Path) -> int:
         has_red = True
     if _check_commands(state_dir, base) == RED:
         has_red = True
-    if config is not None:
-        _check_heartbeat(config, workspace_dir)
+    _check_heartbeat(workspace_dir)
 
     if workspace_dir.is_dir():
         _check_bootstrap_files(workspace_dir)

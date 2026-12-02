@@ -6,7 +6,6 @@ import pytest
 from faffmonkey.config import (
     CompactionConfig,
     ConfigError,
-    HeartbeatConfig,
     ModelConfig,
     load_config,
     read_compose_env,
@@ -104,7 +103,6 @@ def valid_config_data():
         "routing": {
             "conversation": "main",
             "compaction": "cheap",
-            "heartbeat": "cheap",
             "cron_default": "main",
             "image_understanding": "vision",
         },
@@ -323,26 +321,6 @@ def test_resolve_model_unknown_slot(tmp_path):
         config.resolve_model("conversation")
 
 
-@pytest.mark.parametrize("settings", [{}, {"heartbeat": {}}, {"heartbeat": {"enabled": True}}])
-def test_default_heartbeat(tmp_path: Path, settings: dict) -> None:
-    """Omitted heartbeat keys retain the documented defaults."""
-    config = load_config(_write_config(tmp_path, **settings))
-    assert config.heartbeat.active_hours == (9, 22)
-    assert config.heartbeat.ack_max_chars == 300
-    assert config.heartbeat.enabled is True
-
-
-@pytest.mark.parametrize("key,value", [
-    ("active_hours", [8, 20]), ("ack_max_chars", 500), ("enabled", False),
-])
-def test_partial_heartbeat(tmp_path: Path, key: str, value: object) -> None:
-    """Each heartbeat override leaves the other keys at their defaults."""
-    config = load_config(_write_config(tmp_path, heartbeat={key: value}))
-    expected = {"active_hours": (9, 22), "ack_max_chars": 300, "enabled": True}
-    expected[key] = tuple(value) if key == "active_hours" else value
-    assert config.heartbeat == HeartbeatConfig(**expected)
-
-
 @pytest.mark.parametrize("settings", [{}, {"compaction": {}}, {"compaction": {"threshold": 0.75}}])
 def test_default_compaction(tmp_path: Path, settings: dict) -> None:
     """Omitted compaction keys retain the documented defaults."""
@@ -365,12 +343,6 @@ def test_partial_compaction(tmp_path: Path, key: str, value: object) -> None:
 
 
 @pytest.mark.parametrize("section,key,values,error", [
-    ("heartbeat", "active_hours", [None, "9-22", [], [9], ["9", 22], [9, "22"]],
-     "heartbeat active_hours must be a list of two integers"),
-    ("heartbeat", "ack_max_chars", [None, True],
-     "heartbeat ack_max_chars must be an integer"),
-    ("heartbeat", "enabled", [0],
-     "heartbeat enabled must be a boolean"),
     ("compaction", "threshold", [None, False, True, -0.5, 0, 1],
      "compaction threshold must be between 0 and 1 (exclusive)"),
     ("compaction", "protect_last_n", [None, False, True, 0, -1],
@@ -440,7 +412,6 @@ def test_default_routing_applied(tmp_path):
     config = load_config(path)
     assert config.routing["conversation"] == "main"
     assert config.routing["compaction"] == "cheap"
-    assert config.routing["heartbeat"] == "cheap"
     assert config.routing["cron_default"] == "main"
     assert config.routing["image_understanding"] == "vision"
     assert config.routing["memory"] == "main"
@@ -932,21 +903,6 @@ class TestApiKeyEnvSuffixValidation:
             }},
         )
         with pytest.raises(ConfigError, match="must match"):
-            load_config(path)
-
-
-class TestHeartbeatTypeValidation:
-    @pytest.mark.parametrize(("field", "value", "error"), [
-        pytest.param("ack_max_chars", "300", "ack_max_chars must be an integer", id="ack-limit-string"),
-        pytest.param("ack_max_chars", 300.5, "ack_max_chars must be an integer", id="ack-limit-float"),
-        pytest.param("ack_max_chars", True, "ack_max_chars must be an integer", id="ack-limit-boolean"),
-        pytest.param("enabled", "true", "enabled must be a boolean", id="enabled-string"),
-        pytest.param("enabled", 1, "enabled must be a boolean", id="enabled-integer"),
-    ])
-    def test_wrong_field_types_rejected(self, tmp_path: Path, field: str, value: object, error: str) -> None:
-        """Heartbeat settings reject wrong JSON types instead of coercing them."""
-        path = _write_config(tmp_path, heartbeat={field: value})
-        with pytest.raises(ConfigError, match=error):
             load_config(path)
 
 

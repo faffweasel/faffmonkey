@@ -21,8 +21,8 @@ naturally.
 
 ## Setup
 
-The channel setup wizards create a `preconscious-decay` job at 06:01
-in the configured timezone. Check `faff cron list` before adding one.
+`faff init` creates a `preconscious-decay` job at 06:01 in the configured
+timezone. Check `faff cron list` before adding one.
 If the job is missing, add this to `workspace/config/jobs.json`:
 
 ```json

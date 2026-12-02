@@ -4,7 +4,7 @@ from copy import deepcopy
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from faffmonkey.config import CompactionConfig, Config, HeartbeatConfig, ModelConfig
+from faffmonkey.config import CompactionConfig, Config, ModelConfig
 
 
 def make_config(defaults: dict[str, object] | None = None, **overrides: object) -> Config:
@@ -14,7 +14,6 @@ def make_config(defaults: dict[str, object] | None = None, **overrides: object) 
         "routing": {"conversation": "main"},
         "fallback_models": [],
         "timezone": ZoneInfo("UTC"),
-        "heartbeat": HeartbeatConfig(),
         "compaction": CompactionConfig(),
         "channels": {},
         "tool_permissions": {},

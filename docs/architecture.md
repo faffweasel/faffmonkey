@@ -58,7 +58,8 @@ edit and how it reaches the image.
 - **state/** holds config.json, .env (secrets), commands.json (named
   commands for skills, see [Command seam](#command-seam)),
   memory-rules.md, summary-rules.md, sessions.db, main-session.lock,
-  cron-state.json, channel-telegram.json and channel-discord.json (the
+  cron-state.json, run.lock and run-channels.json (live channel state),
+  channel-telegram.json and channel-discord.json (the
   owner's direct chat, so announcements reach it after a restart),
   logs/, backups/ (memory backups) and rollover/ (chunk working copies).
   File tools cannot reach it; code the agent runs can
@@ -158,8 +159,7 @@ and get no reminder.
 
 **Failure.** A failing turn does not take the channel with it: the loop
 replies with the failure and keeps listening, so a provider outage shows
-in the conversation instead of stopping the channel, which would end
-`faff run`.
+in the conversation instead of stopping the channel.
 
 ### Sessions
 
@@ -193,7 +193,7 @@ Rollover deletes retired sessions and compacted messages after
 ### Model routing
 
 Three model slots by default (`main`, `cheap`, `vision`), and
-`routing` maps each task to a slot: conversation, compaction, heartbeat,
+`routing` maps each task to a slot: conversation, compaction,
 cron_default, image_understanding, memory. `models` is an open map, so
 extra slots can be added and named by a job's `model`.
 
@@ -468,8 +468,8 @@ taken ([Backup and restore](operating.md#backup-and-restore)).
 
 A seam is a typed `Protocol` in `src/faffmonkey/seams/` that abstracts
 a swappable dependency. Every optional seam has a noop default, so the
-agent runs with no optional config. A provider is required (`models.main`),
-and `faff run` needs at least one channel. A noop that produced a result
+agent runs with no optional config. A provider is required (`models.main`);
+`faff run` runs with no channel. A noop that produced a result
 would mislead the model, so the search and transcriber noops raise
 instead: an empty result list reads as "the web has no answer", and a
 placeholder transcript would be stored as the user's own words. The
@@ -496,6 +496,20 @@ channel that fails is skipped with a warning, and a provider module
 loads at its first request and fails that request. Users never edit
 wiring.py. [Extensions](extensions.md#writing-your-own) covers writing
 one.
+
+`faff run` keeps the scheduler running with no channel. A channel that
+cannot be loaded is not retried until restart. A loaded channel whose
+start fails or whose agent loop ends is rebuilt and started again after
+10 seconds, doubling the wait on consecutive failures up to 5 minutes.
+Five minutes up resets the wait to 10 seconds; up means `start()` has
+returned and `is_closed()` is false. Shutdown interrupts the wait.
+A channel is starting until its first start finishes; doctor keeps its
+module check while it is starting.
+Loaded channels remain delivery targets while down, and retries replace
+the instance used for delivery. `run-channels.json` records each enabled
+channel's state, transition time and error. Status and doctor share its
+reader, which accepts it only while `faff run` holds `run.lock` with the
+matching run id, so a crash leaves no apparently live channel state.
 
 `channels.<name>.group_policy` (`mention`, `open`, `dm_only`) is passed
 to any channel whose constructor takes it, which today means Discord.
@@ -617,9 +631,9 @@ history; `main` has history and no tools.
 
 A completion that comes back as tool-call syntax is asked once more for
 plain text and fails rather than sending raw XML. Any mode re-prompts
-once on a reply that only acknowledges the job
-([`ack_max_chars`](configuration.md#heartbeat)). A provider that returns nothing is a failed run, not a
-delivered "empty response" message.
+once on a reply under 300 characters that only acknowledges the job. A
+provider that returns nothing is a failed run, not a delivered "empty
+response" message.
 
 #### Delivery
 
@@ -629,11 +643,10 @@ neither text nor files. A delivered reply is appended to the main
 session as an assistant message tagged with the job id, so replying to a
 morning briefing has the briefing in its history. `deliver.channel:
 "last"` is the channel the user last sent a direct message on, kept in
-`cron-state.json`, falling back to the first running channel by name
-(`discord` before `telegram`); the
-wizard-created jobs use it, so nothing is tied to whichever wizard ran
-first. `faff cron run` has no channels: it prints the output and says
-where the scheduler would deliver it.
+`cron-state.json`, falling back to the first loaded channel by name
+(`discord` before `telegram`); the jobs `faff init` creates use it, so
+none is tied to one channel. `faff cron run` has no channels: it prints
+the output and says where the scheduler would deliver it.
 
 **Failures.** Backoff runs from 30 seconds to 60 minutes and resets on
 success. A tick looks back eleven minutes for a fire it owes, which
@@ -655,7 +668,7 @@ keeps its triggers instead (below). A restart loses the message: a
 one-shot runs again, a scheduled job at its next fire. Editing a job
 after its run started drops a kept message, and a one-shot edited so is
 not deleted by that run; the edited job runs when it is next due. A
-delivery channel that is not configured or not running is a
+delivery channel that is not configured or not loaded is a
 configuration error: the one-shot is deleted and the run logged as an
 error. A scheduler-driven deletion is not reported to the agent as a
 jobs.json edit.
@@ -665,24 +678,24 @@ jobs.json edit.
 One cron job (`id: heartbeat`, `context: "heartbeat"`, every five
 minutes by default) that costs nothing while nothing is happening:
 scripts decide whether to wake the model, and the model decides what to
-say. The first channel wizard creates it with the other default jobs
-([Cron](operating.md#cron)); `faff init` cannot, because there is no
-channel to deliver to yet.
+say. `faff init` creates it with the other default jobs
+([Cron](operating.md#cron)).
+
+It is configured like any `agent` job: `enabled`, `schedule` (whose
+hours are when it may message you), `model` and `prompt`.
 
 A tick, in order:
 
-1. Skipped when `heartbeat.enabled` is false or the hour is outside
-   `heartbeat.active_hours`, logged as a skipped run.
-2. The watchdog (the heartbeat skill's `run` script, no model) checks
+1. The watchdog (the heartbeat skill's `run` script, no model) checks
    that the morning routine ran on time
    ([Heartbeat](operating.md#heartbeat)), collects
    every trigger in `skills-data/heartbeat/triggers.d/` and the last line
    of every `workspace/readings/*.jsonl`, and writes
    `skills-data/heartbeat/triggers.json`. Its only decision is whether
    there are triggers.
-3. None: the tick ends with no model call and no run log, so
+2. None: the tick ends with no model call and no run log, so
    `faff cron history heartbeat` shows wakes, errors and skipped runs.
-4. Triggers: one agent turn, with the same tools and limits as an
+3. Triggers: one agent turn, with the same tools and limits as an
    `agent` job. The
    prompt is the job's prompt, the triggers and readings as untrusted
    data, HEARTBEAT.md as standing instructions and the heartbeat's
@@ -698,8 +711,7 @@ HEARTBEAT.md is read only on a wake, with the identity-file checks
 Nothing evaluates it on its own, and an empty file changes nothing.
 
 The watchdog runs inside the tick rather than as its own job: it cannot
-drift out of step with the tick that reads it, and a separate run would
-consume the once-a-day checks before the tick saw them.
+drift out of step with the tick that reads it.
 
 **Recent deliveries.** `cron-state.json` keeps each job's last ten
 delivered messages from the past two days, cut to 500 characters. The
@@ -709,12 +721,8 @@ front of the model rather than something it would have to remember.
 #### Triggers
 
 A sensor drops a trigger file in `skills-data/heartbeat/triggers.d/`, in
-the format [Sensor skills](skills.md#sensor-skills) gives. The heartbeat
-skill's `poke` action
-drops an `occasion` trigger; an `agent` job whose prompt invokes `poke`
-gives a "look around" wake at a fixed time even when no sensor has
-found anything. Rollover drops `memory-*.json` alerts here, and the
-scheduler its job-health alerts.
+the format [Sensor skills](skills.md#sensor-skills) gives. Rollover drops
+`memory-*.json` alerts here, and the scheduler its job-health alerts.
 
 #### Readings
 

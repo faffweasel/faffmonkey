@@ -162,7 +162,6 @@ DEFAULT_MAX_ATTACHMENT_MIB = 20
 DEFAULT_ROUTING: dict[str, str] = {
     "conversation": "main",
     "compaction": "cheap",
-    "heartbeat": "cheap",
     "cron_default": "main",
     "image_understanding": "vision",
     "memory": "main",
@@ -206,15 +205,6 @@ class ModelConfig:
     reminder_role: str = "user"
     retries: int = DEFAULT_RETRIES
     max_retry_wait: int = DEFAULT_MAX_RETRY_WAIT
-
-
-@dataclass
-class HeartbeatConfig:
-    # No interval here: the cron expression on the heartbeat job is the
-    # schedule.
-    active_hours: tuple[int, int] = (9, 22)
-    ack_max_chars: int = 300
-    enabled: bool = True
 
 
 @dataclass
@@ -317,7 +307,6 @@ class Config:
     routing: dict[str, str]
     fallback_models: list[ModelConfig]
     timezone: ZoneInfo
-    heartbeat: HeartbeatConfig
     compaction: CompactionConfig
     channels: dict[str, ChannelConfig]
     tool_permissions: dict[str, str]
@@ -416,32 +405,6 @@ def _parse_model(raw: dict, label: str) -> ModelConfig:
         allow_insecure=allow_insecure,
         context_window=context_window,
         reminder_role=reminder_role,
-    )
-
-
-def _parse_heartbeat(raw: dict | None) -> HeartbeatConfig:
-    defaults = HeartbeatConfig()
-    if raw is None:
-        return defaults
-    hours = raw.get("active_hours", list(defaults.active_hours))
-    if (
-        not isinstance(hours, list)
-        or len(hours) != 2
-        or not all(isinstance(h, int) for h in hours)
-    ):
-        raise ConfigError(
-            "heartbeat active_hours must be a list of two integers"
-        )
-    ack_max_chars = raw.get("ack_max_chars", defaults.ack_max_chars)
-    if not isinstance(ack_max_chars, int) or isinstance(ack_max_chars, bool):
-        raise ConfigError("heartbeat ack_max_chars must be an integer")
-    enabled = raw.get("enabled", defaults.enabled)
-    if not isinstance(enabled, bool):
-        raise ConfigError("heartbeat enabled must be a boolean")
-    return HeartbeatConfig(
-        active_hours=(hours[0], hours[1]),
-        ack_max_chars=ack_max_chars,
-        enabled=enabled,
     )
 
 
@@ -597,7 +560,7 @@ def _parse_channels(raw: dict | None) -> dict[str, ChannelConfig]:
 
 _KNOWN_CONFIG_KEYS = frozenset({
     "models", "routing", "fallback_models", "timezone",
-    "heartbeat", "compaction", "channels", "tools", "search", "voice",
+    "compaction", "channels", "tools", "search", "voice",
     "daily_note", "memory", "gap_marker_minutes", "max_image_mib",
     "embedding", "on_failure", "log_level", "max_attachment_mib",
 })
@@ -620,8 +583,6 @@ def validate_config_schema(raw: dict) -> list[str]:
         warnings.append("'fallback_models' must be a JSON array")
     if "timezone" in raw and not isinstance(raw["timezone"], str):
         warnings.append("'timezone' must be a string")
-    if "heartbeat" in raw and not isinstance(raw["heartbeat"], dict):
-        warnings.append("'heartbeat' must be a JSON object")
     if "compaction" in raw and not isinstance(raw["compaction"], dict):
         warnings.append("'compaction' must be a JSON object")
     if "memory" in raw and not isinstance(raw["memory"], dict):
@@ -765,7 +726,6 @@ def load_config(path: Path) -> Config:
         routing=routing,
         fallback_models=fallback_models,
         timezone=timezone,
-        heartbeat=_parse_heartbeat(raw.get("heartbeat")),
         compaction=_parse_compaction(raw.get("compaction")),
         channels=_parse_channels(raw.get("channels")),
         tool_permissions={**DEFAULT_TOOL_PERMISSIONS, **{

@@ -1,11 +1,17 @@
 import argparse
+import fcntl
 import json
 import logging
 import signal
 import sys
+import threading
+import time
 from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from threading import Event
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 # input() only offers line editing (backspace, arrows, history) once the
 # readline module has been imported.
@@ -15,13 +21,16 @@ except ImportError:
     pass
 
 from faffmonkey.cli.init import run_init
+from faffmonkey.cli.status import ChannelState
 from faffmonkey.config import ConfigError, data_root
+from faffmonkey.types import InboundMessage, OutboundMessage
 from faffmonkey.wiring import WiringError
 
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from faffmonkey.runtime.loop import AgentLoop
+    from faffmonkey.runtime.scheduler import Scheduler
     from faffmonkey.seams.channel import Channel
     from faffmonkey.wiring import Runtime
 
@@ -194,6 +203,102 @@ def cmd_chat(args: argparse.Namespace) -> None:
     print("\nBye.")
 
 
+@dataclass
+class _RunChannel:
+    name: str
+    channel: "Channel"
+    runtime: "Runtime"
+    state_dir: Path
+    workspace_dir: Path
+    scheduler: "Scheduler"
+    allow_overflow: bool
+    stopping: Event
+    report: Callable[[str, ChannelState], None]
+    ready: bool = False
+    up_at: float | None = None
+    up_for: float = 0
+    retrying: bool = False
+    down_since: str = ""
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def start(self) -> None:
+        from faffmonkey.runtime.scheduler import utc_now_iso
+
+        self.channel.start()
+        if self.channel.is_closed() or self.stopping.is_set():
+            return
+        with self.lock:
+            self.up_at = time.monotonic()
+            self.ready = True
+        self.down_since = ""
+        self.report(self.name, ChannelState("up", utc_now_iso()))
+        if self.retrying:
+            logger.info("channel %r is up", self.name)
+
+    def stop(self) -> None:
+        with self.lock:
+            if self.up_at is not None:
+                self.up_for = time.monotonic() - self.up_at
+                self.up_at = None
+            self.ready = False
+        self.channel.stop()
+
+    def receive(self) -> InboundMessage | None:
+        return self.channel.receive()
+
+    def is_allowed(self, sender_id: str) -> bool:
+        return self.channel.is_allowed(sender_id)
+
+    def is_closed(self) -> bool:
+        return self.stopping.is_set() or self.channel.is_closed()
+
+    def send(self, message: OutboundMessage) -> None:
+        # A loaded target stays present while down, so the scheduler retains
+        # its delivery instead of treating it as a permanent config failure.
+        with self.lock:
+            if not self.ready or self.channel.is_closed():
+                raise RuntimeError(f"channel {self.name!r} is down")
+            channel = self.channel
+        channel.send(message)
+
+    def run(self, loop: "AgentLoop") -> None:
+        from faffmonkey.runtime.scheduler import utc_now_iso
+        from faffmonkey.wiring import _build_channel
+
+        delay = 10
+        while not self.stopping.is_set():
+            error = ""
+            try:
+                if self.retrying:
+                    self.channel = _build_channel(
+                        self.runtime.config, self.name, self.workspace_dir, self.state_dir.parent,
+                    )
+                    loop = _build_agent_loop(
+                        self.runtime, self.state_dir, self.workspace_dir, self,
+                        channel_id=self.name, allow_overflow=self.allow_overflow,
+                        on_activity=self.scheduler.note_activity,
+                    )
+                loop.run()
+            except Exception as exc:
+                error = str(exc)
+            with self.lock:
+                self.ready = False
+            if self.stopping.is_set():
+                return
+            if self.up_for >= 300:
+                delay = 10
+            self.up_for = 0
+            if not self.down_since:
+                self.down_since = utc_now_iso()
+            self.report(self.name, ChannelState("down", self.down_since, error))
+            detail = f" ({error})" if error else ""
+            logger.warning("channel %r is down%s, retrying in %ds", self.name, detail, delay)
+            self.retrying = True
+            if self.stopping.wait(delay):
+                return
+            delay = min(delay * 2, 300)
+
+
 def cmd_run(args: argparse.Namespace) -> None:
     state_dir = _state_dir_arg(args.state_dir)
     workspace_dir = _workspace_dir_arg(args.workspace_dir)
@@ -218,67 +323,97 @@ def cmd_run(args: argparse.Namespace) -> None:
     # Polling requests otherwise produce an INFO line every few seconds.
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
-    channels = _build_channels(runtime.config, workspace_dir, base_dir)
-    if not channels:
-        if any(channel.enabled for channel in runtime.config.channels.values()):
-            print("No channel started. The warnings above say why.")
-        else:
-            print("No channels configured. Run faff chat for CLI, or faff setup telegram.")
-        sys.exit(1)
-
-    import threading
     from faffmonkey.runtime.scheduler import Scheduler, load_jobs
 
-    channel_senders = {name: ch for name, ch in channels}
-    scheduler = Scheduler(
-        config=runtime.config,
-        workspace=workspace_dir,
-        state_dir=state_dir,
-        resolve_provider=runtime.resolve_provider,
-        channels=channel_senders,
-        search_provider=runtime.search_provider,
-    )
+    with (state_dir / "run.lock").open("a+") as run_lock:
+        try:
+            fcntl.flock(run_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise WiringError("faff run is already running against this data root") from None
+        run_id = uuid4().hex
+        run_lock.seek(0)
+        run_lock.truncate()
+        run_lock.write(run_id)
+        run_lock.flush()
+        states = {
+            name: ChannelState("starting")
+            for name, channel in runtime.config.channels.items() if channel.enabled
+        }
+        state_path = state_dir / "run-channels.json"
+        state_path.write_text(json.dumps({
+            "run_id": run_id,
+            "channels": {name: asdict(state) for name, state in states.items()},
+        }) + "\n")
+        state_lock = threading.Lock()
 
-    jobs = load_jobs(workspace_dir)
-    if jobs:
-        enabled = [j for j in jobs if j.enabled]
-        logger.info("Cron scheduler: %d active job(s)", len(enabled))
+        def report(name: str, state: ChannelState) -> None:
+            with state_lock:
+                states[name] = state
+                temporary = state_path.with_suffix(".tmp")
+                temporary.write_text(json.dumps({
+                    "run_id": run_id,
+                    "channels": {key: asdict(value) for key, value in states.items()},
+                }) + "\n")
+                temporary.replace(state_path)
 
-    scheduler.prepare()
-    cron_thread = threading.Thread(target=scheduler.start, daemon=True)
-    cron_thread.start()
-
-    channel_threads: list[threading.Thread] = []
-
-    def shutdown(exit_code: int) -> None:
-        scheduler.stop_and_wait(timeout=15)
-        cron_thread.join(timeout=5)
-        for t in channel_threads:
-            t.join(timeout=5)
-        sys.exit(exit_code)
-
-    def _shutdown_handler(signum: int, frame: object) -> None:
-        shutdown(0)
-
-    signal.signal(signal.SIGTERM, _shutdown_handler)
-    signal.signal(signal.SIGINT, _shutdown_handler)
-    for name, channel in channels:
-        logger.info("Starting channel: %s", name)
-        loop = _build_agent_loop(
-            runtime, state_dir, workspace_dir, channel, channel_id=name,
-            allow_overflow=args.allow_overflow,
-            on_activity=scheduler.note_activity,
+        channels = _build_channels(
+            runtime.config, workspace_dir, base_dir,
+            on_failure=lambda name, error: report(name, ChannelState("not loaded", error=error)),
         )
-        t = threading.Thread(target=loop.run, daemon=True, name=f"channel-{name}")
-        t.start()
-        channel_threads.append(t)
+        if not channels:
+            logger.info("No channel loaded.")
+        stopping = Event()
+        scheduler = Scheduler(
+            config=runtime.config, workspace=workspace_dir, state_dir=state_dir,
+            resolve_provider=runtime.resolve_provider, channels={},
+            search_provider=runtime.search_provider,
+        )
+        runners = [
+            _RunChannel(name, channel, runtime, state_dir, workspace_dir, scheduler,
+                        args.allow_overflow, stopping, report)
+            for name, channel in channels
+        ]
+        scheduler.channels.update({runner.name: runner for runner in runners})
+        jobs = load_jobs(workspace_dir)
+        if jobs:
+            logger.info("Cron scheduler: %d active job(s)", sum(j.enabled for j in jobs))
+        scheduler.prepare()
+        cron_thread = threading.Thread(target=scheduler.start, daemon=True)
+        channel_threads: list[threading.Thread] = []
 
-    while True:
-        for (name, _), t in zip(channels, channel_threads, strict=True):
-            t.join(timeout=0.1)
-            if not t.is_alive():
-                logger.error("channel %r stopped", name)
-                shutdown(1)
+        def request_shutdown(signum: int, frame: object) -> None:
+            stopping.set()
+
+        previous = {
+            sig: signal.signal(sig, request_shutdown) for sig in (signal.SIGTERM, signal.SIGINT)
+        }
+        try:
+            cron_thread.start()
+            for runner in runners:
+                logger.info("Starting channel: %s", runner.name)
+                loop = _build_agent_loop(
+                    runtime, state_dir, workspace_dir, runner, channel_id=runner.name,
+                    allow_overflow=args.allow_overflow, on_activity=scheduler.note_activity,
+                )
+                thread = threading.Thread(
+                    target=runner.run, args=(loop,), daemon=True, name=f"channel-{runner.name}",
+                )
+                thread.start()
+                channel_threads.append(thread)
+            stopping.wait()
+        finally:
+            stopping.set()
+            scheduler.stop_and_wait(timeout=15)
+            cron_thread.join(timeout=5)
+            for runner in runners:
+                try:
+                    runner.stop()
+                except Exception:
+                    logger.exception("failed to stop channel %r", runner.name)
+            for thread in channel_threads:
+                thread.join(timeout=5)
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
 
 
 def cmd_status(args: argparse.Namespace) -> None:

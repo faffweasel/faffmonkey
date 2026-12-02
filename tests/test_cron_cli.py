@@ -198,14 +198,14 @@ class TestCronRunKeepsOneShots:
         _make_config_file(state_dir)
         config_path = state_dir / "config.json"
         config = json.loads(config_path.read_text())
-        config["heartbeat"] = {"active_hours": [0, 24]}
         config_path.write_text(json.dumps(config))
         workspace = tmp_path / "workspace"
         (workspace / "config").mkdir(parents=True)
         (workspace / "SOUL.md").write_text("agent")
         (workspace / "config/jobs.json").write_text(json.dumps([
             {"id": "heartbeat", "schedule": "*/5 * * * *", "context": "heartbeat",
-             "session": "agent", "model": "main", "deliver": {"mode": "announce", "channel": "telegram"}},
+             "prompt": "Check the triggers.", "session": "agent", "model": "main",
+             "deliver": {"mode": "announce", "channel": "telegram"}},
         ]))
         data = workspace / "skills-data/heartbeat"
         (data / "triggers.d").mkdir(parents=True)

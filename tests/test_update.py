@@ -914,7 +914,7 @@ class TestUpdateSurvivesDamage:
 class TestRemoveRotateSessionJobs:
     @pytest.fixture
     def jobs_path(self, tmp_path):
-        from faffmonkey.cli.setup_provider import DEFAULT_JOBS
+        from faffmonkey.cli.init import DEFAULT_JOBS
 
         path = tmp_path / "workspace" / "config" / "jobs.json"
         path.parent.mkdir(parents=True)
@@ -1086,7 +1086,7 @@ class TestMigrateHeartbeat:
 
     def test_old_wizard_job_is_rewritten(self, tmp_path, capsys):
         from faffmonkey.cli.update import _migrate_heartbeat_job
-        from faffmonkey.runtime.scheduler import HEARTBEAT_PROMPT
+        from faffmonkey.cli.init import HEARTBEAT_JOB
         workspace = self._workspace(tmp_path, {
             "id": "heartbeat", "schedule": "0 * * * *", "context": "heartbeat",
             "session": "isolated", "model": "cheap",
@@ -1099,7 +1099,7 @@ class TestMigrateHeartbeat:
         job = self._jobs(workspace)[0]
         assert job["session"] == "agent"
         assert job["schedule"] == "*/5 * * * *"
-        assert job["prompt"] == HEARTBEAT_PROMPT
+        assert job["prompt"] == HEARTBEAT_JOB["prompt"]
         assert job["deliver"] == {"mode": "announce", "channel": "last"}
         assert "rewrote heartbeat" in capsys.readouterr().out
 

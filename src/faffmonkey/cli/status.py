@@ -1,9 +1,60 @@
+import fcntl
 import json
+from dataclasses import dataclass
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from faffmonkey.config import load_config
 from faffmonkey.runtime.redaction import redact
 from faffmonkey.runtime.scheduler import recent_cron_runs, render_timestamp
+
+
+@dataclass
+class ChannelState:
+    state: str
+    since: str = ""
+    error: str = ""
+
+    def detail(self, timezone: ZoneInfo) -> str:
+        if self.state == "starting":
+            return "starting"
+        if self.state == "not loaded":
+            return f"not loaded: {redact(self.error)}"
+        text = f"{self.state} since {render_timestamp(self.since, timezone)}"
+        if self.state == "down":
+            text += ", retrying"
+            if self.error:
+                text += f": {redact(self.error)}"
+        return text
+
+
+def read_channel_state(state_dir: Path) -> dict[str, ChannelState] | None:
+    """Read only the state owned by the process holding this data root's lock."""
+    try:
+        with (state_dir / "run.lock").open() as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                run_id = lock.read()
+                raw = json.loads((state_dir / "run-channels.json").read_text())
+                if not run_id or raw["run_id"] != run_id:
+                    return None
+                channels = raw["channels"]
+                if not isinstance(channels, dict):
+                    return None
+                result = {}
+                for name, entry in channels.items():
+                    state, since, error = entry["state"], entry["since"], entry["error"]
+                    if (
+                        state not in ("starting", "up", "down", "not loaded")
+                        or not isinstance(since, str) or not isinstance(error, str)
+                    ):
+                        return None
+                    result[name] = ChannelState(state, since, error)
+                return result
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
 
 
 def run_status(state_dir: Path, workspace_dir: Path) -> None:
@@ -19,6 +70,17 @@ def run_status(state_dir: Path, workspace_dir: Path) -> None:
     print("Model config:")
     for slot, mc in config.models.items():
         print(f"  {slot}: {mc.provider} ({mc.model})")
+    print()
+
+    channels = read_channel_state(state_dir)
+    if channels is None:
+        print("Channels: faff run is not running")
+    elif not channels:
+        print("Channels: none loaded")
+    else:
+        print("Channels:")
+        for name, channel in channels.items():
+            print(f"  {name}: {channel.detail(config.timezone)}")
     print()
 
     # Clean heartbeat ticks are not logged, so the log's last row is the

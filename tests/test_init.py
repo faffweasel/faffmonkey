@@ -15,6 +15,7 @@ from faffmonkey.cli.init import (
     run_init,
 )
 from faffmonkey.runtime.bootstrap import strip_html_comments
+from faffmonkey.runtime.scheduler import load_jobs
 
 
 class TestConfirm:
@@ -85,14 +86,16 @@ class TestInit:
         assert config["timezone"] == "Europe/London"
         assert config["models"] == {}
         assert config["tools"]["shell_exec"] == "ask"
-        assert config["heartbeat"]["active_hours"] == [9, 22]
+        assert "heartbeat" not in config
         assert config["compaction"] == {
             "threshold": 0.75, "protect_last_n": 20, "hard_message_limit": 400,
         }
         env_path = project_dir / "state/.env"
         assert "# OPENROUTER_API_KEY=" in env_path.read_text()
         assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
-        assert json.loads((project_dir / "workspace/config/jobs.json").read_text()) == []
+        jobs = load_jobs(project_dir / "workspace")
+        assert [job.id for job in jobs] == ["heartbeat", "morning", "preconscious-decay"]
+        assert jobs[0].schedule == "*/5 9-21 * * *"
         assert not (project_dir / "workspace/jobs.json").exists()
         assert (project_dir / "requirements.extra.txt").read_bytes() == b""
         assert json.loads((project_dir / "extensions/.origin.json").read_text()) == {}
@@ -117,7 +120,9 @@ class TestInit:
         soul_path = project_dir / "workspace" / "SOUL.md"
         soul_path.write_text("my custom soul")
 
-        _run_init_noninteractive(project_dir)
+        with patch("builtins.input", return_value="") as ask:
+            run_init(project_dir)
+        assert not any("Active hours" in call.args[0] for call in ask.call_args_list)
 
         config = json.loads(config_path.read_text())
         assert config["custom"] is True
@@ -467,10 +472,10 @@ class TestInitIdentity:
         skill.write_text("customised")
         identity = project_dir / "workspace/IDENTITY.md"
         before = identity.read_bytes()
-        with patch("builtins.input", side_effect=["y", ""]) as mock_input:
+        with patch("builtins.input", side_effect=["y"]) as mock_input:
             run_init(project_dir)
 
-        assert mock_input.call_count == 2
+        assert mock_input.call_count == 1
         assert identity.read_bytes() == before
         assert skill.read_text() == "customised"
         memory = (project_dir / "workspace" / "MEMORY.md").read_text()
@@ -595,58 +600,26 @@ def _answering(active_hours: list[str]):
 
 
 class TestActiveHours:
-    """Init validates and persists heartbeat active hours, reusing configured
-    hours as the default on reruns."""
+    """Init validates hours and writes them into the heartbeat job's schedule."""
 
-    def test_default_is_offered_and_kept_on_enter(self, project_dir, capsys):
+    @pytest.mark.parametrize("hours, schedule", [
+        ("22-7", "*/5 22-23,0-6 * * *"),
+        ("21-0", "*/5 21-23 * * *"),
+    ])
+    def test_overnight_range_is_written(self, project_dir, hours, schedule):
         project_dir.mkdir()
-        _run_init_noninteractive(project_dir)
-        config = json.loads((project_dir / "state" / "config.json").read_text())
-        assert config["heartbeat"]["active_hours"] == [9, 22]
-        assert "heartbeat active hours: 09:00-22:00" in capsys.readouterr().out
-
-    def test_overnight_range_is_written(self, project_dir):
-        project_dir.mkdir()
-        with patch("builtins.input", side_effect=_answering(["22-7"])):
+        with patch("builtins.input", side_effect=_answering([hours])):
             run_init(project_dir)
-        config = json.loads((project_dir / "state" / "config.json").read_text())
-        assert config["heartbeat"]["active_hours"] == [22, 7]
+        jobs = load_jobs(project_dir / "workspace")
+        assert jobs[0].schedule == schedule
 
     def test_bad_ranges_are_reprompted(self, project_dir):
         project_dir.mkdir()
         bad_then_good = ["9:30-22", "25-3", "9-9", "nine-ten", "08:00-23:00"]
         with patch("builtins.input", side_effect=_answering(bad_then_good)):
             run_init(project_dir)
-        config = json.loads((project_dir / "state" / "config.json").read_text())
-        assert config["heartbeat"]["active_hours"] == [8, 23]
-
-    def test_configured_hours_are_the_default_on_rerun(self, project_dir, capsys):
-        project_dir.mkdir()
-        state_dir = project_dir / "state"
-        state_dir.mkdir(parents=True)
-        config_path = state_dir / "config.json"
-        config_path.write_text(json.dumps({
-            "timezone": "Europe/London",
-            "heartbeat": {"enabled": True, "active_hours": [7, 20], "ack_max_chars": 300},
-        }))
-        _run_init_noninteractive(project_dir)
-        config = json.loads(config_path.read_text())
-        assert config["heartbeat"]["active_hours"] == [7, 20]
-        assert config["heartbeat"]["ack_max_chars"] == 300
-        assert "heartbeat active hours: 07:00-20:00" in capsys.readouterr().out
-
-    def test_config_without_heartbeat_block_gains_one(self, project_dir):
-        project_dir.mkdir()
-        state_dir = project_dir / "state"
-        state_dir.mkdir(parents=True)
-        config_path = state_dir / "config.json"
-        config_path.write_text(json.dumps({"timezone": "UTC", "custom": 42}))
-        with patch("builtins.input", side_effect=_answering(["6-21"])):
-            run_init(project_dir)
-        config = json.loads(config_path.read_text())
-        assert config["heartbeat"]["active_hours"] == [6, 21]
-        assert config["heartbeat"]["enabled"] is True
-        assert config["custom"] == 42
+        jobs = load_jobs(project_dir / "workspace")
+        assert jobs[0].schedule == "*/5 8-22 * * *"
 
 
 @pytest.mark.parametrize("text, expected", [

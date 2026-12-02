@@ -151,9 +151,6 @@ class TestSetupDiscordExtensionExists:
         (state_dir / "config.json").write_text(json.dumps(
             {"models": {"main": {"provider": "t", "model": "m", "base_url": "http://x"}}}
         ))
-        workspace_config = base_dir / "workspace" / "config"
-        workspace_config.mkdir(parents=True)
-        (workspace_config / "jobs.json").write_text("[]\n")
 
         extensions_dir = base_dir / "extensions"
         extensions_dir.mkdir()
@@ -168,9 +165,6 @@ class TestSetupDiscordExtensionExists:
         run_setup_discord(state_dir, base_dir=base_dir)
 
         assert existing.read_text() == "# new contrib version"
-        jobs = json.loads((base_dir / "workspace" / "config" / "jobs.json").read_text())
-        assert [j["id"] for j in jobs] == ["heartbeat", "morning", "preconscious-decay"]
-        assert jobs[0]["deliver"] == {"mode": "announce", "channel": "last"}
 
         contrib_src.write_text("# newest contrib version")
         mock_input.side_effect = ["111222333"]
