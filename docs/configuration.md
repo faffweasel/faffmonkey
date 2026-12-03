@@ -223,8 +223,9 @@ Minimum level for `faff run`'s log: `DEBUG`, `INFO` (default),
 `WARNING` or `ERROR`. Each line has the time, level and source.
 `WARNING` hides INFO lines, including the one logged for each message
 from a sender not in `allowed_users`. Telegram's request log stays at
-`WARNING` even at `DEBUG`. Other commands ignore it and show only
-warnings and errors.
+`WARNING` even at `DEBUG`. `DEBUG` also logs each model request (model
+and tool count) and each reply (text length and tool-call count). Other
+commands ignore it and show only warnings and errors.
 
 ### gap_marker_minutes
 

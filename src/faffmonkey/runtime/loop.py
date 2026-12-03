@@ -7,7 +7,6 @@ import os
 import re
 import shlex
 import sqlite3
-import sys
 import threading
 import time
 from collections.abc import Callable
@@ -509,7 +508,6 @@ class AgentLoop:
         channel_id: str = "cli",
         tool_registry: ToolRegistry | None = None,
         workspace: Path | None = None,
-        debug: bool = False,
         allow_overflow: bool = False,
         bootstrap_file_tokens: dict[str, int] | None = None,
         session_lock: threading.RLock | None = None,
@@ -552,7 +550,6 @@ class AgentLoop:
         self._session_id: str | None = None
         self._last_prompt_usage: PromptUsage | None = None
         self._tools = tool_registry
-        self._debug = debug
         self._turn_start: float = time.monotonic()
         self._last_activity: float = self._turn_start
         self._turn_attachments: list[Path] = []
@@ -919,13 +916,11 @@ class AgentLoop:
             tools=self._tools.schemas() if self._tools is not None else None,
         )
 
-        if self._debug:
-            tool_count = len(request.tools) if request.tools else 0
-            print(
-                f"[debug] request: model={request.model}"
-                f" tools={tool_count > 0} tool_count={tool_count}",
-                file=sys.stderr,
-            )
+        tool_count = len(request.tools) if request.tools else 0
+        logger.debug(
+            f"request: model={request.model}"
+            f" tools={tool_count > 0} tool_count={tool_count}"
+        )
 
         provider = self.resolve_provider(model_config)
         timeout = float(model_config.timeout)
@@ -964,14 +959,11 @@ class AgentLoop:
             if last_request is not None else None
         )
 
-        if self._debug:
-            tc = response.tool_calls
-            tc_count = len(tc) if tc else 0
-            print(
-                f"[debug] response: text_len={len(response.text)}"
-                f" tool_calls={tc_count > 0} tool_calls_count={tc_count}",
-                file=sys.stderr,
-            )
+        tc_count = len(response.tool_calls) if response.tool_calls else 0
+        logger.debug(
+            f"response: text_len={len(response.text)}"
+            f" tool_calls={tc_count > 0} tool_calls_count={tc_count}"
+        )
 
         return response
 

@@ -1850,65 +1850,44 @@ class TestSystemPrompt:
         assert not any("exceeds context budget" in r.message for r in caplog.records)
 
 
-class TestDebugFlag:
-    def test_debug_logs_request_and_response_to_stderr(self, capsys):
+class TestModelRequestAndReplyLogging:
+    def test_logs_each_request_model_and_tools_and_reply_text_and_tool_calls(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Each model request logs its model and tool count, and each reply its text length and tool-call count, at DEBUG."""
         config = _make_config()
-        provider = _make_provider("hi")
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-            debug=True,
-        )
-
-        loop.handle_message("hello")
-        err = capsys.readouterr().err
-        assert "[debug] request: model=llama3 tools=False tool_count=0" in err
-        assert "[debug] response: text_len=2 tool_calls=False tool_calls_count=0" in err
-
-    def test_debug_off_produces_no_stderr(self, capsys):
-        config = _make_config()
-        provider = _make_provider("hi")
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-        )
-
-        loop.handle_message("hello")
-        err = capsys.readouterr().err
-        assert "[debug]" not in err
-
-    def test_debug_shows_tool_calls(self, capsys):
-        config = _make_config()
-        provider = MagicMock()
-        provider.complete.side_effect = [
-            CompletionResponse(
-                text="let me check",
-                model="llama3",
-                tool_calls=[
-                    ToolCall(id="tc1", name="file_read", arguments={}),
-                    ToolCall(id="tc2", name="shell_exec", arguments={}),
-                ],
-            ),
-            CompletionResponse(text="done", model="llama3"),
-        ]
-        from faffmonkey.runtime.tools import ToolRegistry
-        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
-        registry.dispatch_timeout.return_value = 120.0
-        registry.dispatch.return_value = MagicMock(content="ok", is_error=False)
-
+        provider = FauxProvider([
+            faux_response("let me check", tool_calls=[
+                {"id": "tc1", "name": "file_read", "arguments": {"path": "note.txt"}},
+                {"id": "tc2", "name": "file_list", "arguments": {"path": "."}},
+            ]),
+            faux_response("done"),
+        ])
+        registry = ToolRegistry(tmp_path, {"file_read": "always", "file_list": "always"}, [])
         loop = AgentLoop(
             resolve_provider=lambda m: provider,
             config=config,
             channel=NoopChannel(),
             tool_registry=registry,
-            debug=True,
         )
 
-        loop.handle_message("hello")
-        err = capsys.readouterr().err
-        assert "tool_calls=True tool_calls_count=2" in err
+        with caplog.at_level("DEBUG", logger="faffmonkey.runtime.loop"):
+            assert loop.handle_message("hello") == "done"
+
+        records = [
+            record for record in caplog.records
+            if record.name == "faffmonkey.runtime.loop"
+            and re.search(r"\b(?:request|response):", record.getMessage())
+        ]
+        assert [record.levelname for record in records] == ["DEBUG"] * 4
+        expected = [
+            r"\brequest: model=llama3\b.*\btool_count=2\b",
+            r"\bresponse: text_len=12\b.*\btool_calls_count=2\b",
+            r"\brequest: model=llama3\b.*\btool_count=2\b",
+            r"\bresponse: text_len=4\b.*\btool_calls_count=0\b",
+        ]
+        for record, pattern in zip(records, expected, strict=True):
+            assert re.search(pattern, record.getMessage())
 
 
 class TestModelSwitchPreservesFields:

@@ -130,12 +130,11 @@ class TestArgResolution:
 
 @pytest.mark.parametrize(("argv", "debug"), [
     (["--debug", "chat"], True),
-    (["chat", "--debug"], True),
     (["chat"], False),
     (["--debug", "status"], True),
 ])
 def test_parser_preserves_debug(argv: list[str], debug: bool) -> None:
-    """Debug works before or after chat and stays off when omitted."""
+    """Global debug works before the command and stays off when omitted."""
     args = build_parser().parse_args(argv)
     assert args.debug is debug
 

@@ -120,7 +120,7 @@ def cmd_setup(args: argparse.Namespace) -> None:
 
 def _build_agent_loop(
     runtime: "Runtime", state_dir: Path, workspace_dir: Path, channel: "Channel",
-    *, allow_overflow: bool, debug: bool = False, channel_id: str = "cli",
+    *, allow_overflow: bool, channel_id: str = "cli",
     on_activity: Callable[[str], None] | None = None,
 ) -> "AgentLoop":
     from faffmonkey.runtime.bootstrap import BootstrapResult, load_bootstrap
@@ -167,7 +167,6 @@ def _build_agent_loop(
         session_lock=main_session_lock(state_dir),
         tool_registry=tool_registry,
         workspace=workspace_dir,
-        debug=debug,
         allow_overflow=allow_overflow,
         bootstrap_file_tokens=bootstrap.file_tokens,
         on_activity=on_activity,
@@ -190,7 +189,7 @@ def cmd_chat(args: argparse.Namespace) -> None:
     runtime = wire(state_dir, workspace=state_dir.parent)
     loop = _build_agent_loop(
         runtime, state_dir, workspace_dir, CLIChannel(),
-        debug=args.debug, allow_overflow=args.allow_overflow,
+        allow_overflow=args.allow_overflow,
     )
 
     from faffmonkey import __version__
@@ -543,10 +542,6 @@ def build_parser() -> argparse.ArgumentParser:
     chat_parser.add_argument(
         "--workspace-dir", default=None,
         help="workspace directory (default: $FAFF_HOME/workspace)",
-    )
-    chat_parser.add_argument(
-        "--debug", action="store_true", default=argparse.SUPPRESS,
-        help="log LLM request/response shape to stderr",
     )
     chat_parser.add_argument(
         "--allow-overflow", action="store_true", default=False,
