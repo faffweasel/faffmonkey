@@ -11,7 +11,7 @@ the cron system.
   saves its due time; it does not create a delivery job.
 - Ask your agent: "Check reminder delivery is scheduled on this channel;
   use cron-manager to add the reminder-check job if missing."
-- Or add the job yourself using the setup instructions in HUMAN.md.
+- Or add the job yourself using the Setup section of HUMAN.md.
 
 ## Setup
 
@@ -44,8 +44,8 @@ the cron system.
 - `scripts/run.py` (what `session: "none"` cron jobs invoke) delegates to
   `remind.py check`.
 - Fired one-shot reminders are removed; recurring reminders advance.
-- Each fired reminder also drops an `occasion` trigger in
-  `skills-data/heartbeat/triggers.d/`, so the heartbeat's next wake can
-  comment on it with the current readings in front of it ("skip the run,
-  35C and rain by four"). The reminder is delivered by this job regardless.
-  Delete or edit `skills-data/reminders/reminders.json` by hand if things get tangled.
+- Each fired reminder also drops an `occasion` trigger in `triggers/`,
+  so the heartbeat's next wake can comment on it with the current
+  readings in front of it ("skip the run, 35C and rain by four"). The
+  reminder is delivered by this job regardless. Delete or edit
+  `skills-data/reminders/reminders.json` by hand if things get tangled.

@@ -1,6 +1,7 @@
 ---
 name: skill-writer
 description: Create a new skill when the user asks for one or approves a proposed skill. When you identify a repeated task worth automating, propose it with a one-line description before creating anything. Also use when the user says 'save this as a skill' or 'make a skill for this'. Creates the full directory structure and a SKILL.md template. Always tell the user to review the generated files.
+metadata: '{"faffmonkey":{"requires":{"bins":["python3"]}}}'
 actions: init_skill, quick_validate
 ---
 
@@ -18,7 +19,7 @@ Every skill gets SKILL.md for runtime instructions and HUMAN.md for setup, API k
 skill-name/
   SKILL.md          <- required: YAML frontmatter + Markdown body, agent-facing
   HUMAN.md          <- human-facing: setup, configuration, maintenance
-  scripts/          <- optional: executable code (Python/Bash)
+  scripts/          <- optional: executable code (Python)
   references/       <- optional: docs loaded on demand via file_read
   assets/           <- optional: templates, data files used in output
 ```
@@ -57,6 +58,17 @@ Not every skill needs all three. Most need only scripts/.
 ## Structural patterns
 
 Organise independent operations by action and sequential work as ordered steps. Organise reference guidance by topic and group tightly related capabilities together. Combine these layouts when needed.
+
+## Sensor skills
+
+A sensor watches something for the heartbeat: its `run.py` runs on a `session: "none"` cron job (cron-manager has a sensor example). Each run:
+
+1. Appends one JSON line to `readings/<source>.jsonl` under `WORKSPACE`, latest last, trimmed to about seven days:
+   `{"at": "2026-08-29T15:00:00+00:00", "summary": "AQI 192 at Central Station, PM2.5", "data": {"aqi": 192}}`
+2. When its rule fires, saves its own state in `SKILL_DATA` first, then writes `triggers/<source>-<key>.json` under `WORKSPACE`; the heartbeat wakes you with it:
+   `{"at": "2026-08-29T15:00:00+00:00", "source": "aqi", "kind": "alert", "text": "AQI 192, above your 180 threshold"}`
+
+Only `text` is required. `kind` is `alert` (a line was crossed), `occasion` (something is due) or `new` (something appeared). Write the same key again rather than adding files. The heartbeat deletes a trigger once its wake has handled it.
 
 ## Description-writing checklist
 

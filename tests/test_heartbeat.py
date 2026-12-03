@@ -37,7 +37,7 @@ class TestHeartbeatTray:
             scheduler, provider, workspace = _scheduler(tmp_path / job_id)
             name = f"job-{job_id}"
             write_trigger(workspace, name, "cron", text)
-            path = workspace / "skills-data/heartbeat/triggers.d" / f"{name}.json"
+            path = workspace / "triggers" / f"{name}.json"
             flag = json.loads(path.read_text())
             assert set(flag) == {"at", "source", "kind", "text"}
 
@@ -60,8 +60,8 @@ class TestHeartbeatTray:
             tmp_path / "state",
         ) is None
         provider.assert_exhausted()
-        skill_data = workspace / "skills-data/heartbeat"
-        flag = json.loads((skill_data / "triggers.d/memory-log.json").read_text())
+        tray = workspace / "triggers"
+        flag = json.loads((tray / "memory-log.json").read_text())
 
         _text, _usage, skip, _snapshots = _run_heartbeat(
             _job(), scheduler.config, scheduler.resolve_provider, workspace, scheduler.state_dir,
@@ -72,7 +72,7 @@ class TestHeartbeatTray:
 
     def test_trigger_lines_fall_back_to_the_file_name(self, tmp_path):
         scheduler, provider, workspace = _scheduler(tmp_path)
-        tray = workspace / "skills-data/heartbeat/triggers.d"
+        tray = workspace / "triggers"
         tray.mkdir(parents=True)
         (tray / "aqi-high.json").write_text(json.dumps(
             {"source": "aqi", "kind": "alert", "text": "AQI 192, above your 180 threshold"},
@@ -89,7 +89,7 @@ class TestHeartbeatTray:
 
     def test_bad_files_are_skipped(self, tmp_path):
         scheduler, provider, workspace = _scheduler(tmp_path)
-        tray = workspace / "skills-data/heartbeat/triggers.d"
+        tray = workspace / "triggers"
         tray.mkdir(parents=True)
         (tray / "broken.json").write_text("{not json")
         (tray / "empty.json").write_text(json.dumps({"source": "x"}))
@@ -109,7 +109,7 @@ class TestHeartbeatTray:
     def test_nonstring_kind_defaults_to_alert_without_losing_triggers(self, tmp_path):
         """A nonstring kind defaults to alert and leaves neighbouring triggers collectable."""
         scheduler, provider, workspace = _scheduler(tmp_path)
-        tray = workspace / "skills-data/heartbeat/triggers.d"
+        tray = workspace / "triggers"
         tray.mkdir(parents=True)
         (tray / "bad-kind.json").write_text(json.dumps({"kind": ["alert"], "text": "check this"}))
         (tray / "valid.json").write_text(json.dumps({"kind": "occasion", "text": "look around"}))
@@ -242,7 +242,7 @@ class TestHeartbeatTick:
     def test_clean_tick_calls_no_model_and_writes_no_log_row(self, tmp_path):
         scheduler, provider, workspace = _scheduler(tmp_path)
         (workspace / "HEARTBEAT.md").write_text("- be brief")
-        (workspace / "skills-data/heartbeat/triggers.d").mkdir(parents=True)
+        (workspace / "triggers").mkdir(parents=True)
         readings = workspace / "readings"
         readings.mkdir()
         (readings / "aqi.jsonl").write_text(json.dumps({
@@ -306,20 +306,20 @@ class TestHeartbeatTick:
     def test_wake_consumes_only_the_triggers_it_saw(self, tmp_path):
         scheduler, _, workspace = _scheduler(tmp_path)
         scheduler.config.tool_permissions["file_write"] = "always"
-        tray = workspace / "skills-data" / "heartbeat" / "triggers.d"
+        tray = workspace / "triggers"
         tray.mkdir(parents=True)
         (tray / "aqi-Hi_2.3.json").write_text('{"text": "AQI alert"}')
         (tray / "aqi-high.json").write_text('{"text": "AQI 192"}')
         provider = FauxProvider([
             CompletionResponse(text="", model="test", tool_calls=[
                 ToolCall("same", "file_write", {
-                    "path": "skills-data/heartbeat/triggers.d/aqi-Hi_2.3.json", "content": '{"text": "AQI alert"}',
+                    "path": "triggers/aqi-Hi_2.3.json", "content": '{"text": "AQI alert"}',
                 }),
                 ToolCall("changed", "file_write", {
-                    "path": "skills-data/heartbeat/triggers.d/aqi-high.json", "content": '{"text": "AQI 210"}',
+                    "path": "triggers/aqi-high.json", "content": '{"text": "AQI 210"}',
                 }),
                 ToolCall("new", "file_write", {
-                    "path": "skills-data/heartbeat/triggers.d/weather-rain.json", "content": '{"text": "Rain soon"}',
+                    "path": "triggers/weather-rain.json", "content": '{"text": "Rain soon"}',
                 }),
             ]),
             faux_response(text="NO_REPLY"),
@@ -356,7 +356,7 @@ class TestHeartbeatTick:
         scheduler.channels["telegram"] = FakeChannel(send_errors=send_errors)
         failed_provider = FauxProvider(responses)
         scheduler.resolve_provider = lambda _: failed_provider
-        tray = workspace / "skills-data" / "heartbeat" / "triggers.d"
+        tray = workspace / "triggers"
         tray.mkdir(parents=True)
         (tray / "aqi-high.json").write_text('{"source": "aqi", "text": "AQI 192"}')
 

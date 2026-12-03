@@ -688,7 +688,7 @@ hours are when it may message you), `model` and `prompt`.
 A tick, in order:
 
 1. The scheduler (no model) collects every trigger in
-   `skills-data/heartbeat/triggers.d/` and the last line of every
+   `workspace/triggers/` and the last line of every
    `workspace/readings/*.jsonl`. Its only decision is whether there are
    triggers.
 2. None: the tick ends with no model call and no run log, so
@@ -715,8 +715,8 @@ front of the model rather than something it would have to remember.
 
 #### Triggers
 
-A sensor drops a trigger file in `skills-data/heartbeat/triggers.d/`, in
-the format [Sensor skills](skills.md#sensor-skills) gives. Rollover drops
+A sensor drops a trigger file in `workspace/triggers/`, in the format
+[Sensor skills](skills.md#sensor-skills) gives. Rollover drops
 `memory-*.json` alerts here, and the scheduler its job-health alerts.
 
 #### Readings

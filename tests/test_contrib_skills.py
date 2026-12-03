@@ -2217,7 +2217,7 @@ class TestReminders:
                 "id": "rem_002", "text": "daily", "fire_at": "2026-08-06T09:00:00+00:00",
                 "recurring": "0 9 * * *", "created": past, "delivered": False,
             }, future]
-            tray = tmp_path / "skills-data" / "heartbeat" / "triggers.d"
+            tray = tmp_path / "triggers"
             assert sorted(path.name for path in tray.iterdir()) == ["reminders-rem_001.json", "reminders-rem_002.json"]
             assert json.loads((tray / "reminders-rem_001.json").read_text()) == {
                 "at": "2026-08-05T14:00:00+00:00", "source": "reminders", "kind": "occasion",
@@ -4757,7 +4757,7 @@ class TestAqiSensor:
         return sensor, patch.object(sensor.aqi, "get_current", return_value=reading)
 
     def _trigger(self, tmp_path):
-        return tmp_path / "skills-data" / "heartbeat" / "triggers.d" / "aqi-high.json"
+        return tmp_path / "triggers" / "aqi-high.json"
 
     def test_above_threshold_records_and_triggers_once_a_day(self, monkeypatch, tmp_path):
         """An alert rearms on the next local day while every sample remains recorded."""
@@ -4887,7 +4887,7 @@ class TestWeatherSensor:
             return sensor.main()
 
     def _trigger(self, tmp_path):
-        return tmp_path / "skills-data" / "heartbeat" / "triggers.d" / "weather-rain.json"
+        return tmp_path / "triggers" / "weather-rain.json"
 
     def test_reading_records_the_point_owm_used(self, monkeypatch, tmp_path):
         """Weather readings retain the API's observed location and time alongside

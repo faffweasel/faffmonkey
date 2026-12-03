@@ -278,10 +278,9 @@ the job.
 
 What happens on a tick, in order:
 
-1. The scheduler collects every trigger in
-   `workspace/skills-data/heartbeat/triggers.d/` (dropped by a sensor,
-   a failed or missed job, or rollover) and the latest line of every
-   `workspace/readings/*.jsonl`. No model call.
+1. The scheduler collects every trigger in `workspace/triggers/`
+   (dropped by a sensor, a failed or missed job, or rollover) and the
+   latest line of every `workspace/readings/*.jsonl`. No model call.
 2. No triggers: the tick ends unrecorded, so `faff cron history
    heartbeat` lists only wakes, skips and errors; `faff status` shows
    the last tick.

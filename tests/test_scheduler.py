@@ -2640,7 +2640,7 @@ class TestHeartbeatWakePrompt:
         (workspace / "config").mkdir(parents=True)
         (workspace / "SOUL.md").write_text("You are a test agent.")
         (workspace / "HEARTBEAT.md").write_text("Never repeat a warning.")
-        data = workspace / "skills-data" / "heartbeat" / "triggers.d"
+        data = workspace / "triggers"
         data.mkdir(parents=True)
         (data / "job-morning.json").write_text(json.dumps({
             "source": "cron", "kind": "alert", "text": "morning failed: provider down",
@@ -2675,7 +2675,7 @@ class TestHeartbeatWakePrompt:
     ):
         """Each trigger is untrusted independently; readings share one untrusted section."""
         config, workspace, state_dir, provider = self._setup(tmp_path)
-        triggers_path = workspace / "skills-data" / "heartbeat" / "triggers.d" / "weather.json"
+        triggers_path = workspace / "triggers" / "weather.json"
         triggers_path.write_text(json.dumps({"source": "weather", "kind": "alert", "text": trigger}))
         (workspace / "readings" / "weather.jsonl").write_text(json.dumps({
             "at": (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(), "summary": reading,
@@ -2895,7 +2895,7 @@ class TestAgentSession:
             context="heartbeat" if heartbeat else None,
         )
         if heartbeat:
-            triggers = workspace / "skills-data" / "heartbeat" / "triggers.d"
+            triggers = workspace / "triggers"
             triggers.mkdir(parents=True)
             (triggers / "dream.json").write_text(json.dumps({
                 "text": "dream is ready",
@@ -2934,7 +2934,7 @@ class TestAgentSession:
         (workspace / "receipt.png").write_bytes(b"receipt image")
         job = CronJob(id="inspect-image", session="agent", prompt="Read receipt.png.", deliver_mode="none")
         if heartbeat:
-            triggers = workspace / "skills-data" / "heartbeat" / "triggers.d"
+            triggers = workspace / "triggers"
             triggers.mkdir(parents=True)
             (triggers / "receipt.json").write_text(json.dumps({
                 "text": "receipt is ready",
@@ -3691,7 +3691,7 @@ class TestDeliveryFailureIsContained:
         assert len(provider.calls) == 1
         assert channel.sent_text == ["kept text"]
         assert json.loads(jobs_path.read_text()) == [job]
-        tray = workspace / "skills-data" / "heartbeat" / "triggers.d"
+        tray = workspace / "triggers"
         assert list(tray.glob("*.json")) == []
 
     def test_failed_resend_keeps_the_message_and_job(self, tmp_path):
@@ -4210,7 +4210,7 @@ class TestNightlyRollover:
         scheduler, provider, store = self._make(tmp_path)
         scheduler.config.memory.warn_every_days = interval
         target = scheduler.workspace / "MEMORY.md"
-        tray = scheduler.workspace / "skills-data/heartbeat/triggers.d"
+        tray = scheduler.workspace / "triggers"
         observed = []
         try:
             for day, content in [*((day, "x" * 151) for day in range(20, 28)), (28, "ok"), (29, "x" * 151)]:
@@ -4643,7 +4643,7 @@ class TestNightlyRollover:
                 for file in scheduler.workspace.rglob("*.md")
             } == expected
             assert not (scheduler.state_dir / "rollover").exists()
-            flag = json.loads((scheduler.workspace / "skills-data/heartbeat/triggers.d/memory-layout.json").read_text())
+            flag = json.loads((scheduler.workspace / "triggers/memory-layout.json").read_text())
             assert (flag["source"], flag["kind"]) == ("memory", "alert")
             assert "must have ## Current" in flag["text"]
             assert path in flag["text"]
@@ -4935,7 +4935,7 @@ class TestJobHealth:
         return datetime(2026, 10, day, hour, minute, tzinfo=ZoneInfo("Asia/Bangkok"))
 
     def _tray(self, scheduler):
-        return scheduler.workspace / "skills-data/heartbeat/triggers.d"
+        return scheduler.workspace / "triggers"
 
     @pytest.mark.parametrize("job_id, jobs, now, target, answer", [
         pytest.param("daily", [{

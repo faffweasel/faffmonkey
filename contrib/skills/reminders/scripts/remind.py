@@ -306,7 +306,7 @@ def cmd_remove(reminder_id: str) -> int:
 def _drop_heartbeat_trigger(reminder: dict) -> None:
     """Tell the heartbeat a reminder is due, so its next wake can add advice
     if the readings argue with it. Delivery never depends on this."""
-    tray = Path(WORKSPACE) / "skills-data" / "heartbeat" / "triggers.d"
+    tray = Path(WORKSPACE) / "triggers"
     try:
         tray.mkdir(parents=True, exist_ok=True)
         (tray / f"reminders-{reminder.get('id', 'due')}.json").write_text(json.dumps({

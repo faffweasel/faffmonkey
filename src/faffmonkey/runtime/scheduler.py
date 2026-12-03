@@ -1019,7 +1019,7 @@ def _is_no_reply(text: str) -> bool:
 def write_trigger(workspace: Path, name: str, source: str, text: str) -> None:
     if not _TRIGGER_NAME_RE.fullmatch(name):
         raise ValueError(f"invalid trigger name: {name!r}")
-    path = workspace / "skills-data/heartbeat/triggers.d" / f"{name}.json"
+    path = workspace / "triggers" / f"{name}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({
         "at": datetime.now(timezone.utc).isoformat(),
@@ -1029,7 +1029,7 @@ def write_trigger(workspace: Path, name: str, source: str, text: str) -> None:
 
 def _snapshot_triggers(workspace: Path, files: list[str]) -> dict[str, str]:
     snapshots = {}
-    triggers_dir = workspace / "skills-data" / "heartbeat" / "triggers.d"
+    triggers_dir = workspace / "triggers"
     for name in files:
         digest = _hash_file(triggers_dir / name)
         if digest is not None:
@@ -1039,7 +1039,7 @@ def _snapshot_triggers(workspace: Path, files: list[str]) -> dict[str, str]:
 
 def _consume_triggers(workspace: Path, files: dict[str, str]) -> None:
     """Delete handed files only when their content still matches the wake."""
-    triggers_dir = workspace / "skills-data" / "heartbeat" / "triggers.d"
+    triggers_dir = workspace / "triggers"
     for name, digest in files.items():
         if _snapshot_triggers(workspace, [name]).get(name) != digest:
             continue
@@ -1099,7 +1099,7 @@ def _run_heartbeat(
     Returns (text, usage, skip_reason, trigger_snapshots)."""
     trigger_lines: list[str] = []
     files: list[str] = []
-    triggers_dir = workspace / "skills-data" / "heartbeat" / "triggers.d"
+    triggers_dir = workspace / "triggers"
     for path in sorted(triggers_dir.glob("*.json")):
         try:
             item = json.loads(path.read_text())

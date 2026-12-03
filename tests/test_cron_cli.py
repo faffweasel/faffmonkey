@@ -207,9 +207,9 @@ class TestCronRunKeepsOneShots:
              "prompt": "Check the triggers.", "session": "agent", "model": "main",
              "deliver": {"mode": "announce", "channel": "telegram"}},
         ]))
-        data = workspace / "skills-data/heartbeat"
-        (data / "triggers.d").mkdir(parents=True)
-        trigger = data / "triggers.d/aqi-high.json"
+        data = workspace / "triggers"
+        data.mkdir(parents=True)
+        trigger = data / "aqi-high.json"
         trigger.write_text('{"text": "AQI 192"}')
         provider = FauxProvider([CompletionResponse(text="AQI is 192, stay in.", model="test")])
 

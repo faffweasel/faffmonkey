@@ -239,8 +239,8 @@ A sensor measures something for the heartbeat (the contrib `aqi` and
 ```
 
 When its rule fires, it writes
-`workspace/skills-data/heartbeat/triggers.d/<source>-<key>.json`, and
-the heartbeat wakes the agent with it:
+`workspace/triggers/<source>-<key>.json`, and the heartbeat wakes the
+agent with it:
 
 ```json
 {"at": "2026-08-29T15:00:00+00:00", "source": "aqi", "kind": "alert", "text": "AQI 192, above your 180 threshold"}

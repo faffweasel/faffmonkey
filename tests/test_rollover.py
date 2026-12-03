@@ -627,7 +627,7 @@ def test_settle_creates_and_edits_issues_with_existing_tools(chunk, tmp_path, ro
     results = {m.tool_call_id: m.content for m in provider.calls[-1].messages if m.role == "tool"}
     assert original in results["read"]
     assert all(not results[key].startswith("Error:") for key in ("create", "read", "edit"))
-    assert not (tmp_path / "skills-data/heartbeat/triggers.d/memory-issues.json").exists()
+    assert not (tmp_path / "triggers/memory-issues.json").exists()
 
 
 @pytest.mark.parametrize("path", [
@@ -857,7 +857,7 @@ def _replace(path, old, new):
 
 
 def _flag(workspace, check):
-    path = workspace / f"skills-data/heartbeat/triggers.d/memory-{check}.json"
+    path = workspace / f"triggers/memory-{check}.json"
     item = json.loads(path.read_text())
     assert item["source"] == "memory" and item["kind"] == "alert"
     assert datetime.fromisoformat(item["at"]).utcoffset() == timezone.utc.utcoffset(None)
@@ -898,7 +898,7 @@ def test_conversion_preserves_original_history_bytes(
     assert not (tmp_path / "backup/created.txt").exists()
     assert not provider.calls[-1].messages[-1].content.startswith("Error:")
     refresh.assert_called_once_with(tmp_path, "Asia/Bangkok")
-    assert not (tmp_path / "skills-data/heartbeat/triggers.d").exists()
+    assert not (tmp_path / "triggers").exists()
 
 
 @pytest.mark.parametrize("original", [
@@ -1014,7 +1014,7 @@ def test_repaired_conversion_keeps_old_lines(chunk, tmp_path, rollover_config):
     settled, target = _convert_then_retry(chunk, tmp_path, rollover_config, "Old fact.")
     assert settled == {_CONVERTED}
     assert "## Current" in target.read_text() and "Old fact." in target.read_text()
-    assert not (tmp_path / "skills-data/heartbeat/triggers.d").exists()
+    assert not (tmp_path / "triggers").exists()
 
 
 @pytest.mark.parametrize("original", [
@@ -1044,7 +1044,7 @@ def test_conversion_allows_dated_history_additions(chunk, tmp_path, rollover_con
     assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == {path}
     provider.assert_exhausted()
     assert "## History\nOld fact.\n- 2026-10-19: Moved to Hanoi." in target.read_text()
-    assert not (tmp_path / "skills-data/heartbeat/triggers.d").exists()
+    assert not (tmp_path / "triggers").exists()
 
 
 @pytest.mark.parametrize("replacement", [
@@ -1103,7 +1103,7 @@ def test_history_retry_repairs_without_restore(
         Message(role="assistant", content="ROLLOVER_DONE"),
     ]
     assert "- New event." in (tmp_path / path).read_text()
-    assert not (tmp_path / "skills-data/heartbeat/triggers.d").exists()
+    assert not (tmp_path / "triggers").exists()
 
 
 def test_history_fails_twice_restores_all_files_and_fails(chunk, tmp_path, rollover_config, checked_memory):
@@ -1212,7 +1212,7 @@ def test_log_body_ratio_uses_utf8_bytes_and_working_copy(chunk, tmp_path, rollov
         assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, backup, tmp_path / "state") == {path}
         provider.assert_exhausted()
         assert len(provider.calls) == 2
-        assert not (tmp_path / "skills-data/heartbeat/triggers.d").exists()
+        assert not (tmp_path / "triggers").exists()
     target.write_text(original)
     provider = FauxProvider([
         faux_response(tool_calls=[{"name": "write_log", "arguments": {"content": "x" * 300}}]),
@@ -1300,7 +1300,7 @@ def test_log_size_flags_without_retry_or_restore(chunk, tmp_path, rollover_confi
         faux_response(text="ROLLOVER_DONE"),
     ])
     assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == set()
-    assert not (tmp_path / "skills-data/heartbeat/triggers.d").exists()
+    assert not (tmp_path / "triggers").exists()
     assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == {path}
     provider.assert_exhausted()
     assert len(provider.calls) == 3
@@ -1329,7 +1329,7 @@ def test_log_check_failure_stops_before_size_alert(chunk, tmp_path, rollover_con
     provider.assert_exhausted()
     assert (tmp_path / path).read_text() == "x" * 10241
     assert "restored" in _flag(tmp_path, "log")
-    assert not (tmp_path / "skills-data/heartbeat/triggers.d/memory-log-size.json").exists()
+    assert not (tmp_path / "triggers/memory-log-size.json").exists()
 
 
 @pytest.mark.parametrize("existing, prior", [
@@ -1343,7 +1343,7 @@ def test_history_flags_accumulate_before_wake(
     chunk, tmp_path, rollover_config, checked_memory, existing, prior,
 ):
     """Unconsumed text survives multiple files' failures; invalid trigger data is replaced."""
-    tray = tmp_path / "skills-data/heartbeat/triggers.d"
+    tray = tmp_path / "triggers"
     for name, content in existing.items():
         tray.mkdir(parents=True)
         (tray / name).write_text(content)
@@ -1441,7 +1441,7 @@ def test_rollover_reports_issues_once_after_all_chunks(
         run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None, Event(), backup, {})
     provider.assert_exhausted()
     trigger.assert_called_once()
-    tray = workspace / "skills-data/heartbeat/triggers.d"
+    tray = workspace / "triggers"
     assert [p.name for p in tray.iterdir()] == ["memory-issues.json"]
     alert = json.loads((tray / "memory-issues.json").read_text())
     assert alert["source"] == "memory" and alert["kind"] == "alert"
@@ -1475,7 +1475,7 @@ def _edit_issues(rollover_workspace, rollover_config, original, final):
         )
     provider.assert_exhausted()
     assert path.read_text() == final
-    return workspace / "skills-data/heartbeat/triggers.d/memory-issues.json"
+    return workspace / "triggers/memory-issues.json"
 
 
 def test_rollover_reports_first_issue(rollover_workspace, rollover_config):
@@ -1506,7 +1506,7 @@ def _quiet_fire(rollover_workspace, rollover_config):
     backup = state / "backups/memory-test"
     run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None, Event(), backup, {})
     provider.assert_exhausted()
-    assert not (workspace / "skills-data/heartbeat/triggers.d/memory-issues.json").exists()
+    assert not (workspace / "triggers/memory-issues.json").exists()
     assert not backup.exists()
 
 
@@ -1562,7 +1562,7 @@ def _expire_issues(rollover_workspace, rollover_config, status, ages):
         clock.now.side_effect = lambda tz: now.astimezone(tz)
         run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None, Event(), backup, {})
     provider.assert_exhausted()
-    assert not (workspace / "skills-data/heartbeat/triggers.d/memory-issues.json").exists()
+    assert not (workspace / "triggers/memory-issues.json").exists()
     return lines, path, backup, refresh
 
 
@@ -1614,7 +1614,7 @@ def test_rollover_issues_report_survives_retry_after_settlement(rollover_workspa
     ])
     progress = []
     backup = state / "backups/memory-test"
-    alert = workspace / "skills-data/heartbeat/triggers.d/memory-issues.json"
+    alert = workspace / "triggers/memory-issues.json"
     with patch("faffmonkey.runtime.rollover.datetime", wraps=datetime) as clock:
         clock.now.return_value = datetime(2026, 11, 6, 12, tzinfo=timezone.utc)
         with pytest.raises(RuntimeError, match="did not settle"):
@@ -1642,7 +1642,7 @@ def test_rollover_issues_cleanup_cannot_follow_a_symlink(rollover_workspace, rol
     provider.assert_exhausted()
     assert target.read_bytes() == original and issues.is_symlink()
     assert not backup.exists()
-    assert not (workspace / "skills-data/heartbeat/triggers.d/memory-issues.json").exists()
+    assert not (workspace / "triggers/memory-issues.json").exists()
 
 
 def test_rollover_passes_state_rules_to_settlement(rollover_workspace, rollover_config):
@@ -1848,7 +1848,7 @@ def test_rollover_failed_attempt_restores_before_user_forget_and_retry(
     )
     retry.assert_exhausted()
     assert person.read_bytes() == original.replace(b"- Private fact.\r\n", b"").replace(b"London", b"Hanoi")
-    assert not (workspace / "skills-data/heartbeat/triggers.d/memory-history.json").exists()
+    assert not (workspace / "triggers/memory-history.json").exists()
     assert list((state / "rollover").rglob("*")) == []
 
 
@@ -2238,7 +2238,7 @@ def test_rollover_flags_budget_only_after_cleanup(rollover_workspace, rollover_c
     backup = state / "backups/memory-test"
     run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None, Event(), backup, {})
     assert index.read_text() == within
-    assert not (workspace / "skills-data/heartbeat/triggers.d/memory-budget.json").exists()
+    assert not (workspace / "triggers/memory-budget.json").exists()
     over = within + "x" * 101 + "\n"
     index.write_text(over)
     before = index.stat().st_mtime_ns
@@ -2269,7 +2269,7 @@ def _run_limit_check(rollover_workspace, rollover_config, conversation):
 def test_rollover_absent_memory_file_is_not_checked(rollover_workspace, rollover_config):
     """An absent file raises no alert and is not created."""
     _, backup = _run_limit_check(rollover_workspace, rollover_config, [])
-    assert not (rollover_workspace[0] / "skills-data/heartbeat/triggers.d/memory-budget.json").exists()
+    assert not (rollover_workspace[0] / "triggers/memory-budget.json").exists()
     assert not (rollover_workspace[0] / "MEMORY.md").exists()
     assert not backup.exists()
 
@@ -2281,7 +2281,7 @@ def test_rollover_file_at_its_default_limits_raises_no_alert(rollover_workspace,
     target.write_text(original)
     before = target.stat().st_mtime_ns
     _, backup = _run_limit_check(rollover_workspace, rollover_config, [])
-    assert not (rollover_workspace[0] / "skills-data/heartbeat/triggers.d/memory-budget.json").exists()
+    assert not (rollover_workspace[0] / "triggers/memory-budget.json").exists()
     assert target.read_text() == original and target.stat().st_mtime_ns == before
     assert not backup.exists()
 
@@ -2330,7 +2330,7 @@ def test_rollover_configured_file_limits_allow_their_boundary(
     provider = FauxProvider([])
     run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None,
                  Event(), state / "backups/memory-test", {})
-    assert not (workspace / "skills-data/heartbeat/triggers.d/memory-budget.json").exists()
+    assert not (workspace / "triggers/memory-budget.json").exists()
     assert target.read_text() == original
     provider.assert_exhausted()
 
@@ -2370,7 +2370,7 @@ def test_rollover_file_limits_use_nonblank_comment_filtered_lines(
     provider = FauxProvider([])
     backup = state / "backups/memory-test"
     run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None, Event(), backup, {})
-    assert not (workspace / "skills-data/heartbeat/triggers.d/memory-budget.json").exists()
+    assert not (workspace / "triggers/memory-budget.json").exists()
     original += "```\n<!-- example -->\n```\n<!-- unfinished\n  abc\n"
     target.write_text(original)
     run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None, Event(), backup, {})
@@ -2402,7 +2402,7 @@ def _limit_fire(rollover_config, workspace, state, now, warned_on):
             rollover_config, lambda _: FauxProvider([]), workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None,
             Event(), state / "backups/memory-test", warned_on,
         )
-    triggers = list((workspace / "skills-data/heartbeat/triggers.d").glob("memory-budget.json"))
+    triggers = list((workspace / "triggers").glob("memory-budget.json"))
     texts = [json.loads(path.read_text())["text"] for path in triggers]
     for path in triggers:
         path.unlink()

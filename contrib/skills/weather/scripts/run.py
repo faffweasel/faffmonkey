@@ -69,7 +69,7 @@ def append_reading(workspace: Path, source: str, reading: dict, now: datetime) -
 
 
 def write_trigger(workspace: Path, name: str, trigger: dict) -> None:
-    tray = workspace / "skills-data" / "heartbeat" / "triggers.d"
+    tray = workspace / "triggers"
     tray.mkdir(parents=True, exist_ok=True)
     (tray / f"{name}.json").write_text(json.dumps(trigger, indent=2) + "\n")
 

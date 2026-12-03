@@ -379,7 +379,7 @@ def _check_memory_files(
 
 
 def _flag_memory_failure(workspace: Path, failure: _CheckFailure, action: str) -> None:
-    path = workspace / "skills-data/heartbeat/triggers.d" / f"memory-{failure.check}.json"
+    path = workspace / "triggers" / f"memory-{failure.check}.json"
     text = f"{failure.path}: {failure.reason}; {action}"
     try:
         existing = json.loads(path.read_text(encoding="utf-8"))
