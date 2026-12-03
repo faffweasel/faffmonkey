@@ -134,44 +134,6 @@ def _sync_templates(workspace: Path) -> None:
         print("  templates: all up to date")
 
 
-# Only recognised default prompt strings are eligible for replacement.
-_OLD_HEARTBEAT_PROMPTS = frozenset({
-    "Check HEARTBEAT.md items. If nothing needs attention, respond with NO_REPLY",
-    "Go through HEARTBEAT.md. If any line asks you to report something now, "
-    "or anything on it needs attention, write what the user should hear. "
-    "Only if there is nothing to say, respond with exactly NO_REPLY",
-})
-
-
-def _migrate_heartbeat_job(workspace: Path) -> None:
-    from faffmonkey.cli.init import HEARTBEAT_JOB
-
-    jobs_path = workspace / "config" / "jobs.json"
-    try:
-        jobs = json.loads(jobs_path.read_text())
-    except (OSError, json.JSONDecodeError):
-        return
-    if not isinstance(jobs, list):
-        return
-    changed: list[str] = []
-    for job in jobs:
-        if not isinstance(job, dict) or job.get("context") != "heartbeat":
-            continue
-        if job.get("session") == "agent":
-            continue
-        job["session"] = "agent"
-        if job.get("schedule") == "0 * * * *":
-            job["schedule"] = "*/5 * * * *"
-        if str(job.get("prompt") or "").strip().rstrip(".") in _OLD_HEARTBEAT_PROMPTS:
-            job["prompt"] = HEARTBEAT_JOB["prompt"]
-        changed.append(str(job.get("id")))
-    if not changed:
-        print("  heartbeat job: up to date")
-        return
-    jobs_path.write_text(json.dumps(jobs, indent=2) + "\n")
-    print(f"  heartbeat job: rewrote {', '.join(changed)} as an agent wake every five minutes")
-
-
 def _remove_rotate_session_jobs(workspace: Path) -> None:
     jobs_path = workspace / "config" / "jobs.json"
     try:
@@ -201,28 +163,6 @@ def _remove_rotate_session_jobs(workspace: Path) -> None:
     )
     print("  Standing guidance goes in state/memory-rules.md.")
     print("  To keep an evening job, re-add it with the cron-manager skill.")
-
-
-def _migrate_heartbeat_file(workspace: Path) -> None:
-    path = workspace / "HEARTBEAT.md"
-    if path.is_symlink():
-        return
-    try:
-        text = path.read_text()
-    except OSError:
-        return
-    if "Checks evaluated on every heartbeat tick" not in text:
-        return
-    if "No checks are configured yet: respond with exactly NO_REPLY." in text:
-        src = _find_template_dir() / "workspace" / "HEARTBEAT.md"
-        path.write_text(src.read_text())
-        print("  HEARTBEAT.md: replaced the checklist template with standing instructions")
-        return
-    print(
-        "  HEARTBEAT.md: still worded as a checklist. It is now standing "
-        "instructions read when the heartbeat wakes; anything that needs "
-        "checking belongs in a sensor job (see the heartbeat skill's HUMAN.md)"
-    )
 
 
 def _builtin_origin_entry(name: str, source_hash: str) -> dict:
@@ -489,10 +429,6 @@ def run_update(base: Path) -> int:
         print("  no workspace/ directory")
 
     if workspace_dir.is_dir():
-        print("\nHeartbeat:")
-        _migrate_heartbeat_job(workspace_dir)
-        _migrate_heartbeat_file(workspace_dir)
-
         print("\nCron jobs:")
         _remove_rotate_session_jobs(workspace_dir)
 
