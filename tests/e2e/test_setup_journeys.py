@@ -140,10 +140,10 @@ class TestChannelWizards:
             config = load_config(install.config_path)
             assert config.channels[channel].enabled is True
             assert config.channels[channel].allowed_users == ["12345"]
-            channels = _build_channels(config, install.workspace, install.base)
-            assert len(channels) == 1
-            name, instance = channels[0]
-            assert name == channel
+            channels = _build_channels(config, install.workspace, install.base, state_dir=install.state)
+            assert {name for name, _ in channels} == {"cli", channel}
+            assert len(channels) == 2
+            instance = dict(channels)[channel]
             assert isinstance(instance, Channel)
             assert instance.channel_id == channel
             assert instance.is_allowed("12345") is True

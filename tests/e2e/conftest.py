@@ -67,7 +67,7 @@ class Install:
         return wire(self.state, workspace=self.base)
 
     def loop(self, channel=None):
-        """An AgentLoop built the way `faff chat` builds it."""
+        """An AgentLoop built the way `faff run` builds one for a channel."""
         from faffmonkey.cli.__main__ import _build_agent_loop
         from faffmonkey.seams.channel_noop import NoopChannel
 

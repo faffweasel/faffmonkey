@@ -175,7 +175,14 @@ def _validate_protocol(instance: object, protocol: type, label: str) -> None:
 
 def _build_channel(
     config: Config, name: str, workspace_dir: Path, base_dir: Path,
+    *, state_dir: Path,
 ) -> Channel:
+    if name == "cli":
+        from faffmonkey.seams.channel_cli import CLIChannel
+
+        instance = CLIChannel(state_dir=state_dir)
+        _validate_protocol(instance, Channel, "channel(cli)")
+        return instance
     ch_config = config.channels[name]
     module = ch_config.module or BUILTIN_CHANNELS.get(name, "")
     if not module:
@@ -192,9 +199,12 @@ def _build_channel(
 
 def _build_channels(
     config: Config, workspace_dir: Path, base_dir: Path,
-    *, on_failure: Callable[[str, str], None] | None = None,
+    *, state_dir: Path,
+    on_failure: Callable[[str, str], None] | None = None,
 ) -> list[tuple[str, Channel]]:
-    result: list[tuple[str, Channel]] = []
+    result: list[tuple[str, Channel]] = [
+        ("cli", _build_channel(config, "cli", workspace_dir, base_dir, state_dir=state_dir)),
+    ]
     for name, ch_config in config.channels.items():
         if not ch_config.enabled:
             continue
@@ -207,7 +217,7 @@ def _build_channels(
         # A channel that cannot be built is one broken channel, not a dead
         # process; the others still start.
         try:
-            instance = _build_channel(config, name, workspace_dir, base_dir)
+            instance = _build_channel(config, name, workspace_dir, base_dir, state_dir=state_dir)
         except Exception as e:
             logger.warning("channel %r failed to start: %s", name, e)
             if on_failure is not None:

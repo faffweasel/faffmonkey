@@ -35,10 +35,11 @@ docker compose run --rm faffmonkey faff init
 docker compose run --rm faffmonkey faff setup provider
 ```
 
-Terminal only (no cron, heartbeat or nightly rollover without a channel):
+Terminal only:
 
 ```bash
-docker compose run --rm faffmonkey faff chat
+docker compose up -d
+docker compose exec faffmonkey faff chat
 ```
 
 With a Telegram or Discord bot:

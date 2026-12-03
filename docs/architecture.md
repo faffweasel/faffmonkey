@@ -164,7 +164,7 @@ in the conversation instead of stopping the channel.
 ### Sessions
 
 - **Main**: the one continuous conversation, persisted in sessions.db
-  and resumed on restart. Telegram, Discord and `faff chat` share it.
+  and resumed on restart. Telegram, Discord and the CLI channel share it.
   Turns are serialised by a session lock held for the whole turn and by
   `state/main-session.lock`, which excludes other processes on the same
   data root, `faff cron run` included. Each loop reloads its history
@@ -172,9 +172,10 @@ in the conversation instead of stopping the channel.
   or process reach the next turn. It never switches session mid-turn,
   because the current message was just persisted to it; the only
   mid-turn reload is after an emergency compaction, from the same
-  session. `faff chat` does not print cron deliveries, and
-  `deliver.channel: "last"` still means the last Telegram or Discord
-  chat.
+  session. `faff run` hosts the CLI channel on `state/cli.sock`, and
+  `faff chat` is its client. Every open `faff chat` shows the whole CLI
+  thread; a message sent while none is open is held in memory and shown
+  to the next one, and a restart loses it.
 - **Group**: a group or guild (Discord server) message runs in a
   `<channel>:<group>` session, so a reply the whole room reads never
   draws on the direct conversation's history. The system prompt is still
@@ -271,10 +272,9 @@ does not restate size limits: `file_write` and `file_edit` enforce them
 **Size cap.** The system prompt, the tool definitions as sent and the
 style reminder are estimated (1 token per CJK character, 1 per 4 bytes
 of other text) against two thirds of `compaction.threshold` times the
-model's context window. Over the cap, `faff chat`
-and `faff run` refuse to start and print a breakdown by file, tool
-definitions and reminder; `--allow-overflow` starts with a warning, and
-cron always does.
+model's context window. Over the cap, `faff run` refuses to start and
+prints a breakdown by file, tool definitions and reminder;
+`--allow-overflow` starts with a warning, and cron always does.
 
 **Carry-over.** A to-do list shared by the operator and the agent across
 sessions, not an outbox. Every prompt except `isolated` cron lists the
@@ -469,11 +469,11 @@ taken ([Backup and restore](operating.md#backup-and-restore)).
 A seam is a typed `Protocol` in `src/faffmonkey/seams/` that abstracts
 a swappable dependency. Every optional seam has a noop default, so the
 agent runs with no optional config. A provider is required (`models.main`);
-`faff run` runs with no channel. A noop that produced a result
-would mislead the model, so the search and transcriber noops raise
-instead: an empty result list reads as "the web has no answer", and a
-placeholder transcript would be stored as the user's own words. The
-synthesiser noop returns no audio.
+`faff run` always hosts the CLI channel, beside any configured channel.
+A noop that produced a result would mislead the model, so the search
+and transcriber noops raise instead: an empty result list reads as "the
+web has no answer", and a placeholder transcript would be stored as the
+user's own words. The synthesiser noop returns no audio.
 
 | Seam | Built-in | Contrib implementations |
 |---|---|---|
@@ -497,19 +497,20 @@ loads at its first request and fails that request. Users never edit
 wiring.py. [Extensions](extensions.md#writing-your-own) covers writing
 one.
 
-`faff run` keeps the scheduler running with no channel. A channel that
-cannot be loaded is not retried until restart. A loaded channel whose
-start fails or whose agent loop ends is rebuilt and started again after
-10 seconds, doubling the wait on consecutive failures up to 5 minutes.
+A channel that cannot be loaded is not retried until restart. A loaded
+channel whose start fails or whose agent loop ends is rebuilt and
+started again after 10 seconds, doubling the wait on consecutive
+failures up to 5 minutes.
 Five minutes up resets the wait to 10 seconds; up means `start()` has
 returned and `is_closed()` is false. Shutdown interrupts the wait.
 A channel is starting until its first start finishes; doctor keeps its
 module check while it is starting.
 Loaded channels remain delivery targets while down, and retries replace
-the instance used for delivery. `run-channels.json` records each enabled
-channel's state, transition time and error. Status and doctor share its
-reader, which accepts it only while `faff run` holds `run.lock` with the
-matching run id, so a crash leaves no apparently live channel state.
+the instance used for delivery. `run-channels.json` records the CLI
+channel's and each enabled channel's state, transition time and error.
+Status and doctor share its reader, which accepts it only while
+`faff run` holds `run.lock` with the matching run id, so a crash leaves
+no apparently live channel state.
 
 `channels.<name>.group_policy` (`mention`, `open`, `dm_only`) is passed
 to any channel whose constructor takes it, which today means Discord.
@@ -835,7 +836,7 @@ memory files; files are corrected, they do not arbitrate.
   processes and one CPU (change them in `docker-compose.override.yml`).
   The file tools refuse a write that would leave less than 1 GB free;
   code the agent runs is not checked.
-- **On the host.** `./bin/faff chat`, `run` and `cron run` run tools and
+- **On the host.** `./bin/faff run` and `cron run` run tools and
   skill scripts on the host, as the operator, outside the container.
 
 [tools](configuration.md#tools) says which setting narrows what.

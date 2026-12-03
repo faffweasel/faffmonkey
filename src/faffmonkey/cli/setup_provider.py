@@ -621,6 +621,6 @@ def run_setup_provider(state_dir: Path, provider_dir: Path | None = None) -> Non
     )
     print(f"\n  Config written to {config_path}")
     print(
-        '\nProvider configured. Run "faff chat" to test, '
-        'or "faff setup telegram" to add Telegram.'
+        '\nProvider configured. Start the agent with "faff run" and chat with "faff chat", '
+        'or run "faff setup telegram" to add Telegram.'
     )

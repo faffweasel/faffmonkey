@@ -544,7 +544,7 @@ class AgentLoop:
         self._store: SessionStore | None = None
         self._channel_id = channel_id
         # Which conversation this loop is in. Defaults to the channel name;
-        # faff run and faff chat pass MAIN_SESSION_KEY to share one.
+        # faff run passes MAIN_SESSION_KEY for every channel it hosts, to share one.
         self._session_key = session_key or channel_id
         self._active_key = self._session_key
         self._session_id: str | None = None

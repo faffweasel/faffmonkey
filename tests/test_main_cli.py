@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import signal
+import time
 from pathlib import Path
 from queue import Queue
 from threading import Event
@@ -15,7 +16,6 @@ from faffmonkey.cli.__main__ import (
     _state_dir_arg,
     _workspace_dir_arg,
     build_parser,
-    cmd_chat,
     cmd_run,
 )
 from faffmonkey.config import apply_compose_env, data_root, load_config
@@ -25,6 +25,7 @@ from faffmonkey.types import ToolCall
 from faffmonkey.wiring import Runtime
 from tests.fakes import FakeChannel, FakeSearchProvider, FakeSynthesiser, FakeTranscriber
 from tests.faux_provider import FauxProvider, faux_response
+from tests.test_channel_cli import ChatClient, cli_home
 
 
 @pytest.fixture(autouse=True)
@@ -139,40 +140,8 @@ def test_parser_preserves_debug(argv: list[str], debug: bool) -> None:
     assert args.debug is debug
 
 
-def test_chat_joins_main_session_under_main_session_lock(tmp_path: Path) -> None:
-    """Terminal chat shares the main conversation and its session lock."""
-    state_dir = tmp_path / "state"
-    workspace_dir = tmp_path / "workspace"
-    state_dir.mkdir()
-    workspace_dir.mkdir()
-    (state_dir / "config.json").write_text(json.dumps({
-        "models": {"main": {
-            "provider": "ollama-local",
-            "model": "llama3",
-            "base_url": "http://localhost:11434/v1",
-        }},
-    }))
-    args = argparse.Namespace(
-        state_dir=str(state_dir), workspace_dir=str(workspace_dir),
-        debug=False, allow_overflow=False,
-    )
-
-    with patch("faffmonkey.runtime.loop.AgentLoop") as agent_loop:
-        cmd_chat(args)
-
-    agent_loop.assert_called_once()
-    kwargs = agent_loop.call_args.kwargs
-    assert kwargs["session_key"] == MAIN_SESSION_KEY
-    assert kwargs["session_lock"] is main_session_lock(state_dir)
-    assert kwargs["tool_registry"].offered()["shell_exec"] == "ask"
-    assert "shell_exec: ask" in kwargs["system_prompt"]
-
-
-@pytest.mark.parametrize(("command", "loop_count"), [
-    (cmd_chat, 1), (cmd_run, 2),
-])
-def test_chat_and_channels_enforce_configured_memory_limits(tmp_path, command, loop_count):
-    """Terminal chat and every channel enforce the operator's memory limits."""
+def test_channels_enforce_configured_memory_limits(tmp_path):
+    """Every hosted channel enforces the operator's memory limits."""
     state = tmp_path / "state"
     workspace = tmp_path / "workspace"
     state.mkdir()
@@ -189,8 +158,8 @@ def test_chat_and_channels_enforce_configured_memory_limits(tmp_path, command, l
     with patch("faffmonkey.runtime.loop.AgentLoop") as loops, patch(
         "faffmonkey.wiring._build_channels", return_value=channels,
     ), patch("faffmonkey.runtime.scheduler.Scheduler"), patch("threading.Thread"), patch("signal.signal"), patch("threading.Event.wait", return_value=True):
-        command(args)
-    assert loops.call_count == loop_count
+        cmd_run(args)
+    assert loops.call_count == 2
     for call in loops.call_args_list:
         registry = call.kwargs["tool_registry"]
         for name, arguments in [
@@ -244,7 +213,7 @@ def test_run_reports_when_every_enabled_channel_fails_to_build(
     args = argparse.Namespace(state_dir=str(state), workspace_dir=str(tmp_path / "workspace"), allow_overflow=False)
     logging.getLogger().handlers.clear()
     def inspect_live(timeout=None):
-        scheduler.return_value.start.assert_called_once()
+        assert scheduler.return_value.start in [call.kwargs["target"] for call in thread.call_args_list]
         run_status(state, tmp_path / "workspace")
         return True
 
@@ -255,14 +224,14 @@ def test_run_reports_when_every_enabled_channel_fails_to_build(
         patch("signal.signal"),
         patch("threading.Event.wait", side_effect=inspect_live),
     ):
-        thread.return_value.start.side_effect = scheduler.return_value.start
         cmd_run(args)
-        scheduler.return_value.start.assert_called_once()
         load.assert_called_once()
     captured = capsys.readouterr()
     assert "telegram: not loaded: missing telegram package" in captured.out
     assert "channel 'telegram' failed to start: missing telegram package" in captured.err
-    assert "No channel loaded." in captured.err
+    assert "cli: starting" in captured.out
+    assert "Starting channel: cli" in captured.err
+    assert "No channel loaded." not in captured.err
 
 
 @pytest.mark.parametrize(("initial", "expected_error"), [
@@ -357,36 +326,121 @@ def test_run_restarts_a_channel_beside_an_open_channel(
     assert "channel 'telegram' is up" in capsys.readouterr().err
 
 
-def test_run_reports_no_channels_configured_when_none_enabled(
+def test_run_hosts_cli_and_delivers_a_job_when_no_configured_channel_is_enabled(
     tmp_path: Path, conversation_runtime: Runtime, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """With no enabled channels the scheduler runs and live status reports none loaded."""
+    """A terminal-only host exposes cli in status and delivers scheduled output to its client."""
     from faffmonkey.cli.status import run_status
+    from faffmonkey.runtime.scheduler import Scheduler, load_jobs
 
-    state = tmp_path / "state"
-    path = state / "config.json"
-    raw = json.loads(path.read_text())
+    raw = json.loads((tmp_path / "state/config.json").read_text())
     raw["channels"] = {"telegram": {"enabled": False}, "discord": {"enabled": False}}
-    path.write_text(json.dumps(raw))
-    args = argparse.Namespace(state_dir=str(state), workspace_dir=str(tmp_path / "workspace"), allow_overflow=False)
     logging.getLogger().handlers.clear()
+    schedulers = Queue()
+    stopping = Event()
+    provider = FauxProvider([faux_response(text="hi there"), faux_response(text="job reminder")])
+    with cli_home() as home:
+        state, workspace = home / "state", home / "workspace"
+        (state / "config.json").write_text(json.dumps(raw))
+        (workspace / "config").mkdir()
+        (workspace / "config/jobs.json").write_text(json.dumps([{
+            "id": "reminder", "at": "2030-01-01 07:00", "prompt": "Remind me",
+            "session": "isolated", "deliver": {"mode": "announce", "channel": "cli"},
+        }]))
+        args = argparse.Namespace(state_dir=str(state), workspace_dir=str(workspace), allow_overflow=False)
 
-    def inspect_live(timeout=None):
-        scheduler.return_value.start.assert_called_once()
-        run_status(state, tmp_path / "workspace")
-        return True
+        def inspect_live(timeout=None):
+            scheduler = schedulers.get(timeout=3)
+            _wait_for_cli_up(state)
+            run_status(state, workspace)
+            with ChatClient(home) as client:
+                client.expect("you> ")
+                client.type("hello\r")
+                client.expect("you> hello", "agent> hi there", "you> ")
+                jobs = load_jobs(workspace)
+                assert [job.id for job in jobs] == ["reminder"]
+                assert scheduler.run_job(jobs[0]).status == "success"
+                client.expect("you> hello", "agent> hi there", "agent> job reminder", "you> ")
+            return True
 
-    with (
-        patch("faffmonkey.runtime.scheduler.Scheduler") as scheduler,
-        patch("threading.Thread") as thread,
-        patch("signal.signal"),
-        patch("threading.Event.wait", side_effect=inspect_live),
-    ):
-        thread.return_value.start.side_effect = scheduler.return_value.start
-        cmd_run(args)
+        with (
+            patch.object(Scheduler, "start", lambda scheduler: schedulers.put(scheduler)),
+            patch("faffmonkey.cli.__main__.Event", return_value=stopping),
+            patch.object(stopping, "wait", side_effect=inspect_live),
+            patch("faffmonkey.wiring.Runtime.resolve_provider", return_value=provider),
+            patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True),
+        ):
+            cmd_run(args)
     captured = capsys.readouterr()
-    assert "Channels: none loaded" in captured.out
-    assert "INFO faffmonkey.cli.__main__: No channel loaded." in captured.err
+    assert "cli: up since" in captured.out
+    assert "Starting channel: cli" in captured.err
+    assert "No channel loaded." not in captured.err
+
+
+def _wait_for_cli_up(state: Path) -> None:
+    from faffmonkey.cli.status import read_channel_state
+
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        live = read_channel_state(state)
+        if live is not None and live.get("cli") is not None and live["cli"].state == "up":
+            return
+        time.sleep(0.01)
+    pytest.fail("cli never became up in live state")
+
+
+def test_run_retries_cli_after_start_fails(tmp_path, conversation_runtime):
+    """A CLI start failure is retried until a listener can serve a terminal client."""
+    from faffmonkey.runtime.scheduler import Scheduler
+    from faffmonkey.seams.channel_cli import CLIChannel
+
+    raw = json.loads((tmp_path / "state/config.json").read_text())
+    starts, schedulers, delays = Queue(), Queue(), Queue()
+    stopping, retry_allowed = Event(), Event()
+    real_start = CLIChannel.start
+
+    def unavailable(channel):
+        raise OSError("CLI listener unavailable")
+
+    attempts = iter([unavailable, real_start])
+    provider = FauxProvider([faux_response(text="started reply")])
+    with cli_home() as home:
+        state, workspace = home / "state", home / "workspace"
+        (state / "config.json").write_text(json.dumps(raw))
+        args = argparse.Namespace(state_dir=str(state), workspace_dir=str(workspace), allow_overflow=False)
+
+        def start(channel):
+            next(attempts)(channel)
+            starts.put(channel)
+
+        def wait(timeout=None):
+            if timeout is not None:
+                delays.put(timeout)
+                assert retry_allowed.wait(3), "test did not release the CLI retry"
+                return stopping.is_set()
+            scheduler = schedulers.get(timeout=3)
+            assert "cli" in scheduler.channels, "faff run did not host the CLI channel"
+            delays.get(timeout=3)
+            retry_allowed.set()
+            starts.get(timeout=3)
+            _wait_for_cli_up(state)
+            with ChatClient(home) as client:
+                client.expect("you> ")
+                client.type("hello\r")
+                client.expect("you> hello", "agent> started reply", "you> ")
+            return True
+
+        with (
+            patch.object(CLIChannel, "start", start),
+            patch.object(Scheduler, "start", lambda scheduler: schedulers.put(scheduler)),
+            patch("faffmonkey.cli.__main__.Event", return_value=stopping),
+            patch.object(stopping, "wait", side_effect=wait),
+            patch("faffmonkey.wiring.Runtime.resolve_provider", return_value=provider),
+        ):
+            try:
+                cmd_run(args)
+            finally:
+                retry_allowed.set()
 
 
 @pytest.mark.parametrize(("uptime", "last_delay"), [
@@ -473,9 +527,9 @@ def test_sigterm_interrupts_channel_retry_wait(tmp_path, conversation_runtime):
 
 
 @pytest.mark.parametrize(("log_config", "info_count", "debug_messages"), [
-    ({}, 2, []),
-    ({"log_level": "INFO"}, 2, []),
-    ({"log_level": "DEBUG"}, 2, ["debug enabled"]),
+    ({}, 3, []),
+    ({"log_level": "INFO"}, 3, []),
+    ({"log_level": "DEBUG"}, 3, ["debug enabled"]),
     ({"log_level": "WARNING"}, 0, []),
 ], ids=["default", "info", "debug", "warning"])
 def test_run_logs_startup_and_channel_warnings_to_stderr(
@@ -528,10 +582,11 @@ def test_run_logs_startup_and_channel_warnings_to_stderr(
             r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} (DEBUG|INFO|WARNING|ERROR) [\w.]+: .+", line,
         ), line
     info = [line for line in lines if " INFO " in line]
-    assert [line.split("INFO ", 1)[1] for line in info] == [
+    assert sorted(line.split("INFO ", 1)[1] for line in info) == sorted([
         "faffmonkey.cli.__main__: Cron scheduler: 1 active job(s)",
+        "faffmonkey.cli.__main__: Starting channel: cli",
         "faffmonkey.cli.__main__: Starting channel: telegram",
-    ][:info_count]
+    ][:info_count])
     assert [line.split(": ", 1)[1] for line in lines if " DEBUG " in line] == debug_messages
     warnings = [line for line in lines if " WARNING " in line]
     assert len(warnings) == 3

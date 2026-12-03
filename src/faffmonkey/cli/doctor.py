@@ -164,14 +164,11 @@ def _check_context_window(config: Config, state_dir: Path) -> str:
 
 
 def _check_channels(config: Config, base: Path) -> str:
-    if not config.channels:
-        _print_check("Channels", YELLOW, "Not configured", "Run: faff setup telegram (optional)")
-        return YELLOW
-
     live = read_channel_state(base / "state")
     worst = GREEN
-    for name, ch_config in config.channels.items():
-        if not ch_config.enabled:
+    for name in ["cli", *config.channels]:
+        ch_config = config.channels.get(name)
+        if ch_config is not None and not ch_config.enabled:
             _print_check(f"  {name}", YELLOW, "disabled")
             continue
 
@@ -184,7 +181,11 @@ def _check_channels(config: Config, base: Path) -> str:
             worst = RED
             continue
 
-        module = ch_config.module
+        if name == "cli":
+            _print_check("  cli", GREEN, "built in")
+            continue
+
+        module = config.channels[name].module
         if not module:
             from faffmonkey.wiring import BUILTIN_CHANNELS
             module = BUILTIN_CHANNELS.get(name, "")
@@ -611,7 +612,7 @@ def run_doctor(base: Path) -> int:
                 'as config.json.corrupt and recreates it from defaults.'
             )
     elif not has_red:
-        print('  Ready to run: faff chat (CLI) or faff run (all channels)')
+        print('  Ready to run: faff run, then faff chat or your channels')
     print()
 
     return 1 if has_red else 0

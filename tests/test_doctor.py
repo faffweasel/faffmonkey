@@ -618,9 +618,10 @@ class TestRunDoctor:
             "channels": {"telegram": {"enabled": True, "module": module}},
         }))
         live_state = {
-            "run_id": "active", "channels": {"telegram": {
-                "state": "starting", "since": "", "error": "",
-            }},
+            "run_id": "active", "channels": {
+                "telegram": {"state": "starting", "since": "", "error": ""},
+                "cli": {"state": "starting", "since": "", "error": ""},
+            },
         }
         (state / "run-channels.json").write_text(json.dumps(live_state))
         with (
@@ -649,6 +650,39 @@ class TestRunDoctor:
         out = capsys.readouterr().out
         assert f"telegram               ok  {module} -- loaded" in out
         assert "retrying" not in out
+
+    def test_cli_is_checked_without_channel_configuration(self, tmp_path, capsys):
+        """The setup-free CLI channel is listed and a live failure makes doctor red."""
+        state = tmp_path / "state"
+        state.mkdir()
+        (tmp_path / "workspace").mkdir()
+        (state / "config.json").write_text(json.dumps({
+            "models": {"main": {
+                "provider": "test", "model": "test-model", "base_url": "http://localhost:11434/v1",
+            }},
+        }))
+        (state / "run-channels.json").write_text(json.dumps({
+            "run_id": "active", "channels": {"cli": {
+                "state": "down", "since": "2026-12-01T21:01:10Z", "error": "listener failed",
+            }},
+        }))
+        with (
+            patch("faffmonkey.runtime.scheduler.provider_preflight", return_value=True),
+            patch("faffmonkey.cli.doctor.detect_context_window", return_value=None),
+        ):
+            with (state / "run.lock").open("w+") as lock:
+                lock.write("active")
+                lock.flush()
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                assert run_doctor(tmp_path) == 1
+                rows = [line.split() for line in capsys.readouterr().out.splitlines() if line.lstrip().startswith("cli ")]
+                assert len(rows) == 1
+                assert rows[0][1:3] == ["!!", "down"]
+                assert "listener failed" in " ".join(rows[0])
+            assert run_doctor(tmp_path) == 0
+            rows = [line.split() for line in capsys.readouterr().out.splitlines() if line.lstrip().startswith("cli ")]
+            assert len(rows) == 1
+            assert rows[0][1] == "ok"
 
     def test_fresh_install_no_state(self, tmp_path, capsys):
         exit_code = run_doctor(tmp_path)

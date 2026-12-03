@@ -176,30 +176,9 @@ def _build_agent_loop(
 
 
 def cmd_chat(args: argparse.Namespace) -> None:
-    state_dir = _state_dir_arg(args.state_dir)
-    workspace_dir = _workspace_dir_arg(args.workspace_dir)
-    if not _require_config(state_dir):
-        sys.exit(1)
+    from faffmonkey.seams.channel_cli import run_chat
 
-    from faffmonkey.seams.channel_cli import CLIChannel
-    from faffmonkey.wiring import wire
-
-    # wiring's workspace is the directory containing extensions/, i.e. the
-    # project base, not the agent workspace
-    runtime = wire(state_dir, workspace=state_dir.parent)
-    loop = _build_agent_loop(
-        runtime, state_dir, workspace_dir, CLIChannel(),
-        allow_overflow=args.allow_overflow,
-    )
-
-    from faffmonkey import __version__
-    print(f"faffmonkey v{__version__} — {runtime.config.models['main'].model}")
-    print("Type /help for commands. Ctrl+C to exit.\n")
-    try:
-        loop.run()
-    except KeyboardInterrupt:
-        pass
-    print("\nBye.")
+    sys.exit(run_chat(_state_dir_arg(args.state_dir)))
 
 
 @dataclass
@@ -271,6 +250,7 @@ class _RunChannel:
                 if self.retrying:
                     self.channel = _build_channel(
                         self.runtime.config, self.name, self.workspace_dir, self.state_dir.parent,
+                        state_dir=self.state_dir,
                     )
                     loop = _build_agent_loop(
                         self.runtime, self.state_dir, self.workspace_dir, self,
@@ -338,6 +318,7 @@ def cmd_run(args: argparse.Namespace) -> None:
             name: ChannelState("starting")
             for name, channel in runtime.config.channels.items() if channel.enabled
         }
+        states["cli"] = ChannelState("starting")
         state_path = state_dir / "run-channels.json"
         state_path.write_text(json.dumps({
             "run_id": run_id,
@@ -358,9 +339,8 @@ def cmd_run(args: argparse.Namespace) -> None:
         channels = _build_channels(
             runtime.config, workspace_dir, base_dir,
             on_failure=lambda name, error: report(name, ChannelState("not loaded", error=error)),
+            state_dir=state_dir,
         )
-        if not channels:
-            logger.info("No channel loaded.")
         stopping = Event()
         scheduler = Scheduler(
             config=runtime.config, workspace=workspace_dir, state_dir=state_dir,
@@ -539,15 +519,6 @@ def build_parser() -> argparse.ArgumentParser:
     chat_parser.add_argument(
         "--state-dir", default=None, help="state directory (default: $FAFF_HOME/state)"
     )
-    chat_parser.add_argument(
-        "--workspace-dir", default=None,
-        help="workspace directory (default: $FAFF_HOME/workspace)",
-    )
-    chat_parser.add_argument(
-        "--allow-overflow", action="store_true", default=False,
-        help="skip bootstrap context budget check",
-    )
-
     run_parser = sub.add_parser("run", help="start all channels, cron, and heartbeat")
     run_parser.add_argument(
         "--state-dir", default=None, help="state directory (default: $FAFF_HOME/state)"

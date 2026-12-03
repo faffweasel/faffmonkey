@@ -123,7 +123,6 @@ class TestStatus:
 
 
 @pytest.mark.parametrize(("channels", "expected"), [
-    ({}, "Channels: none loaded"),
     ({"telegram": {"state": "starting", "since": "", "error": ""}},
      "Channels:\n  telegram: starting"),
     ({"telegram": {"state": "up", "since": "2026-12-01T21:01:10Z", "error": ""}},

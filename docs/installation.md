@@ -79,11 +79,14 @@ writes the `main`, `cheap` and `vision` model slots
 ### Terminal only
 
 ```bash
-docker compose run --rm faffmonkey faff chat
+docker compose up -d
+docker compose exec faffmonkey faff chat
 ```
 
-The same agent and conversation as the channels, in your terminal.
-Cron, the heartbeat and nightly rollover run only under `faff run`.
+`faff run`, which compose starts, hosts a terminal channel that needs
+no setup, and `faff chat` connects to it: the same agent and
+conversation as the channels, with cron, the heartbeat and nightly
+rollover running.
 
 ### Channels
 
@@ -215,11 +218,17 @@ base URL `http://localhost:11434/v1` and a blank key name: the
 reaches the host.
 
 There is no container here, so shell_exec and skill scripts run on
-your machine as you. `faff chat` reads API keys from its environment,
-not `state/.env`, so load it first:
+your machine as you. `faff run` reads API keys from its environment,
+not `state/.env`, so load it first, then start it:
 
 ```bash
 set -a; . "$FAFF_HOME/state/.env"; set +a
+.venv/bin/python bin/faff run
+```
+
+Chat from a second terminal with the same `FAFF_HOME`:
+
+```bash
 .venv/bin/python bin/faff chat
 ```
 

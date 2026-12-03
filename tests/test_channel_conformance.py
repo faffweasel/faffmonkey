@@ -56,13 +56,14 @@ class TestChannelMapsAgree:
         with patch.dict("os.environ", _ENV), patch(
             "faffmonkey.wiring._import_class", wraps=_import_class,
         ) as import_class:
-            channels = _build_channels(config, tmp_path / "workspace", tmp_path)
-            assert len(channels) == 1
-            import_class.assert_called_once_with(path, workspace=tmp_path)
+            channels = _build_channels(config, tmp_path / "workspace", tmp_path, state_dir=tmp_path / "state")
+            assert {name for name, _ in channels} == {"cli", name}
+            assert len(channels) == 2
+            import_class.assert_any_call(path, workspace=tmp_path)
             import_class.reset_mock()
 
             assert _check_channels(config, base=tmp_path) == GREEN
-            import_class.assert_called_once_with(path, workspace=tmp_path)
+            import_class.assert_any_call(path, workspace=tmp_path)
         assert f"{path} -- loaded" in capsys.readouterr().out
 
 

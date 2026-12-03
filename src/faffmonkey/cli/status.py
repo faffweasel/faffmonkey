@@ -75,8 +75,6 @@ def run_status(state_dir: Path, workspace_dir: Path) -> None:
     channels = read_channel_state(state_dir)
     if channels is None:
         print("Channels: faff run is not running")
-    elif not channels:
-        print("Channels: none loaded")
     else:
         print("Channels:")
         for name, channel in channels.items():

@@ -289,9 +289,7 @@ name that is not a slot.
 | `context_window` | `128000` | Tokens. At startup, the system prompt, tool definitions and SOUL.md's `## Reminder` together must fit in two thirds of `compaction.threshold` of this (50% at the default); otherwise faff refuses to start and lists each part. `faff doctor` warns when the conversation slot is on the default or differs from what the provider reports |
 | `reminder_role` | `"user"` | How SOUL.md's `## Reminder` is sent. `user` adds it to your latest message and works on every model. `system` sends it as a final system message, read as an instruction, but a provider or chat template that rejects a system message after the first fails the whole request |
 
-To start despite the startup check,
-`docker compose run --rm faffmonkey faff chat --allow-overflow` skips
-it for one chat. For the agent compose starts, put this in
+To start despite the startup check, put this in
 `docker-compose.override.yml` and run `docker compose up -d`:
 
 ```yaml

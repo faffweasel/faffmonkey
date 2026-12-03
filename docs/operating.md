@@ -36,25 +36,28 @@ To apply a change:
 | `state/.env` | `docker compose up -d`; `restart` keeps the old environment |
 | A pip requirement ([extensions.md](extensions.md#writing-your-own)) | `docker compose stop`, `./bin/faff update`, `docker compose build`, `docker compose up -d` |
 
-`faff run` is what the container runs: every enabled channel and the
-cron scheduler in one process. It keeps running with no channel. A
-channel that fails to start or stops, such as Telegram when the
-network is not up at boot, is started again after 10 seconds, then
-after a wait that doubles each time up to 5 minutes. A channel that
-cannot be loaded, such as one with no token set, is not tried again
-until the container restarts. `docker compose exec faffmonkey faff
-status` shows whether each channel is up, and `docker compose logs
---tail=30 faffmonkey` shows why one is not. Fix the problem and apply
-it as the table above says. With no channel at all, chat with
-`docker compose run --rm faffmonkey faff chat`
+`faff run` is what the container runs: the CLI channel, every enabled
+channel and the cron scheduler in one process. A channel that fails to
+start or stops, such as Telegram when the network is not up at boot,
+is started again after 10 seconds, then after a wait that doubles each
+time up to 5 minutes. A channel that cannot be loaded, such as one
+with no token set, is not tried again until the container restarts.
+`docker compose exec faffmonkey faff status` shows whether each
+channel is up, and `docker compose logs --tail=30 faffmonkey` shows
+why one is not. Fix the problem and apply it as the table above says.
+Without Telegram or Discord, chat through the CLI channel
 ([Terminal only](installation.md#terminal-only)).
 
-`docker compose exec faffmonkey faff chat` joins the conversation
-Telegram and Discord use. Turns from every door run one at a time, so
-leaving it open blocks nothing. Cron and heartbeat deliveries recorded
-in that conversation are in `faff chat`'s history from its next turn
-but are not printed to the terminal, and a job delivering to `last`
-never delivers to `faff chat`.
+`docker compose exec faffmonkey faff chat` connects to the CLI channel
+`faff run` hosts, in the conversation Telegram and Discord use. Turns
+from every channel run one at a time, so leaving it open blocks
+nothing. Each open `faff chat` shows the whole CLI thread: what you
+type in any of them and every reply. A job delivers there when its
+`deliver.channel` is `cli`, or `last` after you last spoke there. A
+message sent while no `faff chat` is open is shown the next time one
+opens, unless `faff run` restarts first. Closing `faff chat` leaves
+the channel running; without `faff run`, `faff chat` says so and
+exits.
 
 ## Command reference
 
@@ -64,7 +67,7 @@ never delivers to `faff chat`.
 | `faff setup provider` | container | Configure the LLM provider and the `main`, `cheap`, `vision` slots; other slots are left as they are |
 | `faff setup embeddings` | container | Configure the server memory-search uses ([Embeddings](installation.md#embeddings-optional)) |
 | `faff setup telegram\|discord\|search\|voice` | host | Install a contrib extension and write its config |
-| `faff chat` | container | Interactive terminal session |
+| `faff chat` | container | Terminal client of the CLI channel `faff run` hosts |
 | `faff run` | container | Channels plus scheduler; what the container runs |
 | `faff status` | container | Model slots, channels, last heartbeat, last ten cron runs |
 | `faff doctor` | container | Check everything; exits non-zero on a red |
