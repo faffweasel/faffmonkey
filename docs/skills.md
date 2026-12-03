@@ -33,7 +33,8 @@ These ship in `templates/workspace/skills/` and are installed by `faff init`.
 
 `./bin/faff update`, run on the host with the agent stopped ([Upgrading](operating.md#upgrading)), compares each built-in with its template:
 
-- **Missing**: installed.
+- **New** (no install record): installed.
+- **Deleted** after install: left deleted. `faff skill install <name>` installs it again.
 - **Unmodified since install, template changed**: replaced with the new version. Your copy is byte-identical to what shipped, so this is always safe.
 - **Modified locally**: left unchanged. If the template has also changed, update prints a warning.
 - **No install record and differs from the template**: left alone and reported.
@@ -98,7 +99,7 @@ rm -rf ~/.faffmonkey/workspace/skills/my-skill
 rm -rf ~/.faffmonkey/workspace/skills-data/my-skill    # optional: its data
 ```
 
-`faff update` re-copies a deleted built-in.
+`faff update` and `faff init` leave a deleted built-in deleted. To get it back, run `faff skill install <name>`.
 
 ## Creating a skill
 

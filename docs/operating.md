@@ -71,7 +71,7 @@ never delivers to `faff chat`.
 | `faff cron list` | container | Jobs with next fire time |
 | `faff cron run <id>` | container | Run a job now and print its output. Never delivers to a channel |
 | `faff cron history <id>` | container | Last 20 runs with status and duration; `rollover` for nightly rollover; the log keeps 14 days |
-| `faff skill install <name>` / `faff skill list` | container | Optional skills from `contrib/skills/` ([skills.md](skills.md#contrib-skills)), and built-ins to reset one; install from the host after a pull |
+| `faff skill install <name>` / `faff skill list` | container | Optional skills from `contrib/skills/` ([skills.md](skills.md#contrib-skills)), and built-ins to reset or reinstall one; install from the host after a pull |
 | `faff export [--session ID] [--format json\|openai] [--output FILE]` | container | Conversation history as JSON, including compacted messages; without `--session`, your main conversation |
 | `faff export --list` | container | Every session with channel, active or retired status, first and last message times, and message count; ends with the retention period |
 | `faff backup` | container | Tarball of the whole data root into `$FAFF_HOME/backups/` |
@@ -486,6 +486,7 @@ refresh the checkout's `requirements.extra.txt`.
    A built-in you have not modified is replaced when its template
    changed; a modified one is never touched, and is reported when its
    template changed ([skills.md](skills.md#updating-and-resetting-built-in-skills)).
+   A built-in you deleted stays deleted.
 4. Applies any one-time migrations, each printed; the release notes
    describe them.
 5. Lists deployed extensions and installed contrib skills that are

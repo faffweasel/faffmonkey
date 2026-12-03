@@ -253,6 +253,8 @@ def _sync_builtin_skills(template_skills: Path, workspace: Path, root: Path) -> 
         template_hash = _dir_hash(skill_src)
 
         if not skill_dst.exists():
+            if name in origin:
+                continue
             shutil.copytree(
                 skill_src, skill_dst,
                 ignore=shutil.ignore_patterns("__pycache__", ".*"),

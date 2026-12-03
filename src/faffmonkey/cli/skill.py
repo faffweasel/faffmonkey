@@ -213,12 +213,17 @@ def run_skill_list(workspace_dir: Path) -> int:
         print("  none")
 
     contrib_dir = _contrib_skills_dir()
-    print("\nAvailable (contrib/skills/):")
-    entries = sorted(contrib_dir.glob("*/SKILL.md")) if contrib_dir.is_dir() else []
+    builtin_dir = _find_project_root() / "templates" / "workspace" / "skills"
+    print("\nAvailable:")
+    entries = list(contrib_dir.glob("*/SKILL.md"))
+    entries.extend(
+        skill_md for skill_md in builtin_dir.glob("*/SKILL.md")
+        if skill_md.parent.name not in installed_names
+    )
     if not entries:
         print("  none")
         return 0
-    for skill_md in entries:
+    for skill_md in sorted(entries, key=lambda path: path.parent.name):
         name = skill_md.parent.name
         fm = parse_frontmatter(skill_md.read_text(encoding="utf-8", errors="replace"))
         desc = fm.get("description", "")

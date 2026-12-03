@@ -370,6 +370,21 @@ class TestSyncBuiltinSkills:
         assert entry["source_hash"] == _dir_hash(skill_dir)
         assert "installed skill: sk" in capsys.readouterr().out
 
+    def test_deleted_builtin_stays_deleted_across_syncs(self, tmp_path, monkeypatch):
+        """A recorded built-in stays deleted across template changes and repeated syncs."""
+        workspace, skill_dir = self._setup(tmp_path, monkeypatch)
+        _sync_templates(workspace)
+        installed = workspace / "skills" / "sk"
+        (installed / "SKILL.md").unlink()
+        installed.rmdir()
+        (skill_dir / "SKILL.md").write_text("---\nname: sk\n---\nv2\n")
+
+        _sync_templates(workspace)
+        assert not installed.exists()
+
+        _sync_templates(workspace)
+        assert not installed.exists()
+
     def test_pristine_copy_updated_when_template_changes(self, tmp_path, capsys, monkeypatch):
         workspace, skill_dir = self._setup(tmp_path, monkeypatch)
         _sync_templates(workspace)

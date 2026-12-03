@@ -179,7 +179,13 @@ class TestSkillList:
         other = project_root / "contrib" / "skills" / "other"
         other.mkdir()
         (other / "SKILL.md").write_text("---\nname: other\ndescription: Other lookups\n---\n")
+        builtin = project_root / "templates" / "workspace" / "skills" / "skill-writer"
+        builtin.mkdir()
+        (builtin / "SKILL.md").write_text(
+            "---\nname: skill-writer\ndescription: Write skills\n---\n"
+        )
         assert _install(project_root, workspace, "weather") == 0
+        assert _install(project_root, workspace, "memory-search") == 0
         capsys.readouterr()
         with patch(
             "faffmonkey.cli.skill._find_project_root", return_value=project_root,
@@ -187,14 +193,18 @@ class TestSkillList:
             assert run_skill_list(workspace) == 0
 
         out = capsys.readouterr().out
-        installed, available = out.split("\nAvailable (contrib/skills/):\n")
+        installed, available = out.split("\nAvailable:\n")
         assert installed.splitlines()[0] == "Installed (workspace/skills/):"
         assert [line.split() for line in installed.splitlines()[1:]] == [
+            ["memory-search", "Search", "memory"],
             ["weather", "(needs", "OPENWEATHERMAP_API_KEY)", "Weather", "lookups"],
         ]
-        rows = [line.split() for line in available.splitlines()]
-        assert ["weather", "(installed)", "Weather", "lookups"] in rows
-        assert ["other", "Other", "lookups"] in rows
+        rows = [line.split() for line in available.split("\n\n", 1)[0].splitlines()]
+        assert rows == [
+            ["other", "Other", "lookups"],
+            ["skill-writer", "Write", "skills"],
+            ["weather", "(installed)", "Weather", "lookups"],
+        ]
 
     def test_empty_everything(self, tmp_path, capsys):
         ws = tmp_path / "ws"
@@ -206,7 +216,7 @@ class TestSkillList:
             assert run_skill_list(ws) == 0
         assert capsys.readouterr().out.split() == [
             "Installed", "(workspace/skills/):", "none",
-            "Available", "(contrib/skills/):", "none",
+            "Available:", "none",
         ]
 
 
