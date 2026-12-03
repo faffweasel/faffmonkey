@@ -200,7 +200,7 @@ without a restart.
 
 | Job | When | What |
 |---|---|---|
-| `heartbeat` | every 5 min, in the hours you give `faff init` | Runs the watchdog; wakes the agent only when a sensor or health check dropped a trigger (below) |
+| `heartbeat` | every 5 min, in the hours you give `faff init` | Wakes the agent only when there are triggers (below) |
 | `morning` | 07:05 | Runs the morning-routine skill: carry-over, preconscious buffer, overnight skill output, a greeting |
 | `preconscious-decay` | 06:01 | Runs the preconscious skill's decay script with no model call, so the top-of-mind buffer fades as designed; delivers nothing |
 
@@ -255,22 +255,33 @@ Behaviour worth knowing:
 
 The heartbeat is one cron job (`id: heartbeat`, every five minutes,
 `context: "heartbeat"`). It costs nothing while
-nothing is happening: a script decides whether to wake the agent, and
+nothing is happening: the scheduler decides whether to wake the agent, and
 the agent decides what to say.
 
 The hours in its schedule are when it may message you; `faff init`
 asks for them. To change them, or to pause it, ask the agent or edit
 the job.
 
+`faff init` writes this job to `workspace/config/jobs.json`:
+
+```json
+{
+  "id": "heartbeat",
+  "schedule": "*/5 9-21 * * *",
+  "prompt": "The heartbeat woke you because something needs a decision. Below are the triggers that woke you, the latest sensor readings, your standing instructions from HEARTBEAT.md, and what you have already sent recently. Decide whether the user should hear anything now. If so, write it plainly as one message. If not, respond with exactly NO_REPLY.",
+  "context": "heartbeat",
+  "session": "agent",
+  "model": "cheap",
+  "deliver": {"mode": "announce", "channel": "last"}
+}
+```
+
 What happens on a tick, in order:
 
-1. The watchdog script runs (no model call). It raises a missed
-   morning, once a day, when the morning routine has not run by 08:00
-   (`morning_deadline_hour` in
-   `workspace/skills-data/heartbeat/config.json`), then collects every
-   trigger a sensor has dropped in
-   `workspace/skills-data/heartbeat/triggers.d/` and the latest line of
-   every `workspace/readings/*.jsonl`.
+1. The scheduler collects every trigger in
+   `workspace/skills-data/heartbeat/triggers.d/` (dropped by a sensor,
+   a failed or missed job, or rollover) and the latest line of every
+   `workspace/readings/*.jsonl`. No model call.
 2. No triggers: the tick ends unrecorded, so `faff cron history
    heartbeat` lists only wakes, skips and errors; `faff status` shows
    the last tick.

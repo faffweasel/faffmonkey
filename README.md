@@ -5,7 +5,7 @@
 A minimal, self-hosted personal AI agent. One agent, stdlib-only
 Python 3.14+ core, any OpenAI-compatible LLM, Docker-required
 deployment. Talks to you on Telegram, Discord or the terminal,
-remembers across sessions, and runs cron jobs. Its heartbeat watchdog
+remembers across sessions, and runs cron jobs. Its heartbeat
 checks every five minutes by default and calls the model only when
 triggered.
 

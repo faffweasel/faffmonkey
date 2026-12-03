@@ -211,10 +211,6 @@ class TestCronRunKeepsOneShots:
         (data / "triggers.d").mkdir(parents=True)
         trigger = data / "triggers.d/aqi-high.json"
         trigger.write_text('{"text": "AQI 192"}')
-        (data / "triggers.json").write_text(json.dumps({
-            "status": "attention", "triggers": ["aqi (alert): AQI 192"],
-            "files": [trigger.name],
-        }))
         provider = FauxProvider([CompletionResponse(text="AQI is 192, stay in.", model="test")])
 
         with (

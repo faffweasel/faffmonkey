@@ -345,7 +345,7 @@ def _check_heartbeat(workspace_dir: Path) -> str:
         _print_check(
             "Heartbeat", YELLOW,
             "No heartbeat job",
-            "Add the heartbeat job from the heartbeat skill's HUMAN.md to workspace/config/jobs.json",
+            "Add a heartbeat job to workspace/config/jobs.json (docs/operating.md, Heartbeat, in the faffmonkey repo)",
         )
         return YELLOW
     active = [j for j in jobs if j.enabled]

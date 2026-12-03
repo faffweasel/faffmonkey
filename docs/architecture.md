@@ -678,8 +678,8 @@ jobs.json edit.
 
 One cron job (`id: heartbeat`, `context: "heartbeat"`, every five
 minutes by default) that costs nothing while nothing is happening:
-scripts decide whether to wake the model, and the model decides what to
-say. `faff init` creates it with the other default jobs
+the scheduler decides whether to wake the model, and the model decides
+what to say. `faff init` creates it with the other default jobs
 ([Cron](operating.md#cron)).
 
 It is configured like any `agent` job: `enabled`, `schedule` (whose
@@ -687,13 +687,10 @@ hours are when it may message you), `model` and `prompt`.
 
 A tick, in order:
 
-1. The watchdog (the heartbeat skill's `run` script, no model) checks
-   that the morning routine ran on time
-   ([Heartbeat](operating.md#heartbeat)), collects
-   every trigger in `skills-data/heartbeat/triggers.d/` and the last line
-   of every `workspace/readings/*.jsonl`, and writes
-   `skills-data/heartbeat/triggers.json`. Its only decision is whether
-   there are triggers.
+1. The scheduler (no model) collects every trigger in
+   `skills-data/heartbeat/triggers.d/` and the last line of every
+   `workspace/readings/*.jsonl`. Its only decision is whether there are
+   triggers.
 2. None: the tick ends with no model call and no run log, so
    `faff cron history heartbeat` shows wakes, errors and skipped runs.
 3. Triggers: one agent turn, with the same tools and limits as an
@@ -710,9 +707,6 @@ A tick, in order:
 HEARTBEAT.md is read only on a wake, with the identity-file checks
 ([Layers](#layers)); a file that fails them is ignored with a warning.
 Nothing evaluates it on its own, and an empty file changes nothing.
-
-The watchdog runs inside the tick rather than as its own job: it cannot
-drift out of step with the tick that reads it.
 
 **Recent deliveries.** `cron-state.json` keeps each job's last ten
 delivered messages from the past two days, cut to 500 characters. The
@@ -918,7 +912,7 @@ run, limited by the runtime to the paths in [Rollover](#rollover).
 At `always`, skill_invoke runs any script under `skills/<name>/scripts/`
 with no approval and no blocklist; at `ask` each call needs approval, and
 cron cannot use it. These permissions gate the model's calls only: the
-heartbeat watchdog, `none` jobs, the memory index refresh and the
+`none` jobs, the memory index refresh and the
 owner's `/skill` command run scripts whatever they say, and the agent
 can edit those scripts, so `never` does not stop agent-written code from
 running. The shell controls limit how the agent runs a command, not what

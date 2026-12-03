@@ -102,16 +102,9 @@ MUTATIONS: list[Mutation] = [
         why="A dead provider is logged as a successful run and never backs off.",
     ),
     Mutation(
-        name="heartbeat-watchdog-not-refreshed",
-        path="src/faffmonkey/runtime/scheduler.py",
-        old="    _refresh_triggers(workspace, state_dir, str(config.timezone))\n    triggers = _load_triggers(workspace)",
-        new="    triggers = _load_triggers(workspace)",
-        why="The heartbeat reads yesterday's triggers.",
-    ),
-    Mutation(
         name="heartbeat-wakes-on-clean",
         path="src/faffmonkey/runtime/scheduler.py",
-        old='    if triggers.get("status") != "attention" or not trigger_lines:\n        logger.info("heartbeat: clean")\n        return "", TokenUsage(), "clean", {}',
+        old='    if not trigger_lines:\n        logger.info("heartbeat: clean")\n        return "", TokenUsage(), "clean", {}',
         new='    if False:\n        logger.info("heartbeat: clean")\n        return "", TokenUsage(), "clean", {}',
         why="A quiet tick costs an agent turn every five minutes.",
     ),

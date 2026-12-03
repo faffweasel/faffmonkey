@@ -1,5 +1,5 @@
 """Record the morning greeting in skills-data/morning-routine/stamp.json.
-The date and time use TZ; prepare.py and the heartbeat watchdog read it.
+The date and time use TZ; prepare.py reads it.
 """
 from __future__ import annotations
 

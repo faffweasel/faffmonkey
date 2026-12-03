@@ -64,9 +64,9 @@ DEFAULT_CONFIG = {
     "tools": dict(DEFAULT_TOOL_PERMISSIONS),
 }
 
-# Every five minutes because a quiet tick costs nothing (the watchdog is a
-# script) and the wake has to be prompt enough to comment on a reminder
-# that just went out.
+# Every five minutes because a quiet tick costs nothing (no model call)
+# and the wake has to be prompt enough to comment on a reminder that
+# just went out.
 HEARTBEAT_JOB = {
     "id": "heartbeat",
     "schedule": "*/5 9-21 * * *",

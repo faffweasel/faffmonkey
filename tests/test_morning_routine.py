@@ -183,7 +183,7 @@ class TestStamp:
 
 class TestRoundTrip:
     def test_prepare_stamp_prepare(self, ws):
-        """A real stamp suppresses another greeting and satisfies the heartbeat watchdog."""
+        """A real stamp suppresses another greeting."""
         tz = ZoneInfo("Pacific/Kiritimati")
         first = _run_script(ws, "prepare.py", tz=str(tz))
         assert (first.returncode, first.stdout) == (0, "READY\n")
@@ -197,6 +197,4 @@ class TestRoundTrip:
         ]
         second = _run_script(ws, "prepare.py", tz=str(tz))
         assert (second.returncode, second.stdout) == (0, "ALREADY_RUN\n")
-        watchdog = _load_script(SCRIPTS_DIR.parent.parent / "heartbeat/scripts/run.py")
-        assert watchdog.check_morning_stamp(ws, tz, deadline_hour=0) == []
         assert not (ws / "memory").exists()

@@ -1009,35 +1009,6 @@ def _record_delivery(
             store.close()
 
 
-def _refresh_triggers(workspace: Path, state_dir: Path | None, tz: str) -> None:
-    """Run the watchdog so triggers.json is current before it is read.
-
-    Zero tokens: it is a local skill script. A missing or failing watchdog
-    leaves whatever triggers.json is already there, and the tick still runs.
-    """
-    from faffmonkey.runtime.skills import invoke as skill_invoke
-
-    try:
-        _output, _attachments, is_error = skill_invoke(
-            workspace, "heartbeat", "run", tz=tz, state_dir=state_dir,
-        )
-    except Exception as e:
-        logger.warning("heartbeat watchdog failed: %s", e)
-        return
-    if is_error:
-        logger.warning("heartbeat watchdog reported an error: %s", _output.strip()[:200])
-
-
-def _load_triggers(workspace: Path) -> dict | None:
-    triggers_path = workspace / "skills-data" / "heartbeat" / "triggers.json"
-    if not triggers_path.exists():
-        return None
-    try:
-        return json.loads(triggers_path.read_text())
-    except (json.JSONDecodeError, OSError):
-        return None
-
-
 def _is_no_reply(text: str) -> bool:
     """A bare NO_REPLY however the model dressed it: quotes, backticks,
     trailing punctuation, lowercase; an exact match would deliver
@@ -1056,15 +1027,10 @@ def write_trigger(workspace: Path, name: str, source: str, text: str) -> None:
     }) + "\n", encoding="utf-8")
 
 
-def _snapshot_triggers(workspace: Path, files: list) -> dict[str, str]:
+def _snapshot_triggers(workspace: Path, files: list[str]) -> dict[str, str]:
     snapshots = {}
     triggers_dir = workspace / "skills-data" / "heartbeat" / "triggers.d"
     for name in files:
-        if (
-            not isinstance(name, str) or name in (".", "..")
-            or "\0" in name or Path(name).name != name
-        ):
-            continue
         digest = _hash_file(triggers_dir / name)
         if digest is not None:
             snapshots[name] = digest
@@ -1102,6 +1068,23 @@ def _format_recent(recent: list[dict], config: Config) -> str:
     return "\n".join(lines)
 
 
+def _age(at: str, now: datetime) -> str:
+    try:
+        then = datetime.fromisoformat(at)
+    except ValueError:
+        return "unknown age"
+    if then.tzinfo is None:
+        then = then.replace(tzinfo=now.tzinfo)
+    minutes = int((now - then).total_seconds() // 60)
+    if minutes < 1:
+        return "just now"
+    if minutes < 60:
+        return f"{minutes}m ago"
+    if minutes < 48 * 60:
+        return f"{minutes // 60}h ago"
+    return f"{minutes // (24 * 60)}d ago"
+
+
 def _run_heartbeat(
     job: CronJob,
     config: Config,
@@ -1112,18 +1095,48 @@ def _run_heartbeat(
     search_provider: SearchProvider | None = None,
     attachments: list[Path] | None = None,
 ) -> tuple[str, TokenUsage, str | None, dict[str, str]]:
-    """One heartbeat tick: the watchdog, then an agent turn only if it found
-    something. Returns (text, usage, skip_reason, trigger_snapshots)."""
-    _refresh_triggers(workspace, state_dir, str(config.timezone))
-    triggers = _load_triggers(workspace) or {}
-    trigger_lines = [
-        t for t in triggers.get("triggers", []) if isinstance(t, str) and t.strip()
-    ]
-    if triggers.get("status") != "attention" or not trigger_lines:
+    """Collect triggers and readings, then run an agent turn only for triggers.
+    Returns (text, usage, skip_reason, trigger_snapshots)."""
+    trigger_lines: list[str] = []
+    files: list[str] = []
+    triggers_dir = workspace / "skills-data" / "heartbeat" / "triggers.d"
+    for path in sorted(triggers_dir.glob("*.json")):
+        try:
+            item = json.loads(path.read_text())
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            logger.warning("unreadable trigger %s", path.name)
+            continue
+        text = item.get("text") if isinstance(item, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            logger.warning("trigger %s has no text", path.name)
+            continue
+        source = item.get("source") if isinstance(item.get("source"), str) else path.stem
+        kind = item.get("kind")
+        kind = kind if isinstance(kind, str) and kind in ("alert", "occasion", "new") else "alert"
+        trigger_lines.append(f"{source} ({kind}): {text.strip()}")
+        files.append(path.name)
+
+    if not trigger_lines:
         logger.info("heartbeat: clean")
         return "", TokenUsage(), "clean", {}
+
+    readings: list[str] = []
+    now = datetime.now(config.timezone)
+    for path in sorted((workspace / "readings").glob("*.jsonl")):
+        try:
+            raw = path.read_text().rstrip("\n").rsplit("\n", 1)[-1]
+            item = json.loads(raw)
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            logger.warning("unreadable reading %s", path.name)
+            continue
+        summary = item.get("summary") if isinstance(item, dict) else None
+        if not isinstance(summary, str) or not summary.strip():
+            logger.warning("reading %s has no summary", path.name)
+            continue
+        readings.append(f"{path.stem} ({_age(str(item.get('at', '')), now)}): {summary.strip()}")
+
     logger.info("heartbeat: attention (%s)", "; ".join(trigger_lines))
-    trigger_snapshots = _snapshot_triggers(workspace, triggers.get("files", []))
+    trigger_snapshots = _snapshot_triggers(workspace, files)
 
     # The same symlink and case check the bootstrap applies to every
     # always-trusted file.
@@ -1140,9 +1153,6 @@ def _run_heartbeat(
     sections.append("Triggers:\n" + "\n".join(
         ingest(f"- {t}", label="heartbeat trigger") for t in trigger_lines
     ))
-    readings = [
-        r for r in triggers.get("readings", []) if isinstance(r, str) and r.strip()
-    ]
     if readings:
         sections.append("Latest readings:\n" + ingest(
             "\n".join(f"- {r}" for r in readings), label="heartbeat readings",
@@ -1277,7 +1287,7 @@ def _run_agent(
     timeout) bound the turn.
 
     `prompt` overrides the job's own; the heartbeat assembles its prompt
-    from the watchdog's findings.
+    from the collected triggers and readings.
     """
     from faffmonkey.runtime.bootstrap import load_bootstrap
     from faffmonkey.runtime.loop import AgentLoop

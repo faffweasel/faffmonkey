@@ -13,8 +13,7 @@ Idempotent: running it twice in a day sends one greeting.
   composes the greeting. It creates no memory files.
 - `stamp` writes `{"date": "YYYY-MM-DD", "at": "HH:MM"}` to
   `skills-data/morning-routine/stamp.json`, using the configured timezone.
-  A stamp for today is left unchanged. The heartbeat watchdog checks
-  the same date for its `morning_missed` trigger.
+  A stamp for today is left unchanged.
 - The briefing content is discovery-based: the agent uses whichever
   installed skills produce morning data and skips absent ones, so
   installing or removing a contrib skill changes the briefing without

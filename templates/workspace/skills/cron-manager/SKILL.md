@@ -74,7 +74,7 @@ args: ["status"]
 | `prompt` | One of `prompt`/`skill` | | Instruction for the agent. Required for `isolated`, `main`, and `agent` sessions. |
 | `skill` | One of `prompt`/`skill` | | Skill to run directly. Required for `none` sessions. The skill must have a `run` script; that is what a `none` session executes. |
 | `session` | No | `agent` | See session modes below. Set it explicitly: the default is tool-capable and costs more than `isolated`. The `main` session is the one live conversation shared by every channel. |
-| `context` | No | (none) | `"heartbeat"` for the heartbeat job: runs the watchdog first and only wakes the agent (an `agent` turn) when it found a trigger. One such job exists; do not add another. See the heartbeat skill. |
+| `context` | No | (none) | `"heartbeat"` for the heartbeat job: wakes the agent (an `agent` turn) only when there are triggers. One such job exists; do not add another. |
 | `model` | No | `routing.cron_default` | Any model slot configured in `state/config.json`, commonly `main` or `cheap`. Slots are user-defined, so this is not a fixed list. Ignored for `none`. |
 | `deliver` | No | `{"mode": "announce"}` | See delivery modes below. |
 | `on_failure` | No | Agent default | Object with `alert_after` and/or `remind_every_hours`, non-negative integers, never booleans. Each missing key inherits top-level `on_failure` in `state/config.json`, defaulting to `1` and `24`. |

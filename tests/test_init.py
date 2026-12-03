@@ -102,7 +102,7 @@ class TestInit:
         for name in ["SOUL.md", "IDENTITY.md", "USER.md", "AGENTS.md", "HEARTBEAT.md"]:
             assert (project_dir / "workspace" / name).is_file(), name
         for name in [
-            "carry-over", "cron-manager", "heartbeat", "memory-search",
+            "carry-over", "cron-manager", "memory-search",
             "morning-routine", "preconscious", "skill-writer",
         ]:
             assert (project_dir / "workspace/skills" / name / "SKILL.md").is_file(), name
@@ -468,7 +468,7 @@ class TestInitIdentity:
         with patch("builtins.input", side_effect=iter(self._ANSWERS)):
             run_init(project_dir)
 
-        skill = project_dir / "workspace/skills/heartbeat/SKILL.md"
+        skill = project_dir / "workspace/skills/cron-manager/SKILL.md"
         skill.write_text("customised")
         identity = project_dir / "workspace/IDENTITY.md"
         before = identity.read_bytes()
