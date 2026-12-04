@@ -13,7 +13,7 @@ Only when the weekly cron job fires, or when the user explicitly asks for a stat
 
 1. Invoke `generate`. It writes the scaffold to `memory/state-of-me/state-of-me-YYYY-MM-DD.md` with this week's stats (conversation days, dreams, proposal velocity). If it prints `ALREADY_EXISTS`, open the file: continue filling any unfinished parts, or stop if complete.
 
-2. Read the week properly before writing anything: every memory file listed in the scaffold, dream files from the past 7 days if present, the previous reflection, the preconscious buffer (read action, if that skill is installed), and memory/issues.md if present. The quality of the reflection depends on the quality of the reading.
+2. Read the week properly before writing anything: every memory file listed in the scaffold, dream files from the past 7 days if present, the previous reflection, and memory/issues.md if present. The quality of the reflection depends on the quality of the reading.
 
 3. Fill Part 1, Current Self-Assessment: 2-4 paragraphs. Who am I right now, what disposition, what themes dominated, how do I feel about the week. Be honest, not impressive; a quiet week is a quiet week.
 
@@ -43,6 +43,6 @@ Only when the weekly cron job fires, or when the user explicitly asks for a stat
 
 ## Failure modes
 
-- Missing optional sources (dreams, preconscious, CORE.md, memory/core-archive.md): skip that input, not an error.
+- Missing optional sources (dreams, CORE.md, memory/core-archive.md): skip that input, not an error.
 - No previous reflection: first-reflection framing in Part 2.
 - Images off or IMAGE_GEN_CMD unset: skip Part 6.

@@ -96,7 +96,6 @@ new line in the reflection. If nothing changed, it writes
 All soft; the skill skips whatever is absent:
 
 - **dreams**: if you have a dreaming system, dream files should go in `memory/dreams/`
-- **preconscious** built-in: buffer is read as an input
 - **IMAGE_GEN_CMD** in `state/commands.json`: provides image generation
   (venice-ai-media or openrouter-image-simple provide it). The visual journal
   is off by default and also needs `"journalImages": true` in

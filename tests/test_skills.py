@@ -1057,10 +1057,10 @@ class TestDeclaredActionsAreAnAllowList:
     """Declared actions are an allow-list; shared modules in scripts/ are not reachable as actions."""
 
     def _skill(self, tmp_path):
-        d = tmp_path / "skills" / "preconscious"
+        d = tmp_path / "skills" / "notes"
         (d / "scripts").mkdir(parents=True)
         (d / "SKILL.md").write_text(
-            "---\nname: preconscious\ndescription: buffer\nactions: add, read\n---\n\nbody\n"
+            "---\nname: notes\ndescription: notes\nactions: add, read\n---\n\nbody\n"
         )
         (d / "scripts" / "add.py").write_text("print('added')\n")
         (d / "scripts" / "buffer.py").write_text("def helper():\n    return 1\n")
@@ -1068,13 +1068,13 @@ class TestDeclaredActionsAreAnAllowList:
 
     def test_declared_action_runs(self, tmp_path):
         ws = self._skill(tmp_path)
-        output, _, is_error = invoke(ws, "preconscious", "add")
+        output, _, is_error = invoke(ws, "notes", "add")
         assert not is_error
         assert "added" in output
 
     def test_shared_module_is_not_an_action(self, tmp_path):
         ws = self._skill(tmp_path)
-        output, _, is_error = invoke(ws, "preconscious", "buffer")
+        output, _, is_error = invoke(ws, "notes", "buffer")
         assert is_error
         assert "unknown action" in output
         assert "add, read" in output

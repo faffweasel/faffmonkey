@@ -1,13 +1,12 @@
 """Post-dream processing. Deterministic; no LLM calls.
 
 The agent scores its own dream in the cron session and passes the scores here.
-Writes the intensity/mood header into the dream file, forwards high-intensity
-summaries to preconscious (if installed), and makes an image only when the
+Writes the intensity/mood header into the dream file and makes an image only when the
 agent supplies an image prompt and a configured medium.
 
 Usage:
     post-dream.py --dream-file memory/dreams/YYYY-MM-DD.md --dream-index 1
-                  --intensity 6 --mood reflective --summary "..."
+                  --intensity 6 --mood reflective
                   --image-prompt "..." --medium oil --with-character --shot wide
 """
 from __future__ import annotations
@@ -75,27 +74,6 @@ def count_dream() -> None:
     state["dreamsTonight"] = count + 1
     SKILL_DATA.mkdir(parents=True, exist_ok=True)
     STATE_FILE.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
-
-
-def add_to_preconscious(summary: str, intensity: int) -> None:
-    add_script = WORKSPACE / "skills" / "preconscious" / "scripts" / "add.py"
-    if not add_script.is_file():
-        print("preconscious not installed, skipping", file=sys.stderr)
-        return
-    importance = min(5, max(3, intensity - 2))
-    try:
-        result = subprocess.run(
-            ["python3", str(add_script), f"Dream: {summary}", "5", str(importance)],
-            capture_output=True, text=True, timeout=30, cwd=str(WORKSPACE),
-            env={**os.environ, "SKILL_DATA": str(WORKSPACE / "skills-data" / "preconscious")},
-        )
-    except (subprocess.TimeoutExpired, OSError) as e:
-        print(f"preconscious add failed: {e}", file=sys.stderr)
-        return
-    if result.returncode == 0:
-        print(f"added to preconscious (C=5, I={importance})")
-    else:
-        print(f"preconscious add failed: {result.stderr}", file=sys.stderr)
 
 
 def _run_image_cmd(cmd: list[str], out_path: Path, timeout: int = 180) -> None:
@@ -195,7 +173,6 @@ def main() -> int:
     ap.add_argument("--dream-index", type=int, required=True)
     ap.add_argument("--intensity", type=int, required=True, help="1-7")
     ap.add_argument("--mood", required=True, choices=MOODS)
-    ap.add_argument("--summary", default="", help="One or two sentences on what the dream was about")
     ap.add_argument("--image-prompt", default="", help="Prose describing the dream's strongest image")
     ap.add_argument("--medium", help="A name from the configured mediums")
     ap.add_argument("--with-character", action="store_true", help="Include the character via selfie")
@@ -226,9 +203,6 @@ def main() -> int:
     if insert_header(dream_file, intensity, args.mood, args.medium if image_attempted else None):
         count_dream()
     print(f"dream {args.dream_index}: intensity={intensity}/7, mood={args.mood}")
-
-    if intensity >= 5 and args.summary:
-        add_to_preconscious(args.summary, intensity)
 
     return 0
 

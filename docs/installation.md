@@ -265,7 +265,7 @@ backups/                Snapshots from faff backup, faff update and restore
 | `workspace/skills/*` | template | Built-in skills |
 | `workspace/MEMORY.md` | template | Index skeleton (key facts, projects, people); the memory question's answer goes under key facts |
 | `workspace/memory/issues.md` | rollover | Issues and recurrence counts, created on the first issue; changes reported through the heartbeat |
-| `workspace/config/jobs.json` | generated | The heartbeat, morning and preconscious-decay jobs |
+| `workspace/config/jobs.json` | generated | The heartbeat and morning jobs |
 | `state/config.json` | generated | Defaults with your timezone |
 | `state/.env` | generated | API key template |
 | `state/commands.json` | generated | `{}`; commands skills run, such as `IMAGE_GEN_CMD`, passed to skill scripts as environment variables; not for secrets, keys go in `state/.env` |

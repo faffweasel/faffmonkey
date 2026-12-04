@@ -24,8 +24,7 @@ These ship in `templates/workspace/skills/` and are installed by `faff init`.
 | **document-search** | index, search, read | Full-text search (FTS5) over `workspace/documents/` and `workspace/shared/`, subfolders included (md, txt, csv, xlsx, pdf). Results use workspace paths; search and read update the index. Read returns indexed document text in parts, starting at the beginning or a result's location. |
 | **cron-manager** | list, add, update, remove, disable, enable, history, status | Schedule, list and manage recurring tasks and one-shot reminders in `workspace/config/jobs.json`. `status` shows recent runs across all jobs, heartbeat activity and model slots. |
 | **memory-search** | index, search | Search `memory/`, including `memory/issues.md`, and `MEMORY.md`. FTS5 keyword search, plus search by meaning once embeddings are set up ([Embeddings](installation.md#embeddings-optional)). The index is refreshed before every search. |
-| **morning-routine** | none | Daily startup: read carry-over, check the preconscious buffer, gather overnight cron output, compose a greeting. Run by the `morning` job (07:05) that `faff init` creates. |
-| **preconscious** | add, read, run, drop_lowest | What should be top-of-mind for the next few days: at most five items scored for freshness and importance, decaying daily. |
+| **morning-routine** | none | Daily startup: read carry-over, gather overnight cron output, compose a greeting. Run by the `morning` job (07:05) that `faff init` creates. |
 | **skill-writer** | init_skill, quick_validate | Scaffolds and validates new skills ([Creating a skill](#creating-a-skill)). When an issue in `memory/issues.md` has come up three or more times, the agent may propose a skill for it; it creates one only when you ask or approve. |
 
 ## Updating and resetting built-in skills

@@ -94,19 +94,7 @@ MORNING_JOB = {
     "deliver": {"mode": "announce", "channel": LAST_CHANNEL},
 }
 
-# The preconscious buffer decays only by a daily run of its decay script,
-# so faff init creates the job. No LLM, no delivery: its product is the
-# updated buffer. 06:01 keeps the buffer fresh for the 07:05 morning
-# routine.
-PRECONSCIOUS_DECAY_JOB = {
-    "id": "preconscious-decay",
-    "schedule": "1 6 * * *",
-    "skill": "preconscious",
-    "session": "none",
-    "deliver": {"mode": "none"},
-}
-
-DEFAULT_JOBS = (HEARTBEAT_JOB, MORNING_JOB, PRECONSCIOUS_DECAY_JOB)
+DEFAULT_JOBS = (HEARTBEAT_JOB, MORNING_JOB)
 
 
 ENV_TEMPLATE = """\

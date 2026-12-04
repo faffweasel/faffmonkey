@@ -5568,7 +5568,7 @@ class TestJobHealth:
     def test_fall_back_runs_only_predicted_fires_without_missed_alerts(self, tmp_path, schedule, fire_minutes):
         """Minute ticks honour the fall-back policy without reporting an owed run as missed."""
         job = {
-            "id": "nightly", "schedule": schedule, "skill": "preconscious",
+            "id": "nightly", "schedule": schedule, "skill": "notes",
             "session": "none", "deliver": {"mode": "none"},
         }
         scheduler = self._make(tmp_path, [job])

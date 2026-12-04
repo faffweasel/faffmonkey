@@ -3,7 +3,6 @@
 import json
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -3864,13 +3863,11 @@ class TestDreaming:
 
     def _post(
         self, env, dream_file, index=1, intensity=4, mood="curious", *,
-        summary="A fleeting sense of home and the fear of losing it.",
         image_prompt=None, medium=None, with_character=False, shot=None,
     ):
         command = [
             "--dream-file", str(dream_file), "--dream-index", str(index),
             "--intensity", str(intensity), "--mood", mood,
-            "--summary", summary,
         ]
         for flag, value in (("--image-prompt", image_prompt), ("--medium", medium), ("--shot", shot)):
             if value is not None:
@@ -3921,15 +3918,6 @@ class TestDreaming:
         projects = tmp_path / "memory" / "projects"
         projects.mkdir()
         (projects / "orchard.md").write_text("The orchard has a stone wall.\n")
-        shutil.copytree(
-            _CONTRIB_SKILLS.parent.parent / "templates/workspace/skills/preconscious/scripts",
-            tmp_path / "skills" / "preconscious" / "scripts",
-        )
-        preconscious = tmp_path / "skills-data" / "preconscious"
-        preconscious.mkdir()
-        (preconscious / "buffer.json").write_text(json.dumps({
-            "items": [{"description": "The pear tree needs watering.", "c": 5, "i": 4}],
-        }))
         dream_env["SKILL_DATA"] = str(tmp_path / "skills-data" / "dreaming")
 
         result = _run("dreaming", "should-dream.py", [], dream_env)
@@ -3938,7 +3926,6 @@ class TestDreaming:
         seeds = json.loads(result.stdout)["seeds"]
         assert "Yesterday we planted a pear tree." in seeds["yesterday"]
         assert seeds["archival"] == "The orchard has a stone wall."
-        assert "The pear tree needs watering." in seeds["preconscious"]
 
     def test_yesterday_alone_is_not_an_archival_seed(self, tmp_path, dream_env):
         yesterday = (datetime.now(ZoneInfo(dream_env["TZ"])) - timedelta(days=1)).date()
@@ -4243,31 +4230,6 @@ class TestDreaming:
         assert "dream image failed:" in result.stderr
         assert "**Intensity:** 4/7 | **Mood:** curious | **Medium:** oil\n" in dream_file.read_text()
         assert "MEDIA:" not in result.stdout
-
-    def test_summary_is_separate_from_image_prompt(self, tmp_path, dream_image_env, dream_file):
-        """Preconscious keeps the dream's meaning while the image command receives its own prose."""
-        shutil.copytree(
-            _CONTRIB_SKILLS.parent.parent / "templates/workspace/skills/preconscious/scripts",
-            tmp_path / "skills" / "preconscious" / "scripts",
-        )
-        dream_image_env["SKILL_DATA"] = str(tmp_path / "skills-data" / "dreaming")
-        summary = "The dream was about the fear of losing a familiar belonging."
-        prompt = "Gravity turns turquoise."
-        result = self._post(
-            dream_image_env, dream_file, intensity=6,
-            summary=summary, image_prompt=prompt, medium="oil",
-        )
-
-        assert result.returncode == 0, result.stderr
-        preconscious = json.loads(
-            (tmp_path / "skills-data" / "preconscious" / "buffer.json").read_text(),
-        )
-        [item] = preconscious["items"]
-        assert item["description"] == f"Dream: {summary}"
-        assert item["c"] == 5
-        assert item["i"] == 4
-        arguments = json.loads((tmp_path / "image-args.json").read_text())["args"]
-        assert arguments[arguments.index("--prompt") + 1] == "Gravity turns turquoise. Rich colour and crisp brushwork"
 
     def test_should_dream_reports_configured_mediums_without_history(self, tmp_path, dream_image_env):
         """The agent sees the operator's medium descriptions and an empty history on first use."""

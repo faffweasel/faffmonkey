@@ -94,7 +94,7 @@ class TestInit:
         assert "# OPENROUTER_API_KEY=" in env_path.read_text()
         assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
         jobs = load_jobs(project_dir / "workspace")
-        assert [job.id for job in jobs] == ["heartbeat", "morning", "preconscious-decay"]
+        assert [job.id for job in jobs] == ["heartbeat", "morning"]
         assert jobs[0].schedule == "*/5 9-21 * * *"
         saved_jobs = json.loads((project_dir / "workspace/config/jobs.json").read_text())
         morning, = [job for job in saved_jobs if job["id"] == "morning"]
@@ -107,7 +107,7 @@ class TestInit:
             assert (project_dir / "workspace" / name).is_file(), name
         for name in [
             "carry-over", "cron-manager", "memory-search",
-            "morning-routine", "preconscious", "skill-writer",
+            "morning-routine", "skill-writer",
         ]:
             assert (project_dir / "workspace/skills" / name / "SKILL.md").is_file(), name
 

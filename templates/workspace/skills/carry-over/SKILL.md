@@ -5,7 +5,7 @@ metadata: '{"faffmonkey":{"requires":{"bins":["python3"]}}}'
 actions: add, list, get, done, clear
 ---
 
-carry-over is agent-to-user messages for the next session. preconscious is agent-to-agent internal state. Memory files are persistent facts.
+carry-over is agent-to-user messages for the next session. Memory files are persistent facts.
 
 Queued items appear in your context at the start of every session, sorted by priority then age, and they stay there until someone marks them done. This is a shared to-do list, not an outbox: an item you mentioned once and nobody acted on is still outstanding, and it is still your job to remember it.
 

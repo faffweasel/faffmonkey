@@ -65,7 +65,7 @@ class TestCronList:
         workspace = tmp_path / "workspace"
         (workspace / "config").mkdir(parents=True)
         (workspace / "config/jobs.json").write_text(json.dumps([{
-            "id": "nightly", "schedule": "30 1 * * *", "skill": "preconscious",
+            "id": "nightly", "schedule": "30 1 * * *", "skill": "notes",
             "session": "none", "deliver": {"mode": "none"},
         }]))
         now = datetime(2026, 10, 25, hour, minute, tzinfo=timezone.utc)

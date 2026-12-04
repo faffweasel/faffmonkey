@@ -361,39 +361,6 @@ def _load_carry_over(workspace: Path) -> str:
         return "\n".join(lines)
 
 
-def _load_preconscious(workspace: Path) -> str:
-    buffer_path = workspace / "skills-data" / "preconscious" / "buffer.json"
-    if not buffer_path.exists():
-        return ""
-    try:
-        with open(buffer_path, "r") as f:
-            raw = f.read(_MAX_FILE_BYTES + 1)
-        if len(raw) > _MAX_FILE_BYTES:
-            logger.warning("preconscious buffer too large: %s", buffer_path)
-            return ""
-        data = json.loads(raw)
-    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
-        logger.warning("failed to read %s: %s", buffer_path, e)
-        return ""
-    items = data.get("items") if isinstance(data, dict) else None
-    if not isinstance(items, list) or not items:
-        return ""
-    valid = [
-        item for item in items
-        if isinstance(item, dict)
-        and isinstance(item.get("description"), str)
-        and isinstance(item.get("c"), int)
-        and isinstance(item.get("i"), int)
-    ]
-    if not valid:
-        return ""
-    valid.sort(key=lambda x: x["c"] + x["i"], reverse=True)
-    lines = ["Preconscious buffer (your own top-of-mind notes):"]
-    for item in valid:
-        lines.append(f"- {item['description']} [C:{item['c']}, I:{item['i']}]")
-    return "\n".join(lines)
-
-
 def coordinate_problem(loc: dict) -> str:
     """Why the weather and aqi skills will refuse a location's lat/lng, or "".
 
@@ -561,12 +528,6 @@ def load_bootstrap(
         if carry_over:
             carry_over = ingest_content(carry_over, label="carry-over")
             sections.append(carry_over)
-
-        preconscious = _load_preconscious(workspace)
-        if preconscious:
-            file_tokens["preconscious"] = count_tokens(preconscious)
-            preconscious = ingest_content(preconscious, label="preconscious")
-            sections.append(preconscious)
 
     text = "\n\n".join(s for s in sections if s)
     return BootstrapResult(text=text, file_tokens=file_tokens, reminder=reminder)

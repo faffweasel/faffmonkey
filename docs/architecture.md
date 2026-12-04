@@ -227,16 +227,14 @@ sources may instruct the agent: the user, the identity files, cron job
 prompts and a SKILL.md loaded with skill_invoke) and the rule for `<untrusted>`
 blocks, workspace guidance (work in the workspace root and stay in it),
 the current time and the user's location, MEMORY.md, today's and
-yesterday's daily logs, pending carry-over items, and the preconscious
-buffer (the preconscious skill's short list of what is on the agent's
-mind).
+yesterday's daily logs, and pending carry-over items.
 
 Main and agent cron jobs and the heartbeat's wake use this full prompt.
 `isolated` cron jobs get a reduced one: SOUL.md, IDENTITY.md, the
 character files, USER.md, AGENTS.md, the rule for `<untrusted>` blocks,
 the time and MEMORY.md, with no
 tools, voice line, catalog, instruction-source policy, daily logs,
-carry-over or preconscious buffer. `isolated` and `main` jobs are told
+or carry-over. `isolated` and `main` jobs are told
 they have no tools and must answer in plain text.
 
 Every file the prompt loads has its complete HTML comments

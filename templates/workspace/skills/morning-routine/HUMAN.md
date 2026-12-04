@@ -1,12 +1,11 @@
 # morning-routine: setup and notes
 
-Composes a short morning greeting from carry-over items, the
-preconscious buffer, and whatever morning-relevant skills are installed.
+Composes a short morning greeting from carry-over items and whatever
+morning-relevant skills are installed.
 
 ## How it works
 
-- The agent works from the pending carry-over items and the preconscious
-  buffer in its system prompt.
+- The agent works from the pending carry-over items in its system prompt.
 - The briefing content is discovery-based: the agent uses whichever
   installed skills produce morning data and skips absent ones, so
   installing or removing a contrib skill changes the briefing without

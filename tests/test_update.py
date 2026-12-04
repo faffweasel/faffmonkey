@@ -933,7 +933,7 @@ class TestRemoveRotateSessionJobs:
 
         path = tmp_path / "workspace" / "config" / "jobs.json"
         path.parent.mkdir(parents=True)
-        heartbeat, morning, decay = DEFAULT_JOBS
+        heartbeat, morning = DEFAULT_JOBS
         jobs = [
             heartbeat,
             {
@@ -947,7 +947,11 @@ class TestRemoveRotateSessionJobs:
                 "session": "main", "rotate_session": True,
                 "prompt": "Review the week's open projects.",
             },
-            decay,
+            {
+                "id": "nightly", "schedule": "1 6 * * *",
+                "skill": "notes", "session": "none",
+                "deliver": {"mode": "none"},
+            },
             {
                 "id": "keep-evening", "schedule": "15 22 * * *",
                 "prompt": "Plan tomorrow.", "rotate_session": False,
@@ -989,7 +993,7 @@ class TestRemoveRotateSessionJobs:
         jobs = load_jobs(workspace, rejections)
         assert rejections == []
         assert [job.id for job in jobs] == [
-            "heartbeat", "morning", "preconscious-decay", "keep-evening",
+            "heartbeat", "morning", "nightly", "keep-evening",
         ]
 
     def test_second_run_preserves_bytes_and_reports_none(self, jobs_path, capsys):
@@ -1080,5 +1084,5 @@ class TestRemoveRotateSessionJobs:
         out = capsys.readouterr().out
         assert out.index("Cron jobs:") < out.index("Contrib:")
         assert [job["id"] for job in json.loads(jobs_path.read_text())] == [
-            "heartbeat", "morning", "preconscious-decay", "keep-evening",
+            "heartbeat", "morning", "nightly", "keep-evening",
         ]

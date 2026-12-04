@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import os
 import random
-import subprocess
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -95,21 +94,6 @@ def random_window(path: Path, size: int) -> str:
     return "\n".join(lines[start:start + size])
 
 
-def read_preconscious() -> str:
-    read_script = WORKSPACE / "skills" / "preconscious" / "scripts" / "read.py"
-    if not read_script.is_file():
-        return ""
-    try:
-        result = subprocess.run(
-            ["python3", str(read_script)],
-            capture_output=True, text=True, timeout=15, cwd=str(WORKSPACE),
-            env={**os.environ, "SKILL_DATA": str(WORKSPACE / "skills-data" / "preconscious")},
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        return ""
-    return result.stdout.strip() if result.returncode == 0 else ""
-
-
 def gather_seeds(now: datetime) -> dict:
     memory_dir = WORKSPACE / "memory"
     yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
@@ -127,7 +111,6 @@ def gather_seeds(now: datetime) -> dict:
     return {
         "yesterday": random_window(yesterday_log, 30),
         "archival": archival,
-        "preconscious": read_preconscious(),
         "keyMemories": random_window(WORKSPACE / "MEMORY.md", 15),
     }
 

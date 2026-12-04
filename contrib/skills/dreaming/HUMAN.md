@@ -104,9 +104,6 @@ For example, `dream-topics.json` can contain:
 }
 ```
 
-The agent writes a summary of what each dream was about for preconscious,
-separately from any image prompt.
-
 ## Dream images (optional)
 
 Set `"dreamImages": true` in dream-config.json and configure the image
@@ -167,7 +164,5 @@ Otherwise the header contains only intensity and mood.
 
 ## Dependencies
 
-Both optional, both skipped gracefully when absent:
-
-- **preconscious** skill: receives high-intensity dreams (intensity 5+)
-- an image skill providing `IMAGE_GEN_CMD` (venice-ai-media or openrouter-image-simple)
+An optional image skill provides `IMAGE_GEN_CMD` (venice-ai-media or
+openrouter-image-simple). Images are skipped when the command is absent.

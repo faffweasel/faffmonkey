@@ -198,15 +198,14 @@ without a restart.
 | `require_reply` | no | Boolean, default `false`; `null` is the same as omitted. Scheduled non-heartbeat jobs only. With `true`, `NO_REPLY` is a failed run with no output. |
 | `context` | no | `"heartbeat"` for the heartbeat job |
 
-`faff init` creates three jobs, the day's skeleton:
+`faff init` creates two jobs, the day's skeleton:
 
 | Job | When | What |
 |---|---|---|
 | `heartbeat` | every 5 min, in the hours you give `faff init` | Wakes the agent only when there are triggers (below) |
-| `morning` | 07:05 | Runs the morning-routine skill: carry-over, preconscious buffer, overnight skill output, a greeting |
-| `preconscious-decay` | 06:01 | Runs the preconscious skill's decay script with no model call, so the top-of-mind buffer fades as designed; delivers nothing |
+| `morning` | 07:05 | Runs the morning-routine skill: carry-over, overnight skill output, a greeting |
 
-Heartbeat and morning announce to `last`. Preconscious decay is silent.
+Heartbeat and morning announce to `last`.
 Edit or remove these jobs like any other job. `faff init` writes them
 only when `workspace/config/jobs.json` does not exist.
 
