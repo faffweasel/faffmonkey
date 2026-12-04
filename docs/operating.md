@@ -65,7 +65,6 @@ exits.
 |---|---|---|
 | `faff init` | container | Create `workspace/`, `state/`, templates, config. Safe to re-run; never overwrites identity files |
 | `faff setup provider` | container | Configure the LLM provider and the `main`, `cheap`, `vision` slots; other slots are left as they are |
-| `faff setup embeddings` | container | Configure the server memory-search uses ([Embeddings](installation.md#embeddings-optional)) |
 | `faff setup telegram\|discord\|search\|voice` | host | Install a contrib extension and write its config |
 | `faff chat` | container | Terminal client of the CLI channel `faff run` hosts |
 | `faff run` | container | Channels plus scheduler; what the container runs |

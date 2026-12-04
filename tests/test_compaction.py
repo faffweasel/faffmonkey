@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import re
-import shutil
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -1716,93 +1715,6 @@ class TestDailyNote:
         assert sent == ["second hour"]
 
 
-_TEMPLATE_SKILLS = Path(__file__).parent.parent / "templates" / "workspace" / "skills"
-
-
-class TestMemoryIndexRefresh:
-    """The runtime refreshes index.sqlite after its own writes. Refreshing
-    only on search leaves it stale for as long as the agent never
-    searches, however many daily logs are written."""
-
-    def _workspace(self, tmp_path, skill=True):
-        workspace = tmp_path / "workspace"
-        (workspace / "skills").mkdir(parents=True)
-        if skill:
-            shutil.copytree(
-                _TEMPLATE_SKILLS / "memory-search", workspace / "skills" / "memory-search",
-            )
-        store = SessionStore(tmp_path / "state" / "sessions.db")
-        session = store.get_or_create_main_session("test")
-        return workspace, store, session
-
-    def _indexed(self, workspace):
-        db = workspace / "skills-data" / "memory-search" / "index.sqlite"
-        if not db.exists():
-            return None
-        conn = sqlite3.connect(db)
-        try:
-            return {row[0] for row in conn.execute("SELECT file_path FROM file_hashes")}
-        finally:
-            conn.close()
-
-    def _note(self, content):
-        return faux_response(tool_calls=[{
-            "name": "daily_note", "arguments": {"content": content},
-        }])
-
-    def test_daily_note_indexes_the_log_it_wrote(self, tmp_path):
-        from faffmonkey.runtime.compaction import daily_note
-        workspace, store, session = self._workspace(tmp_path)
-        store.append_message(
-            session.id, "user", "the deadline moved", timestamp="2026-08-25T12:00:00+00:00",
-        )
-        provider = FauxProvider([self._note("Deadline moved to Friday.")])
-        config = _make_config()
-
-        assert daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, config)
-
-        assert self._indexed(workspace) == {"memory/daily/2026-08-25.md"}
-
-    def test_nothing_written_leaves_the_index_alone(self, tmp_path):
-        from faffmonkey.runtime.compaction import daily_note
-        workspace, store, session = self._workspace(tmp_path)
-        store.append_message(session.id, "user", "small talk")
-        provider = FauxProvider([faux_response(text="NOTHING_TO_SAVE")])
-
-        assert daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, _make_config())
-
-        assert self._indexed(workspace) is None
-
-    def test_skill_not_installed_is_not_an_error(self, tmp_path):
-        from faffmonkey.runtime.compaction import daily_note
-        workspace, store, session = self._workspace(tmp_path, skill=False)
-        store.append_message(session.id, "user", "remember this")
-        provider = FauxProvider([self._note("Remembered.")])
-
-        assert daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, _make_config())
-
-        assert len(list((workspace / "memory" / "daily").iterdir())) == 1
-        assert not (workspace / "skills-data").exists()
-
-    def test_index_failure_does_not_fail_the_write(self, tmp_path, caplog):
-        from faffmonkey.runtime.compaction import daily_note
-        workspace, store, session = self._workspace(tmp_path, skill=False)
-        skill = workspace / "skills" / "memory-search"
-        (skill / "scripts").mkdir(parents=True)
-        (skill / "SKILL.md").write_text("---\nname: memory-search\nactions: index, search\n---\n")
-        (skill / "scripts" / "index.py").write_text("import sys\nsys.exit('index blew up')\n")
-        store.append_message(session.id, "user", "ping")
-        provider = FauxProvider([self._note("Remembered.")])
-
-        with caplog.at_level("WARNING"):
-            result = daily_note(store, session.id, workspace, tmp_path / "state", lambda mc: provider, _make_config())
-
-        assert result
-        notes = list((workspace / "memory" / "daily").glob("*.md"))
-        assert len(notes) == 1 and "Remembered." in notes[0].read_text()
-        assert "index blew up" in caplog.text
-
-
 class TestRemoveDailyNotes:
     def test_only_capture_entries_in_the_inclusive_minute_window_are_removed(self, tmp_path):
         """Removal preserves every byte outside matching capture entries."""
@@ -1818,9 +1730,11 @@ class TestRemoveDailyNotes:
         start = datetime(2026, 8, 25, 10, 0, 59, tzinfo=ZoneInfo("Asia/Bangkok"))
         end = start.replace(minute=30, second=0)
 
-        assert remove_daily_notes(tmp_path, start, end)
-        assert path.read_bytes() == before + after
-        assert not remove_daily_notes(tmp_path, start, end)
+        remove_daily_notes(tmp_path, start, end)
+        remaining = path.read_bytes()
+        assert remaining == before + after
+        remove_daily_notes(tmp_path, start, end)
+        assert path.read_bytes() == remaining
 
     def test_window_across_midnight_removes_both_dates(self, tmp_path):
         """Each date uses its own inclusive portion of a multi-day window."""
@@ -1834,7 +1748,7 @@ class TestRemoveDailyNotes:
         first.write_bytes(kept + b"\n- 23:59 Before midnight\n")
         second.write_bytes(b"# 2026-08-26\n\n- 00:00 After midnight\n\n- 00:02 Later\n")
 
-        assert remove_daily_notes(
+        remove_daily_notes(
             tmp_path,
             datetime(2026, 8, 25, 23, 59, tzinfo=timezone.utc),
             datetime(2026, 8, 26, 0, 1, tzinfo=timezone.utc),

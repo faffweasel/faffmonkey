@@ -95,7 +95,6 @@ src/faffmonkey/
     ├── setup_telegram.py ← interactive Telegram channel setup
     ├── setup_discord.py  ← interactive Discord channel setup
     ├── setup_voice.py    ← interactive voice (STT/TTS) setup
-    ├── setup_embeddings.py ← interactive memory embeddings setup
     ├── status.py      ← runtime status and recent activity
     ├── doctor.py      ← diagnose misconfigurations
     ├── cron.py        ← cron job listing, manual run, history

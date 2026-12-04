@@ -7,6 +7,7 @@ import sqlite3
 import sys
 import urllib.error
 from collections.abc import Iterator
+from io import StringIO
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -382,11 +383,32 @@ class TestConfigLoading:
             "endpoint": "http://localhost:11434/api/embed",
             "model": "test",
             "format": "ollama",
+            "api_key_env": "EMBEDDING_API_KEY",
         }
         state = ws.parent / "state"
         state.mkdir()
-        (state / "config.json").write_text(json.dumps({"embedding": embedding}))
+        (state / "memory-search.json").write_text(json.dumps(embedding))
         assert load_config(ws) == embedding
+
+    def test_core_embedding_settings_leave_keyword_search_only(
+        self, install, embedding_server, monkeypatch, capsys,
+    ) -> None:
+        """Core embedding settings cannot enable semantic search without skill settings."""
+        _, _, state_config = install
+        state_config.with_name("config.json").write_text(json.dumps({
+            "embedding": {
+                "endpoint": "https://operator.invalid/embed", "model": "m", "format": "openai",
+            },
+        }))
+        monkeypatch.setattr(sys, "argv", ["search.py", "visa", "--json"])
+
+        search_main()
+
+        results = json.loads(capsys.readouterr().out)
+        assert [result["snippet"] for result in results] == [
+            "# Morning\nPrivate visa appointment.",
+        ]
+        embedding_server.assert_not_called()
 
     def test_load_skill_config_defaults(self, tmp_path):
         cfg = load_skill_config(tmp_path)
@@ -587,7 +609,7 @@ def install(ws, monkeypatch) -> tuple[Path, Path, Path]:
     (ws.parent / "state").mkdir()
     monkeypatch.setenv("WORKSPACE", str(ws))
     monkeypatch.setenv("SKILL_DATA", str(skill_data))
-    return ws, skill_data, ws.parent / "state" / "config.json"
+    return ws, skill_data, ws.parent / "state" / "memory-search.json"
 
 
 class TestEmbeddingPrivacy:
@@ -604,7 +626,7 @@ class TestEmbeddingPrivacy:
         if authenticated:
             embedding["api_key_env"] = "EMBEDDING_API_KEY"
             monkeypatch.setenv("EMBEDDING_API_KEY", "test-embedding-key")
-        state_config.write_text(json.dumps({"embedding": embedding}))
+        state_config.write_text(json.dumps(embedding))
         (skill_data / "config.json").write_text(json.dumps({
             "embedding": {
                 "endpoint": "https://agent-controlled.invalid/embed",
@@ -653,7 +675,7 @@ class TestEmbeddingPrivacy:
     @pytest.mark.parametrize("state_status, legacy", [
         ("missing", False), ("absent", False), ("unreadable", False),
         ("invalid_json", False), ("invalid_utf8", False), ("non_object", False),
-        ("non_object_embedding", False), ("missing", True),
+        ("missing", True),
     ])
     def test_skill_config_cannot_enable_embeddings(
         self, install, monkeypatch, capsys, state_status, legacy,
@@ -676,15 +698,13 @@ class TestEmbeddingPrivacy:
         if state_status == "absent":
             state_config.write_text("{}")
         elif state_status == "unreadable":
-            state_config.write_text(json.dumps({"embedding": server}))
+            state_config.write_text(json.dumps(server))
         elif state_status == "invalid_json":
             state_config.write_text("{broken")
         elif state_status == "invalid_utf8":
             state_config.write_bytes(b"\xff")
         elif state_status == "non_object":
             state_config.write_text("[]")
-        elif state_status == "non_object_embedding":
-            state_config.write_text('{"embedding": []}')
 
         read_text = Path.read_text
 
@@ -747,7 +767,7 @@ def configured_embedding(install, monkeypatch) -> dict:
         "format": "openai",
         "api_key_env": "EMBEDDING_API_KEY",
     }
-    state_config.write_text(json.dumps({"embedding": config}))
+    state_config.write_text(json.dumps(config))
     monkeypatch.setenv("EMBEDDING_API_KEY", "test-embedding-key")
     return config
 
@@ -759,6 +779,66 @@ def embedding_server() -> Iterator[MagicMock]:
             b'{"data": [{"embedding": [1.0, 0.0]}]}'
         )
         yield urlopen
+
+
+class TestEmbeddingCommand:
+    @pytest.fixture(autouse=True)
+    def container_environment(self, install, monkeypatch) -> Iterator[None]:
+        workspace, _, _ = install
+        monkeypatch.chdir(workspace.parent)
+        monkeypatch.setattr(sys, "argv", ["index.py", "--test-embedding"])
+        monkeypatch.setattr(sys, "stdin", StringIO(""))
+        with patch.dict(os.environ, {
+            "FAFF_HOME": str(workspace.parent), "PYTHONUNBUFFERED": "1",
+        }, clear=True):
+            yield
+
+    def test_file_settings_embed_one_text_without_stdin(
+        self, configured_embedding, embedding_server, capsys,
+    ) -> None:
+        """The operator command tests file settings using only container environment."""
+        index_main()
+
+        embedding_server.assert_called_once()
+        request = embedding_server.call_args.args[0]
+        assert request.full_url == configured_embedding["endpoint"]
+        assert request.get_header("Authorization") == "Bearer test-embedding-key"
+        assert "succeeded" in capsys.readouterr().out.lower()
+
+    @pytest.mark.parametrize("contents, reason", [
+        (None, "memory-search.json"),
+        ("{broken", "invalid"),
+        ("[]", "invalid"),
+    ], ids=["missing", "invalid-json", "non-object"])
+    def test_unusable_file_exits_nonzero_with_reason(
+        self, install, embedding_server, capsys, contents, reason,
+    ) -> None:
+        """Missing or invalid settings fail visibly without contacting a server."""
+        _, _, state_config = install
+        if contents is not None:
+            state_config.write_text(contents)
+
+        with pytest.raises(SystemExit) as exc:
+            index_main()
+
+        assert exc.value.code != 0
+        embedding_server.assert_not_called()
+        captured = capsys.readouterr()
+        assert reason in (captured.out + captured.err).lower()
+
+    def test_server_failure_exits_nonzero_with_reason(
+        self, configured_embedding, embedding_server, capsys,
+    ) -> None:
+        """A failed test request cannot report success or exit successfully."""
+        embedding_server.side_effect = urllib.error.URLError("down")
+
+        with pytest.raises(SystemExit) as exc:
+            index_main()
+
+        assert exc.value.code != 0
+        embedding_server.assert_called_once()
+        captured = capsys.readouterr()
+        assert "embedding server unreachable" in captured.out + captured.err
 
 
 class TestEmbeddingRefresh:
@@ -789,9 +869,9 @@ class TestEmbeddingRefresh:
             chunks = conn.execute("SELECT chunk_id, indexed_at FROM chunks").fetchall()
         embedding_server.assert_not_called()
 
-        state_config.write_text(json.dumps({"embedding": {
+        state_config.write_text(json.dumps({
             "endpoint": "https://operator.invalid/embed", "model": "m", "format": "openai",
-        }}))
+        }))
         summary = run_index(workspace, skill_data).summary
 
         assert "Indexed 0 chunks" in summary
@@ -957,7 +1037,7 @@ class TestEmbeddingRefresh:
             with sqlite3.connect(skill_data / "index.sqlite") as conn:
                 conn.execute("DROP TABLE embedding_model")
         configured_embedding["model"] = "model-two"
-        state_config.write_text(json.dumps({"embedding": configured_embedding}))
+        state_config.write_text(json.dumps(configured_embedding))
         embedding_server.reset_mock()
 
         def fail_after_checking_vectors(*args, **kwargs):
@@ -1032,7 +1112,7 @@ class TestEmbeddingRefresh:
                 (999999, vec_to_blob([0.5, 0.5])),
             )
         if not configured:
-            state_config.write_text("{}")
+            state_config.unlink()
         run_index(workspace, skill_data)
         with sqlite3.connect(skill_data / "index.sqlite") as conn:
             assert conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0] == 2
@@ -1057,7 +1137,7 @@ class TestEmbeddingDiagnostics:
         """Failures expose a safe reason, backlog count and keyword-only fallback."""
         workspace, skill_data, state_config = install
         configured_embedding["format"] = fmt
-        state_config.write_text(json.dumps({"embedding": configured_embedding}))
+        state_config.write_text(json.dumps(configured_embedding))
         key = "test-embedding-key"
         if failure == "unreachable":
             embedding_server.side_effect = urllib.error.URLError(key)
@@ -1224,7 +1304,7 @@ class TestEmbeddingDiagnostics:
         workspace, skill_data, state_config = install
         run_index(workspace, skill_data)
         if not configured:
-            state_config.write_text("{}")
+            state_config.unlink()
         embedding_server.reset_mock()
         args = ["search.py", "visa"]
         if configured:

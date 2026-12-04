@@ -640,14 +640,13 @@ class AgentLoop:
     def _delete_conversation(self) -> None:
         if self._store is not None and self._session_id is not None:
             if self._active_key == MAIN_SESSION_KEY and self._workspace is not None:
-                from faffmonkey.runtime.compaction import remove_daily_notes, refresh_memory_index
+                from faffmonkey.runtime.compaction import remove_daily_notes
 
                 messages = self._store.get_history(self._session_id, include_compacted=True)
                 if messages:
                     start = datetime.fromisoformat(messages[0].timestamp).astimezone(self.config.timezone)
                     end = datetime.now(self.config.timezone)
-                    if remove_daily_notes(self._workspace, start, end):
-                        refresh_memory_index(self._workspace, str(self.config.timezone))
+                    remove_daily_notes(self._workspace, start, end)
             self._store.delete_session(self._session_id)
             self._session_id = None
         self.clear_history()

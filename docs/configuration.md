@@ -167,7 +167,7 @@ slots are edits to the file.
 ## state/config.json
 
 The values below are the defaults, except `timezone`, `models`,
-`embedding`, `channels` and `search`, which show one install's choices.
+`channels` and `search`, which show one install's choices.
 Missing keys take their defaults.
 
 ```json
@@ -197,7 +197,6 @@ Missing keys take their defaults.
     "closed_issue_days": 90
   },
   "on_failure": { "alert_after": 1, "remind_every_hours": 24 },
-  "embedding": { "endpoint": "http://host.docker.internal:11434/api/embed", "model": "nomic-embed-text", "format": "ollama" },
   "channels": { "telegram": { "enabled": true, "allowed_users": ["123456"] } },
   "tools": { "file_read": "always", "file_list": "always", "file_write": "always", "file_edit": "always",
              "image_view": "always", "file_send": "always",
@@ -375,24 +374,7 @@ of these files over its limits, or further over; rollover's own edits
 are not limited. See
 [Identity files and memory](operating.md#identity-files-and-memory).
 
-### embedding
-
-The server memory-search uses to find passages by meaning. It is set
-here, in `state/`, so the agent cannot change where memory is sent.
-Written by `faff setup embeddings`
-([Embeddings](installation.md#embeddings-optional)), which refuses plain
-HTTP to a non-local host; an edit by hand is not checked. Absent means
-keyword search only.
-
-| Field | Default | Description |
-|---|---|---|
-| `endpoint` | required | Full embedding URL, including the API path |
-| `model` | required | Embedding model |
-| `format` | required | `ollama` or `openai`, the response format |
-| `api_key_env` | `""` | Variable in `state/.env` holding a Bearer key; omit for a keyless server. Named but unset or empty, no embedding call is made |
-
-**Indexed memory and search queries are sent to `endpoint`.** Use a
-local server unless you mean to send your memory to a remote provider.
+For embedding setup, see the [memory-search guide](../templates/workspace/skills/memory-search/HUMAN.md#embedding-setup).
 
 ### channels
 
@@ -429,7 +411,7 @@ What each narrows:
   agent can still write a script into a skill and run it with
   `skill_invoke`.
 - `skill_invoke` at `never` turns off every skill, but the heartbeat's
-  check script, `session: "none"` jobs, memory-search's index refresh
+  check script, `session: "none"` jobs
   and `/skill` run whatever these say, and the agent can edit their
   scripts. No setting stops the agent running code of its own; the
   container is the boundary.
@@ -496,10 +478,10 @@ commands all see every key in it
 A variable named in an `api_key_env` must match
 `[A-Z][A-Z0-9_]*_(API_KEY|TOKEN|SECRET)`, such as `OPENROUTER_API_KEY`
 or `BRAVE_API_KEY`. An unset one is a startup error for model slots,
-fallbacks, search and voice; for `embedding` it only stops embedding.
+fallbacks, search and voice.
 
 A `faff` command on the host does not see the file as its environment.
-The provider, search, voice and embeddings wizards ask for a key unless
+The provider, search and voice wizards ask for a key unless
 `state/.env` already gives it a value, and save it there; the Telegram
 and Discord wizards always ask for the bot token. `faff skill install`
 counts a skill's required variable as set only when `state/.env` or

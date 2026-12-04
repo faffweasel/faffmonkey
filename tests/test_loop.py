@@ -3915,9 +3915,9 @@ class TestClearConversation:
         old_id = loop._session_id
         log = workspace / "memory" / "daily" / "2026-08-25.md"
         assert "Quince" in log.read_text()
-        index = workspace / "skills-data" / "memory-search" / "index.sqlite"
-        with sqlite3.connect(index) as conn:
-            assert conn.execute("SELECT content FROM chunks_fts WHERE chunks_fts MATCH 'Quince'").fetchall()
+        search_results = loop.handle_message("/skill memory-search search Quince")
+        assert "File: memory/daily/2026-08-25.md" in search_results
+        assert "Quince delivery Tuesday." in search_results
         loop._store.mark_compacted(old_id, [m.id for m in loop._store.get_history(old_id)])
         loop._store.append_message(old_id, "system", "summary", timestamp="2026-08-25T08:30:00+00:00")
         loop.usage_total = TokenUsage(prompt_tokens=123)
@@ -3933,8 +3933,7 @@ class TestClearConversation:
         with sqlite3.connect(tmp_path / "sessions.db") as conn:
             assert conn.execute("SELECT id FROM sessions WHERE id = ?", (old_id,)).fetchone() is None
             assert conn.execute("SELECT id FROM messages WHERE session_id = ?", (old_id,)).fetchall() == []
-        with sqlite3.connect(index) as conn:
-            assert conn.execute("SELECT content FROM chunks_fts WHERE chunks_fts MATCH 'Quince'").fetchall() == []
+        assert loop.handle_message("/skill memory-search search Quince").strip() == "No results found."
         assert loop.history == []
         assert loop.usage_total == TokenUsage()
         assert all(path.read_bytes() == content for path, content in memories.items())

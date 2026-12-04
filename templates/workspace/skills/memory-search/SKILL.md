@@ -21,7 +21,7 @@ Do not use when you already know the file path (file_read) or need a literal tex
 
 ## Actions
 
-**index**, crawl memory files (default: `memory/`, including `memory/issues.md`, and `MEMORY.md`) into the search index. Incremental: only changed files are re-read, deleted files are pruned. Search runs this automatically before every query and the runtime runs it after writing memory, so invoke it directly only for maintenance:
+**index**, crawl memory files (default: `memory/`, including `memory/issues.md`, and `MEMORY.md`) into the search index. Incremental: only changed files are re-read, deleted files are pruned. Search runs this automatically before every query, so invoke it directly only for maintenance:
 
 ```
 index
@@ -66,7 +66,7 @@ The user mentioned the visa appointment is on May 16...
 
 ## Limitations
 
-- The index refreshes automatically before every search and after daily notes and rollover writes (incremental, hash-based).
+- The index refreshes automatically before every search (incremental, hash-based).
 - Very long sections are split into chunks, which can break context across chunk boundaries.
 
 Related: memory-search finds past context and issues in `memory/issues.md`. carry-over queues messages for the user.

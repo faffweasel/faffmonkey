@@ -562,7 +562,7 @@ _KNOWN_CONFIG_KEYS = frozenset({
     "models", "routing", "fallback_models", "timezone",
     "compaction", "channels", "tools", "search", "voice",
     "daily_note", "memory", "gap_marker_minutes", "max_image_mib",
-    "embedding", "on_failure", "log_level", "max_attachment_mib",
+    "on_failure", "log_level", "max_attachment_mib",
 })
 
 _HARD_ERROR_UNKNOWN_KEYS = frozenset({
@@ -587,8 +587,6 @@ def validate_config_schema(raw: dict) -> list[str]:
         warnings.append("'compaction' must be a JSON object")
     if "memory" in raw and not isinstance(raw["memory"], dict):
         warnings.append("'memory' must be a JSON object")
-    if "embedding" in raw and not isinstance(raw["embedding"], dict):
-        warnings.append("'embedding' must be a JSON object")
     if "channels" in raw and not isinstance(raw["channels"], dict):
         warnings.append("'channels' must be a JSON object")
     if "tools" in raw and not isinstance(raw["tools"], dict):

@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from faffmonkey.config import Config, ModelConfig
 from faffmonkey.runtime.bootstrap import strip_html_comments
-from faffmonkey.runtime.compaction import load_rules, refresh_memory_index
+from faffmonkey.runtime.compaction import load_rules
 from faffmonkey.runtime.ingest import flag_response, ingest
 from faffmonkey.runtime.redaction import redact
 from faffmonkey.runtime.retry import provider_complete_with_timeout, retry_with_fallback
@@ -133,7 +133,7 @@ def run_rollover(
             if stop_event.is_set():
                 raise RuntimeError("shutdown requested; rollover deferred")
             _maintain_memory_lists(
-                workspace, backup_dir, str(config.timezone), config.memory.list_cleanup_days,
+                workspace, backup_dir, config.memory.list_cleanup_days,
             )
             today = datetime.now(config.timezone).date()
             for filename, limit in config.memory.limits.items():
@@ -422,7 +422,6 @@ def _maintain_issues(workspace: Path, backup_dir: Path, tz: ZoneInfo, closed_iss
     if content != original:
         backup_memory_file(backup_dir, workspace, _ISSUES_PATH)
         _safe_write_bytes(path, content.encode("utf-8"))
-        refresh_memory_index(workspace, str(tz))
     backup = backup_dir / _ISSUES_PATH
     created = backup_dir / "created.txt"
     if backup.is_file():
@@ -458,7 +457,7 @@ def _maintain_issues(workspace: Path, backup_dir: Path, tz: ZoneInfo, closed_iss
         ), "\n".join(reports))
 
 
-def _maintain_memory_lists(workspace: Path, backup_dir: Path, tz: str, list_cleanup_days: int) -> None:
+def _maintain_memory_lists(workspace: Path, backup_dir: Path, list_cleanup_days: int) -> None:
     if not list_cleanup_days:
         return
     path = workspace / "MEMORY.md"
@@ -487,7 +486,6 @@ def _maintain_memory_lists(workspace: Path, backup_dir: Path, tz: str, list_clea
     if content != original:
         backup_memory_file(backup_dir, workspace, "MEMORY.md")
         _safe_write_bytes(path, content.encode("utf-8"))
-        refresh_memory_index(workspace, tz)
 
 
 def _run_tool(
@@ -730,8 +728,6 @@ def settle_chunk(
                         "log-size", log_path,
                         f"log file is {size / 1024:.3f} KB, over {config.memory.daily_log_kb} KB",
                     ), "left as it is")
-                if changed:
-                    refresh_memory_index(workspace, str(config.timezone))
                 if working_dir.exists():
                     working_dir.rename(state_dir / "rollover/settled")
                 return changed

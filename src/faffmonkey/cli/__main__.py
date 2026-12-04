@@ -110,9 +110,6 @@ def cmd_setup(args: argparse.Namespace) -> None:
     elif args.setup_command == "voice":
         from faffmonkey.cli.setup_voice import run_setup_voice
         run_setup_voice(state_dir)
-    elif args.setup_command == "embeddings":
-        from faffmonkey.cli.setup_embeddings import run_setup_embeddings
-        run_setup_embeddings(state_dir)
     else:
         print(f'Setup command "{args.setup_command}" is not yet implemented.')
         sys.exit(1)
@@ -509,7 +506,7 @@ def build_parser() -> argparse.ArgumentParser:
     setup_parser = sub.add_parser("setup", help="configure components")
     setup_parser.add_argument(
         "setup_command",
-        help="component to set up (provider, search, telegram, discord, voice, embeddings)",
+        help="component to set up (provider, search, telegram, discord, voice)",
     )
     setup_parser.add_argument(
         "--state-dir", default=None, help="state directory (default: $FAFF_HOME/state)"

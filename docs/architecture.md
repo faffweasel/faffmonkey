@@ -805,10 +805,7 @@ the first tick after restart. Manual runs never alert.
   kept by [rollover](#rollover).
 - **Memory index** (`skills-data/memory-search/index.sqlite`): the
   memory-search skill's FTS5 index over `memory/` and MEMORY.md. The
-  skill refreshes it before every search, and the loop refreshes it after
-  its own writes (a daily note, a rollover change), so it does not fall
-  behind when the agent goes days without searching. A failed refresh is
-  logged and never fails the write. See the [memory-search
+  skill refreshes it before every search. See the [memory-search
   guide](../templates/workspace/skills/memory-search/HUMAN.md#how-it-works).
 - **sessions.db**: conversation history; disposable without losing
   identity.
@@ -929,7 +926,7 @@ run, limited by the runtime to the paths in [Rollover](#rollover).
 At `always`, skill_invoke runs any script under `skills/<name>/scripts/`
 with no approval and no blocklist; at `ask` each call needs approval, and
 cron cannot use it. These permissions gate the model's calls only: the
-`none` jobs, the memory index refresh and the
+`none` jobs and the
 owner's `/skill` command run scripts whatever they say, and the agent
 can edit those scripts, so `never` does not stop agent-written code from
 running. The shell controls limit how the agent runs a command, not what

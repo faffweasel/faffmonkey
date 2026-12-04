@@ -53,25 +53,87 @@ first search builds it):
 - `max_snippet_chars`: how many characters of each result are shown.
   Longer text is cut and ended with "...".
 
-Embeddings are set in the `embedding` block of `state/config.json`,
-outside the agent's file tools, by `faff setup embeddings`. Absent means keyword
-search only.
+## Embedding setup
 
-**Embeddings send indexed memory content to the configured endpoint.**
+Set embeddings up by hand in `state/memory-search.json`, outside the
+agent's file tools. Paths below are relative to your data root
+(`$FAFF_HOME` on the host, default `~/.faffmonkey`). Run compose commands
+from the checkout.
+
+**Indexed memory and search queries are sent to the configured endpoint.**
 Use a local endpoint unless you deliberately choose to send that memory
-to a remote provider.
+to a remote provider. Nothing refuses plain HTTP to a remote host.
 
-Without an embedding provider the skill is FTS-only, which is still
-useful; semantic search is an upgrade, not a requirement.
+1. For local Ollama, follow the host steps in
+   [Local Ollama](../../../../docs/configuration.md#local-ollama), then
+   pull an embedding model, using your Docker bridge address:
+
+   ```bash
+   OLLAMA_HOST=172.17.0.1:11434 ollama pull nomic-embed-text
+   ```
+
+2. If the server needs a key, add it to `state/.env`, for example
+   `EMBEDDING_API_KEY=your-key`, then run `docker compose up -d`.
+   The container reads `state/.env` only when created; `restart` does
+   not reload it.
+
+3. Write `state/memory-search.json` with top-level fields:
+
+   | Field | Value |
+   |---|---|
+   | `endpoint` | Full embedding URL, including the API path |
+   | `model` | Embedding model |
+   | `format` | `ollama` or `openai` |
+   | `api_key_env` | Environment variable holding a Bearer key; omit for a keyless server. Named but unset or empty, no embedding call is made |
+
+   Local Ollama:
+
+   ```json
+   {
+     "endpoint": "http://host.docker.internal:11434/api/embed",
+     "model": "nomic-embed-text",
+     "format": "ollama"
+   }
+   ```
+
+   OpenAI-compatible server, replacing the endpoint and model with yours:
+
+   ```json
+   {
+     "endpoint": "https://api.example.com/v1/embeddings",
+     "model": "your-embedding-model",
+     "format": "openai",
+     "api_key_env": "EMBEDDING_API_KEY"
+   }
+   ```
+
+4. Test the settings and connection:
+
+   ```bash
+   docker compose exec faffmonkey python3 /app/workspace/skills/memory-search/scripts/index.py --test-embedding
+   ```
+
+   Missing or invalid settings, or a failed call, print a reason and
+   exit nonzero.
+
+5. Optionally fill vectors for existing memory:
+
+   ```bash
+   docker compose exec -e WORKSPACE=/app/workspace -e SKILL_DATA=/app/workspace/skills-data/memory-search faffmonkey python3 /app/workspace/skills/memory-search/scripts/index.py --embed-all
+   ```
+
+   Searches also fill missing vectors over time.
+
+To turn embeddings off, delete `state/memory-search.json`. Missing,
+unreadable or non-object JSON settings disable embedding calls;
+keyword search remains available.
 
 ## Maintenance
 
-- The index is self-maintaining: every search refreshes it first, and
-  the runtime refreshes it after daily notes and rollover writes,
-  so it stays current even when the agent goes days without
-  searching. Both are incremental and hash-based, so unchanged files
+- The index is self-maintaining: every search refreshes it first.
+  Refreshes are incremental and hash-based, so unchanged files
   cost one hash each. No cron job and no manual index step are needed.
-- With `embedding` configured in `state/config.json`, each refresh also
+- With embeddings configured in `state/memory-search.json`, each refresh also
   embeds every chunk without a vector, including chunks from unchanged
   files. It stops at the first failed embedding call or after 60 seconds
   of embedding; later refreshes continue with the remaining chunks.
@@ -79,16 +141,14 @@ useful; semantic search is an upgrade, not a requirement.
   300-second limit.
 - Every completed vector is committed before the next network call.
   Other index writers can run during embedding calls, and an interrupted
-  fill keeps the vectors already made. `index --embed-all` performs the
-  same fill as setup, without the refresh's total time budget; a direct
+  fill keeps the vectors already made. `index --embed-all` fills missing
+  vectors without the refresh's total time budget; a direct
   process is needed for fills longer than the skill's 300-second limit.
-- The index records the embedding model. Changing `embedding.model`
+- The index records the embedding model. Changing `model` in `state/memory-search.json`
   deletes all vectors before re-embedding with the new model, within
   the same per-refresh budget. Changed and deleted files lose their vectors with their
   chunks; each refresh also removes any leftover vectors without chunks.
-- With embeddings configured, the refresh line in the runtime logs
-  reports how many chunks were embedded and how many still lack a
-  vector, plus the reason if embedding failed. A search whose refresh
+- A search whose refresh
   failed to embed reports that failure without calling the server again.
   If the refresh did not fail but left no vectors, search skips query
   embedding without an availability message. Otherwise, a failed query

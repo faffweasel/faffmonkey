@@ -512,7 +512,7 @@ def test_failed_edits_copy_existing_files_only(chunk, tmp_path, rollover_config)
 
 
 def test_settle_reads_edits_and_replaces_log(chunk, tmp_path, rollover_config):
-    """A completed tool conversation saves both records and refreshes their index."""
+    """A completed tool conversation saves both records."""
     person = tmp_path / "memory/people/alex.md"
     person.parent.mkdir(parents=True)
     person.write_text("## Current\nLives in London.\n## History\n- 2025-01-01: Met Alex.\n")
@@ -534,8 +534,7 @@ def test_settle_reads_edits_and_replaces_log(chunk, tmp_path, rollover_config):
         }]),
         faux_response(text="ROLLOVER_DONE"),
     ])
-    with patch("faffmonkey.runtime.rollover.refresh_memory_index") as refresh:
-        changed = settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state")
+    changed = settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state")
     assert changed == {"memory/people/alex.md", f"memory/daily/{chunk.date}.md"}
     assert person.read_text() == (
         "## Current\nLives in Hanoi.\n## History\n- 2025-01-01: Met Alex.\n"
@@ -545,7 +544,6 @@ def test_settle_reads_edits_and_replaces_log(chunk, tmp_path, rollover_config):
         "## Current\nLives in London.\n## History\n- 2025-01-01: Met Alex.\n"
     )
     assert (tmp_path / "backup" / f"memory/daily/{chunk.date}.md").read_text() == "Duplicate notes."
-    refresh.assert_called_once_with(tmp_path, "Asia/Bangkok")
     provider.assert_exhausted()
     assert [m.tool_call_id for m in provider.calls[-1].messages if m.role == "tool"] == [
         "read", "edit", "log",
@@ -785,9 +783,7 @@ def test_settle_corrects_prose_once(chunk, tmp_path, rollover_config, second, se
         faux_response(text="I could not finish, so I will not reply ROLLOVER_DONE yet."),
         faux_response(text=second),
     ])
-    with patch("faffmonkey.runtime.rollover.refresh_memory_index") as refresh:
-        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == settled
-    refresh.assert_not_called()
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == settled
     provider.assert_exhausted()
     correction = provider.calls[1].messages[-1]
     assert correction.role == "user"
@@ -801,12 +797,10 @@ def test_settle_caps_rounds_and_restores_partial_writes(chunk, tmp_path, rollove
             "name": "write_log", "arguments": {"content": "partial record"},
         }]) for _ in range(25)
     ])
-    with patch("faffmonkey.runtime.rollover.refresh_memory_index") as refresh:
-        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") is None
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") is None
     provider.assert_exhausted()
     assert len(provider.calls) == 25
     assert not (tmp_path / f"memory/daily/{chunk.date}.md").exists()
-    refresh.assert_not_called()
 
 
 @pytest.mark.parametrize("fallback_works", [True, False])
@@ -890,14 +884,12 @@ def test_conversion_preserves_original_history_bytes(
         }}]),
         faux_response(text="ROLLOVER_DONE"),
     ])
-    with patch("faffmonkey.runtime.rollover.refresh_memory_index") as refresh:
-        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == {path}
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == {path}
     provider.assert_exhausted()
     assert target.read_bytes() == expected
     assert (tmp_path / "backup" / path).read_bytes() == original
     assert not (tmp_path / "backup/created.txt").exists()
     assert not provider.calls[-1].messages[-1].content.startswith("Error:")
-    refresh.assert_called_once_with(tmp_path, "Asia/Bangkok")
     assert not (tmp_path / "triggers").exists()
 
 
@@ -1129,8 +1121,7 @@ def test_history_fails_twice_restores_all_files_and_fails(chunk, tmp_path, rollo
         faux_response(text="ROLLOVER_DONE"),
     ])
     backup = tmp_path / "state/backups/memory-test"
-    with patch("faffmonkey.runtime.rollover.refresh_memory_index") as refresh:
-        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, backup, tmp_path / "state") is None
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, backup, tmp_path / "state") is None
     provider.assert_exhausted()
     results = [message.content for message in provider.calls[-1].messages if message.role == "tool"]
     assert len(results) == 5
@@ -1144,7 +1135,6 @@ def test_history_fails_twice_restores_all_files_and_fails(chunk, tmp_path, rollo
     assert all(part in text for part in (
         path, "- Met Ana.", "- Moved to London.", "chunk failed", "all file changes restored",
     ))
-    refresh.assert_not_called()
 
 
 @pytest.mark.parametrize("replacement", [
@@ -1556,14 +1546,12 @@ def _expire_issues(rollover_workspace, rollover_config, status, ages):
     path.write_bytes("".join(lines).encode())
     provider = FauxProvider([])
     backup = state / "backups/memory-test"
-    with patch("faffmonkey.runtime.rollover.datetime", wraps=datetime) as clock, patch(
-        "faffmonkey.runtime.rollover.refresh_memory_index",
-    ) as refresh:
+    with patch("faffmonkey.runtime.rollover.datetime", wraps=datetime) as clock:
         clock.now.side_effect = lambda tz: now.astimezone(tz)
         run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None, Event(), backup, {})
     provider.assert_exhausted()
     assert not (workspace / "triggers/memory-issues.json").exists()
-    return lines, path, backup, refresh
+    return lines, path, backup
 
 
 @pytest.mark.parametrize(("status", "days"), [
@@ -1576,21 +1564,19 @@ def test_rollover_expires_only_valid_closed_issues_older_than_configured_days(
 ):
     """Expiry removes only a closed issue past the configured boundary, keeping malformed and open lines."""
     rollover_config.memory.closed_issue_days = days
-    lines, path, backup, refresh = _expire_issues(
+    lines, path, backup = _expire_issues(
         rollover_workspace, rollover_config, status, (days + 1, days, days - 1),
     )
     assert path.read_bytes() == "".join(lines[1:]).encode()
     assert (backup / "memory/issues.md").read_bytes() == "".join(lines).encode()
-    refresh.assert_called_once_with(rollover_workspace[0], str(rollover_config.timezone))
 
 
 def test_rollover_zero_closed_issue_days_keeps_every_issue(rollover_workspace, rollover_config):
     """Zero retention disables expiry, however old a closed issue is."""
     rollover_config.memory.closed_issue_days = 0
-    lines, path, backup, refresh = _expire_issues(rollover_workspace, rollover_config, "fixed", (1000, 200, 1))
+    lines, path, backup = _expire_issues(rollover_workspace, rollover_config, "fixed", (1000, 200, 1))
     assert path.read_bytes() == "".join(lines).encode()
     assert not backup.exists()
-    refresh.assert_not_called()
 
 
 def test_rollover_issues_report_survives_retry_after_settlement(rollover_workspace, rollover_config):
@@ -2022,20 +2008,19 @@ def test_rollover_cleans_only_current_lists_before_retirement(
     from faffmonkey.runtime.rollover import _retire_main_session as original_retire
 
     with patch("faffmonkey.runtime.rollover.datetime", wraps=datetime) as clock, patch(
-        "faffmonkey.runtime.rollover.refresh_memory_index",
-    ) as refresh, patch("faffmonkey.runtime.rollover._retire_main_session", side_effect=retire):
+        "faffmonkey.runtime.rollover._retire_main_session", side_effect=retire,
+    ):
         clock.now.return_value = datetime.fromtimestamp(now, timezone.utc)
         run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", progress.append, Event(), backup, {})
     provider.assert_exhausted()
     assert index.read_bytes() == expected
     assert (backup / "MEMORY.md").read_bytes() == original
-    refresh.assert_called_once_with(workspace, "Asia/Bangkok")
     assert len(progress) == 1
     assert store.get_or_create_main_session(MAIN_SESSION_KEY).id != live.id
 
 
 def test_rollover_leaves_absent_or_current_memory_untouched(rollover_workspace, rollover_config):
-    """Absent or current indexes cause no writes, backups or refreshes; missing references do."""
+    """Absent or current indexes cause no writes or backups; missing references do."""
     workspace, state, _, _ = rollover_workspace
     provider = FauxProvider([])
     backup = state / "backups/memory-test"
@@ -2043,22 +2028,19 @@ def test_rollover_leaves_absent_or_current_memory_untouched(rollover_workspace, 
     target = workspace / "memory/projects/live.md"
     target.parent.mkdir(parents=True)
     target.write_text("Current.")
-    with patch("faffmonkey.runtime.rollover.refresh_memory_index") as refresh:
-        run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None, Event(), backup, {})
-        assert not index.exists() and not backup.exists()
-        original = b"## Active projects\r\n- memory/projects/live.md\r\n"
-        index.write_bytes(original)
-        os.utime(index, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
-        before = index.stat().st_mtime_ns
-        run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None, Event(), backup, {})
-        assert index.read_bytes() == original and index.stat().st_mtime_ns == before
-        assert not backup.exists()
-        refresh.assert_not_called()
-        target.unlink()
-        run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None, Event(), backup, {})
-        assert index.read_bytes() == b"## Active projects\r\n"
-        assert (backup / "MEMORY.md").read_bytes() == original
-        refresh.assert_called_once_with(workspace, "Asia/Bangkok")
+    run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None, Event(), backup, {})
+    assert not index.exists() and not backup.exists()
+    original = b"## Active projects\r\n- memory/projects/live.md\r\n"
+    index.write_bytes(original)
+    os.utime(index, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    before = index.stat().st_mtime_ns
+    run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None, Event(), backup, {})
+    assert index.read_bytes() == original and index.stat().st_mtime_ns == before
+    assert not backup.exists()
+    target.unlink()
+    run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None, Event(), backup, {})
+    assert index.read_bytes() == b"## Active projects\r\n"
+    assert (backup / "MEMORY.md").read_bytes() == original
     provider.assert_exhausted()
 
 
@@ -2169,7 +2151,6 @@ _CLEAN_ISSUES = b"# Issues\r\n"
     pytest.param(_fail_missing_stat, "MEMORY.md", _STALE_INDEX, _CLEAN_INDEX, [], _STALE_INDEX, id="stat"),
     pytest.param(_fail_helper("backup_memory_file"), "MEMORY.md", _STALE_INDEX, _CLEAN_INDEX, [], _STALE_INDEX, id="backup"),
     pytest.param(_fail_midway_write, "MEMORY.md", _STALE_INDEX, _CLEAN_INDEX, [4], _STALE_INDEX, id="write-memory"),
-    pytest.param(_fail_helper("refresh_memory_index"), "MEMORY.md", _STALE_INDEX, _CLEAN_INDEX, [], _CLEAN_INDEX, id="refresh"),
     pytest.param(_fail_midway_write, "memory/issues.md", _STALE_ISSUES, _CLEAN_ISSUES, [4], _STALE_ISSUES, id="write-issues"),
 ])
 def test_rollover_cleanup_io_failure_preserves_settlement_for_retry(

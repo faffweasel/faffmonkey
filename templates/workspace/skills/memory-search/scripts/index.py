@@ -410,13 +410,17 @@ def main() -> None:
     args = sys.argv[1:]
     if "--test-embedding" in args:
         try:
-            config = json.load(sys.stdin)
-            if not isinstance(config, dict):
-                raise ValueError
+            faff_home = os.environ.get("FAFF_HOME", "")
+            if not faff_home:
+                raise EmbeddingError("FAFF_HOME not set")
+            config = load_config(Path(faff_home) / "workspace")
+            if config is None:
+                raise EmbeddingError(
+                    "state/memory-search.json is missing, unreadable or invalid (expected a JSON object)"
+                )
             embed("Embedding connection test.", config)
-        except (EmbeddingError, ValueError) as exc:
-            reason = str(exc) if isinstance(exc, EmbeddingError) else "invalid embedding config"
-            print(reason, file=sys.stderr)
+        except EmbeddingError as exc:
+            print(str(exc), file=sys.stderr)
             sys.exit(1)
         print("Test embedding succeeded.")
         return

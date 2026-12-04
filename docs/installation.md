@@ -129,28 +129,9 @@ search.
 
 ### Embeddings (optional)
 
-With embeddings, memory-search (the built-in skill the agent searches
-its memory with) finds passages by meaning as well as by keyword. Run
-setup in the container, where memory-search reaches the embedding
-server from:
-
-```bash
-docker compose run --rm faffmonkey faff setup embeddings
-```
-
-Once the agent is running, use
-`docker compose exec faffmonkey faff setup embeddings` instead. For
-local Ollama, make it reachable as for the provider
-([Local Ollama](configuration.md#local-ollama)) and pull an embedding
-model, such as `nomic-embed-text`.
-
-The wizard offers local Ollama, another OpenAI-compatible embeddings
-server, or Off. It tests one embedding before saving anything, then
-embeds your existing memory. Changing the model replaces the old
-vectors.
-
-If setup saved a new key, run `docker compose up -d` so the running agent
-receives it. `docker compose restart` does not apply environment changes.
+With an embedding server, memory-search finds passages by meaning as
+well as by keyword. Set it up by hand using the
+[memory-search guide](../templates/workspace/skills/memory-search/HUMAN.md).
 
 ### Start and verify
 

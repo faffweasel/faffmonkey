@@ -1,6 +1,6 @@
 """Embedding provider abstraction for memory-search skill.
 
-Reads the embedding block from state/config.json outside the workspace.
+Reads embedding settings from state/memory-search.json outside the workspace.
 Supports OpenAI-compatible and Ollama /api/embed formats. Failures raise
 EmbeddingError with a reason safe to include in search and index output.
 """
@@ -23,15 +23,14 @@ class EmbeddingError(Exception):
 
 
 def load_config(workspace: Path) -> dict | None:
-    config_path = workspace.parent / "state" / "config.json"
+    config_path = workspace.parent / "state" / "memory-search.json"
     try:
         cfg = json.loads(config_path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError, UnicodeError):
         return None
     if not isinstance(cfg, dict):
         return None
-    embedding = cfg.get("embedding")
-    return embedding if isinstance(embedding, dict) else None
+    return cfg
 
 
 def embed(text: str, embedding_config: dict, timeout: float = 30) -> list[float]:

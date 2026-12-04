@@ -14,7 +14,6 @@ from faffmonkey.runtime.ingest import flag_response
 from faffmonkey.runtime.redaction import redact
 from faffmonkey.runtime.retry import provider_complete_with_timeout
 from faffmonkey.runtime.session import SessionStore
-from faffmonkey.runtime.skills import invoke as skill_invoke
 from faffmonkey.runtime.tokens import count_tokens, cut_to_budget
 from faffmonkey.seams.provider import Provider
 from faffmonkey.types import CompletionRequest, Message, ToolCall
@@ -101,21 +100,6 @@ def _find_existing_summary(messages: list[Message]) -> str | None:
 def _is_nothing_to_save(text: str) -> bool:
     normalized = text.strip().strip("`").removesuffix(".").strip("`").strip()
     return normalized == _NOTHING_TO_SAVE
-
-
-def refresh_memory_index(workspace: Path, tz: str) -> None:
-    """Bring the memory-search index up to date after the runtime wrote
-    to memory. The index is otherwise refreshed only when the agent
-    searches, so runtime writes would stay unindexed until it does.
-    Incremental and hash-based: unchanged files cost one hash each.
-    A failure is logged and never fails the write that triggered it."""
-    if not (workspace / "skills" / "memory-search" / "scripts" / "index.py").is_file():
-        return
-    output, _attachments, is_error = skill_invoke(workspace, "memory-search", "index", tz=tz)
-    if is_error:
-        logger.warning("memory index refresh failed: %.200s", output)
-    else:
-        logger.info("memory index: %s", output.strip())
 
 
 def _save_attempt(
@@ -249,7 +233,7 @@ def _append_daily_note(workspace: Path, content: str, now: datetime) -> Path:
     return path
 
 
-def remove_daily_notes(workspace: Path, start: datetime, end: datetime) -> bool:
+def remove_daily_notes(workspace: Path, start: datetime, end: datetime) -> None:
     """Remove capture entries in an inclusive local minute window.
 
     Work in bytes so unrelated text and line endings remain untouched.
@@ -259,7 +243,6 @@ def remove_daily_notes(workspace: Path, start: datetime, end: datetime) -> bool:
         rb"(?:  [^\r\n]*(?:\r?\n|$))*",
         re.MULTILINE,
     )
-    changed = False
     for day in range((end.date() - start.date()).days + 1):
         date = start.date() + timedelta(days=day)
         path = workspace / "memory" / "daily" / f"{date.isoformat()}.md"
@@ -275,8 +258,6 @@ def remove_daily_notes(workspace: Path, start: datetime, end: datetime) -> bool:
         )
         if remaining != original:
             path.write_bytes(remaining)
-            changed = True
-    return changed
 
 
 def daily_note(
@@ -369,7 +350,6 @@ def daily_note(
     if calls is None:
         return False
 
-    appended = False
     for tc in calls:
         content = tc.arguments["content"]
         if len(content) > MAX_DAILY_NOTE_CHARS:
@@ -380,10 +360,7 @@ def daily_note(
             content = content[:MAX_DAILY_NOTE_CHARS]
         path = _append_daily_note(workspace, content, now)
         logger.info("daily_note: appended to %s", path.name)
-        appended = True
     session_store.set_daily_note_at(session_id, latest)
-    if appended:
-        refresh_memory_index(workspace, str(config.timezone))
     return True
 
 
