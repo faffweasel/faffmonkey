@@ -288,8 +288,8 @@ in `state/.env`. The runtime also sets:
 
 `SKILL_DATA` holds a skill's indexes, queues, caches, settings and
 state, including its own configuration (repos, digests, calendars,
-aliases). `workspace/config/` is for files several skills share and the
-agent treats as knowledge (`location.json`), and for `jobs.json`.
+aliases). `workspace/config/` holds core data that skills read
+(`location.json`), and `jobs.json`.
 Observations of the world go to `workspace/readings/`
 ([Sensor skills](#sensor-skills)).
 

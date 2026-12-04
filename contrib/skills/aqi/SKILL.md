@@ -1,7 +1,7 @@
 ---
 name: aqi
 description: Air quality lookups with station selection, multi-station aggregation, and per-pollutant breakdown. Use for any question about air quality, AQI, pollution, or whether outdoor activity is advisable.
-metadata: '{"faffmonkey":{"requires":{"env":["AQICN_API_KEY"]}}}'
+metadata: '{"faffmonkey":{"requires":{"bins":["python3"],"env":["AQICN_API_KEY"]}}}'
 actions: aqi, run
 ---
 
@@ -30,7 +30,7 @@ aqi unpin               clear the pin
 
 **Use `aqi current` whenever the user asks about air quality without naming a place or station**, including outdoor-activity questions and the morning briefing. It returns one station: the pinned station if set, otherwise the nearest station to the configured coordinates. Name the station rather than presenting its reading as a citywide average. Use `multi` only when the user asks for a station comparison or area overview. When the user says which station they trust, `aqi pin <uid>` records it in this skill's data directory and it survives restarts. If the pinned station fails, report the error; do not silently replace it or average other stations.
 
-Unpinned `current` and `multi` read `config/location.json`. If the location is missing or its coordinates are invalid, establish the user's current place from the conversation or existing workspace configuration; ask if it is unknown or ambiguous. Obtain real coordinates through geocoding or web search, then read and update `config/location.json`, preserving unrelated fields and entries. Use `current.lat` and `current.lng` for the current place; never guess or use `0,0` as a placeholder. Retry the AQI query after saving. If coordinates cannot be obtained, explain the blocker rather than inventing a reading.
+Unpinned `current` and `multi` read core location data from `config/location.json`. If the location or its coordinates are missing, establish the user's current place from the conversation or existing workspace configuration; ask if it is unknown or ambiguous. Obtain real coordinates through geocoding or web search, then read and update `config/location.json`, preserving unrelated fields and entries. Use `current.lat` and `current.lng` for the current place; never guess or use `0,0` as a placeholder. Retry the AQI query after saving. If coordinates cannot be obtained, explain the blocker rather than inventing a reading.
 
 `search` requires an explicit keyword; it has no default city.
 

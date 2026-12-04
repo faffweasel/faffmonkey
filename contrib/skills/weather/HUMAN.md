@@ -12,7 +12,8 @@ Stdlib only.
   during the hours you want them. On-demand queries need no job.
 - Ask your agent: "Set up weather monitoring and rain alerts for my location;
   use cron-manager and reuse an existing sensor job if present."
-- Or configure the location and optional job yourself using HUMAN.md.
+- Or configure the location and optional job yourself using the Setup and
+  Sensor sections of HUMAN.md.
 
 ## Setup
 
@@ -23,8 +24,8 @@ Stdlib only.
    OPENWEATHERMAP_API_KEY=...
    ```
 
-2. Set your default location in `workspace/config/location.json` (shared
-   with the aqi and timezone skills):
+2. Set your default location in `workspace/config/location.json`, core data
+   that the weather, aqi and timezone skills read:
 
    ```json
    {
@@ -33,9 +34,9 @@ Stdlib only.
    ```
 
    Named cities in queries are geocoded, so the location file is only the
-   default. `lat`/`lng` must be real: `0, 0` and out-of-range values are
-   refused with an error rather than queried. The `Observed:` line in
-   `now` output names the point and time OpenWeatherMap actually used.
+   default. `lat`/`lng` must be real; never write placeholders. The
+   `Observed:` line in `now` output names the point and time OpenWeatherMap
+   actually used.
 
 ## Sensor: readings and a rain alert
 

@@ -138,19 +138,6 @@ def get_stations_in_bounds(lat1, lng1, lat2, lng2):
     return results
 
 
-def _coordinate_problem(lat: float, lng: float) -> str:
-    """Why these coordinates must not be queried, or "" if they may be.
-
-    0,0 is a placeholder, not a place: it is a real point in the Gulf of
-    Guinea and would be reported under the configured city's name.
-    """
-    if lat == 0 and lng == 0:
-        return "lat and lng are both 0, a placeholder, not a place"
-    if not -90 <= lat <= 90 or not -180 <= lng <= 180:
-        return f"lat {lat}, lng {lng} is out of range (lat -90..90, lng -180..180)"
-    return ""
-
-
 def _load_location():
     """
     Load location from workspace/config/location.json.
@@ -158,25 +145,21 @@ def _load_location():
     script location (skills/<name>/scripts/ is three levels below workspace).
     Returns (lat, lng, city) or None.
     """
-    candidates = []
     workspace = os.environ.get("WORKSPACE", "")
     if not workspace:
         workspace = Path(__file__).absolute().parents[3]
-    candidates.append(Path(workspace) / "config" / "location.json")
-    candidates.append(Path(workspace) / "location.json")
-
-    for path in candidates:
-        try:
-            with open(path) as f:
-                data = json.load(f)
-            loc = data.get("current") or data.get("home") or {}
-            lat = loc.get("lat")
-            lng = loc.get("lng")
-            city = loc.get("city", "unknown")
-            if lat is not None and lng is not None:
-                return (float(lat), float(lng), city)
-        except (OSError, json.JSONDecodeError, ValueError, TypeError):
-            continue
+    path = Path(workspace) / "config" / "location.json"
+    try:
+        with open(path) as f:
+            data = json.load(f)
+        loc = data.get("current") or data.get("home") or {}
+        lat = loc.get("lat")
+        lng = loc.get("lng")
+        city = loc.get("city", "unknown")
+        if lat is not None and lng is not None:
+            return (float(lat), float(lng), city)
+    except (OSError, json.JSONDecodeError, ValueError, TypeError):
+        pass
     return None
 
 
@@ -239,10 +222,7 @@ def get_current() -> dict:
     if not loc:
         return {"error": "No location configured: set real coordinates in "
                 "config/location.json (or pin a station: aqi pin <uid>)"}
-    lat, lng, city = loc
-    problem = _coordinate_problem(lat, lng)
-    if problem:
-        return {"error": f"location.json for {city}: {problem}; set the real coordinates"}
+    lat, lng, _ = loc
     return get_aqi_by_geo(lat, lng)
 
 
@@ -258,9 +238,6 @@ def get_local_multi():
     if not loc:
         return {"error": "No location configured — check location.json"}
     lat, lng, city = loc
-    problem = _coordinate_problem(lat, lng)
-    if problem:
-        return {"error": f"location.json for {city}: {problem}; set the real coordinates"}
 
     stations = get_stations_in_bounds(
         lat - radius, lng - radius, lat + radius, lng + radius

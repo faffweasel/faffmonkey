@@ -118,11 +118,21 @@ class TestCheckLocation:
         (workspace / "config").mkdir(parents=True)
         (workspace / "config" / "location.json").write_text(json.dumps(payload))
 
-    def test_placeholder_coordinates_flagged(self, tmp_path, capsys):
-        self._write(tmp_path, {"current": {"city": "Hanoi", "lat": 0, "lng": 0}})
+    @pytest.mark.parametrize("entry", ["current", "home"])
+    def test_unusable_coordinates_flagged(self, tmp_path, capsys, entry):
+        """Doctor checks both entries even when the other has no coordinate problem."""
+        data = {"current": {"city": "Hanoi"}, "home": {"city": "Lisbon"}}
+        data[entry].update({"lat": 0, "lng": 0})
+        self._write(tmp_path, data)
         assert _check_location(tmp_path) == YELLOW
         out = capsys.readouterr().out
-        assert "Hanoi" in out and "placeholder" in out
+        assert "placeholder" in out
+
+    def test_home_problem_flagged_without_current(self, tmp_path, capsys):
+        """A missing current entry cannot hide unusable fallback home coordinates."""
+        self._write(tmp_path, {"home": {"city": "Lisbon", "lat": 0, "lng": 0}})
+        assert _check_location(tmp_path) == YELLOW
+        assert "placeholder" in capsys.readouterr().out
 
     def test_real_coordinates_ok(self, tmp_path, capsys):
         self._write(tmp_path, {"current": {"city": "Hanoi", "lat": 21.028, "lng": 105.854}})

@@ -523,8 +523,8 @@ preset](configuration.md#adding-a-preset).
 A skill is a directory under `workspace/skills/`: `SKILL.md` (required)
 plus optional `scripts/`, `references/`, `assets/` and `HUMAN.md`. Its
 data and settings live in `workspace/skills-data/<name>/`;
-`workspace/config/` holds only files shared across skills
-(`location.json`) and `jobs.json`.
+`workspace/config/` holds core data that skills read (`location.json`)
+and `jobs.json`.
 [Skills](skills.md) covers writing one and the full inventory.
 
 **Two documents per skill.** SKILL.md is for the model: when to invoke,
@@ -976,6 +976,13 @@ the agent runs.
 The file tools' path checks are in [Layers](#layers). The writing tools (file_write, file_edit, file_copy, web_fetch
 save_to, archive_extract) refuse a write that would leave less than 1 GB
 free.
+
+`file_write` (overwrite and append) and `file_edit` check the resulting
+`config/location.json` before saving: valid JSON with an object at the
+root, an object for each present `current` or `home` entry, and usable
+coordinates wherever supplied. A refusal leaves the file unchanged.
+The same coordinate check warns in bootstrap and doctor for both entries,
+even without `current`; bootstrap still names only `current.city`.
 
 #### Memory limits
 

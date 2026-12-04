@@ -5,6 +5,7 @@ import fnmatch
 import hashlib
 import http.client
 import ipaddress
+import json
 import logging
 import lzma
 import os
@@ -33,7 +34,7 @@ from zoneinfo import ZoneInfo
 from faffmonkey import __version__
 from faffmonkey.config import DEFAULT_MAX_ATTACHMENT_MIB, Config, ConfigError, MemoryFileLimit, ModelConfig
 from faffmonkey.runtime.blocklist import check_blocklist
-from faffmonkey.runtime.bootstrap import strip_html_comments
+from faffmonkey.runtime.bootstrap import coordinate_problem, strip_html_comments
 from faffmonkey.runtime.ingest import ingest as ingest_content
 from faffmonkey.runtime.redaction import contains_secret
 from faffmonkey.runtime.retry import (
@@ -1282,6 +1283,10 @@ class ToolRegistry:
         if refused is not None:
             return refused
 
+        refused = self._check_location_content(call_id, resolved, content, append=mode == "append")
+        if refused is not None:
+            return refused
+
         content_bytes = len(content.encode("utf-8"))
         refused = self._check_disk_space(call_id, content_bytes)
         if refused is not None:
@@ -1306,6 +1311,42 @@ class ToolRegistry:
                 ),
             )
         return ToolResult(id=call_id, content=f"{verb} {self._wrap_output(path_str)} ({content_bytes} bytes)")
+
+    def _check_location_content(
+        self, call_id: str, resolved: Path, content: str, *, append: bool = False,
+    ) -> ToolResult | None:
+        relative = str(resolved.relative_to(self._workspace.resolve()))
+        if _path_parts(relative) != ("config", "location.json"):
+            return None
+        if append:
+            try:
+                original = resolved.read_bytes().decode("utf-8") if resolved.exists() else ""
+            except (OSError, UnicodeError) as error:
+                return ToolResult(id=call_id, content=f"read error: {error}", is_error=True)
+            content = original + content
+        try:
+            data = json.loads(content)
+        except json.JSONDecodeError as error:
+            return ToolResult(
+                id=call_id, content=f"Not saved: config/location.json is invalid JSON: {error}",
+                is_error=True,
+            )
+        if not isinstance(data, dict):
+            return ToolResult(
+                id=call_id, content="Not saved: config/location.json must hold a JSON object",
+                is_error=True,
+            )
+        for entry in ("current", "home"):
+            if entry not in data:
+                continue
+            loc = data[entry]
+            problem = coordinate_problem(loc) if isinstance(loc, dict) else "must be a JSON object"
+            if problem:
+                return ToolResult(
+                    id=call_id, content=f"Not saved: config/location.json {entry}: {problem}",
+                    is_error=True,
+                )
+        return None
 
     def _check_memory_limits(
         self, call_id: str, resolved: Path, content: str, *,
@@ -1865,6 +1906,10 @@ class ToolRegistry:
             new_content = new_content.replace("\n", "\r")
 
         refused = self._check_memory_limits(call_id, resolved, new_content, original=content)
+        if refused is not None:
+            return refused
+
+        refused = self._check_location_content(call_id, resolved, new_content)
         if refused is not None:
             return refused
 

@@ -13,7 +13,8 @@ so polling is never the constraint.
   enabled during the hours you want alerts. On-demand queries need no job.
 - Ask your agent: "Set up AQI monitoring for my location and chosen alert
   threshold; use cron-manager and reuse an existing sensor job if present."
-- Or configure the location, threshold and optional job yourself using HUMAN.md.
+- Or configure the location, threshold and optional job yourself using the
+  Setup and Sensor sections of HUMAN.md.
 
 ## Setup
 
@@ -24,7 +25,8 @@ so polling is never the constraint.
    AQICN_API_KEY=your-token
    ```
 
-3. Configure your location in `workspace/config/location.json`:
+3. Configure your location in `workspace/config/location.json`, core data
+   that location-aware skills read:
 
    ```json
    {

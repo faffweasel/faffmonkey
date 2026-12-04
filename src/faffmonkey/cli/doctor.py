@@ -517,7 +517,7 @@ def _check_jobs(workspace_dir: Path) -> str:
 
 
 def _check_location(workspace_dir: Path) -> str:
-    """Coordinates the weather and aqi skills would refuse."""
+    """Check location data for unusable coordinates."""
     path = workspace_dir / "config" / "location.json"
     if not path.exists():
         _print_check("Location", GREEN, "No location.json (optional)")
@@ -530,20 +530,24 @@ def _check_location(workspace_dir: Path) -> str:
     if not isinstance(data, dict):
         _print_check("Location", YELLOW, "location.json must hold a JSON object")
         return YELLOW
+    for entry in ("current", "home"):
+        loc = data.get(entry)
+        if isinstance(loc, dict):
+            problem = coordinate_problem(loc)
+            if problem:
+                city = loc.get("city") or "unnamed"
+                _print_check(
+                    "Location", YELLOW, f"{entry} ({city}): unusable coordinates: {problem}",
+                    f"Set the real lat/lng in workspace/config/location.json {entry}",
+                )
+                return YELLOW
     loc = data.get("current")
     if not isinstance(loc, dict):
         _print_check("Location", YELLOW, "location.json is missing a current object")
         return YELLOW
     city = loc.get("city") or "unnamed"
-    problem = coordinate_problem(loc)
-    if problem:
-        _print_check(
-            "Location", YELLOW, f"{city}: {problem}",
-            "Set the real lat/lng in workspace/config/location.json; the weather and aqi skills refuse these",
-        )
-        return YELLOW
     if loc.get("lat") is None:
-        _print_check("Location", GREEN, f"{city} (no coordinates; weather and aqi need them)")
+        _print_check("Location", GREEN, f"{city} (no coordinates)")
     else:
         _print_check("Location", GREEN, f"{city} ({loc['lat']}, {loc['lng']})")
     return GREEN

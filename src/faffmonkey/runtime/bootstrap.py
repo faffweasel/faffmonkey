@@ -362,7 +362,7 @@ def _load_carry_over(workspace: Path) -> str:
 
 
 def coordinate_problem(loc: dict) -> str:
-    """Why the weather and aqi skills will refuse a location's lat/lng, or "".
+    """Why a location's lat/lng are unusable, or "".
 
     Absent coordinates are fine: the timezone skills need only the city and
     zone. Present but unusable ones are not. 0,0 is a placeholder, not a
@@ -396,15 +396,18 @@ def _read_location(workspace: Path) -> str:
         data = json.loads(raw)
         if not isinstance(data, dict):
             return ""
+        for entry in ("current", "home"):
+            loc = data.get(entry)
+            if isinstance(loc, dict):
+                problem = coordinate_problem(loc)
+                if problem:
+                    logger.warning(
+                        "config/location.json %s: unusable coordinates: %s", entry, problem,
+                    )
         loc = data.get("current")
         if not isinstance(loc, dict):
             return ""
         city = loc.get("city", "")
-        problem = coordinate_problem(loc)
-        if problem:
-            logger.warning(
-                "config/location.json: %s; the weather and aqi skills refuse it", problem,
-            )
         return f"User's location: {city}" if city else ""
     except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
         logger.warning("failed to read %s: %s", loc_path, e)

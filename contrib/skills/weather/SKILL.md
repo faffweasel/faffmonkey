@@ -1,7 +1,7 @@
 ---
 name: weather
 description: Current weather and 5-day forecast via OpenWeatherMap. Reads location from config/location.json. Use for weather, forecast, will-it-rain, temperature, and what-to-wear questions. Its run action is the rain sensor for the heartbeat.
-metadata: '{"faffmonkey":{"requires":{"env":["OPENWEATHERMAP_API_KEY"]}}}'
+metadata: '{"faffmonkey":{"requires":{"bins":["python3"],"env":["OPENWEATHERMAP_API_KEY"]}}}'
 actions: weather, run
 ---
 
@@ -26,7 +26,7 @@ weather advice [city]      current + next two days together
 
 ## Location
 
-Without a city, every command reads `current` from `config/location.json`, or `home` when `current` is missing, and queries its `lat` and `lng` directly. It refuses `0, 0` and out-of-range values. Never write placeholders. If you do not know the coordinates, get them (`weather now <city>` geocodes the name and prints the point it used) or ask; leave the two fields out rather than guess.
+Without a city, every command reads core location data from `config/location.json`, using `current`, or `home` when `current` is missing, and queries its `lat` and `lng` directly. Never write placeholders. If you do not know the coordinates, get them (`weather now <city>` geocodes the name and prints the point it used) or ask; leave the two fields out rather than guess.
 
 Obtain real coordinates through geocoding or web search, then read and update `config/location.json`, preserving unrelated fields and entries. Save them as `lat` and `lng` on the entry for that place, then retry the query without a city.
 

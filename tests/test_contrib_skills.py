@@ -474,17 +474,6 @@ class TestAqi:
         )
         assert "No location configured" in result.stdout
 
-    @pytest.mark.parametrize("command", ["current", "multi"])
-    @pytest.mark.parametrize("lat,lng,problem", [(0, 0, "placeholder"), (91, 0, "out of range")])
-    def test_invalid_coordinates_refused(self, tmp_path, command, lat, lng, problem):
-        """Missing or invalid coordinates cannot select a real monitoring station."""
-        _write_location(tmp_path, lat, lng)
-        result = _run(
-            "aqi", "aqi.py", [command],
-            {"AQICN_API_KEY": "", "WORKSPACE": str(tmp_path)},
-        )
-        assert problem in result.stdout
-
     @pytest.mark.parametrize("pinned", [False, True])
     def test_current_displays_one_station(self, monkeypatch, tmp_path, capsys, pinned):
         """Current selects the pin or nearest station and reports its own reading."""
@@ -2045,37 +2034,6 @@ class TestWeather:
 
         assert result.returncode == 1
         assert result.stderr.strip() == "Error: no city given and no config/location.json configured"
-
-    # Reject placeholder coordinates before querying to avoid labelling
-    # readings from another location with the configured city's name.
-    def test_placeholder_coordinates_refused(self, tmp_path):
-        _write_location(tmp_path, 0, 0)
-        result = _run(
-            "weather", "weather.py", ["now"],
-            {"OPENWEATHERMAP_API_KEY": "x", "WORKSPACE": str(tmp_path)},
-        )
-        assert result.returncode == 1
-        assert "placeholder" in result.stderr
-        assert "Hanoi" in result.stderr
-
-    def test_swapped_coordinates_refused(self, tmp_path):
-        _write_location(tmp_path, 105.854, 21.028)
-        result = _run(
-            "weather", "weather.py", ["now"],
-            {"OPENWEATHERMAP_API_KEY": "x", "WORKSPACE": str(tmp_path)},
-        )
-        assert result.returncode == 1
-        assert "out of range" in result.stderr
-
-    def test_sensor_refuses_placeholder_and_writes_nothing(self, tmp_path):
-        _write_location(tmp_path, 0, 0)
-        result = _run(
-            "weather", "run.py", [],
-            {"OPENWEATHERMAP_API_KEY": "x", "WORKSPACE": str(tmp_path)},
-        )
-        assert result.returncode == 1
-        assert "placeholder" in result.stderr
-        assert not (tmp_path / "readings" / "weather.jsonl").exists()
 
     def test_current_output_names_the_point_owm_used(self, monkeypatch, tmp_path):
         w = self._import(monkeypatch, tmp_path)

@@ -36,8 +36,8 @@ if not WORKSPACE:
 SKILL_DATA = Path(os.environ.get(
     "SKILL_DATA", str(Path(WORKSPACE) / "skills-data" / "github-deps"),
 ))
-# Single-consumer config belongs in the skill's own data dir, as in
-# memory-search; config/ is for cross-skill files such as location.json.
+# Skill-specific config belongs in the skill's own data dir; config/ holds
+# core data that skills read, such as location.json.
 REPOS_FILE = SKILL_DATA / "repos.json"
 
 USER_AGENT = "faffmonkey"

@@ -47,19 +47,6 @@ def wind_direction(degrees) -> str:
         return "?"
 
 
-def coordinate_problem(lat: float, lng: float) -> str:
-    """Why these coordinates must not be queried, or "" if they may be.
-
-    0,0 is a placeholder, not a place: it is a real point in the Gulf of
-    Guinea and would be reported under the configured city's name.
-    """
-    if lat == 0 and lng == 0:
-        return "lat and lng are both 0, a placeholder, not a place"
-    if not -90 <= lat <= 90 or not -180 <= lng <= 180:
-        return f"lat {lat}, lng {lng} is out of range (lat -90..90, lng -180..180)"
-    return ""
-
-
 def _load_location():
     """Return (lat, lon, city), with None coordinates if a named place lacks them."""
     path = WORKSPACE / "config" / "location.json"
@@ -130,14 +117,6 @@ def resolve_target(city_arg: str | None):
         print(
             f"Error: config/location.json for {city}: coordinates are missing; "
             "set the real lat and lng (see HUMAN.md)",
-            file=sys.stderr,
-        )
-        sys.exit(1)
-    problem = coordinate_problem(lat, lng)
-    if problem:
-        print(
-            f"Error: config/location.json for {city}: {problem}; "
-            "set the real coordinates (see HUMAN.md)",
             file=sys.stderr,
         )
         sys.exit(1)

@@ -1887,6 +1887,81 @@ class TestCaseOnlyPathDifference:
 
 
 class TestProtectedFileWrite:
+    @pytest.mark.parametrize("operation,content,problems", [
+        ('overwrite', '{not json', ("json",)),
+        ('overwrite', '[]', ("object",)),
+        ('overwrite', '{"current": null}', ("current", "object")),
+        ('overwrite', '{"home": null}', ("home", "object")),
+        ('overwrite', '{"current": {"lat": 0, "lng": 0}}', ("placeholder",)),
+        ('overwrite', '{"current": {"city": "Hanoi"}, "home": {"lat": 0, "lng": 0}}', ("placeholder",)),
+        ('append', '{"home": {"lat": 0, "lng": 0}}', ("placeholder",)),
+        ('edit', '{"home": {"lat": 0, "lng": 0}}', ("placeholder",)),
+    ], ids=[
+        "invalid-json", "non-object-root", "non-object-current", "non-object-home",
+        "current-coordinates", "home-coordinates", "append", "edit",
+    ])
+    def test_bad_location_is_refused_without_changing_bytes(self, ws, operation, content, problems):
+        """Every write route validates the resulting location before saving any bytes."""
+        path = ws / "config" / "location.json"
+        path.parent.mkdir()
+        original = b' \r\n' if operation == "append" else b'{\r\n  "current": {"city": "Hanoi"}\r\n}\r\n'
+        path.write_bytes(original)
+        registry = _registry(ws, ALL_ALWAYS, wrap=False)
+        if operation == "edit":
+            result = _call(registry, "file_edit", path="config/location.json",
+                           edits=[{"old_text": original.decode(), "new_text": content}])
+        else:
+            result = _call(registry, "file_write", path="config/location.json", mode=operation, content=content)
+        assert result.is_error, result.content
+        message = result.content.lower().replace("config/location.json", "")
+        for problem in problems:
+            assert problem in message
+        assert path.read_bytes() == original
+
+    def test_bad_location_does_not_create_a_file(self, ws):
+        """A rejected first write leaves location.json absent."""
+        registry = _registry(ws, ALL_ALWAYS, wrap=False)
+        result = _call(registry, "file_write", path="config/location.json",
+                       content='{"home": {"lat": 0, "lng": 0}}')
+        assert result.is_error, result.content
+        assert "placeholder" in result.content.lower()
+        assert not (ws / "config" / "location.json").exists()
+
+    @pytest.mark.parametrize("operation,content", [
+        ('overwrite', '{}'),
+        ('overwrite', '{"current": {"city": "Hanoi"}, "home": {"city": "Lisbon"}}'),
+        ('overwrite', '{"current": {"lat": 21.028, "lng": 105.854}, "home": {"lat": 38.72, "lng": -9.14}}'),
+        ('append', '{}'),
+        ('edit', '{}'),
+    ], ids=["empty", "without-coordinates", "both-coordinates", "append", "edit"])
+    def test_usable_location_is_saved(self, ws, operation, content):
+        """Optional entries and coordinates remain optional on every write route."""
+        path = ws / "config" / "location.json"
+        path.parent.mkdir()
+        original = " \n" if operation == "append" else '{"current": {"city": "Paris"}}'
+        path.write_text(original)
+        registry = _registry(ws, ALL_ALWAYS, wrap=False)
+        if operation == "edit":
+            result = _call(registry, "file_edit", path="config/location.json",
+                           edits=[{"old_text": original, "new_text": content}])
+        else:
+            result = _call(registry, "file_write", path="config/location.json", mode=operation, content=content)
+        assert not result.is_error, result.content
+        expected = original + content if operation == "append" else content
+        assert path.read_bytes() == expected.encode()
+
+    @pytest.mark.parametrize("filename", ["location.json", "config/other.json", "other/config/location.json"])
+    def test_location_validation_does_not_restrict_other_files(self, ws, filename):
+        """Location schema checks apply only to the workspace's config/location.json."""
+        path = ws / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("original")
+        registry = _registry(ws, ALL_ALWAYS, wrap=False)
+        content = '{"home": {"lat": 0, "lng": 0}}'
+        result = _call(registry, "file_write", path=filename, content=content)
+        assert not result.is_error, result.content
+        assert path.read_bytes() == content.encode()
+
     def test_identity_files_are_writable(self, ws):
         reg = _registry(ws, {"file_write": "always"})
         for name in ("SOUL.md", "IDENTITY.md", "AGENTS.md", "USER.md", "HEARTBEAT.md"):
@@ -4111,6 +4186,18 @@ def test_file_write_receipt_counts_utf8_bytes(ws, mode, lint_warning):
 
 
 class TestFileWriteAppend:
+    def test_location_append_checks_the_combined_json(self, ws):
+        """A valid JSON fragment cannot be appended when it makes the whole file invalid."""
+        path = ws / "config" / "location.json"
+        path.parent.mkdir()
+        original = b'{"current": {"city": "Hanoi"}}\r\n'
+        path.write_bytes(original)
+        result = _call(_registry(ws, ALL_ALWAYS, wrap=False), "file_write",
+                       path="config/location.json", content='{}', mode="append")
+        assert result.is_error, result.content
+        assert "json" in result.content.lower().replace("config/location.json", "")
+        assert path.read_bytes() == original
+
     def test_append_adds_to_the_end_and_creates_when_missing(self, ws):
         registry = _registry(ws, _FILE_TOOLS, wrap=False)
         r = _call(registry, "file_write", path="notes.md", content="one\n", mode="append")

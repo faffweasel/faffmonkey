@@ -48,8 +48,8 @@ if not WORKSPACE:
 SKILL_DATA = Path(os.environ.get(
     "SKILL_DATA", str(Path(WORKSPACE) / "skills-data" / "digest-engine"),
 ))
-# Single-consumer config lives in the skill's own data dir; config/ is for
-# cross-skill files like location.json.
+# Skill-specific config lives in the skill's own data dir; config/ holds
+# core data that skills read, such as location.json.
 DIGESTS_FILE = SKILL_DATA / "digests.json"
 SEEN_DIR = SKILL_DATA / "seen"
 

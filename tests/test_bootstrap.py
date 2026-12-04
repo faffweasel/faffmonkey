@@ -457,20 +457,33 @@ class TestCoordinateProblem:
     def test_real_coordinates_pass(self):
         assert coordinate_problem({"lat": 21.028, "lng": 105.854}) == ""
 
-    def test_read_location_warns_but_still_names_the_city(self, tmp_path, caplog):
+    @pytest.mark.parametrize("entry", ["current", "home"])
+    def test_read_location_warns_but_still_names_the_city(self, tmp_path, caplog, entry):
+        """Problems in either entry warn without replacing the current city's prompt line."""
         config = tmp_path / "config"
         config.mkdir()
-        (config / "location.json").write_text(json.dumps(
-            {"current": {"city": "Hanoi", "lat": 0, "lng": 0}}
-        ))
+        data = {"current": {"city": "Hanoi"}, "home": {"city": "Lisbon"}}
+        data[entry].update({"lat": 0, "lng": 0})
+        (config / "location.json").write_text(json.dumps(data))
         with caplog.at_level(logging.WARNING, logger="faffmonkey.runtime.bootstrap"):
             assert _read_location(tmp_path) == "User's location: Hanoi"
+        assert "placeholder" in caplog.text
+
+    def test_read_location_warns_about_home_without_current(self, tmp_path, caplog):
+        """A fallback home's coordinates are checked even without a current city."""
+        config = tmp_path / "config"
+        config.mkdir()
+        (config / "location.json").write_text(json.dumps({"home": {"city": "Lisbon", "lat": 0, "lng": 0}}))
+        with caplog.at_level(logging.WARNING, logger="faffmonkey.runtime.bootstrap"):
+            _read_location(tmp_path)
         assert "placeholder" in caplog.text
 
     def test_read_location_is_quiet_without_coordinates(self, tmp_path, caplog):
         config = tmp_path / "config"
         config.mkdir()
-        (config / "location.json").write_text(json.dumps({"current": {"city": "Lisbon"}}))
+        (config / "location.json").write_text(json.dumps({
+            "current": {"city": "Lisbon"}, "home": {"city": "Hanoi"},
+        }))
         with caplog.at_level(logging.WARNING, logger="faffmonkey.runtime.bootstrap"):
             assert _read_location(tmp_path) == "User's location: Lisbon"
         assert caplog.text == ""
