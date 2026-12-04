@@ -13,10 +13,7 @@ MAX_LIMIT = 50
 
 
 def _display_tz() -> ZoneInfo:
-    try:
-        return ZoneInfo(os.environ.get("TZ") or "UTC")
-    except (KeyError, ValueError):
-        return ZoneInfo("UTC")
+    return ZoneInfo(os.environ.get("TZ") or "UTC")
 
 
 def _render(raw: str, tz: ZoneInfo) -> str:
