@@ -18,23 +18,9 @@ ALLOWED_RESOURCES = {"scripts", "references", "assets"}
 SKILL_TEMPLATE = """\
 ---
 name: {skill_name}
-# description checklist: front-load capability keywords, include "Use when...",
-# trigger-based not implementation-based, negative boundaries, under 1024 chars
 description: "TODO: describe what this skill does and when to use it"
 actions:
 ---
-
-[DELETE this block after choosing a structure for the sections below.
-
-Structural patterns (pick the one that fits, then fill in the five sections):
-
-1. Workflow-based (sequential processes): e.g. init -> configure -> validate -> deploy
-2. Task-based (independent operations): e.g. list, add, remove, search
-3. Reference/guidelines (standards, specs): e.g. brand colours, API schema, coding rules
-4. Capabilities-based (interrelated features): e.g. auth + sessions + tokens
-
-Most faffmonkey skills are task-based (one "What it does" entry per action).
-Patterns can mix. The five sections below are required.]
 
 ## When to use
 

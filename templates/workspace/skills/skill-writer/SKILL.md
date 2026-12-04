@@ -17,7 +17,7 @@ Every skill gets SKILL.md for runtime instructions and HUMAN.md for setup, API k
 
 ```
 skill-name/
-  SKILL.md          <- required: YAML frontmatter + Markdown body, agent-facing
+  SKILL.md          <- required: frontmatter + Markdown body, agent-facing
   HUMAN.md          <- human-facing: setup, configuration, maintenance
   scripts/          <- optional: executable code (Python)
   references/       <- optional: docs loaded on demand via file_read
@@ -28,12 +28,14 @@ Companion data directory (indexes, caches, queues): `workspace/skills-data/<name
 
 ### Frontmatter
 
+Use one `key: value` per line, not YAML. Keep `description` and `metadata` each on one line.
+
 | Field | Required | Notes |
 |---|---|---|
 | `name` | Yes | Lowercase kebab-case, max 64 chars. Must match directory name. |
-| `description` | Yes | 1-1024 chars. Appears in every system prompt (Tier 1). Must be good enough for the agent to decide whether to invoke. |
+| `description` | Yes | 1-1024 chars. Appears in every system prompt (Tier 1). Must be good enough for the agent to decide whether to invoke. Keep it short. |
 | `actions` | No | Comma-separated list of available script actions. Each must match a script filename in scripts/ exactly (`decay` runs `decay.py`; hyphens are not translated to underscores). |
-| `metadata` | No | Single-line JSON. Use `metadata: {"faffmonkey": {"requires": {"env": ["KEY"], "bins": ["ffmpeg"]}}}` for load-time gating. |
+| `metadata` | No | JSON. Use `metadata: {"faffmonkey": {"requires": {"env": ["KEY"], "bins": ["ffmpeg"]}}}` for load-time gating. |
 | `timeout` | No | Seconds the harness allows an action to run (default 600, capped at 600). Set a lower timeout when appropriate, leaving headroom above any subprocess timeout inside the script. |
 
 ### Body conventions
@@ -42,8 +44,14 @@ Cover **When to use**, **What it does**, **Arguments and flags**, **Examples**, 
 
 ### Script naming rules
 
-- A skill meant to run from a `session: "none"` cron job MUST name its entry script `run.py` (or `run`); that is the only script a none-session job executes.
+- A skill meant to run from a `session: "none"` cron job MUST name its entry script `run.py` (or `run`); that is the only script a none-session job executes. If `actions` lists actions, it must include `run` or the job's call is refused. `run` gets no arguments; read its settings from `SKILL_DATA`. In an announce job, print `NO_REPLY` when there is nothing to say: empty output becomes `(no output)` and is delivered to the user. A sensor's job uses `"deliver": {"mode": "none"}` instead.
 - Never name a script after a Python stdlib module (`calendar.py`, `email.py`): the script directory is sys.path[0] in its own subprocess, so the script shadows the stdlib module for itself.
+
+### Script environment
+
+`WORKSPACE` and `SKILL_DATA` are set to the workspace and the skill's data directory. The working directory is the workspace. `TZ` is the configured timezone. stdout goes back to the model; a nonzero exit is an error.
+
+To attach a file, use `print(f"{os.environ['MEDIA_PREFIX']} {path}")`. The file must exist inside the workspace and fit the configured `max_attachment_mib` size cap.
 
 ### When to use scripts/ vs references/ vs assets/
 
@@ -72,14 +80,11 @@ Only `text` is required. `kind` is `alert` (a line was crossed), `occasion` (som
 
 ## Description-writing checklist
 
-The description is the primary trigger mechanism. The agent sees it in every system prompt and decides whether to invoke based on it alone.
-
 1. **Front-load capability keywords.** "Schedule, list, and manage recurring tasks" not "A tool for managing tasks."
 2. **Include both what and when.** "Use when the user says 'every morning', 'remind me', 'check daily'."
 3. **Trigger-based, not implementation-based.** Describe what the user says, not how the code works.
 4. **Respect creation approval.** A repeated task can justify proposing a skill. Create it only when the user requests it or approves the proposal.
 5. **Negative boundaries.** "Do NOT use for running jobs manually. Use `faff cron run` for that."
-6. **Under 1024 characters.** The bootstrap loads every skill's description. Keep them tight.
 
 ## Process
 
@@ -91,22 +96,21 @@ Creates the directory structure, SKILL.md and HUMAN.md templates, and the skills
 init_skill my-new-skill
 init_skill my-api-helper --resources scripts,references
 init_skill my-tool --resources scripts --examples
-init_skill test-skill --path /tmp/test-skills
 ```
 
-Default output: `workspace/skills/<name>/`. Override with `--path` for testing. Name is normalized to kebab-case.
+Default output: `workspace/skills/<name>/`. Name is normalized to kebab-case.
 
 After init, fill in all TODO sections in both SKILL.md and HUMAN.md, update the description, and set the actions field.
 
 ### 2. quick_validate.py: check
 
-Validates frontmatter format, allowed fields, name conventions, and description quality.
+Checks the frontmatter only; an untouched scaffold passes. Run each action before telling the user the skill works.
 
 ```
 quick_validate my-new-skill
 ```
 
-Checks: name is kebab-case without consecutive hyphens (max 64 chars), description under 1024 chars with no angle brackets, no unexpected frontmatter keys, and warns if description lacks trigger language ("Use when..." or "Use for...").
+Checks: name is kebab-case without consecutive hyphens (max 64 chars), description under 1024 chars with no angle brackets, no unexpected frontmatter keys, indented frontmatter lines are refused, and warns if description lacks trigger language ("Use when..." or "Use for...").
 
 ## Skill extraction from issues
 
@@ -127,5 +131,3 @@ When two skills have overlapping triggers (e.g. cron-manager and a reminders ski
 
 - In descriptions: "Use reminders for simple one-shot or recurring reminders, including requests with specific times. Use cron-manager for scheduled agent tasks involving prompts, tools, model selection or delivery configuration."
 - In "When to use" sections: explicit contrast blocks explaining when to choose one over the other.
-
-Document the overlap. Silent collisions waste context on double-loading and confuse the agent.

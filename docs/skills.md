@@ -119,9 +119,9 @@ and `HUMAN.md`. After editing, check the frontmatter:
 
 It checks the name (kebab-case, no consecutive hyphens, at most 64
 characters), the description (at most 1024 characters, no angle
-brackets) and that no unexpected keys are present, and warns when a
-description lacks trigger language. It does not check that the skill
-works: the untouched scaffold passes.
+brackets), refuses unexpected keys and indented frontmatter lines, and
+warns when a description lacks trigger language. It does not check that
+the skill works: the untouched scaffold passes.
 
 ### Manually
 

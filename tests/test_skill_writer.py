@@ -22,9 +22,8 @@ def _run_init(workspace: Path, args: list[str]) -> subprocess.CompletedProcess[s
 
 
 def _run_validate(target: str | Path, workspace: Path) -> subprocess.CompletedProcess[str]:
-    # No site packages or inherited PYTHONPATH can supply optional PyYAML.
     return subprocess.run(
-        [sys.executable, "-S", str(SCRIPTS_DIR / "quick_validate.py"), str(target)],
+        [sys.executable, str(SCRIPTS_DIR / "quick_validate.py"), str(target)],
         capture_output=True, text=True,
         env={"WORKSPACE": str(workspace), "PYTHONDONTWRITEBYTECODE": "1"},
     )
@@ -126,11 +125,12 @@ class TestValidateSkill:
         "---\r\nname: good-skill\r\ndescription: Use when testing\r\n---\r\nbody\r\n",
         "---\nname: good-skill\ndescription: Use when testing metadata\nactions: run, check\n"
         'metadata: {"faffmonkey": {"requires": {"env": ["API_KEY"]}}}\ntimeout: 120\n---\n',
-        "---\nname: good-skill\ndescription: Use for testing multiline\nmetadata:\n"
-        '  {"faffmonkey": {}}\n---\n# Skill\n',
+        "---\nname: good-skill\ndescription: Use when testing.\n---\nbody\n  indented body\n",
         "---\nname: good-skill\ndescription: Use for checking weather\n---\n",
         f"---\nname: good-skill\ndescription: Use when {'x' * 1015}\n---\n",
-    ], ids=["plain", "crlf", "optional-fields", "multiline-fallback", "use-for", "maximum-description"])
+        "---\nname: good-skill\n   \n\t\ndescription: Use when testing.\n---\n",
+    ], ids=["plain", "crlf", "optional-fields", "indented-body", "use-for", "maximum-description",
+            "whitespace-only-line"])
     def test_accepts_supported_documents_without_warnings(self, tmp_path, content):
         skill_dir = tmp_path / "good-skill"
         skill_dir.mkdir()
@@ -157,15 +157,21 @@ class TestValidateSkill:
         ("---\ndescription: Use when testing\n---\n", "Missing 'name' in frontmatter"),
         ("---\nname: missing-description\n---\n", "Missing 'description' in frontmatter"),
         (f"---\nname: {'a' * 65}\ndescription: Use when testing\n---\n", "Name too long (65 chars, max 64)"),
+        ("---\nname: good-skill\ndescription: Use for testing multiline\nmetadata:\n"
+         '  {"faffmonkey": {}}\n---\n# Skill\n', "one line"),
+        ("---\nname: good-skill\ndescription: Use when testing requirements\nmetadata:\n"
+         '\t{"faffmonkey": {"requires": {"env": ["API_KEY"]}}}\n---\n', "one line"),
+        ("---\nname: good-skill\ndescription: |\n  Use when testing block descriptions.\n---\n", "one line"),
     ], ids=["no-frontmatter", "unclosed-frontmatter", "unknown-property", "uppercase-name", "consecutive-hyphens",
-            "overlong-description", "angle-brackets", "missing-name", "missing-description", "overlong-name"])
+            "overlong-description", "angle-brackets", "missing-name", "missing-description", "overlong-name",
+            "multiline-fallback", "tab-indented-metadata", "block-description"])
     def test_rejects_invalid_documents_without_editing_them(self, tmp_path, content, error):
         path = tmp_path / "SKILL.md"
         path.write_bytes(content.encode())
         result = _run_validate(tmp_path, tmp_path)
-        assert result.returncode != 0
-        assert error in result.stdout
         assert path.read_bytes() == content.encode()
+        assert result.returncode != 0, result.stdout + result.stderr
+        assert error in result.stdout
 
     def test_warns_missing_trigger_language(self, tmp_path):
         skill_dir = tmp_path / "no-trigger"
