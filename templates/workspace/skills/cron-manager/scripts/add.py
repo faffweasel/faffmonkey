@@ -87,6 +87,13 @@ def _validate_job(job: dict) -> str | None:
     if has_schedule and has_at:
         return "cannot have both 'schedule' and 'at'"
 
+    catch_up = job.get("catch_up_minutes")
+    if catch_up is not None:
+        if type(catch_up) is not int or not 1 <= catch_up <= 1440:
+            return "catch_up_minutes must be an integer from 1 to 1440"
+        if not has_schedule or has_at or job.get("context") == "heartbeat":
+            return "catch_up_minutes requires a scheduled non-heartbeat job"
+
     if has_schedule:
         error = _validate_cron_expression(job["schedule"])
         if error:

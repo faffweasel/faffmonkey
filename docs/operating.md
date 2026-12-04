@@ -194,6 +194,7 @@ without a restart.
 | `deliver` | no | `{"mode": "announce", "channel": "telegram"}`, or `"channel": "last"` for the channel you last sent a direct message on, or `{"mode": "none"}` |
 | `enabled` | no | `true` by default |
 | `on_failure` | no | `alert_after` and `remind_every_hours` for this job ([on_failure](configuration.md#on_failure)); a key left out takes the agent default |
+| `catch_up_minutes` | no | Integer 1–1440, never a boolean or string; scheduled non-heartbeat jobs only. Omitted or `null` means no window. |
 | `context` | no | `"heartbeat"` for the heartbeat job |
 
 `faff init` creates three jobs, the day's skeleton:
@@ -230,15 +231,25 @@ Behaviour worth knowing:
   scheduled job does not run while its message waits, and a fire that
   comes due meanwhile is skipped. The heartbeat writes a fresh message
   instead. The message is kept only in memory: after a restart a
-  one-shot runs again, and a scheduled job at its next fire. Editing
+  one-shot runs again, and a scheduled job at its next fire or inside
+  its catch-up window. Editing
   the job drops the kept message, and the edited job runs when it is
   next due.
+- With `catch_up_minutes`, retries use the same backoff until the window
+  closes, measured from the scheduled fire. Failure and missed-run alerts
+  are held until then; an exhausted window counts as one failed run.
+  The owed fire and last error survive restart, including a close while
+  down. Restart inside the window runs once, not once per missed fire.
+  `faff init` gives `morning` a 120-minute window. It is not a default
+  for every job because each retry is a model call; the agent adds it
+  when you say a job must not be missed, and offers it when a job's
+  failure alert reaches it.
 - Failure alerts, reminders and recovery messages follow
   [on_failure](configuration.md#on_failure). They, missed scheduled
-  fires beyond eleven minutes, and rejected jobs reach you through the
-  heartbeat on its next tick.
-- A restart replays at most the last eleven minutes of missed
-  scheduled fires. A one-shot whose time passed while `faff run` was
+  fires beyond their window (eleven minutes by default), and rejected
+  jobs reach you through the heartbeat on its next tick.
+- Without `catch_up_minutes`, a restart replays at most the last eleven
+  minutes of missed scheduled fires. A one-shot whose time passed while `faff run` was
   down runs on the first tick after the restart.
 - `faff cron run` runs the job and prints the result; it says which
   channel the scheduler would have delivered to and sends nothing.

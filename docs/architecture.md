@@ -650,13 +650,24 @@ none is tied to one channel. `faff cron run` has no channels: it prints
 the output and says where the scheduler would deliver it.
 
 **Failures.** Backoff runs from 30 seconds to 60 minutes and resets on
-success. A tick looks back eleven minutes for a fire it owes, which
-covers a late tick and a brief restart without replaying a morning's
+success. By default a tick looks back eleven minutes for a fire it owes,
+covering a late tick and a brief restart without replaying a morning's
 jobs after a long outage. Last fires and backoff persist in
 `state/cron-state.json`, so a restart neither re-runs a job nor clears
 an hour of backoff against a dead provider. Run logs are JSONL in
 `state/logs/cron/`, stored in UTC and shown in the configured timezone,
 kept 14 days and 2,000 lines per job.
+
+`catch_up_minutes` overrides the look-back for scheduled non-heartbeat jobs:
+an integer 1–1440, never a boolean or string; omitted or `null` opts out.
+Failures retry on backoff until that many minutes after the scheduled fire.
+The owed fire and latest error persist in `cron-state.json`; expiry is checked
+before backoff. Failure alerts wait until close, counting one failed run
+per exhausted window. Closing leaves the last fire at the scheduled time,
+so a fire due at the close still runs, and a kept message is still resent.
+Restart inside the window runs one owed fire, rather than replaying every
+missed fire. Retries cost model calls, so no job gets a window unless it
+sets one.
 
 A one-shot is deleted once it has run and been delivered. A failed
 model or skill run never deletes it, since a reminder destroyed by one
@@ -666,7 +677,8 @@ after the backoff sends only the parts that did not arrive, without
 running the model again. A scheduled job does not run while its message
 waits, and a fire that comes due meanwhile is skipped. The heartbeat
 keeps its triggers instead (below). A restart loses the message: a
-one-shot runs again, a scheduled job at its next fire. Editing a job
+one-shot runs again, a scheduled job at its next fire or inside its catch-up
+window. Editing a job
 after its run started drops a kept message, and a one-shot edited so is
 not deleted by that run; the edited job runs when it is next due. A
 delivery channel that is not configured or not loaded is a
@@ -752,7 +764,8 @@ rollover included, as [`on_failure`](configuration.md#on_failure) sets.
   `remind_every_hours`; success after an alert raises
   `<job> working again after <count> failed runs`. Preflight failures
   count as failures; other skipped runs do not.
-- A scheduled fire missed beyond the eleven-minute window alerts once
+- A scheduled fire missed at the close of its `catch_up_minutes` window
+  (beyond eleven minutes without it) alerts once
   per expected time, for a job that has fired before and is not
   failing. One-shots and the heartbeat are excluded, since an outage
   already alerts.

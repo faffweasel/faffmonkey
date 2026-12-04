@@ -78,7 +78,20 @@ args: ["status"]
 | `model` | No | `routing.cron_default` | Any model slot configured in `state/config.json`, commonly `main` or `cheap`. Slots are user-defined, so this is not a fixed list. Ignored for `none`. |
 | `deliver` | No | `{"mode": "announce"}` | See delivery modes below. |
 | `on_failure` | No | Agent default | Object with `alert_after` and/or `remind_every_hours`, non-negative integers, never booleans. Each missing key inherits top-level `on_failure` in `state/config.json`, defaulting to `1` and `24`. |
+| `catch_up_minutes` | No | (none) | Integer 1–1440, never a boolean or string. Scheduled non-heartbeat jobs only. Omit or set `null` for no window; a null update removes the key. |
 | `enabled` | No | `true` | Set `false` to disable without deleting. |
+
+With `catch_up_minutes`, failed runs retry on backoff until the window closes,
+measured from the scheduled fire. Failure and missed-run alerts wait until
+then; one exhausted window counts as one failure for `on_failure`. The owed
+fire and last error survive restarts. A transient send failure resends kept
+text without rerunning the model, after the window closes too. A missing
+channel is a permanent delivery error. Without the field, behaviour is
+unchanged.
+
+Every retry costs a model call, so the field is not a default. Add it when
+the user says a job must not be missed, and to a repeating reminder job.
+When a job's failure alert reaches you, offer to add it.
 
 **Session modes:**
 

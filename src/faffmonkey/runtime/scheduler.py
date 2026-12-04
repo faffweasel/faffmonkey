@@ -96,6 +96,7 @@ class CronJob:
     deliver_channel: str | None = None
     enabled: bool = True
     on_failure: OnFailureConfig = field(default_factory=OnFailureConfig)
+    catch_up_minutes: int | None = None
 
 
 @dataclass
@@ -103,6 +104,12 @@ class _FailureStreak:
     count: int
     first_failure: datetime
     last_alert: datetime | None = None
+
+
+@dataclass
+class _CatchUp:
+    error: str
+    retry: bool = True
 
 
 @dataclass
@@ -235,6 +242,12 @@ def load_jobs(
                     datetime.strptime(at, "%Y-%m-%d %H:%M")
                 except ValueError as e:
                     raise ValueError(f"invalid at {at!r}") from e
+            catch_up = entry.get("catch_up_minutes")
+            if catch_up is not None:
+                if type(catch_up) is not int or not 1 <= catch_up <= 1440:
+                    raise ValueError("catch_up_minutes must be an integer from 1 to 1440")
+                if schedule is None or at is not None or entry.get("context") == "heartbeat":
+                    raise ValueError("catch_up_minutes requires a scheduled non-heartbeat job")
             enabled = entry.get("enabled", True)
             # "false" is truthy, and LLM-written JSON produces it.
             if not isinstance(enabled, bool):
@@ -258,6 +271,7 @@ def load_jobs(
                 deliver_channel=deliver_channel,
                 enabled=enabled,
                 on_failure=parse_on_failure(entry.get("on_failure", {}), on_failure),
+                catch_up_minutes=catch_up,
             ))
         except (KeyError, TypeError, AttributeError, ValueError, ConfigError) as e:
             reason = f"{name}: {e}"
@@ -606,6 +620,7 @@ def due_fire_time(
     now: datetime,
     tz: ZoneInfo,
     last_fire: datetime | None,
+    window: timedelta = CATCHUP_WINDOW,
 ) -> datetime | None:
     """The UTC minute this job owes a run for, or None.
 
@@ -616,11 +631,11 @@ def due_fire_time(
     a gap and matched anyway, so a reminder inside the lost hour still runs
     at the first real instant after it.
 
-    A matched minute remains due within the eleven-minute catch-up window
+    A matched minute remains due within the catch-up window (eleven minutes by default)
     so a tick that runs late or a brief restart still runs the owed fire.
     """
     now_minute = now.astimezone(timezone.utc).replace(second=0, microsecond=0)
-    earliest = now_minute - CATCHUP_WINDOW
+    earliest = now_minute - window
     if last_fire is not None:
         last_minute = last_fire.astimezone(timezone.utc).replace(second=0, microsecond=0)
         earliest = max(earliest, last_minute + timedelta(minutes=1))
@@ -1466,6 +1481,7 @@ class Scheduler:
     _pending_deliveries: dict[str, _PendingDelivery] = field(default_factory=dict)
     _failure_streaks: dict[str, _FailureStreak] = field(default_factory=dict)
     _last_fire: dict[str, datetime] = field(default_factory=dict)
+    _catch_up: dict[str, _CatchUp] = field(default_factory=dict)
     _missed_fire: dict[str, datetime] = field(default_factory=dict)
     # None suspends missed-fire tracking; a timestamp starts a new enabled period.
     _missed_fire_since: dict[str, datetime | None] = field(default_factory=dict)
@@ -1547,6 +1563,8 @@ class Scheduler:
             last = parse_timestamp(str(entry.get("last_fire", "")), timezone.utc)
             if last is not None:
                 self._last_fire[job_id] = last
+                if isinstance(entry.get("catch_up_error"), str):
+                    self._catch_up[job_id] = _CatchUp(entry["catch_up_error"], entry.get("catch_up_retry") is not False)
             missed = parse_timestamp(str(entry.get("missed_fire", "")), timezone.utc)
             if missed is not None:
                 self._missed_fire[job_id] = missed
@@ -1601,6 +1619,8 @@ class Scheduler:
             jobs.setdefault(job_id, {})["missed_fire"] = (
                 missed.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
             )
+        for job_id, owed in self._catch_up.items():
+            jobs.setdefault(job_id, {}).update(catch_up_error=owed.error, catch_up_retry=owed.retry)
         for job_id, since in self._missed_fire_since.items():
             jobs.setdefault(job_id, {})["missed_fire_since"] = (
                 since.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -2005,6 +2025,7 @@ class Scheduler:
 
     def _check_missed_fire(
         self, job_id: str, schedule: str, fields: dict[str, set[int]], now: datetime,
+        catch_up_minutes: int | None = None,
     ) -> None:
         last = self._last_fire.get(job_id)
         if last is None or self._get_backoff(job_id).failure_count != 0:
@@ -2019,8 +2040,12 @@ class Scheduler:
                 at = None
             expected = _ExpectedFire(schedule, since, at)
             self._expected_fire[job_id] = expected
-        cutoff = now.astimezone(timezone.utc) - CATCHUP_WINDOW
-        if expected.at is None or expected.at >= cutoff or self._missed_fire.get(job_id) == expected.at:
+        cutoff = now.astimezone(timezone.utc) - (
+            timedelta(minutes=catch_up_minutes) if catch_up_minutes is not None else CATCHUP_WINDOW
+        )
+        if (expected.at is None or expected.at > cutoff
+                or (catch_up_minutes is None and expected.at == cutoff)
+                or self._missed_fire.get(job_id) == expected.at):
             return
         local = expected.at.astimezone(self.config.timezone).strftime("%Y-%m-%d %H:%M")
         write_trigger(
@@ -2068,7 +2093,15 @@ class Scheduler:
 
             backoff = self._get_backoff(job.id)
             pending = job.id in self._pending_deliveries
-            if pending and job.schedule is not None:
+            window = timedelta(minutes=job.catch_up_minutes) if job.catch_up_minutes else CATCHUP_WINDOW
+            retrying = job.catch_up_minutes is not None and job.id in self._catch_up
+            if retrying and now.astimezone(timezone.utc) >= self._last_fire[job.id] + window:
+                run = RunLog(utc_now_iso(), job.id, "error", error=self._catch_up.pop(job.id).error)
+                self._check_failed_run(run, job.on_failure, now)
+                continue
+            if retrying and not self._catch_up[job.id].retry:
+                continue
+            if pending and job.schedule is not None and not retrying:
                 # Fires passed while a message waits must not become catch-up
                 # runs or missed-run alerts once delivery recovers.
                 self._last_fire[job.id] = now.astimezone(timezone.utc)
@@ -2080,22 +2113,34 @@ class Scheduler:
                 fire_time = next_one_shot_time(job.at, self.config.timezone)
                 if now < fire_time:
                     continue
-            elif job.schedule is not None and not pending:
+            elif job.schedule is not None and not pending and not retrying:
                 fields = parse_cron(job.schedule)
                 if job.context != "heartbeat":
-                    self._check_missed_fire(job.id, job.schedule, fields, now)
+                    self._check_missed_fire(job.id, job.schedule, fields, now, job.catch_up_minutes)
                 due = due_fire_time(
                     fields, now, self.config.timezone,
                     self._last_fire.get(job.id),
+                    window,
                 )
-                if due is None:
+                if due is None or (job.catch_up_minutes is not None and due + window <= now.astimezone(timezone.utc)):
                     continue
                 self._last_fire[job.id] = due
+                if job.catch_up_minutes is not None:
+                    self._catch_up[job.id] = _CatchUp("run interrupted")
                 self._save_state()
-            elif not pending:
+            elif not pending and not retrying:
                 continue
             run = self.run_job(job)
-            self._check_failed_run(run, job.on_failure, now)
+            if job.catch_up_minutes is not None and run.status != "success":
+                self._catch_up[job.id] = _CatchUp(
+                    run.error or "run failed", run.output is None or job.id in self._pending_deliveries,
+                )
+                self._save_state()
+            else:
+                if self._catch_up.pop(job.id, None) is not None:
+                    self._last_fire[job.id] = now.astimezone(timezone.utc)
+                self._check_failed_run(run, job.on_failure, now)
+                self._save_state()
             results.append(run)
 
         if not self._stop_event.is_set() and not self._get_backoff("rollover").is_backed_off():

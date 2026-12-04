@@ -96,6 +96,9 @@ class TestInit:
         jobs = load_jobs(project_dir / "workspace")
         assert [job.id for job in jobs] == ["heartbeat", "morning", "preconscious-decay"]
         assert jobs[0].schedule == "*/5 9-21 * * *"
+        saved_jobs = json.loads((project_dir / "workspace/config/jobs.json").read_text())
+        morning, = [job for job in saved_jobs if job["id"] == "morning"]
+        assert morning.get("catch_up_minutes") == 120
         assert not (project_dir / "workspace/jobs.json").exists()
         assert (project_dir / "requirements.extra.txt").read_bytes() == b""
         assert json.loads((project_dir / "extensions/.origin.json").read_text()) == {}

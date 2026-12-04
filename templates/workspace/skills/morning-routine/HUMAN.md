@@ -21,12 +21,17 @@ read data files. Example `workspace/config/jobs.json` entry:
 {
   "id": "morning",
   "schedule": "5 7 * * *",
+  "catch_up_minutes": 120,
   "prompt": "Invoke the morning-routine skill and follow its procedure.",
   "session": "agent",
   "model": "cheap",
   "deliver": {"mode": "announce", "channel": "last"}
 }
 ```
+
+`faff init` uses this two-hour window: failed runs retry on backoff until
+09:05, holding failure alerts until the window closes. `catch_up_minutes`
+accepts integers 1–1440; omit it or use `null` to disable the window.
 
 Schedule data-collection jobs a few minutes earlier so their output is
 ready when the routine runs, e.g. a `session: "none"` job on a skill

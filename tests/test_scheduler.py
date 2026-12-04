@@ -3655,7 +3655,8 @@ class TestDeliveryFailureIsContained:
         finally:
             store.close()
 
-    def test_undelivered_repeating_job_resends_without_running_again(self, tmp_path):
+    @pytest.mark.parametrize("catch_up", [{}, {"catch_up_minutes": 120}], ids=["default", "catch-up"])
+    def test_undelivered_repeating_job_resends_without_running_again(self, tmp_path, catch_up):
         """A repeating job resends kept text without rerunning or alerting for skipped fires."""
         workspace = tmp_path / "workspace"
         (workspace / "config").mkdir(parents=True)
@@ -3663,6 +3664,7 @@ class TestDeliveryFailureIsContained:
             "id": "digest", "schedule": "0,5 * * * *", "prompt": "Check",
             "session": "isolated", "deliver": {"mode": "announce", "channel": "telegram"},
             "on_failure": {"alert_after": 0},
+            **catch_up,
         }
         jobs_path = workspace / "config" / "jobs.json"
         jobs_path.write_text(json.dumps([job]))
@@ -4936,6 +4938,349 @@ class TestJobHealth:
 
     def _tray(self, scheduler):
         return scheduler.workspace / "triggers"
+
+    @pytest.mark.parametrize("value", [True, "30", 0, 1441],
+                             ids=["true", "string", "zero", "over-limit"])
+    def test_catch_up_invalid_values_reject_only_that_job(self, tmp_path, value):
+        """Persisted catch-up windows must be integers from one minute to one day."""
+        scheduler = self._make(tmp_path, [
+            self._job("bad", catch_up_minutes=value), self._job("good"),
+        ])
+        reasons = []
+        assert [job.id for job in load_jobs(scheduler.workspace, reasons)] == ["good"]
+        assert len(reasons) == 1
+        assert "bad" in reasons[0] and "catch_up_minutes" in reasons[0]
+
+    @pytest.mark.parametrize("timing", [
+        {"at": "2026-10-20 07:05", "schedule": None},
+        {"schedule": "*/5 * * * *", "context": "heartbeat"},
+    ], ids=["one-shot", "heartbeat"])
+    def test_catch_up_rejects_jobs_with_their_own_retry_schedule(self, tmp_path, timing):
+        """One-shots and heartbeat jobs cannot opt into a second retry mechanism."""
+        scheduler = self._make(tmp_path, [
+            self._job("bad", catch_up_minutes=30, **timing), self._job("good"),
+        ])
+        reasons = []
+        assert [job.id for job in load_jobs(scheduler.workspace, reasons)] == ["good"]
+        assert len(reasons) == 1
+        assert "bad" in reasons[0] and "catch_up_minutes" in reasons[0]
+
+    @pytest.mark.parametrize("preflight_passes, responses, first_calls", [
+        (False, [], 0),
+        (True, [RuntimeError("provider down")], 1),
+    ], ids=["preflight", "exception"])
+    def test_catch_up_retries_after_backoff_and_stops_on_success(
+        self, tmp_path, preflight, preflight_passes, responses, first_calls,
+    ):
+        """A failed fire retries after backoff, then delivers once and stays settled."""
+        scheduler = self._make(tmp_path, [self._job(
+            catch_up_minutes=120, deliver={"mode": "announce", "channel": "telegram"},
+        )])
+        provider = FauxProvider([*responses, faux_response(text="briefing")])
+        scheduler.resolve_provider = lambda _: provider
+        channel = FakeChannel()
+        scheduler.channels["telegram"] = channel
+        flag = self._tray(scheduler) / "job-daily.json"
+        now = self._time(minute=5)
+        preflight.return_value = preflight_passes
+        with patch("faffmonkey.runtime.scheduler.time.monotonic", return_value=1000) as clock:
+            scheduler.tick(now)
+            assert len(provider.calls) == first_calls
+            assert channel.sent_text == []
+            preflight.return_value = True
+            clock.return_value = 1029
+            scheduler.tick(now + timedelta(seconds=29))
+            assert len(provider.calls) == first_calls
+            assert channel.sent_text == []
+            clock.return_value = 1030
+            scheduler.tick(now + timedelta(seconds=30))
+            assert len(provider.calls) == first_calls + 1
+            assert channel.sent_text == ["briefing"]
+            assert not flag.exists()
+            for seconds in (31, 3600, 7200):
+                clock.return_value = 1000 + seconds
+                scheduler.tick(now + timedelta(seconds=seconds))
+                assert len(provider.calls) == first_calls + 1
+                assert channel.sent_text == ["briefing"]
+                assert not flag.exists()
+
+    def test_catch_up_close_alert_survives_restart_and_active_backoff(self, tmp_path, preflight):
+        """A closed window alerts once after restart, even before backoff expires."""
+        restart_seconds = 90
+        scheduler = self._make(tmp_path, [self._job(catch_up_minutes=1)])
+        provider = FauxProvider([])
+        scheduler.resolve_provider = lambda _: provider
+        flag = self._tray(scheduler) / "job-daily.json"
+        now = self._time(minute=5)
+        preflight.return_value = False
+        with (
+            patch("faffmonkey.runtime.scheduler.time.monotonic", return_value=1000) as monotonic,
+            patch("faffmonkey.runtime.scheduler.datetime", wraps=datetime) as wall,
+        ):
+            wall.now.return_value = now
+            scheduler.tick(now)
+            flag.unlink(missing_ok=True)
+            wall.now.return_value = now + timedelta(seconds=30)
+            monotonic.return_value = 1030
+            scheduler.tick(wall.now.return_value)
+            flag.unlink(missing_ok=True)
+            wall.now.return_value = now + timedelta(seconds=restart_seconds)
+            monotonic.return_value = 1000 + restart_seconds
+            restarted = Scheduler(
+                scheduler.config, scheduler.workspace, scheduler.state_dir,
+                scheduler.resolve_provider, {},
+            )
+            restarted.prepare()
+            close_seconds = max(60, restart_seconds)
+            wall.now.return_value = now + timedelta(seconds=close_seconds)
+            monotonic.return_value = 1000 + close_seconds
+            restarted.tick(wall.now.return_value)
+            assert flag.exists()
+            payload = json.loads(flag.read_text())
+            assert payload["source"] == "cron" and payload["kind"] == "alert"
+            assert payload["text"] == "daily failed: preflight failed"
+            assert provider.calls == []
+            flag.unlink()
+            for seconds in (close_seconds + 30, 180):
+                wall.now.return_value = now + timedelta(seconds=seconds)
+                monotonic.return_value = 1000 + seconds
+                restarted.tick(wall.now.return_value)
+                assert not flag.exists()
+                assert provider.calls == []
+
+    def test_catch_up_close_reports_last_error_and_never_retries_at_deadline(self, tmp_path):
+        """The deadline closes a failed fire with its latest error and no extra model call."""
+        scheduler = self._make(tmp_path, [self._job(catch_up_minutes=1)])
+        provider = FauxProvider([RuntimeError("first error"), RuntimeError("last error")])
+        scheduler.resolve_provider = lambda _: provider
+        flag = self._tray(scheduler) / "job-daily.json"
+        now = self._time(minute=5)
+        with patch("faffmonkey.runtime.scheduler.time.monotonic", return_value=1000) as clock:
+            scheduler.tick(now)
+            flag.unlink(missing_ok=True)
+            clock.return_value = 1030
+            scheduler.tick(now + timedelta(seconds=30))
+            flag.unlink(missing_ok=True)
+            clock.return_value = 1060
+            scheduler.tick(now + timedelta(minutes=1))
+            assert flag.exists()
+            assert json.loads(flag.read_text())["text"] == "daily failed: last error"
+            assert len(provider.calls) == 2
+            flag.unlink()
+            clock.return_value = 1090
+            scheduler.tick(now + timedelta(seconds=90))
+            assert len(provider.calls) == 2
+            assert not flag.exists()
+
+    def test_catch_up_late_first_attempt_keeps_the_scheduled_deadline(self, tmp_path):
+        """A late first attempt cannot extend the window past its scheduled deadline."""
+        scheduler = self._make(tmp_path, [self._job(catch_up_minutes=1)])
+        provider = FauxProvider([RuntimeError("late failure")])
+        scheduler.resolve_provider = lambda _: provider
+        flag = self._tray(scheduler) / "job-daily.json"
+        scheduled = self._time(minute=5)
+        with patch("faffmonkey.runtime.scheduler.time.monotonic", return_value=1045) as clock:
+            scheduler.tick(scheduled + timedelta(seconds=45))
+            assert len(provider.calls) == 1
+            flag.unlink(missing_ok=True)
+            clock.return_value = 1059
+            scheduler.tick(scheduled + timedelta(seconds=59))
+            assert len(provider.calls) == 1
+            assert not flag.exists()
+            clock.return_value = 1060
+            scheduler.tick(scheduled + timedelta(minutes=1))
+            assert flag.exists()
+            assert json.loads(flag.read_text())["text"] == "daily failed: late failure"
+            assert len(provider.calls) == 1
+            flag.unlink()
+            clock.return_value = 1075
+            scheduler.tick(scheduled + timedelta(seconds=75))
+            assert len(provider.calls) == 1
+            assert not flag.exists()
+
+    def test_catch_up_close_still_runs_the_fire_due_at_close(self, tmp_path):
+        """A fire due as an earlier fire's window closes still runs."""
+        scheduler = self._make(tmp_path, [self._job(schedule="5 * * * *", catch_up_minutes=60)])
+        provider = FauxProvider([RuntimeError("down")] * 2)
+        scheduler.resolve_provider = lambda _: provider
+        first = self._time(minute=5)
+        scheduler.tick(first)
+        scheduler.tick(first + timedelta(hours=1))
+        assert len(provider.calls) == 1
+        scheduler._get_backoff("daily").next_retry_after = 0
+        scheduler.tick(first + timedelta(hours=1, minutes=1))
+        assert len(provider.calls) == 2
+
+    def test_catch_up_close_keeps_an_undelivered_message(self, tmp_path):
+        """A message that failed to send is resent after its window closes, without rerunning the model."""
+        scheduler = self._make(tmp_path, [self._job(
+            catch_up_minutes=1, deliver={"mode": "announce", "channel": "telegram"},
+        )])
+        provider = FauxProvider([faux_response(text="briefing")])
+        scheduler.resolve_provider = lambda _: provider
+        channel = FakeChannel(send_errors=[RuntimeError("network down")])
+        scheduler.channels["telegram"] = channel
+        first = self._time(minute=5)
+        scheduler.tick(first)
+        scheduler.tick(first + timedelta(minutes=1))
+        scheduler._get_backoff("daily").next_retry_after = 0
+        scheduler.tick(first + timedelta(minutes=2))
+        assert len(provider.calls) == 1
+        assert channel.sent_text == ["briefing"]
+
+    def test_catch_up_threshold_and_reminders_count_windows_not_attempts(self, tmp_path):
+        """Each closed window contributes one failure; reminders start at the close alert."""
+        scheduler = self._make(tmp_path, [self._job(
+            schedule="5 * * * *", catch_up_minutes=2,
+            on_failure={"alert_after": 2, "remind_every_hours": 2},
+        )])
+        provider = FauxProvider([RuntimeError("down")] * 12)
+        scheduler.resolve_provider = lambda _: provider
+        flag = self._tray(scheduler) / "job-daily.json"
+        now = self._time(minute=5)
+        with patch("faffmonkey.runtime.scheduler.time.monotonic", return_value=1000) as clock:
+            for hour, expected in enumerate((
+                [], ["daily failed: down"], [],
+                ["daily still failing: 4 runs since 2026-10-20: down"],
+            )):
+                previous_calls = len(provider.calls)
+                for seconds in (0, 30, 90):
+                    clock.return_value = 1000 + hour * 3600 + seconds
+                    scheduler.tick(now + timedelta(hours=hour, seconds=seconds))
+                    assert not flag.exists()
+                clock.return_value = 1000 + hour * 3600 + 120
+                scheduler.tick(now + timedelta(hours=hour, minutes=2))
+                assert len(provider.calls) > previous_calls
+                actual = [json.loads(path.read_text())["text"]
+                          for path in self._tray(scheduler).glob("job-daily.json")]
+                assert actual == expected
+                flag.unlink(missing_ok=True)
+            recovered = FauxProvider([faux_response(text="recovered")])
+            scheduler.resolve_provider = lambda _: recovered
+            clock.return_value = 1000 + 4 * 3600
+            scheduler.tick(now + timedelta(hours=4))
+            assert len(recovered.calls) == 1
+            assert flag.exists()
+            assert json.loads(flag.read_text())["text"] == "daily working again after 4 failed runs"
+
+    def test_catch_up_retry_resumes_from_saved_state_inside_window(self, tmp_path):
+        """Restart preserves both the failed fire and its remaining backoff before recovery."""
+        scheduler = self._make(tmp_path, [self._job(
+            catch_up_minutes=120, deliver={"mode": "announce", "channel": "telegram"},
+        )])
+        provider = FauxProvider([RuntimeError("down"), faux_response(text="briefing")])
+        scheduler.resolve_provider = lambda _: provider
+        channel = FakeChannel()
+        scheduler.channels["telegram"] = channel
+        flag = self._tray(scheduler) / "job-daily.json"
+        now = self._time(minute=5)
+        with (
+            patch("faffmonkey.runtime.scheduler.time.monotonic", return_value=1000) as monotonic,
+            patch("faffmonkey.runtime.scheduler.datetime", wraps=datetime) as wall,
+        ):
+            wall.now.return_value = now
+            scheduler.tick(now)
+            assert len(provider.calls) == 1
+            wall.now.return_value = now + timedelta(seconds=15)
+            monotonic.return_value = 1015
+            restarted = Scheduler(
+                scheduler.config, scheduler.workspace, scheduler.state_dir,
+                scheduler.resolve_provider, scheduler.channels,
+            )
+            restarted.prepare()
+            wall.now.return_value = now + timedelta(seconds=29)
+            monotonic.return_value = 1029
+            restarted.tick(wall.now.return_value)
+            assert len(provider.calls) == 1
+            assert channel.sent_text == []
+            wall.now.return_value = now + timedelta(seconds=30)
+            monotonic.return_value = 1030
+            restarted.tick(wall.now.return_value)
+            assert len(provider.calls) == 2
+            assert channel.sent_text == ["briefing"]
+            assert not flag.exists()
+
+    def test_catch_up_downtime_inside_window_runs_once(self, tmp_path):
+        """Restart catches up once inside the job's window without replaying every missed fire."""
+        scheduler = self._make(tmp_path, [self._job(schedule="5 * * * *", catch_up_minutes=120)])
+        provider = FauxProvider([faux_response(text="before outage"), faux_response(text="caught up")])
+        scheduler.resolve_provider = lambda _: provider
+        scheduler.tick(datetime(2026, 10, 20, 6, 5, tzinfo=ZoneInfo("Asia/Bangkok")))
+        assert len(provider.calls) == 1
+        restarted = Scheduler(
+            scheduler.config, scheduler.workspace, scheduler.state_dir, scheduler.resolve_provider, {},
+        )
+        restarted.prepare()
+        late = self._time(minute=5) + timedelta(minutes=90)
+        restarted.tick(late)
+        assert len(provider.calls) == 2
+        flag = self._tray(scheduler) / "job-daily.json"
+        assert not flag.exists()
+        restarted.tick(late + timedelta(seconds=30))
+        assert len(provider.calls) == 2
+        assert not flag.exists()
+
+    def test_catch_up_downtime_outside_window_alerts_without_running(self, tmp_path):
+        """A never-attempted fire is missed when its own window closes."""
+        scheduler = self._make(tmp_path, [self._job(catch_up_minutes=1)])
+        provider = FauxProvider([faux_response(text="before outage")])
+        scheduler.resolve_provider = lambda _: provider
+        scheduler.tick(self._time(day=19, minute=5))
+        assert len(provider.calls) == 1
+        restarted = Scheduler(
+            scheduler.config, scheduler.workspace, scheduler.state_dir, scheduler.resolve_provider, {},
+        )
+        restarted.prepare()
+        late = self._time(minute=5) + timedelta(seconds=60)
+        restarted.tick(late)
+        assert len(provider.calls) == 1
+        flag = self._tray(scheduler) / "job-daily.json"
+        assert flag.exists()
+        assert "daily missed its run at 2026-10-20 07:05" in json.loads(flag.read_text())["text"]
+        flag.unlink()
+        restarted.tick(late + timedelta(seconds=30))
+        assert len(provider.calls) == 1
+        assert not flag.exists()
+
+    def test_catch_up_does_not_retry_permanent_delivery_errors(self, tmp_path):
+        """A missing delivery destination never spends model calls on the same fire again."""
+        scheduler = self._make(tmp_path, [self._job(
+            catch_up_minutes=120, deliver={"mode": "announce", "channel": "absent"},
+        )])
+        provider = FauxProvider([faux_response(text="briefing")])
+        scheduler.resolve_provider = lambda _: provider
+        channel = FakeChannel()
+        scheduler.channels["telegram"] = channel
+        now = self._time(minute=5)
+        with patch("faffmonkey.runtime.scheduler.time.monotonic", return_value=1000) as clock:
+            for seconds in (0, 30, 90, 3600, 7200):
+                clock.return_value = 1000 + seconds
+                scheduler.tick(now + timedelta(seconds=seconds))
+                assert len(provider.calls) == 1
+                assert channel.sent_text == []
+
+    def test_job_without_catch_up_keeps_immediate_alert_and_waits_for_next_fire(self, tmp_path):
+        """Omitting the window retains one attempt per scheduled fire and immediate health alerts."""
+        scheduler = self._make(tmp_path, [self._job()])
+        provider = FauxProvider([RuntimeError("down"), faux_response(text="done")])
+        scheduler.resolve_provider = lambda _: provider
+        flag = self._tray(scheduler) / "job-daily.json"
+        now = self._time(minute=5)
+        with patch("faffmonkey.runtime.scheduler.time.monotonic", return_value=1000) as clock:
+            scheduler.tick(now)
+            assert flag.exists()
+            assert json.loads(flag.read_text())["text"] == "daily failed: down"
+            flag.unlink()
+            for seconds in (30, 300, 7200):
+                clock.return_value = 1000 + seconds
+                scheduler.tick(now + timedelta(seconds=seconds))
+                assert len(provider.calls) == 1
+                assert not flag.exists()
+            clock.return_value = 87400
+            scheduler.tick(now + timedelta(days=1))
+            assert len(provider.calls) == 2
+            assert flag.exists()
+            assert json.loads(flag.read_text())["text"] == "daily working again after 1 failed runs"
 
     @pytest.mark.parametrize("job_id, jobs, now, target, answer", [
         pytest.param("daily", [{

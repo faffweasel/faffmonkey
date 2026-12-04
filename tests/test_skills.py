@@ -312,6 +312,64 @@ def test_skill_callers_check_each_attachment(tmp_path: Path, settings: dict, lim
 
 
 class TestCronManagerTemplate:
+    @pytest.mark.parametrize("value", [True, "30", 0, 1441],
+                             ids=["true", "string", "zero", "over-limit"])
+    def test_catch_up_invalid_values_leave_jobs_unchanged(self, workspace, value):
+        """Malformed catch-up windows are rejected before replacing jobs.json."""
+        path = workspace / "config/jobs.json"
+        job = {"id": "j", "schedule": "5 7 * * *", "prompt": "keep"}
+        path.write_text(json.dumps([job]))
+        before = path.read_bytes()
+        result = self._run_script(workspace, "add", [json.dumps({**job, "id": "new", "catch_up_minutes": value})])
+        assert result.returncode != 0
+        assert "catch_up_minutes" in result.stderr
+        assert path.read_bytes() == before
+
+    @pytest.mark.parametrize("timing", [
+        {"at": "2026-10-20 07:05"},
+        {"schedule": "*/5 * * * *", "context": "heartbeat"},
+    ], ids=["one-shot", "heartbeat"])
+    def test_catch_up_rejects_incompatible_jobs(self, workspace, timing):
+        """A window cannot be added to a one-shot or a heartbeat job."""
+        path = workspace / "config/jobs.json"
+        job = {"id": "j", "prompt": "check", **timing}
+        path.write_text(json.dumps([job]))
+        before = path.read_bytes()
+        result = self._run_script(workspace, "add", [json.dumps({**job, "id": "new", "catch_up_minutes": 30})])
+        assert result.returncode != 0
+        assert "catch_up_minutes" in result.stderr
+        assert path.read_bytes() == before
+
+    def test_catch_up_update_validates_the_merged_job(self, workspace):
+        """Changing job type cannot leave an existing window on an incompatible job."""
+        path = workspace / "config/jobs.json"
+        job = {"id": "j", "schedule": "5 7 * * *", "prompt": "keep", "catch_up_minutes": 30}
+        path.write_text(json.dumps([job]))
+        before = path.read_bytes()
+        result = self._run_script(
+            workspace, "update", ["j", json.dumps({"schedule": None, "at": "2026-10-20 07:05"})],
+        )
+        assert result.returncode != 0
+        assert "catch_up_minutes" in result.stderr
+        assert path.read_bytes() == before
+
+    @pytest.mark.parametrize("value, updated", [(1, 1440), (1440, 1)], ids=["minimum", "maximum"])
+    def test_catch_up_add_update_and_remove(self, workspace, value, updated):
+        """Both inclusive limits persist, and a null update restores opt-out behaviour."""
+        job = {"id": "j", "schedule": "5 7 * * *", "prompt": "check", "catch_up_minutes": value}
+        path = workspace / "config/jobs.json"
+        result = self._run_script(workspace, "add", [json.dumps(job)])
+        assert result.returncode == 0, result.stderr
+        assert json.loads(path.read_text()) == [{**job, "enabled": True}]
+        result = self._run_script(workspace, "update", ["j", json.dumps({"catch_up_minutes": updated})])
+        assert result.returncode == 0, result.stderr
+        assert json.loads(path.read_text()) == [{**job, "enabled": True, "catch_up_minutes": updated}]
+        result = self._run_script(workspace, "update", ["j", '{"catch_up_minutes": null}'])
+        assert result.returncode == 0, result.stderr
+        assert json.loads(path.read_text()) == [{
+            "id": "j", "schedule": "5 7 * * *", "prompt": "check", "enabled": True,
+        }]
+
     @pytest.mark.parametrize("key", ["alert_after", "remind_every_hours"])
     @pytest.mark.parametrize("value", [-1, True, "3", 1.5, None],
                              ids=["negative", "boolean", "string", "fraction", "null"])
