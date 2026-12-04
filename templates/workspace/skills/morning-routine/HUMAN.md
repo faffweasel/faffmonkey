@@ -33,6 +33,10 @@ read data files. Example `workspace/config/jobs.json` entry:
 09:05, holding failure alerts until the window closes. `catch_up_minutes`
 accepts integers 1–1440; omit it or use `null` to disable the window.
 
+If you delete this skill, remove the `morning` job from
+`workspace/config/jobs.json` too; otherwise it keeps firing and asking
+for a skill that is gone.
+
 Schedule data-collection jobs a few minutes earlier so their output is
 ready when the routine runs, e.g. a `session: "none"` job on a skill
 with a `run` script at `0 7 * * *`.
