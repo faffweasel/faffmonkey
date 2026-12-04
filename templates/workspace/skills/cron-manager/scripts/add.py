@@ -94,6 +94,13 @@ def _validate_job(job: dict) -> str | None:
         if not has_schedule or has_at or job.get("context") == "heartbeat":
             return "catch_up_minutes requires a scheduled non-heartbeat job"
 
+    require_reply = job.get("require_reply")
+    if require_reply is not None:
+        if not isinstance(require_reply, bool):
+            return "require_reply must be a boolean"
+        if not has_schedule or has_at or job.get("context") == "heartbeat":
+            return "require_reply requires a scheduled non-heartbeat job"
+
     if has_schedule:
         error = _validate_cron_expression(job["schedule"])
         if error:

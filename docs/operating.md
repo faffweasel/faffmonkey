@@ -195,6 +195,7 @@ without a restart.
 | `enabled` | no | `true` by default |
 | `on_failure` | no | `alert_after` and `remind_every_hours` for this job ([on_failure](configuration.md#on_failure)); a key left out takes the agent default |
 | `catch_up_minutes` | no | Integer 1–1440, never a boolean or string; scheduled non-heartbeat jobs only. Omitted or `null` means no window. |
+| `require_reply` | no | Boolean, default `false`; `null` is the same as omitted. Scheduled non-heartbeat jobs only. With `true`, `NO_REPLY` is a failed run with no output. |
 | `context` | no | `"heartbeat"` for the heartbeat job |
 
 `faff init` creates three jobs, the day's skeleton:
@@ -222,7 +223,9 @@ When something scheduled fails or never arrives, run
 Behaviour worth knowing:
 
 - Output that is `NO_REPLY` and nothing else (quotes, backticks and
-  trailing punctuation tolerated) is never delivered.
+  trailing punctuation tolerated) is never delivered. With `require_reply: true`,
+  it logs an error and follows normal failure alerts and catch-up retries;
+  otherwise it succeeds. `faff init` sets this on `morning`, which must always reply.
 - Jobs run one at a time. Jobs due in the same minute run in `jobs.json` order, each starting when the one before it finishes, so give a long agent job a minute of its own.
 - After a failure a job waits 30s, then 1m, 5m, 15m, and 60m after
   every later failure, and a one-shot stays in the file until it

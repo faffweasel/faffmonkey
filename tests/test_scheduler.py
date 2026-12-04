@@ -4939,6 +4939,19 @@ class TestJobHealth:
     def _tray(self, scheduler):
         return scheduler.workspace / "triggers"
 
+    @pytest.mark.parametrize("fields", [
+        {"require_reply": "true"},
+        {"require_reply": True, "at": "2026-10-20 07:05", "schedule": None},
+        {"require_reply": True, "context": "heartbeat"},
+    ], ids=["string", "one-shot", "heartbeat"])
+    def test_require_reply_rejects_only_invalid_job(self, tmp_path, fields):
+        """Reply requirements reject invalid values and incompatible job types independently."""
+        scheduler = self._make(tmp_path, [self._job("bad", **fields), self._job("good")])
+        reasons = []
+        assert [job.id for job in load_jobs(scheduler.workspace, reasons)] == ["good"]
+        assert len(reasons) == 1
+        assert "bad" in reasons[0] and "require_reply" in reasons[0]
+
     @pytest.mark.parametrize("value", [True, "30", 0, 1441],
                              ids=["true", "string", "zero", "over-limit"])
     def test_catch_up_invalid_values_reject_only_that_job(self, tmp_path, value):
@@ -4965,16 +4978,18 @@ class TestJobHealth:
         assert len(reasons) == 1
         assert "bad" in reasons[0] and "catch_up_minutes" in reasons[0]
 
-    @pytest.mark.parametrize("preflight_passes, responses, first_calls", [
-        (False, [], 0),
-        (True, [RuntimeError("provider down")], 1),
-    ], ids=["preflight", "exception"])
+    @pytest.mark.parametrize("preflight_passes, responses, first_calls, fields, status", [
+        (False, [], 0, {}, "skipped"),
+        (True, [RuntimeError("provider down")], 1, {}, "error"),
+        (True, [faux_response(text='"NO_REPLY."')], 1, {"require_reply": True}, "error"),
+    ], ids=["preflight", "exception", "required-reply"])
     def test_catch_up_retries_after_backoff_and_stops_on_success(
-        self, tmp_path, preflight, preflight_passes, responses, first_calls,
+        self, tmp_path, preflight, preflight_passes, responses, first_calls, fields, status,
     ):
         """A failed fire retries after backoff, then delivers once and stays settled."""
         scheduler = self._make(tmp_path, [self._job(
             catch_up_minutes=120, deliver={"mode": "announce", "channel": "telegram"},
+            **fields,
         )])
         provider = FauxProvider([*responses, faux_response(text="briefing")])
         scheduler.resolve_provider = lambda _: provider
@@ -4984,7 +4999,9 @@ class TestJobHealth:
         now = self._time(minute=5)
         preflight.return_value = preflight_passes
         with patch("faffmonkey.runtime.scheduler.time.monotonic", return_value=1000) as clock:
-            scheduler.tick(now)
+            runs = scheduler.tick(now)
+            assert [(run.status, run.output) for run in runs] == [(status, None)]
+            assert [run.status for run in recent_cron_runs(scheduler.state_dir)] == [status]
             assert len(provider.calls) == first_calls
             assert channel.sent_text == []
             preflight.return_value = True

@@ -658,6 +658,12 @@ an hour of backoff against a dead provider. Run logs are JSONL in
 `state/logs/cron/`, stored in UTC and shown in the configured timezone,
 kept 14 days and 2,000 lines per job.
 
+`require_reply: true` makes a bare `NO_REPLY`, using the delivery check,
+an error with no output or delivery, following normal backoff and failure alerts.
+It therefore retries inside a `catch_up_minutes` window. The field accepts
+booleans on scheduled non-heartbeat jobs only; omitted, `false` or `null`
+keeps `NO_REPLY` successful. `faff init` enables it for the morning job.
+
 `catch_up_minutes` overrides the look-back for scheduled non-heartbeat jobs:
 an integer 1–1440, never a boolean or string; omitted or `null` opts out.
 Failures retry on backoff until that many minutes after the scheduled fire.

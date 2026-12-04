@@ -312,6 +312,21 @@ def test_skill_callers_check_each_attachment(tmp_path: Path, settings: dict, lim
 
 
 class TestCronManagerTemplate:
+    @pytest.mark.parametrize("fields", [
+        {"schedule": "5 7 * * *", "require_reply": "true"},
+        {"at": "2026-10-20 07:05", "require_reply": True},
+        {"schedule": "*/5 * * * *", "context": "heartbeat", "require_reply": True},
+    ], ids=["string", "one-shot", "heartbeat"])
+    def test_require_reply_rejection_leaves_jobs_unchanged(self, workspace, fields):
+        """Invalid reply requirements cannot change the existing job list."""
+        path = workspace / "config/jobs.json"
+        path.write_text('[{"id": "keep", "schedule": "5 7 * * *", "prompt": "keep"}]')
+        before = path.read_bytes()
+        result = self._run_script(workspace, "add", [json.dumps({"id": "new", "prompt": "check", **fields})])
+        assert result.returncode != 0
+        assert "require_reply" in result.stderr
+        assert path.read_bytes() == before
+
     @pytest.mark.parametrize("value", [True, "30", 0, 1441],
                              ids=["true", "string", "zero", "over-limit"])
     def test_catch_up_invalid_values_leave_jobs_unchanged(self, workspace, value):

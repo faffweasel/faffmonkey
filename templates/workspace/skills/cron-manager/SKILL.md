@@ -79,7 +79,10 @@ args: ["status"]
 | `deliver` | No | `{"mode": "announce"}` | See delivery modes below. |
 | `on_failure` | No | Agent default | Object with `alert_after` and/or `remind_every_hours`, non-negative integers, never booleans. Each missing key inherits top-level `on_failure` in `state/config.json`, defaulting to `1` and `24`. |
 | `catch_up_minutes` | No | (none) | Integer 1–1440, never a boolean or string. Scheduled non-heartbeat jobs only. Omit or set `null` for no window; a null update removes the key. |
+| `require_reply` | No | `false` | Boolean; `null` is the same as omitted. Scheduled non-heartbeat jobs only. With `true`, `NO_REPLY` fails with no output, following normal failure alerts and catch-up retries. |
 | `enabled` | No | `true` | Set `false` to disable without deleting. |
+
+Set `require_reply: true` on a job that must always say something, such as the morning briefing. Never set it on a job that may rightly have nothing to report, such as digests, word-daily or reminders.
 
 With `catch_up_minutes`, failed runs retry on backoff until the window closes,
 measured from the scheduled fire. Failure and missed-run alerts wait until

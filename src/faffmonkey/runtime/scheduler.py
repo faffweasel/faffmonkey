@@ -97,6 +97,7 @@ class CronJob:
     enabled: bool = True
     on_failure: OnFailureConfig = field(default_factory=OnFailureConfig)
     catch_up_minutes: int | None = None
+    require_reply: bool = False
 
 
 @dataclass
@@ -248,6 +249,12 @@ def load_jobs(
                     raise ValueError("catch_up_minutes must be an integer from 1 to 1440")
                 if schedule is None or at is not None or entry.get("context") == "heartbeat":
                     raise ValueError("catch_up_minutes requires a scheduled non-heartbeat job")
+            require_reply = entry.get("require_reply")
+            if require_reply is not None:
+                if not isinstance(require_reply, bool):
+                    raise ValueError("require_reply must be a boolean")
+                if schedule is None or at is not None or entry.get("context") == "heartbeat":
+                    raise ValueError("require_reply requires a scheduled non-heartbeat job")
             enabled = entry.get("enabled", True)
             # "false" is truthy, and LLM-written JSON produces it.
             if not isinstance(enabled, bool):
@@ -272,6 +279,7 @@ def load_jobs(
                 enabled=enabled,
                 on_failure=parse_on_failure(entry.get("on_failure", {}), on_failure),
                 catch_up_minutes=catch_up,
+                require_reply=require_reply is True,
             ))
         except (KeyError, TypeError, AttributeError, ValueError, ConfigError) as e:
             reason = f"{name}: {e}"
@@ -1852,13 +1860,14 @@ class Scheduler:
 
         duration = int((time.monotonic() - start) * 1000)
 
-        if not text.strip():
+        if not text.strip() or (job.require_reply and _is_no_reply(text)):
             backoff.record_failure()
             self._save_state()
             run_log = RunLog(
                 timestamp=now_str, job_id=job.id,
                 status="error", duration_ms=duration,
-                tokens=dataclasses.asdict(usage), error="empty response after retries",
+                tokens=dataclasses.asdict(usage),
+                error="NO_REPLY from job requiring a reply" if text.strip() else "empty response after retries",
             )
             _log_run(self.state_dir, run_log)
             return run_log
