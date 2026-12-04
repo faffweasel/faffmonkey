@@ -4555,7 +4555,7 @@ class TestUnitConverter:
         (["1000", "kg", "lb"], "1000 kg = 2,204.6 lb\n"),
         (["0.1", "l", "ml"], "0.1 l = 100.0 ml\n"),
         (["72", "f", "c"], "72 f = 22.22 c\n"),
-        (["1000", "gb", "tb"], "1000 gb = 1.00 tb\n"),
+        (["1000", "gb", "tb"], "1000 gb (decimal) = 1.00 tb (decimal)\n"),
         (["1", "g", "oz"], "1 g = 0.0353 oz\n"),
         (["-40", "c", "f"], "-40 c = -40.00 f\n"),
     ], ids=["thousands", "exactly-100", "between-1-and-100", "exactly-1", "below-1", "negative"])
@@ -4565,10 +4565,73 @@ class TestUnitConverter:
         assert result.returncode == 0, result.stderr
         assert result.stdout == expected
 
-    def test_ingredient_aware(self):
-        result = _run("unit-converter", "convert.py", ["2", "cups", "g", "flour"], {})
+    @pytest.mark.parametrize(("args", "expected"), [
+        (["1", "m", "cm"], "1 m = 100.0 cm"),
+        (["1", "kg", "g"], "1 kg = 1,000.0 g"),
+        (["1", "cups", "tsp"], "1 cups (US) = 48.00 tsp (US)"),
+        (["10", "knots", "mph"], "10 knots = 11.51 mph"),
+        # Exact definitions: yard = 0.9144 m, pound = 0.45359237 kg;
+        # US gallon = 231 cubic inches, Imperial gallon = 4.54609 l.
+        (["1", "gal", "l"], "1 gal (US) = 3.79 l"),
+        (["1", "ukgal", "l"], "1 ukgal (Imperial) = 4.55 l"),
+        (["1", "imperial gallon", "l"], "1 ukgal (Imperial) = 4.55 l"),
+        (["1", "pint", "ml"], "1 pint (US) = 473.2 ml"),
+        (["1", "ukpint", "ml"], "1 ukpint (Imperial) = 568.3 ml"),
+        (["1", "imperial pint", "ml"], "1 ukpint (Imperial) = 568.3 ml"),
+        (["1", "floz", "ml"], "1 floz (US) = 29.57 ml"),
+        (["1", "ukfloz", "ml"], "1 ukfloz (Imperial) = 28.41 ml"),
+        (["1", "tbsp", "ml"], "1 tbsp (US) = 14.79 ml"),
+        (["1", "ton", "kg"], "1 ton (US) = 907.2 kg"),
+        (["1", "longton", "kg"], "1 longton (Imperial) = 1,016.0 kg"),
+        (["1", "tonne", "kg"], "1 tonne = 1,000.0 kg"),
+        (["1", "t", "kg"], "1 tonne = 1,000.0 kg"),
+        (["1", "kb", "b"], "1 kb (decimal) = 1,000.0 b"),
+        (["1", "kib", "b"], "1 kib (binary) = 1,024.0 b"),
+        (["1", "week", "s"], "1 week = 604,800.0 s"),
+        (["1", "acre", "m2"], "1 acre = 4,046.9 m2"),
+        (["180", "cm", "ft"], "180 cm = 5.91 ft (5 ft 11 in)"),
+        (["182.8", "cm", "ft"], "182.8 cm = 6.00 ft (6 ft 0 in)"),
+        (["80", "kg", "st"], "80 kg = 12.60 st (12 st 8 lb)"),
+        (["88.9", "kg", "st"], "88.9 kg = 14.00 st (14 st 0 lb)"),
+        (["5", "lbs", "kg"], "5 lb = 2.27 kg"),
+        (["1", "tons", "tonnes"], "1 ton (US) = 0.9072 tonne"),
+        (["3", "hours", "minutes"], "3 h = 180.0 min"),
+        (["1", "hr", "seconds"], "1 h = 3,600.0 s"),
+        (["7", "days", "weeks"], "7 day = 1.00 week"),
+        (["1", "acres", "hectares"], "1 acre = 0.4047 ha"),
+        (["100", "sqft", "square feet"], "100 ft2 = 100.0 ft2"),
+        (["2", "cups", "ml", "flour"], "2 cups (US) flour = 473.2 ml"),
+        (["1000", "g", "kg", "flour"], "1000 g flour = 1.00 kg"),
+        (["250", "g", "cups", "flour"], "250 g flour = 2.00 cups (US)\n  (density: 125g per cup)"),
+    ])
+    def test_category_conversions(self, args, expected):
+        """Categories convert with explicit variants and mixed units carry after rounding."""
+        result = _run("unit-converter", "convert.py", args, {})
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.stdout.strip() == expected
+
+    @pytest.mark.parametrize(("source", "target", "categories"), [
+        ("m", "kg", ("length", "weight")),
+        ("cups", "g", ("volume", "weight")),
+        ("m", "wombat", ("length", "unknown")),
+        ("wombat", "kg", ("unknown", "weight")),
+    ])
+    def test_refused_conversion(self, source, target, categories):
+        """Refusals identify categories and unknown units without a conversion result."""
+        result = _run("unit-converter", "convert.py", ["123", source, target], {})
+        assert result.returncode != 0
+        output = (result.stdout + result.stderr).lower()
+        assert categories[0] in output and categories[1] in output
+        assert not re.search(r"=\s*[+-]?(?:\d|\.\d)", output)
+
+    @pytest.mark.parametrize(("ingredient", "grams"), [("flour", 125), ("icing sugar", 120)])
+    def test_ingredient_aware(self, ingredient, grams):
+        result = _run("unit-converter", "convert.py", ["2", "cups", "g", ingredient], {})
         assert result.returncode == 0, result.stderr
-        assert result.stdout == "2 cups flour = 250.0 g\n  (density: 125g per cup)\n"
+        assert result.stdout == (
+            f"2 cups (US) {ingredient.replace(' ', '-')} = {2 * grams:.1f} g\n"
+            f"  (density: {grams}g per cup)\n"
+        )
 
     def test_ingredients_listing(self) -> None:
         """Every supported key is listed once with its density and category."""

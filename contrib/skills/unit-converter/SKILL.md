@@ -1,6 +1,6 @@
 ---
 name: unit-converter
-description: Convert between units offline - temperature, distance, weight, volume, cooking, data storage, speed. Ingredient-aware for baking (cups of flour to grams). Use for any unit conversion question.
+description: Convert between units offline: temperature, length, weight, volume (including cooking measures), area, time, data storage and speed, any unit to any other in the same category. Ingredient-aware for baking (cups of flour to grams). Not for pressure, energy or fuel economy.
 metadata: '{"faffmonkey":{"requires":{"bins":["python3"]}}}'
 actions: convert
 ---
@@ -21,7 +21,19 @@ convert <amount> <from> <to> <ingredient>  volume <-> weight for cooking
 convert ingredients                        list all known ingredients
 ```
 
-Categories: temperature (c, f, k), distance (km, mi, m, ft, cm, in, yd), weight (kg, lb, g, oz, st), volume (l, gal, ml, floz), cooking (cups, tbsp, tsp, ml), data (kb, mb, gb, tb, pb), speed (kmh, mph, ms, knots).
+Units, by category:
+- temperature: c, f, k
+- length: mm, cm, m, km, in, ft, yd, mi
+- weight: mg, g, kg, oz, lb, st, ton, longton, tonne (t)
+- volume: ml, l, tsp, tbsp, cups, floz, pint, gal, ukfloz, ukpint, ukgal
+- area: m2, km2, ha, ft2, acre
+- time: s, min, h, day, week
+- data: b, kb, mb, gb, tb, pb, kib, mib, gib, tib, pib
+- speed: ms, kmh, mph, knots
+
+Bare gal, pint, floz, cups, tbsp, tsp and ton are US measures; the `uk` units and longton are Imperial; tonne is metric. kb to pb step by 1,000; kib to pib by 1,024. The output names the variant it used. If the user might mean the other one (a British pint, a Windows "GB"), say which you used.
+
+Converting to ft or st also gives feet and inches, or stone and pounds.
 
 ## Rules
 
