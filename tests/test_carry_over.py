@@ -1,10 +1,8 @@
-import importlib.util
 import json
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
@@ -147,63 +145,6 @@ class TestList:
             assert json.loads(queue_path.read_text()) == queue
 
 
-class TestGet:
-    def test_get_empty_no_output(self, skill_data):
-        result = _run_script(skill_data, "get.py")
-        assert result.returncode == 0
-        assert result.stdout.strip() == ""
-
-    def test_get_all_delivered_no_output(self, skill_data):
-        queue = [
-            {"message": "done", "timestamp": "2026-01-01T00:00:00+00:00", "status": "delivered", "priority": "normal"},
-        ]
-        (skill_data / "queue.json").write_text(json.dumps(queue))
-        result = _run_script(skill_data, "get.py")
-        assert result.returncode == 0
-        assert result.stdout.strip() == ""
-
-
-class TestSimmering:
-    @pytest.mark.parametrize(("age", "priority"), [
-        (timedelta(days=3) - timedelta(seconds=1), "simmering"),
-        (timedelta(days=3), "normal"),
-    ], ids=["one-second-before", "exact-boundary"])
-    def test_promotion_boundary(self, skill_data, monkeypatch, age, priority):
-        """Get saves a promotion only once three complete days have elapsed."""
-        monkeypatch.syspath_prepend(str(SCRIPTS_DIR))
-        spec = importlib.util.spec_from_file_location("carry_get", SCRIPTS_DIR / "get.py")
-        module = importlib.util.module_from_spec(spec)
-        # The skill helper shares a name with Python's queue extension.
-        with patch.dict(sys.modules):
-            sys.modules.pop("_queue", None)
-            spec.loader.exec_module(module)
-        monkeypatch.setenv("SKILL_DATA", str(skill_data))
-        now = datetime(2026, 11, 23, 12, tzinfo=timezone.utc)
-        queue = [{"message": "idea", "timestamp": (now - age).isoformat(),
-                  "status": "pending", "priority": "simmering"}]
-        queue_path = skill_data / "queue.json"
-        queue_path.write_text(json.dumps(queue))
-
-        with patch.object(module, "datetime") as clock:
-            clock.now.return_value = now
-            clock.fromisoformat.side_effect = datetime.fromisoformat
-            module.main()
-
-        assert json.loads(queue_path.read_text()) == [{**queue[0], "priority": priority}]
-
-    def test_promoted_simmering_sorts_as_normal(self, skill_data):
-        old_ts = (datetime.now(timezone.utc) - timedelta(days=4)).isoformat()
-        queue = [
-            {"message": "curious thing", "timestamp": "2026-01-01T00:00:00+00:00", "status": "pending", "priority": "curious"},
-            {"message": "promoted idea", "timestamp": old_ts, "status": "pending", "priority": "simmering"},
-        ]
-        (skill_data / "queue.json").write_text(json.dumps(queue))
-        result = _run_script(skill_data, "get.py")
-        lines = [l for l in result.stdout.splitlines() if l.startswith("- ")]
-        assert "promoted idea" in lines[0]
-        assert "curious thing" in lines[1]
-
-
 class TestClear:
     def test_clear_empty(self, skill_data):
         result = _run_script(skill_data, "clear.py")
@@ -274,8 +215,8 @@ class TestDone:
             "first": "done", "second": "pending", "third": "done",
         }
 
-    def test_list_get_and_done_share_pending_order(self, skill_data):
-        """Every list number selects the same item in done; get agrees on order."""
+    def test_list_and_done_share_pending_order(self, skill_data):
+        """Every list number selects the same item in done."""
         recent_ts = datetime.now(timezone.utc).isoformat()
         older_ts = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
         queue = [
@@ -312,13 +253,6 @@ class TestDone:
             assert line.startswith(f"  {number}. ")
 
         assert "[urgent]" in lines[0]
-
-        fetched = _run_script(skill_data, "get.py")
-        assert fetched.returncode == 0
-        assert fetched.stderr == ""
-        assert fetched.stdout.splitlines()[1].startswith("- [urgent] ")
-        assert fetched.stdout.splitlines()[0] == "Carry-over from previous sessions:"
-        assert [line.rsplit("] ", 1)[1] for line in fetched.stdout.splitlines()[1:]] == messages
 
         for number, message in enumerate(messages, 1):
             queue_path.write_text(json.dumps(queue))
@@ -385,33 +319,13 @@ class TestDone:
         assert "No pending carry-over items." in result.stdout
 
 
-class TestItemsPersistUntilDone:
-    """Items stay pending across turns until done resolves them."""
-
-    def test_get_repeated_across_sessions_keeps_returning_the_item(self, skill_data):
-        _run_script(skill_data, "add.py", ["chase the invoice"])
-        for _ in range(3):
-            result = _run_script(skill_data, "get.py")
-            assert result.returncode == 0
-            assert "chase the invoice" in result.stdout
-
-        assert _run_script(skill_data, "done.py", ["1"]).returncode == 0
-        result = _run_script(skill_data, "get.py")
-        assert result.returncode == 0
-        assert result.stdout == ""
-
-
 class TestLifecycle:
-    def test_add_list_get_clear_cycle(self, skill_data):
+    def test_add_list_clear_cycle(self, skill_data):
         _run_script(skill_data, "add.py", ["message one"])
         _run_script(skill_data, "add.py", ["--priority", "urgent", "message two"])
 
         list_result = _run_script(skill_data, "list.py")
         assert "2 pending" in list_result.stdout
-
-        get_result = _run_script(skill_data, "get.py")
-        assert "message one" in get_result.stdout
-        assert "message two" in get_result.stdout
 
         queue = json.loads((skill_data / "queue.json").read_text())
         assert [(item["message"], item["status"]) for item in queue] == [

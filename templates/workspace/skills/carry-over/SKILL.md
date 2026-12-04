@@ -2,7 +2,7 @@
 name: carry-over
 description: A shared to-do list between you and the user, carried across sessions. Use when: you think of something important but the current conversation is about something else, a cron job produces a finding worth surfacing, you want to remind the user about a follow-up, or you notice something worth mentioning next time. Items stay on the list until one of you marks them done. Do not use for things the user needs to know right now.
 metadata: '{"faffmonkey":{"requires":{"bins":["python3"]}}}'
-actions: add, list, get, done, clear
+actions: add, list, done, clear
 ---
 
 carry-over is agent-to-user messages for the next session. Memory files are persistent facts.
@@ -40,12 +40,6 @@ add --priority simmering "Memory search might benefit from trigram matching. Wor
 
 ```
 list
-```
-
-**get**, output pending items formatted for conversation context. Promotes eligible simmering items to normal and saves those priority changes. Items remain pending.
-
-```
-get
 ```
 
 **done**, mark one or more items resolved, by the numbers `list` prints. Run `list` first: the numbering is a snapshot of the current pending order and changes as items are added or resolved.

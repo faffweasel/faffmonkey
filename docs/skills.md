@@ -20,7 +20,7 @@ These ship in `templates/workspace/skills/` and are installed by `faff init`.
 
 | Skill | Actions | Description |
 |-------|---------|-------------|
-| **carry-over** | add, list, get, done, clear | Shared to-do list across sessions. Pending follow-ups appear in context until marked done or cleared, ordered by priority (urgent, normal, curious, simmering) and age. |
+| **carry-over** | add, list, done, clear | Shared to-do list across sessions. Pending follow-ups appear in context until marked done or cleared, ordered by priority (urgent, normal, curious, simmering) and age. |
 | **document-search** | index, search, read | Full-text search (FTS5) over `workspace/documents/` and `workspace/shared/`, subfolders included (md, txt, csv, xlsx, pdf). Results use workspace paths; search and read update the index. Read returns indexed document text in parts, starting at the beginning or a result's location. |
 | **cron-manager** | list, add, update, remove, disable, enable, history, status | Schedule, list and manage recurring tasks and one-shot reminders in `workspace/config/jobs.json`. `status` shows recent runs across all jobs, heartbeat activity and model slots. |
 | **memory-search** | index, search | Search `memory/`, including `memory/issues.md`, and `MEMORY.md`. FTS5 keyword search, plus search by meaning once embeddings are set up ([Embeddings](installation.md#embeddings-optional)). The index is refreshed before every search. |
