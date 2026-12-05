@@ -4359,13 +4359,13 @@ class TestFileCopy:
         assert (ws / "a.md").read_text() == "hello"
 
     def test_copies_a_directory_tree(self, ws):
-        (ws / "skills" / "word-daily" / "scripts").mkdir(parents=True)
-        (ws / "skills" / "word-daily" / "SKILL.md").write_text("name: word-daily")
-        (ws / "skills" / "word-daily" / "scripts" / "pick.py").write_text("print(1)")
+        (ws / "skills" / "sample-skill" / "scripts").mkdir(parents=True)
+        (ws / "skills" / "sample-skill" / "SKILL.md").write_text("name: sample-skill")
+        (ws / "skills" / "sample-skill" / "scripts" / "pick.py").write_text("print(1)")
         r = _call(_registry(ws, _FILE_TOOLS), "file_copy",
-                  source="skills/word-daily", destination="skills/word-daily-ja")
+                  source="skills/sample-skill", destination="skills/sample-skill-ja")
         assert not r.is_error
-        assert (ws / "skills" / "word-daily-ja" / "scripts" / "pick.py").read_text() == "print(1)"
+        assert (ws / "skills" / "sample-skill-ja" / "scripts" / "pick.py").read_text() == "print(1)"
 
     def test_symlinks_inside_a_tree_are_dropped_not_followed(self, ws, tmp_path):
         secret = tmp_path / ".env"

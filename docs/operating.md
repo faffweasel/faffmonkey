@@ -492,7 +492,7 @@ docker compose stop
 ./bin/faff update
 docker compose build
 ./bin/faff update-extension telegram      # for each extension update reports as stale
-./bin/faff skill install word-daily       # for each contrib skill update reports as stale
+./bin/faff skill install weather          # for each contrib skill update reports as stale
 docker compose up -d
 ```
 

@@ -65,7 +65,6 @@ Installing does not create cron jobs or change settings. It prints the skill's m
 | **unit-converter** | Offline unit conversion, including cooking measures | |
 | **digest-engine** | Multi-topic RSS/Atom digests with duplicate tracking across runs | |
 | **github-deps** | Watch GitHub repos for new releases via their Atom feeds | |
-| **word-daily** | One vocabulary word a day with spaced repetition, any language pair | |
 | **weekly-state-of-me** | Weekly self-reflection over memory and issues, with optional images | |
 | **dreaming** | Dreams in quiet hours from recent memory, written to `memory/dreams/`, with optional images | |
 | **selfie** | Images of the character edited from reference photos, for chat and dream images that show the character | An image skill set as `IMAGE_EDIT_CMD` in `state/commands.json` |
@@ -84,7 +83,7 @@ is only as new as the last build; a `git pull` does not change it. After
 pulling a contrib fix, install from the host, which reads the checkout:
 
 ```bash
-./bin/faff skill install word-daily
+./bin/faff skill install weather
 ```
 
 `./bin/faff update` lists contrib installs that are stale or modified
