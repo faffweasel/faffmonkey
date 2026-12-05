@@ -58,7 +58,7 @@ Installing does not create cron jobs or change settings. It prints the skill's m
 |---|---|---|
 | **weather** | Current weather and 5-day forecast (OpenWeatherMap); reads your location from `workspace/config/location.json` | `OPENWEATHERMAP_API_KEY` |
 | **aqi** | Air quality by station, with per-pollutant breakdown | `AQICN_API_KEY` |
-| **calendar** | Read-only view of ICS files and subscription URLs (Google, Outlook, Proton export) | |
+| **calendar** | Read-only view of ICS files and subscription URLs | |
 | **reminders** | Natural-language one-shot and recurring reminders, delivered via cron | |
 | **currency** | Currency conversion on ECB daily rates | |
 | **timezone** | Multi-timezone conversion with DST handling | |
