@@ -2,8 +2,8 @@
 
 Creative exploration during quiet hours. The agent dreams on a cron schedule,
 writes the dreams to `memory/dreams/`, where memory-search finds them.
-If you want the morning greeting to use them, add `memory/dreams/` to your
-morning routine.
+If you want the morning message to use them, ask the agent to add dreaming
+to your morning message.
 
 ## Install
 
@@ -15,15 +15,43 @@ docker compose exec faffmonkey faff skill install dreaming
 
 ## After installation
 
+- Required: a `dream` model slot (Dream model below). The job fails every night
+  until it exists.
 - Required for automatic dreams: a `dreaming` cron job with an agent session
   and delivery mode `none`, scheduled after the nightly rollover and inside
   the quiet hours. The suggested schedule is daily at 05:00 in the agent's
   configured timezone.
 - Ask your agent: "Schedule dreaming daily at 05:00 after the nightly rollover,
-  inside the quiet hours, with an agent session and delivery mode none;
-  use cron-manager and reuse an existing job if present."
-- Or add the job yourself using the setup instructions in HUMAN.md.
+  inside the quiet hours, with an agent session, model dream and
+  delivery mode none; use cron-manager and reuse an existing job if present."
+- Or add the job yourself using the Cron job section of HUMAN.md.
 - Optional dream images: configure an image provider and IMAGE_GEN_CMD.
+
+## Dream model
+
+The dream job runs on its own model slot, `dream`, so dreams can use a stranger,
+wilder model than the one you talk to. Your conversations keep their own model.
+
+Add `dream` beside your other slots under `"models"` in `state/config.json`,
+with your own provider, model, URL and key variable:
+
+```json
+"models": {
+  "main": { ... },
+  "dream": {
+    "provider": "openai-compatible",
+    "model": "your-dream-model",
+    "base_url": "https://api.example.com/v1",
+    "api_key_env": "DREAM_API_KEY"
+  }
+}
+```
+
+Put the key in `state/.env` first: faff refuses to start when a slot's key
+variable is not set. Then run `docker compose up -d` if you added a key,
+otherwise `docker compose restart`. To dream on the model you already use,
+copy your `main` entry as `dream`. `faff doctor` reports a job that names a slot
+missing from `models`.
 
 ## Cron job
 
@@ -51,21 +79,9 @@ One fire a night makes at most one dream. More dreams, up to
 `maxDreamsPerNight`, need more fires inside the quiet hours.
 
 `session: "agent"` gives the cron turn tool access (skill invocation, file
-writes) with nothing persisted. Set `model` to a dedicated slot to dream on a
-different model from everything else, e.g. in `state/config.json`:
-
-```json
-"dream": {
-  "provider": "openai-compatible",
-  "model": "your-dream-model",
-  "base_url": "https://api.example.com/v1",
-  "api_key_env": "DREAM_API_KEY"
-}
-```
-
-Only this job uses that slot. Everything the LLM does (the dream itself and the scoring) runs in this one
-bounded turn. The scripts make no LLM calls; optional image generation runs
-through the configured image commands.
+writes) with nothing persisted. Everything the LLM does (the dream itself
+and the scoring) runs in this one bounded turn. The scripts make no LLM calls;
+optional image generation runs through the configured image commands.
 
 ## Configuration
 
@@ -125,13 +141,11 @@ Edit `mediums` in `skills-data/dreaming/dream-config.json` to choose the looks
 available to the agent. Each key is a name, each value the description passed
 to the image model. The shipped descriptions name no studio or artist.
 
-Most nights the agent makes no image. When it finds an image worth making,
-it describes the dream's strongest image in prose, decides whether the
-character belongs in it, and picks the medium that fits. A vivid chaotic
-dream is never a photo; a funny dream is never black and white. `should-dream`
-reports the configured `mediums` and `recentMediums`, the mediums in the five
-newest dream headers that carry one, newest first. The agent uses that history
-only to choose between mediums that fit equally.
+Most nights the agent makes no image. When it finds an image worth making, it
+describes the dream's strongest image in prose, decides whether the character
+belongs in it, and picks the medium that fits. `should-dream` also gives the
+agent `recentMediums`, the mediums of its last five image attempts, newest
+first, so it can vary its choice.
 
 If your character is drawn, remove the photo mediums (`polaroid`, `iphone`,
 `kodak`, `pentax110`, `bw35`) from `mediums`: a drawn character rendered as a

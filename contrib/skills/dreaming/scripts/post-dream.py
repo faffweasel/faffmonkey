@@ -30,12 +30,14 @@ MOODS = ("sad", "happy", "angry", "reflective", "playful", "anxious", "serene", 
 
 
 def load_config() -> dict:
+    seed_file = Path(__file__).resolve().parent.parent / "seed" / "dream-config.json"
+    config = json.loads(seed_file.read_text(encoding="utf-8"))
     if CONFIG_FILE.is_file():
         try:
-            return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            config.update(json.loads(CONFIG_FILE.read_text(encoding="utf-8")))
         except (json.JSONDecodeError, OSError) as e:
             print(f"warning: could not read config: {e}", file=sys.stderr)
-    return {}
+    return config
 
 
 def insert_header(dream_file: Path, intensity: int, mood: str, medium: str | None = None) -> bool:
@@ -58,10 +60,7 @@ def insert_header(dream_file: Path, intensity: int, mood: str, medium: str | Non
 
 def count_dream() -> None:
     tz = os.environ.get("TZ", "UTC")
-    try:
-        now = datetime.now(ZoneInfo(tz))
-    except (KeyError, ValueError):
-        now = datetime.now()
+    now = datetime.now(ZoneInfo(tz))
     current_date = now.strftime("%Y-%m-%d")
     state = {}
     if STATE_FILE.is_file():
@@ -106,7 +105,7 @@ def generate_image(
     """Return whether an image command was attempted, regardless of its success."""
     if not image_prompt.strip():
         return False
-    mediums = config.get("mediums", {})
+    mediums = config["mediums"]
     if medium not in mediums:
         print(
             f"missing or unknown medium {medium!r}; valid mediums: "
@@ -115,9 +114,9 @@ def generate_image(
         )
         return False
     description = mediums[medium]
-    if not config.get("dreamImages"):
+    if not config["dreamImages"]:
         return False
-    threshold = int(config.get("dreamImageThreshold", 4))
+    threshold = int(config["dreamImageThreshold"])
     if intensity < threshold:
         print(
             f"intensity {intensity} below image threshold {threshold}, skipping",

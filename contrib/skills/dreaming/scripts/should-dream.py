@@ -104,6 +104,7 @@ def gather_seeds(now: datetime) -> dict:
         candidates = [
             p for p in memory_dir.rglob("*.md")
             if p.is_file() and p.resolve() != yesterday_log.resolve()
+            and not p.is_relative_to(memory_dir / "dreams")
         ]
         if candidates:
             archival = random_window(random.choice(candidates), 5)
@@ -117,17 +118,15 @@ def gather_seeds(now: datetime) -> dict:
 
 def main() -> int:
     seed_defaults()
-    config = load_json(CONFIG_FILE, load_seed("dream-config.json"))
+    config = load_seed("dream-config.json")
+    config.update(load_json(CONFIG_FILE, {}))
     state = load_json(STATE_FILE, {"lastDreamDate": None, "dreamsTonight": 0})
 
     tz = os.environ.get("TZ", "UTC")
-    try:
-        now = datetime.now(ZoneInfo(tz))
-    except (KeyError, ValueError):
-        now = datetime.now()
+    now = datetime.now(ZoneInfo(tz))
 
-    quiet_start = config.get("quietStart", 1)
-    quiet_end = config.get("quietEnd", 6)
+    quiet_start = config["quietStart"]
+    quiet_end = config["quietEnd"]
     if not in_quiet_hours(now.hour, quiet_start, quiet_end):
         print("Outside quiet hours", file=sys.stderr)
         return 1
@@ -136,12 +135,12 @@ def main() -> int:
     if state.get("lastDreamDate") != current_date:
         state["dreamsTonight"] = 0
 
-    max_dreams = config.get("maxDreamsPerNight", 3)
+    max_dreams = config["maxDreamsPerNight"]
     if state.get("dreamsTonight", 0) >= max_dreams:
         print("Nightly limit reached", file=sys.stderr)
         return 1
 
-    if random.random() > config.get("dreamChance", 1.0):
+    if random.random() > config["dreamChance"]:
         print("Dream chance failed", file=sys.stderr)
         return 1
 
@@ -155,7 +154,7 @@ def main() -> int:
         "prompt": random.choice(topics),
         "dreamIndex": state.get("dreamsTonight", 0) + 1,
         "seeds": gather_seeds(now),
-        "mediums": config.get("mediums", {}),
+        "mediums": config["mediums"],
         "recentMediums": recent_mediums(),
     }
     print(json.dumps(topic))

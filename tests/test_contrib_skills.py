@@ -2984,11 +2984,14 @@ class TestDreaming:
         assert "Yesterday we planted a pear tree." in seeds["yesterday"]
         assert seeds["archival"] == "The orchard has a stone wall."
 
-    def test_yesterday_alone_is_not_an_archival_seed(self, tmp_path, dream_env):
+    def test_yesterday_and_dreams_are_not_archival_seeds(self, tmp_path, dream_env):
         yesterday = (datetime.now(ZoneInfo(dream_env["TZ"])) - timedelta(days=1)).date()
         daily = tmp_path / "memory" / "daily"
         daily.mkdir(parents=True)
         (daily / f"{yesterday}.md").write_text("Yesterday is not archival.\n")
+        dreams = tmp_path / "memory" / "dreams"
+        dreams.mkdir()
+        (dreams / "2026-01-02.md").write_text("A dream is not archival.\n")
 
         result = _run("dreaming", "should-dream.py", [], dream_env)
 

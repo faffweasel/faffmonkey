@@ -8,7 +8,11 @@ timeout: 300
 
 ## When to use
 
-Only when the dreaming cron job fires. Never during conversation. If the user asks about dreams, read `memory/dreams/` directly instead of invoking this skill.
+Only when the dreaming cron job fires or for the morning read below. Never dream during conversation. If the user asks about dreams, read `memory/dreams/` directly instead of invoking this skill.
+
+## Morning briefing
+
+Read the newest Markdown file in `memory/dreams/`, which holds last night's dreams. Share only what is worth mentioning; stay quiet if there is no file or nothing worth sharing. Do not run the dreaming procedure.
 
 ## Procedure
 
@@ -45,7 +49,7 @@ The seeds are memory fragments: a window from yesterday's daily log in `memory/d
 <dream content>
 ```
 
-Create the file with a `# Dreams, YYYY-MM-DD` heading if it does not exist.
+Create the file with a `# Dreams, YYYY-MM-DD` heading if it does not exist. Write only to this file; change no other file, NOW.md included.
 
 5. Score your own dream honestly:
    - intensity: 1-7. 7 is vivid and gripping, the kind you wake still feeling; 1 is a passing thought.
@@ -68,8 +72,6 @@ post-dream --dream-file memory/dreams/YYYY-MM-DD.md --dream-index N
            --image-prompt "I stand knee-deep in a kitchen that is slowly becoming the sea, holding a warm cup as the cupboards drift away."
            --medium oil --with-character --shot full-body
 ```
-
-An image also needs `dreamImages` enabled and intensity at or above `dreamImageThreshold`. A missing or unknown medium skips the image and prints the valid names on stderr. No image prompt means no image, regardless of score.
 
 The script writes the intensity/mood header into the file, adding the medium only when an image command is attempted, and counts the dream against tonight's limit. Images use dated paths in `memory/dreams/images/`; a successful image is attached by the runtime. A dream that never reaches post-dream is not counted, so the nightly limit is a count of dreams written, not of attempts.
 
