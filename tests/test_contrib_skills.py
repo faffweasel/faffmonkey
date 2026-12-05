@@ -1161,7 +1161,6 @@ class TestVeniceMedia:
 
     @pytest.mark.parametrize("mode, custom_dir", [
         ("single", False), ("batch", False), ("batch", True),
-        ("random", False), ("random", True),
     ])
     def test_image_cli_settings_and_files(self, monkeypatch, tmp_path, capsys, mode, custom_dir):
         """Every generation mode preserves CLI settings, batch limits and output bytes."""
@@ -1183,19 +1182,14 @@ class TestVeniceMedia:
         if mode == "single":
             out_dir = tmp_path / "chosen" / "single"
             args += ["--output", str(out_dir / "result.jpg"), "--out-dir", str(tmp_path / "ignored")]
-        prompts = ["A bright fox!"] if mode != "random" else ["A bright fox!", "Blue moon"]
-        if mode != "random":
-            args += ["--prompt", prompts[0]]
-        args += ["--count", "2" if mode == "random" else "5"]
+        prompt = "A bright fox!"
+        args += ["--prompt", prompt, "--count", "5"]
         monkeypatch.setattr(sys, "argv", args)
         monkeypatch.setenv("VENICE_API_KEY", "test-key")
         batches = [[b"first"]]
         if mode == "batch":
             batches = [[b"first", b"second", b"third", b"fourth"], [b"fifth"]]
-        elif mode == "random":
-            batches = [[b"first", b"second"], [b"third"]]
         with (
-            patch.object(mod, "pick_prompts", return_value=prompts) as pick,
             patch.object(mod.dt, "datetime", wraps=datetime) as clock,
             patch("urllib.request.urlopen") as urlopen,
         ):
@@ -1205,10 +1199,6 @@ class TestVeniceMedia:
                 for batch in batches
             ]
             assert mod.main() == 0
-        if mode == "random":
-            pick.assert_called_once_with(2)
-        else:
-            pick.assert_not_called()
         expected = {
             "model": "custom-image", "width": 640, "height": 384,
             "format": "jpeg" if mode == "single" else "png",
@@ -1225,31 +1215,26 @@ class TestVeniceMedia:
             assert request.get_header("Authorization") == "Bearer test-key"
             assert request.get_header("Content-type") == "application/json"
             assert call.kwargs == {"timeout": 120}
-            payload = {**expected, "prompt": prompts[index] if mode == "random" else prompts[0]}
+            payload = {**expected, "prompt": prompt}
             if mode == "batch" and index == 0:
                 payload["variants"] = 4
             assert json.loads(request.data) == payload
         stamp = "20261110-123456"
         if mode == "single":
             names = ["result.jpg"]
-        elif mode == "batch":
-            names = [f"{stamp}-{i:03d}-a-bright-fox.png" for i in range(1, 6)]
         else:
-            names = [f"{stamp}-001-1-a-bright-fox.png", f"{stamp}-002-2-a-bright-fox.png",
-                     f"{stamp}-003-blue-moon.png"]
+            names = [f"{stamp}-{i:03d}-a-bright-fox.png" for i in range(1, 6)]
         assert sorted(path.name for path in out_dir.iterdir()) == sorted([*names, "prompts.jsonl"])
         for name, data in zip(names, [data for batch in batches for data in batch], strict=True):
             assert (out_dir / name).read_bytes() == data
         entries = [json.loads(line) for line in (out_dir / "prompts.jsonl").read_text().splitlines()]
         assert [entry["file"] for entry in entries] == names
         assert all(entry["model"] == "custom-image" for entry in entries)
-        assert [entry["prompt"] for entry in entries] == (
-            [prompts[0], prompts[0], prompts[1]] if mode == "random" else prompts * len(names)
-        )
+        assert [entry["prompt"] for entry in entries] == [prompt] * len(names)
         output = capsys.readouterr()
         assert output.err == ""
         assert [line for line in output.out.splitlines() if line.startswith("MEDIA-")] == [
-            f"MEDIA-{'b' * 32}: {out_dir / names[0]}"
+            f"MEDIA-{'b' * 32}: {out_dir / name}" for name in names
         ]
         assert not (tmp_path / "ignored").exists()
 

@@ -2,7 +2,6 @@
 import argparse
 import base64
 import datetime as dt
-import random
 import re
 import sys
 from pathlib import Path
@@ -30,39 +29,6 @@ def slugify(text: str) -> str:
     text = re.sub(r"[^a-z0-9]+", "-", text)
     text = re.sub(r"-{2,}", "-", text).strip("-")
     return (text or "image")[:40]
-
-
-def pick_prompts(count: int) -> list[str]:
-    subjects = [
-        "a Venetian canal at golden hour",
-        "a cyberpunk market street",
-        "a minimalist sculpture",
-        "an ancient library interior",
-        "a bioluminescent forest",
-        "a steampunk airship",
-        "a serene Japanese garden",
-    ]
-    styles = [
-        "cinematic photography",
-        "oil painting style",
-        "architectural visualization",
-        "editorial photo",
-        "concept art",
-        "hyperrealistic render",
-        "impressionist painting",
-    ]
-    moods = [
-        "dramatic lighting",
-        "soft morning light",
-        "neon glow",
-        "foggy atmosphere",
-        "warm sunset tones",
-        "cool blue hour",
-    ]
-    return [
-        f"{random.choice(styles)} of {random.choice(subjects)}, {random.choice(moods)}"
-        for _ in range(count)
-    ]
 
 
 def list_styles(api_key: str) -> list[str]:
@@ -145,7 +111,7 @@ def generate_image(
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Generate images via Venice AI API.")
-    ap.add_argument("--prompt", help="Image description. If omitted, generates random prompts.")
+    ap.add_argument("--prompt", help="Image description (required for generation)")
     ap.add_argument("--model", default=DEFAULT_MODEL, help=f"Model ID (default: {DEFAULT_MODEL or 'none configured'})")
     ap.add_argument("--count", type=int, default=1, help="Number of images to generate (default: 1)")
     ap.add_argument("--width", type=int, help="Image width in px (width/height models only; omit to use the model default)")
@@ -172,6 +138,10 @@ def main() -> int:
     ap.add_argument("--list-styles", action="store_true", help="List available style presets and exit")
     ap.add_argument("--no-validate", action="store_true", help="Skip model validation")
     args = ap.parse_args()
+
+    if not args.prompt and not (args.list_models or args.list_styles):
+        print("Error: --prompt is required for generation", file=sys.stderr)
+        return 2
 
     try:
         configured_safe_mode = load_safe_mode("image")
@@ -240,10 +210,6 @@ def main() -> int:
 
     # --- Single-file output mode (IMAGE_GEN_CMD compatible) ---
     if args.output:
-        if not args.prompt:
-            print("Error: --prompt is required with --output", file=sys.stderr)
-            return 2
-
         out_path = Path(args.output).expanduser()
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -284,89 +250,51 @@ def main() -> int:
     items: list[dict] = []
     image_counter = 0
     
-    # If using same prompt for multiple images, use variants for efficiency (up to 4 per request)
-    if args.prompt:
-        remaining = args.count
-        batch_num = 0
-        
-        while remaining > 0:
-            batch_num += 1
-            variants = min(remaining, 4)  # API max is 4 variants per request
-            
-            print(f"[Batch {batch_num}] Generating {variants} image(s): {args.prompt[:60]}{'...' if len(args.prompt) > 60 else ''}")
-            
-            try:
-                res = generate_image(
-                    prompt=args.prompt,
-                    fmt=args.fmt,
-                    variants=variants,
-                    **request_settings,
-                )
-            except RuntimeError as e:
-                print(f"  Error: {e}", file=sys.stderr)
-                remaining -= variants
-                continue
+    # Use variants for efficiency (up to 4 per request).
+    remaining = args.count
+    batch_num = 0
 
-            images = res.get("images", [])
-            if not images:
-                print("  Warning: No images returned", file=sys.stderr)
-                remaining -= variants
-                continue
+    while remaining > 0:
+        batch_num += 1
+        variants = min(remaining, 4)  # API max is 4 variants per request
 
-            for img_idx, image_b64 in enumerate(images):
-                image_counter += 1
-                filename = f"{run_ts}-{image_counter:03d}-{slugify(args.prompt)}.{args.fmt}"
-                filepath = out_dir / filename
+        print(f"[Batch {batch_num}] Generating {variants} image(s): {args.prompt[:60]}{'...' if len(args.prompt) > 60 else ''}")
 
-                try:
-                    filepath.write_bytes(base64.b64decode(image_b64))
-                    print(f"  Saved: {filename}")
-                    items.append({"prompt": args.prompt, "file": filename})
-                    append_prompt_log(filepath, args.prompt, args.model)
-                except Exception as e:
-                    print(f"  Error saving image: {e}", file=sys.stderr)
-            
+        try:
+            res = generate_image(
+                prompt=args.prompt,
+                fmt=args.fmt,
+                variants=variants,
+                **request_settings,
+            )
+        except RuntimeError as e:
+            print(f"  Error: {e}", file=sys.stderr)
             remaining -= variants
-    else:
-        # Different prompts for each image - can't use variants
-        prompts = pick_prompts(args.count)
-        
-        for idx, prompt in enumerate(prompts, start=1):
-            print(f"[{idx}/{len(prompts)}] {prompt[:80]}{'...' if len(prompt) > 80 else ''}")
+            continue
+
+        images = res.get("images", [])
+        if not images:
+            print("  Warning: No images returned", file=sys.stderr)
+            remaining -= variants
+            continue
+
+        for img_idx, image_b64 in enumerate(images):
+            image_counter += 1
+            filename = f"{run_ts}-{image_counter:03d}-{slugify(args.prompt)}.{args.fmt}"
+            filepath = out_dir / filename
 
             try:
-                res = generate_image(
-                    prompt=prompt,
-                    fmt=args.fmt,
-                    **request_settings,
-                )
-            except RuntimeError as e:
-                print(f"  Error: {e}", file=sys.stderr)
-                continue
+                filepath.write_bytes(base64.b64decode(image_b64))
+                print(f"  Saved: {filename}")
+                items.append({"prompt": args.prompt, "file": filename})
+                append_prompt_log(filepath, args.prompt, args.model)
+            except Exception as e:
+                print(f"  Error saving image: {e}", file=sys.stderr)
 
-            images = res.get("images", [])
-            if not images:
-                print("  Warning: No images returned", file=sys.stderr)
-                continue
+        remaining -= variants
 
-            for img_idx, image_b64 in enumerate(images):
-                image_counter += 1
-                suffix = f"-{img_idx + 1}" if len(images) > 1 else ""
-                filename = f"{run_ts}-{image_counter:03d}{suffix}-{slugify(prompt)}.{args.fmt}"
-                filepath = out_dir / filename
-
-                try:
-                    filepath.write_bytes(base64.b64decode(image_b64))
-                    print(f"  Saved: {filename}")
-                    items.append({"prompt": prompt, "file": filename})
-                    append_prompt_log(filepath, prompt, args.model)
-                except Exception as e:
-                    print(f"  Error saving image: {e}", file=sys.stderr)
-
-    if items:
-        # MEDIA line attaches the first image to the agent's reply
-        first_file = out_dir / items[0]["file"]
-        print_media_line(first_file)
+    for item in items:
+        print_media_line(out_dir / item["file"])
 
     if not items and auto_out_dir:
         # Remove the folder a failed run would otherwise leave empty. rmdir

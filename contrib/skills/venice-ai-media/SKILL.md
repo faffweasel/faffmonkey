@@ -3,7 +3,6 @@ name: venice-ai-media
 description: Generate, edit, and upscale images and create videos from images via Venice AI. Use when the user asks for image generation/editing/upscaling or image-to-video, or when another skill needs media via the command seam.
 metadata: '{"faffmonkey":{"requires":{"bins":["python3"],"env":["VENICE_API_KEY"]}}}'
 actions: venice-image, venice-edit, venice-upscale, venice-video
-timeout: 600
 ---
 
 ## When to use
@@ -26,7 +25,7 @@ venice-upscale img.png [--scale 1-4] [--enhance --enhance-prompt "..."]
 venice-video --image img.png --prompt "motion" [--duration 5s] [--resolution 720p] [--audio]
 ```
 
-Every command attaches its file to your reply. Without `--output`, files land under `shared/media/`. `--list-models` on image/edit/video shows what the account can use.
+Every command attaches its file to your reply. Without `--output` (`--out-dir` for video), files land under `shared/media/`. `--list-models` on image/edit/video shows what the account can use.
 
 ## Behaviour
 

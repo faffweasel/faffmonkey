@@ -13,7 +13,8 @@ Stdlib only, no pip packages.
 - Optional integration: set IMAGE_GEN_CMD and IMAGE_EDIT_CMD in
   state/commands.json so other skills can use this image provider.
 - Ask your agent to explain the command settings, then add them yourself
-  using HUMAN.md. The agent cannot edit state/commands.json.
+  using the "As the media provider for other skills" section of HUMAN.md.
+  The agent cannot edit state/commands.json.
 
 ## Setup
 
@@ -22,6 +23,8 @@ Stdlib only, no pip packages.
    ```
    VENICE_API_KEY=...
    ```
+
+   Then run `docker compose up -d`.
 
 2. Verify by asking the agent to generate a test image.
 
@@ -58,7 +61,7 @@ That file is created on first run by copying the skill's
 Edit it, not the seed: the seed is never consulted again, and changing
 anything in the installed skill directory only makes `faff update`
 report the skill as modified. No model id lives in code. `--model` on
-any script overrides per call. Venice's catalogue moves quickly and
+venice-image, venice-edit or venice-video overrides per call. Venice's catalogue moves quickly and
 varies by account tier, so run `--list-models` on venice-image,
 venice-edit, or venice-video and pin what your tier actually offers.
 
@@ -72,7 +75,7 @@ Video has no equivalent documented maturity control.
 ## Notes
 
 - Default output directory is a flat `workspace/shared/media/<command>/`
-  (filenames are timestamped). Every saved image appends a
+  (filenames are timestamped). Every generated or edited image appends a
   `{time, file, model, prompt}` line to `prompts.jsonl` beside it, so
   the folder stays browsable with its prompts on record.
 - Video generation costs more and takes minutes; check Venice pricing.

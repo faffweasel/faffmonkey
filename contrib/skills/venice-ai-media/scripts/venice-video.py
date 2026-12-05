@@ -182,7 +182,7 @@ def main() -> int:
     ap.add_argument("--negative-prompt", help="What to avoid in the video")
     ap.add_argument("--out-dir", help="Output directory (default: auto-generated)")
     ap.add_argument("--poll-interval", type=int, default=10, help="Status check interval in seconds (default: 10)")
-    ap.add_argument("--timeout", type=int, default=600, help="Max wait time in seconds (default: 600)")
+    ap.add_argument("--timeout", type=int, default=420, help="Max wait time in seconds (default: 420)")
     ap.add_argument("--no-delete", action="store_true", help="Don't delete server media after download")
     ap.add_argument("--retrieve", metavar="QUEUE_ID", help="Download a queued video (use with --model)")
     ap.add_argument("--complete", metavar="QUEUE_ID", help="Clean up a previously downloaded video (use with --model)")
