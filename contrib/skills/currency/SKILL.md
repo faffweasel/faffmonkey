@@ -1,6 +1,6 @@
 ---
 name: currency
-description: Convert between currencies using ECB daily rates via open.er-api.com. Supports common name aliases (dong, yen, pound). No API key needed. Use for any currency conversion or exchange rate question.
+description: Convert between three-letter currency codes using Frankfurter v2 reference rates, including historical dates. No API key needed. Use for any currency conversion or exchange rate question.
 metadata: '{"faffmonkey":{"requires":{"bins":["python3"]}}}'
 actions: currency
 ---
@@ -8,22 +8,22 @@ actions: currency
 ## When to use
 
 - "Convert 100 USD to VND" → `currency 100 USD VND`
-- "How much is 5 million dong in pounds?" → `currency 5000000 dong pounds`
-- "Dollar to dong rate" → `currency rates USD VND`
+- "How much is 5 million dong in pounds?" → `currency 5000000 VND GBP`
+- "USD to VND rate on 2026-11-29" → `currency rates USD VND --date 2026-11-29`
 - "What's the exchange rate for GBP?" → `currency rates GBP`
 
 ## Commands
 
 ```
-currency <amount> <from> <to>       convert (aliases resolve: dong, yen, baht, ...)
-currency rates <base>               rates against the default target set
-currency rates <base> VND,GBP,JPY   rates against specific currencies
+currency <amount> <from> <to> [--date YYYY-MM-DD]       convert
+currency rates <base> [--date YYYY-MM-DD]              default target set
+currency rates <base> VND,GBP,JPY [--date YYYY-MM-DD]  specific currencies
 ```
 
-Common names resolve automatically: dong/dollar/euro/pound/sterling/yen/baht/yuan/rmb/won/rupee/ringgit/peso/franc/loonie and the ISO codes. Unknown names pass through as codes, so obscure ISO codes work too.
+The script accepts only three-letter currency codes, case-insensitively. Turn currency names into codes before calling it. Use the conversation and `config/location.json` to resolve names; ask the user when they do not settle which currency is meant, for example "dollar".
 
 ## Interpreting output
 
-Conversions show the rate in both directions and the update date. Quote the converted amount plainly, and include the rate when the user asked about rates rather than an amount.
+Conversions show the rate in both directions and the record's date. Each line from `rates` shows its own record's date. Quote these dates, which may differ from the requested date. Missing rates mean no data for that date, not an unknown currency. Quote the converted amount plainly, and include the rate when the user asked about rates rather than an amount.
 
-Accuracy caveat to pass on when it matters: rates are ECB daily reference rates, updated weekdays around 16:00 CET, so they lag live forex by up to a day. Fine for "how much is dinner in pounds", not for trading.
+Accuracy caveat to pass on when it matters: [Frankfurter](https://frankfurter.dev/methodology/) blends reference rates from central banks and other official sources. Rates update throughout the day, latest rates roll over at midnight UTC, and major currencies usually settle within 1 to 2 business days. These are reference rates rather than live trading quotes.

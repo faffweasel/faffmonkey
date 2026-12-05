@@ -22,7 +22,8 @@ from email.parser import BytesParser
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -3656,14 +3657,147 @@ class TestUnitConverter:
 
 
 class TestCurrency:
-    def test_alias_resolution(self):
+    @pytest.mark.parametrize("args, invalid, kind", [
+        (["100", "dong", "GBP"], "dong", "three-letter currency code"),
+        (["rates", "USD", "GBP,dong"], "dong", "three-letter currency code"),
+        (["100", "U1D", "GBP"], "U1D", "three-letter currency code"),
+        (["rate", "USD", "GBP"], "rate", "number"),
+    ])
+    def test_codes_only_before_request(self, capsys, args, invalid, kind):
+        """Invalid currency codes and amounts are refused before any request."""
         currency = _import_script("currency", "currency")
-        assert currency.resolve_currency("dong") == "VND"
-        assert currency.resolve_currency("Pounds") == "GBP"
-        assert currency.resolve_currency("sterling") == "GBP"
-        assert currency.resolve_currency("usd") == "USD"
-        assert currency.resolve_currency("CHF") == "CHF"
-        assert currency.resolve_currency("xyz") == "XYZ"
+        with patch("urllib.request.urlopen") as urlopen:
+            assert currency.main(args) == 1
+        urlopen.assert_not_called()
+        assert capsys.readouterr().out.strip() == (
+            f"Error: {invalid!r} is not a {kind}"
+        )
+
+    @pytest.mark.parametrize("args, invalid", [
+        (["100", "USD", "VND", "--date", "2026-02-30"], "2026-02-30"),
+        (["rates", "USD", "--date", "yesterday"], "yesterday"),
+    ])
+    def test_invalid_date_before_request(self, capsys, args, invalid):
+        """Dates must be real calendar dates in the promised CLI format."""
+        currency = _import_script("currency", "currency")
+        with patch("urllib.request.urlopen") as urlopen:
+            assert currency.main(args) == 1
+        urlopen.assert_not_called()
+        assert capsys.readouterr().out.strip() == (
+            f"Error: Invalid date: {invalid!r}; expected YYYY-MM-DD"
+        )
+
+    def test_conversion_normalises_codes_and_uses_record_date(self, capsys):
+        """Lowercase codes select the same pair and output the returned date."""
+        currency = _import_script("currency", "currency")
+        body = [{"date": "2026-11-29", "base": "USD", "quote": "VND", "rate": 25857}]
+        with patch("urllib.request.urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = json.dumps(body).encode()
+            assert currency.main(["100", "usd", "vnd", "--date", "2026-11-30"]) == 0
+            lowercase_output = capsys.readouterr().out
+            assert currency.main(["100", "USD", "VND", "--date", "2026-11-30"]) == 0
+        assert urlopen.call_count == 2
+        request_url = urlsplit(urlopen.call_args.args[0].full_url)
+        assert (request_url.scheme, request_url.netloc, request_url.path) == (
+            "https", "api.frankfurter.dev", "/v2/rates",
+        )
+        assert parse_qs(request_url.query) == {
+            "base": ["USD"], "quotes": ["VND"], "date": ["2026-11-30"],
+        }
+        assert lowercase_output == capsys.readouterr().out
+        assert lowercase_output.splitlines() == [
+            "100.00 USD = 2,585,700 VND",
+            "  Rate: 1 USD = 25,857 VND",
+            "  Rate: 1 VND = 0.000038674 USD",
+            "  Date: 2026-11-29",
+        ]
+
+    def test_api_error_message(self, capsys):
+        """HTTP validation errors report the API's message rather than its reason."""
+        currency = _import_script("currency", "currency")
+        error = HTTPError(
+            "https://api.frankfurter.dev/v2/rates", 422, "Unprocessable Content", {},
+            BytesIO(b'{"status":422,"message":"invalid currency: XYZ"}'),
+        )
+        with patch("urllib.request.urlopen", side_effect=error) as urlopen:
+            assert currency.main(["100", "USD", "XYZ"]) == 1
+        urlopen.assert_called_once()
+        assert capsys.readouterr().out.strip() == "Error: invalid currency: XYZ"
+
+    @pytest.mark.parametrize("body", [
+        [],
+        [{"date": "2026-11-29", "base": "USD", "quote": "GBP", "rate": 0.76166}],
+    ])
+    def test_missing_conversion_rate(self, capsys, body):
+        """A successful response without the requested quote means no dated rate."""
+        currency = _import_script("currency", "currency")
+        with patch("urllib.request.urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = json.dumps(body).encode()
+            assert currency.main(["100", "USD", "VND", "--date", "2026-11-29"]) == 1
+        urlopen.assert_called_once()
+        assert capsys.readouterr().out.strip() == "Error: No VND rate for 2026-11-29"
+
+    def test_rates_dates_and_missing_quotes(self, capsys):
+        """A dated rate list keeps each record's date and names unavailable quotes."""
+        currency = _import_script("currency", "currency")
+        body = [
+            {"date": "2026-11-28", "base": "USD", "quote": "GBP", "rate": 0.76166},
+            {"date": "2026-11-29", "base": "USD", "quote": "TWD", "rate": 32.973},
+            {"date": "2026-11-29", "base": "USD", "quote": "VND", "rate": 25857},
+        ]
+        with patch("urllib.request.urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = json.dumps(body).encode()
+            assert currency.main(["rates", "usd", "gbp,twd,vnd,jpy", "--date", "2026-11-29"]) == 0
+        urlopen.assert_called_once()
+        assert parse_qs(urlsplit(urlopen.call_args.args[0].full_url).query) == {
+            "base": ["USD"], "quotes": ["GBP,TWD,VND,JPY"], "date": ["2026-11-29"],
+        }
+        assert capsys.readouterr().out.splitlines() == [
+            "Rates from USD:",
+            "  GBP: 0.76166  (1 GBP = 1.3129 USD)  Date: 2026-11-28",
+            "  TWD: 32.973  (1 TWD = 0.030328 USD)  Date: 2026-11-29",
+            "  VND: 25,857  (1 VND = 0.000038674 USD)  Date: 2026-11-29",
+            "No rate for 2026-11-29: JPY",
+        ]
+
+    @pytest.mark.parametrize("args, rate, expected", [
+        (["1621", "USD", "GBP"], "0.76166", [
+            "1,621.00 USD = 1,234.65 GBP",
+            "  Rate: 1 USD = 0.76166 GBP",
+            "  Rate: 1 GBP = 1.3129 USD",
+        ]),
+        (["5000000", "VND", "GBP"], "0.00003", [
+            "5,000,000 VND = 150.00 GBP",
+            "  Rate: 1 VND = 0.00003 GBP",
+            "  Rate: 1 GBP = 33,333 VND",
+        ]),
+    ])
+    def test_amounts_use_currency_minor_units(self, capsys, args, rate, expected):
+        """Amounts keep currency minor units regardless of the amount's magnitude."""
+        currency = _import_script("currency", "currency")
+        body = (
+            f'[{{"date":"2026-11-29","base":"{args[1]}",'
+            f'"quote":"{args[2]}","rate":{rate}}}]'
+        )
+        with patch("urllib.request.urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = body.encode()
+            assert currency.main(args) == 0
+        urlopen.assert_called_once()
+        assert capsys.readouterr().out.splitlines() == [*expected, "  Date: 2026-11-29"]
+
+    @pytest.mark.parametrize("body, arrived", [
+        ("<html>busy</html>", "<html>busy</html>"),
+        ('[{"date":"29/11/2026","base":"USD","quote":"VND","rate":25857}]',
+         '{"date": "29/11/2026", "base": "USD", "quote": "VND", "rate": 25857}'),
+    ])
+    def test_unexpected_reply_shows_what_arrived(self, capsys, body, arrived):
+        """Unusable replies identify Frankfurter and show what arrived."""
+        currency = _import_script("currency", "currency")
+        with patch("urllib.request.urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = body.encode()
+            assert currency.main(["100", "USD", "VND", "--date", "2026-11-29"]) == 1
+        urlopen.assert_called_once()
+        assert capsys.readouterr().out.strip() == f"Error: unexpected reply from Frankfurter: {arrived}"
 
 
 def _load_sensor(skill: str, name: str):

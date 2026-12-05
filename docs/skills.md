@@ -60,7 +60,7 @@ Installing does not create cron jobs or change settings. It prints the skill's m
 | **aqi** | Air quality by station, with per-pollutant breakdown | `AQICN_API_KEY` |
 | **calendar** | Read-only view of ICS files and subscription URLs | |
 | **reminders** | Natural-language one-shot and recurring reminders, delivered via cron | |
-| **currency** | Currency conversion on ECB daily rates | |
+| **currency** | Currency conversion and historical rates via Frankfurter v2 | |
 | **timezone** | Multi-timezone conversion with DST handling | |
 | **unit-converter** | Offline unit conversion, including cooking measures | |
 | **digest-engine** | Multi-topic RSS/Atom digests with duplicate tracking across runs | |
