@@ -38,7 +38,8 @@ docker compose exec faffmonkey faff skill install selfie
    ```
 
    The command contract: `--input <ref> --prompt <text> --output <path>`,
-   prints a `MEDIA:` line with the actual output path.
+   prints the actual output path after `MEDIA:` or the caller's
+   `MEDIA_PREFIX`.
 
 2. **Reference images.** One or two photos of the character under
    `workspace/`: a face shot for `--shot close-up`, and a full-body shot
@@ -53,7 +54,8 @@ docker compose exec faffmonkey faff skill install selfie
    cp workspace/skills/selfie/seed/selfie-config.json workspace/skills-data/selfie/
    ```
 
-   then set `referenceImages` (`${WORKSPACE}` expands to the workspace root):
+   then set `referenceImages` to your photos' paths, for example
+   (`${WORKSPACE}` expands to the workspace root):
 
    ```json
    "referenceImages": {
@@ -83,7 +85,9 @@ Everything in `selfie-config.json` besides the paths has a working default:
   no added expression when the other sources are empty.
 - `settings`: named scene descriptions usable via `--setting`.
 - `photoStyle`: style text appended to the image prompt, controlling the
-  photographic look, lighting and detail. `--style` overrides it.
+  photographic look, lighting and detail. `--style` overrides it. The
+  default asks for a phone photo; for a drawn character, replace it with a
+  matching illustration style.
 
 Configuration always comes from `workspace/skills-data/selfie/`, including
 when dreaming invokes the skill.

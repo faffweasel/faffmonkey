@@ -3,7 +3,6 @@ name: selfie
 description: Generate consistent character images from a reference photo. Mood-aware, setting-aware. Use when the user asks for a photo, selfie, or picture of you, or when another skill needs a character image.
 metadata: '{"faffmonkey":{"requires":{"bins":["python3"],"env":["IMAGE_EDIT_CMD"]}}}'
 actions: selfie
-timeout: 600
 ---
 
 ## When to use
@@ -46,4 +45,4 @@ Mood examples, other words are fine:
 
 Match the current conversation: its time of day, its emotional register, anything the user just mentioned. A selfie that references the conversation ("still at my desk with the tea you told me to make") lands better than a generic portrait.
 
-Choose the expression from that conversation and pass it with `--mood`, or omit it to use NOW.md's current mood, falling back to the configured default. Choose `--shot` to suit the moment: close-up for the face, full-body for the outfit or pose, wide when the surroundings matter. Scene keywords do not choose the expression or shot.
+Choose `--shot` to suit the moment: close-up for the face, full-body for the outfit or pose, wide when the surroundings matter. Scene keywords do not choose the expression or shot.

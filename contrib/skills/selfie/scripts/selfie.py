@@ -206,10 +206,7 @@ def generate_selfie(
             out_path = WORKSPACE / out_path
     else:
         tz = os.environ.get("TZ", "UTC")
-        try:
-            date_str = datetime.now(ZoneInfo(tz)).strftime("%Y-%m-%d-%H%M%S")
-        except (KeyError, ValueError):
-            date_str = datetime.now().strftime("%Y-%m-%d-%H%M%S")
+        date_str = datetime.now(ZoneInfo(tz)).strftime("%Y-%m-%d-%H%M%S")
         mood_slug = slugify(mood or "")
         mood_part = f"{mood_slug}-" if mood_slug else ""
         out_path = DEFAULT_OUT_DIR / f"{date_str}-{mood_part}{slugify(user_prompt)}.png"
