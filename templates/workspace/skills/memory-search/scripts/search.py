@@ -16,9 +16,8 @@ from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from index import DEFAULT_CONFIG, load_skill_config, run_index
 from providers import EmbeddingError, blob_to_vec, cosine_similarity, embed, load_config
-
-DEFAULT_HALF_LIFE_DAYS = 30.0
 
 
 def recency_weight(doc_date: str | None, today: date, half_life_days: float) -> float:
@@ -33,14 +32,11 @@ def recency_weight(doc_date: str | None, today: date, half_life_days: float) -> 
 
 
 def load_half_life(skill_data: Path) -> float:
-    config_path = skill_data / "config.json"
-    if not config_path.exists():
-        return DEFAULT_HALF_LIFE_DAYS
+    cfg = load_skill_config(skill_data)
     try:
-        cfg = json.loads(config_path.read_text())
-        return float(cfg.get("recency_half_life_days", DEFAULT_HALF_LIFE_DAYS))
-    except (json.JSONDecodeError, OSError, TypeError, ValueError):
-        return DEFAULT_HALF_LIFE_DAYS
+        return float(cfg["recency_half_life_days"])
+    except (TypeError, ValueError):
+        return float(DEFAULT_CONFIG["recency_half_life_days"])
 
 
 def _apply_recency(
@@ -219,8 +215,6 @@ def main() -> None:
 
     args = sys.argv[1:]
 
-    from index import load_skill_config, run_index
-
     if "--check" in args:
         run_index(workspace, skill_data)
         conn = sqlite3.connect(str(db_path))
@@ -261,17 +255,14 @@ def main() -> None:
     refresh = run_index(workspace, skill_data)
     config = load_skill_config(skill_data)
     if top_k is None:
-        top_k = config.get("top_k", 10)
-    max_snippet_chars = config.get("max_snippet_chars", 700)
+        top_k = config["top_k"]
+    max_snippet_chars = config["max_snippet_chars"]
 
     conn = sqlite3.connect(str(db_path))
     effective_mode = detect_mode(conn, mode)
 
     half_life = 0.0 if no_recency else load_half_life(skill_data)
-    try:
-        tz = ZoneInfo(os.environ.get("TZ", "UTC"))
-    except (KeyError, ValueError):
-        tz = ZoneInfo("UTC")
+    tz = ZoneInfo(os.environ.get("TZ", "UTC"))
     today = datetime.now(tz).date()
 
     fts_results: list[dict] = []

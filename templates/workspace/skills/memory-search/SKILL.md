@@ -26,7 +26,7 @@ Do not use when you already know the file path (file_read) or need a literal tex
 ```
 index
 index --force      re-index everything regardless of change detection
-index --stats      index statistics, no changes
+index --stats      index statistics
 index --clear      drop all indexed data
 index --embed-all  fill all missing vectors with progress, no total embedding budget
 ```
@@ -66,7 +66,4 @@ The user mentioned the visa appointment is on May 16...
 
 ## Limitations
 
-- The index refreshes automatically before every search (incremental, hash-based).
 - Very long sections are split into chunks, which can break context across chunk boundaries.
-
-Related: memory-search finds past context and issues in `memory/issues.md`. carry-over queues messages for the user.

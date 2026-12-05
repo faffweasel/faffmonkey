@@ -1,6 +1,6 @@
 """Index configured memory paths into SQLite FTS5.
 
-Defaults to memory/ (including issues.md) and MEMORY.md under the workspace.
+Indexes MEMORY.md and the workspace paths in config.json.
 Chunks by heading structure and stores the index in skills-data/memory-search/index.sqlite.
 Uses SHA-256 content hashing for incremental updates.
 """
@@ -18,7 +18,9 @@ from pathlib import Path
 
 from providers import EmbeddingError, embed, load_config, vec_to_blob
 
-DEFAULT_CONFIG = {"index_paths": ["memory/"], "max_chunk_chars": 1600}
+DEFAULT_CONFIG = json.loads(
+    (Path(__file__).parent.parent / "config.json").read_text(encoding="utf-8")
+)
 
 
 @dataclass(frozen=True)
@@ -32,6 +34,15 @@ def init_db(db_path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path), timeout=60)
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("BEGIN IMMEDIATE")
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 1:
+        # Cached file hashes must be cleared so every file is indexed again.
+        conn.execute("DROP TABLE IF EXISTS embeddings")
+        conn.execute("DROP TABLE IF EXISTS embedding_model")
+        conn.execute("DROP TABLE IF EXISTS chunks_fts")
+        conn.execute("DROP TABLE IF EXISTS chunks")
+        conn.execute("DROP TABLE IF EXISTS file_hashes")
+        conn.execute("PRAGMA user_version=1")
     conn.execute("""
         CREATE TABLE IF NOT EXISTS chunks (
             chunk_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -40,8 +51,6 @@ def init_db(db_path: Path) -> sqlite3.Connection:
             end_line INTEGER NOT NULL,
             heading TEXT NOT NULL,
             content TEXT NOT NULL,
-            content_hash TEXT NOT NULL,
-            indexed_at REAL NOT NULL,
             doc_date TEXT
         )
     """)
@@ -242,11 +251,10 @@ def index_file(
     doc_date = doc_date_for(path)
     indexed = 0
     for chunk in chunks:
-        chunk_hash = hashlib.sha256(chunk["content"].encode()).hexdigest()
         conn.execute(
-            """INSERT INTO chunks (source_file, start_line, end_line, heading, content, content_hash, indexed_at, doc_date)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (rel, chunk["start_line"], chunk["end_line"], chunk["heading"], chunk["content"], chunk_hash, now, doc_date),
+            """INSERT INTO chunks (source_file, start_line, end_line, heading, content, doc_date)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (rel, chunk["start_line"], chunk["end_line"], chunk["heading"], chunk["content"], doc_date),
         )
         indexed += 1
 
@@ -335,10 +343,14 @@ def clear_all(conn: sqlite3.Connection) -> None:
 
 
 def load_skill_config(skill_data: Path) -> dict:
+    config = DEFAULT_CONFIG.copy()
     try:
-        return json.loads((skill_data / "config.json").read_text())
-    except (json.JSONDecodeError, OSError):
-        return DEFAULT_CONFIG.copy()
+        live_config = json.loads((skill_data / "config.json").read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return config
+    if isinstance(live_config, dict):
+        config.update(live_config)
+    return config
 
 
 def ensure_config(skill_data: Path) -> None:
@@ -347,15 +359,7 @@ def ensure_config(skill_data: Path) -> None:
         return
     skill_data.mkdir(parents=True, exist_ok=True)
     template = Path(__file__).parent.parent / "config.json"
-    if template.is_file():
-        config_path.write_text(template.read_text(encoding="utf-8"))
-        return
-    config = DEFAULT_CONFIG | {
-        "recency_half_life_days": 30,
-        "top_k": 10,
-        "max_snippet_chars": 700,
-    }
-    config_path.write_text(json.dumps(config, indent=2) + "\n")
+    config_path.write_text(template.read_text(encoding="utf-8"), encoding="utf-8")
 
 
 def run_index(
@@ -371,8 +375,8 @@ def run_index(
     conn = init_db(skill_data / "index.sqlite")
     try:
         config = load_skill_config(skill_data)
-        index_paths = config.get("index_paths", DEFAULT_CONFIG["index_paths"])
-        max_chars = config.get("max_chunk_chars", DEFAULT_CONFIG["max_chunk_chars"])
+        index_paths = config["index_paths"]
+        max_chars = config["max_chunk_chars"]
         embedding_config = load_config(workspace)
 
         files = collect_files(workspace, index_paths)

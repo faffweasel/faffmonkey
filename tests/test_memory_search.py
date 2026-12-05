@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import os
@@ -417,8 +418,9 @@ class TestConfigLoading:
 
     def test_load_skill_config_unreadable(self, tmp_path):
         (tmp_path / "config.json").touch()
+        seed = json.loads((SCRIPTS_DIR.parent / "config.json").read_text())
         with patch("index.Path.read_text", side_effect=PermissionError):
-            assert load_skill_config(tmp_path) == {"index_paths": ["memory/"], "max_chunk_chars": 1600}
+            assert load_skill_config(tmp_path) == seed
 
     def test_index_with_missing_chunk_limit(self, install):
         workspace, skill_data, _ = install
@@ -507,8 +509,8 @@ class TestDetectMode:
         db_path = tmp_path / "test.sqlite"
         conn = init_db(db_path)
         conn.execute(
-            "INSERT INTO chunks (source_file, start_line, end_line, heading, content, content_hash, indexed_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            ("test.md", 1, 1, "test", "test", "abc", 0.0),
+            "INSERT INTO chunks (source_file, start_line, end_line, heading, content) VALUES (?, ?, ?, ?, ?)",
+            ("test.md", 1, 1, "test", "test"),
         )
         chunk_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
         conn.execute(
@@ -596,6 +598,70 @@ class TestAutoIndexOnSearch:
         out = capsys.readouterr().out
         assert "File: memory/later.md (lines 1-2)" in out
         assert "The dentist appointment moved to June 2." in out
+
+    def test_search_rebuilds_v020_index(self, install, monkeypatch, capsys):
+        """First search replaces an obsolete index even when its file hashes match."""
+        workspace, skill_data, _ = install
+        note = workspace / "memory" / "note.md"
+        note.write_text("Kumquat harvest.")
+        stale_text = "Turnip planting."
+        with sqlite3.connect(skill_data / "index.sqlite") as conn:
+            conn.executescript("""
+                CREATE TABLE chunks (
+                    chunk_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source_file TEXT NOT NULL,
+                    start_line INTEGER NOT NULL,
+                    end_line INTEGER NOT NULL,
+                    heading TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    content_hash TEXT NOT NULL,
+                    indexed_at REAL NOT NULL,
+                    doc_date TEXT
+                );
+                CREATE VIRTUAL TABLE chunks_fts USING fts5(
+                    content, heading, source_file,
+                    content='chunks',
+                    content_rowid='chunk_id'
+                );
+                CREATE TRIGGER chunks_ai AFTER INSERT ON chunks BEGIN
+                    INSERT INTO chunks_fts(rowid, content, heading, source_file)
+                    VALUES (new.chunk_id, new.content, new.heading, new.source_file);
+                END;
+                CREATE TRIGGER chunks_ad AFTER DELETE ON chunks BEGIN
+                    INSERT INTO chunks_fts(chunks_fts, rowid, content, heading, source_file)
+                    VALUES ('delete', old.chunk_id, old.content, old.heading, old.source_file);
+                END;
+                CREATE TABLE file_hashes (
+                    file_path TEXT PRIMARY KEY,
+                    content_hash TEXT NOT NULL,
+                    indexed_at REAL NOT NULL
+                );
+                CREATE TABLE embeddings (
+                    chunk_id INTEGER PRIMARY KEY REFERENCES chunks(chunk_id) ON DELETE CASCADE,
+                    embedding BLOB NOT NULL
+                );
+            """)
+            conn.execute(
+                """INSERT INTO chunks
+                   (source_file, start_line, end_line, heading, content, content_hash, indexed_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                ("memory/note.md", 1, 1, "(top)", stale_text,
+                 hashlib.sha256(stale_text.encode()).hexdigest(), 0.0),
+            )
+            conn.execute(
+                "INSERT INTO file_hashes (file_path, content_hash, indexed_at) VALUES (?, ?, ?)",
+                ("memory/note.md", hashlib.sha256(note.read_bytes()).hexdigest(), 0.0),
+            )
+
+        monkeypatch.setattr(sys, "argv", ["search.py", "kumquat"])
+        search_main()
+        current_output = capsys.readouterr().out
+        monkeypatch.setattr(sys, "argv", ["search.py", "turnip"])
+        search_main()
+        stale_output = capsys.readouterr().out
+
+        assert stale_output == "No results found.\n"
+        assert "File: memory/note.md (lines 1-1)" in current_output
 
 
 @pytest.fixture()
@@ -866,7 +932,7 @@ class TestEmbeddingRefresh:
         (workspace / "memory" / "other.md").write_text("# Other\nTravel plans.")
         run_index(workspace, skill_data)
         with sqlite3.connect(skill_data / "index.sqlite") as conn:
-            chunks = conn.execute("SELECT chunk_id, indexed_at FROM chunks").fetchall()
+            chunks = conn.execute("SELECT chunk_id FROM chunks").fetchall()
         embedding_server.assert_not_called()
 
         state_config.write_text(json.dumps({
@@ -878,7 +944,7 @@ class TestEmbeddingRefresh:
         assert "Embedded 3 chunks; 0 chunks without a vector" in summary
         assert embedding_server.call_count == 3
         with sqlite3.connect(skill_data / "index.sqlite") as conn:
-            assert conn.execute("SELECT chunk_id, indexed_at FROM chunks").fetchall() == chunks
+            assert conn.execute("SELECT chunk_id FROM chunks").fetchall() == chunks
             assert conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0] == 3
         run_index(workspace, skill_data)
         assert embedding_server.call_count == 3
