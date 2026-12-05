@@ -10,8 +10,6 @@ Features:
   - Multi-station aggregation for a bounding box
   - Per-pollutant breakdown (PM2.5, PM10, O3, NO2, CO, SO2)
   - Forecast (3-5 days PM2.5)
-
-Free tier: 1000 calls/day.
 """
 import json
 import os
@@ -437,7 +435,7 @@ if __name__ == "__main__":
         else:
             _print_reading(result)
 
-    elif cmd in ("multi", "local-multi"):
+    elif cmd == "multi":
         _print_multi(get_local_multi())
 
     elif len(sys.argv) > 2 and sys.argv[2] == "forecast":

@@ -67,4 +67,4 @@ Apply these thresholds to the single-station AQI, or to the returned average for
 - AQI > 100: advise limiting outdoor exertion
 - AQI > 150: advise against outdoor exercise
 
-Quote the dominant pollutant and measurement time when precision matters. For weather questions, use web search instead; this skill is air quality only.
+Quote the dominant pollutant and measurement time when precision matters.

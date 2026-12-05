@@ -1,8 +1,7 @@
 # aqi: setup and configuration
 
 Air quality data from the World Air Quality Index project (aqicn.org).
-Stdlib-only. The free token's default quota is 1,000 requests per second,
-so polling is never the constraint.
+Stdlib-only.
 
 ## After installation
 
@@ -24,6 +23,8 @@ so polling is never the constraint.
    ```
    AQICN_API_KEY=your-token
    ```
+
+   Then run `docker compose up -d`.
 
 3. Configure your location in `workspace/config/location.json`, core data
    that location-aware skills read:
