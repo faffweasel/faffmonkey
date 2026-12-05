@@ -68,7 +68,7 @@ Installing does not create cron jobs or change settings. It prints the skill's m
 | **weekly-state-of-me** | Weekly self-reflection over memory and issues, with optional images | |
 | **dreaming** | Dreams in quiet hours from recent memory, written to `memory/dreams/`, with optional images | |
 | **selfie** | Images of the character edited from reference photos, for chat and dream images that show the character | An image skill set as `IMAGE_EDIT_CMD` in `state/commands.json` |
-| **openrouter-image-simple** | Generate, edit and analyse images via OpenRouter | `OPENROUTER_API_KEY` |
+| **openrouter-image-simple** | Generate and edit images via OpenRouter | `OPENROUTER_API_KEY` |
 | **venice-ai-media** | Generate, edit and upscale images, image-to-video, via Venice AI | `VENICE_API_KEY` |
 
 If a skill needs an API key, add it to `state/.env`, then run

@@ -104,7 +104,7 @@ def post_chat(
         if e.code == 404:
             print(f"\nModel '{model}' not found on OpenRouter.", file=sys.stderr)
             print(check_hint, file=sys.stderr)
-            print("Note: OpenRouter returns 404 (not 401) when OPENROUTER_API_KEY is missing or invalid.", file=sys.stderr)
+            print("Note: OpenRouter returns 404 (not 401) when OPENROUTER_API_KEY is invalid.", file=sys.stderr)
         elif e.code == 402:
             print("\nInsufficient credits: https://openrouter.ai/credits", file=sys.stderr)
         sys.exit(1)

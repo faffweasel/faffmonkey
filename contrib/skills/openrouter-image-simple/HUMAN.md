@@ -1,6 +1,6 @@
 # openrouter-image-simple: setup and configuration
 
-Image generation, editing, and vision analysis through OpenRouter. Stdlib
+Image generation and editing through OpenRouter. Stdlib
 only, no pip packages.
 
 ## After installation
@@ -9,7 +9,8 @@ only, no pip packages.
 - Optional integration: set IMAGE_GEN_CMD and IMAGE_EDIT_CMD in
   state/commands.json so other skills can use this image provider.
 - Ask your agent to explain the command settings, then add them yourself
-  using HUMAN.md. The agent cannot edit state/commands.json.
+  using the "As the image provider for other skills" section of HUMAN.md.
+  The agent cannot edit state/commands.json.
 
 ## Setup
 
@@ -18,6 +19,8 @@ only, no pip packages.
    ```
    OPENROUTER_API_KEY=sk-or-v1-...
    ```
+
+   Then run `docker compose up -d`.
 
 2. Verify: ask the agent to run `generate --check`, which lists available
    image models and validates the configured default.
@@ -49,14 +52,13 @@ The models live in `skills-data/openrouter-image-simple/config.json`:
   "generation": {
     "model": "google/gemini-3.1-flash-image",
     "aliases": { "nano-banana-2": "google/gemini-3.1-flash-image" }
-  },
-  "vision": { "model": "google/gemini-3.6-flash" }
+  }
 }
 ```
 
 That file is created on first run by copying the skill's
-`seed/config.json` (currently Gemini 3.1 Flash Image for generation,
-Gemini 3.6 Flash for vision), and is the only config the scripts read
+`seed/config.json` (currently Gemini 3.1 Flash Image for generation),
+and is the only config the scripts read
 after that. Edit it, not the seed: the seed is never consulted again,
 and changing anything in the installed skill directory only makes
 `faff update` report the skill as modified. No model id lives in code.
