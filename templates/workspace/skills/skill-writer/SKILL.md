@@ -42,6 +42,8 @@ Use one `key: value` per line, not YAML. Keep `description` and `metadata` each 
 
 Cover **When to use**, **What it does**, **Arguments and flags**, **Examples**, and **Limitations**. Combine sections where useful, but cover all five topics. Keep SKILL.md under ~500 lines; put detailed material in `references/`.
 
+A skill may add an optional `## Morning briefing` section saying what to run and when to stay quiet; morning-routine follows it for each skill the user lists.
+
 ### Script naming rules
 
 - A skill meant to run from a `session: "none"` cron job MUST name its entry script `run.py` (or `run`); that is the only script a none-session job executes. If `actions` lists actions, it must include `run` or the job's call is refused. `run` gets no arguments; read its settings from `SKILL_DATA`. In an announce job, print `NO_REPLY` when there is nothing to say: empty output becomes `(no output)` and is delivered to the user. A sensor's job uses `"deliver": {"mode": "none"}` instead.

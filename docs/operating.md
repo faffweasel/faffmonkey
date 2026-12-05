@@ -202,7 +202,7 @@ without a restart.
 | Job | When | What |
 |---|---|---|
 | `heartbeat` | every 5 min, in the hours you give `faff init` | Wakes the agent only when there are triggers (below) |
-| `morning` | 07:05 | Runs the morning-routine skill: carry-over, overnight skill output, a greeting |
+| `morning` | 07:05 | Runs morning-routine: carry-over and the skills you ask for, saved in `skills-data/morning-routine/config.json`; asks what to include on the first run without config |
 
 Heartbeat and morning announce to `last`.
 Edit or remove these jobs like any other job. `faff init` writes them

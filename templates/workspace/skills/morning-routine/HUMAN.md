@@ -1,15 +1,19 @@
 # morning-routine: setup and notes
 
-Composes a short morning greeting from carry-over items and whatever
-morning-relevant skills are installed.
+Composes a morning message from carry-over items and the skills you choose.
 
 ## How it works
 
 - The agent works from the pending carry-over items in its system prompt.
-- The briefing content is discovery-based: the agent uses whichever
-  installed skills produce morning data and skips absent ones, so
-  installing or removing a contrib skill changes the briefing without
-  any edits here.
+- Ask the agent to add or remove skills from your morning message. It
+  stores only their names in `skills-data/morning-routine/config.json`
+  as `{"skills": []}`.
+- Each listed skill is loaded first. Its optional `## Morning briefing`
+  section says what to run and when to stay quiet; otherwise the agent
+  uses its read-only lookup commands. Missing or failed skills are named
+  in the message.
+- With no config, the first morning asks what to include and creates an
+  empty list so it asks only once.
 
 ## Cron configuration
 
@@ -36,15 +40,3 @@ accepts integers 1–1440; omit it or use `null` to disable the window.
 If you delete this skill, remove the `morning` job from
 `workspace/config/jobs.json` too; otherwise it keeps firing and asking
 for a skill that is gone.
-
-Schedule data-collection jobs a few minutes earlier so their output is
-ready when the routine runs, e.g. a `session: "none"` job on a skill
-with a `run` script at `0 7 * * *`.
-
-## Customisation
-
-Edit Step 2 of SKILL.md to add your own morning checks: project status,
-specific files to glance at, anything the discovery pass would not find.
-Contrib skills that produce morning data describe their cron setup in
-their own HUMAN.md; install the skill and schedule its collection job,
-and the briefing picks it up.
