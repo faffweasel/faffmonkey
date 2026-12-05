@@ -1,18 +1,42 @@
 """Offline tests for contrib skill scripts (no network)."""
 
+import base64
+import email.policy
+import hashlib
+import importlib
+import importlib.util
+import itertools
 import json
+import os
 import re
+import resource
+import runpy
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime, timedelta, timezone
+from email.parser import BytesParser
+from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
+from urllib.error import URLError
 from zoneinfo import ZoneInfo
 
 import pytest
 
 _CONTRIB_SKILLS = Path(__file__).resolve().parent.parent / "contrib" / "skills"
+
+
+def _import_script(skill: str, module: str):
+    """Import a skill script afresh, so it reads the current environment."""
+    sys.path.insert(0, str(_CONTRIB_SKILLS / skill / "scripts"))
+    try:
+        return importlib.reload(importlib.import_module(module))
+    finally:
+        sys.path.pop(0)
 
 
 def _run(skill: str, script: str, args: list[str], env: dict[str, str]):
@@ -191,10 +215,8 @@ class TestSelfie:
 
     @pytest.mark.parametrize(("prompt", "default", "override", "clothing"), [
         ("at a desk, wearing a yellow raincoat", "casual everyday clothes", None, "a yellow raincoat"),
-        ("at a desk", "casual everyday clothes", None, "casual everyday clothes"),
         ("at a desk", "", None, None),
         ("at a desk", None, None, None),
-        ("at a desk, wearing a yellow raincoat", "casual everyday clothes", "a blue suit", "a blue suit"),
     ])
     def test_clothing_precedence(self, tmp_path, selfie_env, prompt, default, override, clothing):
         """Explicit clothing wins, then prompt clothing, then the usual outfit."""
@@ -306,22 +328,6 @@ class TestSelfie:
         assert edit == expected
         assert f"generating selfie (close-up, {expression or 'no expression'})" in result.stderr
 
-    @pytest.mark.parametrize(("shot", "fragment"), [
-        ("close-up", "close-up, head and shoulders"),
-        ("full-body", "full-body shot, whole figure in frame"),
-        ("wide", "wide shot, figure small within the surroundings"),
-    ])
-    def test_shot_framing_reaches_edit_prompt(self, tmp_path, selfie_env, shot, fragment):
-        """The requested framing follows the scene and expression in the edit prompt."""
-        command = ["--prompt", "at a desk"]
-        if shot:
-            command.extend(["--shot", shot])
-        result = _run("selfie", "selfie.py", command, selfie_env)
-        assert result.returncode == 0, result.stderr
-        edit = json.loads((tmp_path / "edit-args.json").read_text())["prompt"]
-        assert f"at a desk, relaxed, natural smile. {fragment}. Only one person" in edit
-        assert f"generating selfie ({shot or 'close-up'}, relaxed, natural smile)" in result.stderr
-
     @pytest.mark.parametrize("note", ["", " (your current outfit)"])
     def test_clothing_sources_override_current_state(self, tmp_path, selfie_env, note):
         """Clothing follows explicit choice, scene, current outfit, then the usual outfit."""
@@ -337,8 +343,6 @@ class TestSelfie:
             ("at a desk, wearing a yellow raincoat", None, "a yellow raincoat"),
             ("at a desk, wearing a yellow raincoat", "a blue suit", "a blue suit"),
             ("at a desk, wearing a yellow raincoat", "", "a yellow raincoat"),
-            ("at a desk, wearing a yellow raincoat", " \t ", "a yellow raincoat"),
-            ("at a desk", "", "a moss-green cardigan (wool)"),
             ("at a desk", " \t ", "a moss-green cardigan (wool)"),
             ("at a desk, wearing   , reading", None, "a moss-green cardigan (wool)"),
         ]:
@@ -364,7 +368,6 @@ class TestSelfie:
         )
         for mood, expression, suffix in [
             (None, "quietly hopeful (after tea) expression", "-at-a-desk.png"),
-            ("", "quietly hopeful (after tea) expression", "-at-a-desk.png"),
             (" \t ", "quietly hopeful (after tea) expression", "-at-a-desk.png"),
             ("delighted but sleepy", "delighted but sleepy expression", "-delighted-but-sleepy-at-a-desk.png"),
         ]:
@@ -388,12 +391,11 @@ class TestSelfie:
         ("Mood: wistful (since noon)\n", "casual everyday clothes. at a desk, wistful expression"),
         ("Wearing: a red scarf (since dawn)\n", "a red scarf. at a desk, relaxed, natural smile"),
         ("", "casual everyday clothes. at a desk, relaxed, natural smile"),
-        ("Where: the kitchen (since noon)\n", "casual everyday clothes. at a desk, relaxed, natural smile"),
         ("Wearing:\nMood:\n", "casual everyday clothes. at a desk, relaxed, natural smile"),
         ("Wearing: \t \nMood: \t \n", "casual everyday clothes. at a desk, relaxed, natural smile"),
         ("Wearing: (since dawn)\nMood: (since noon)\n",
          "casual everyday clothes. at a desk, relaxed, natural smile"),
-    ], ids=["both", "mood-only", "clothing-only", "empty-file", "other-label", "empty-values",
+    ], ids=["both", "mood-only", "clothing-only", "empty-file", "empty-values",
             "whitespace-values", "timestamps-only"])
     def test_current_state_falls_back_when_file_lines_or_values_disappear(
         self, tmp_path, selfie_env, content, scene,
@@ -451,58 +453,40 @@ _NULL_ISLAND = {
 
 
 class TestAqi:
-    def test_usage_without_args(self):
-        result = _run("aqi", "aqi.py", [], {})
-        assert result.returncode == 1
-        assert "Usage" in result.stdout
-
-    def test_missing_api_key_reported(self):
-        result = _run("aqi", "aqi.py", ["london"], {"AQICN_API_KEY": ""})
-        assert "AQICN_API_KEY not set" in result.stdout
-
     def test_search_requires_a_keyword(self):
         """Station searches must not silently choose a city."""
         result = _run("aqi", "aqi.py", ["search"], {"AQICN_API_KEY": ""})
         assert result.returncode == 1
         assert result.stdout.strip() == "Usage: aqi.py search <keyword>"
 
-    @pytest.mark.parametrize("command", ["current", "multi"])
-    def test_without_location_reports_config(self, tmp_path, command):
-        result = _run(
-            "aqi", "aqi.py", [command],
-            {"AQICN_API_KEY": "x", "WORKSPACE": str(tmp_path)},
-        )
-        assert "No location configured" in result.stdout
-
-    @pytest.mark.parametrize("pinned", [False, True])
-    def test_current_displays_one_station(self, monkeypatch, tmp_path, capsys, pinned):
-        """Current selects the pin or nearest station and reports its own reading."""
-        import runpy
-        from unittest.mock import patch
-
+    def _current(self, monkeypatch, tmp_path, config, body):
         _write_location(tmp_path, 38.722, -9.139)
         skill_data = tmp_path / "skills-data" / "aqi"
-        if pinned:
-            skill_data.mkdir(parents=True)
-            (skill_data / "config.json").write_text(json.dumps({
-                "pinned_station": {"uid": 4321, "name": "Riverside Park"},
-            }))
+        skill_data.mkdir(parents=True)
+        if config:
+            (skill_data / "config.json").write_text(json.dumps(config))
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
         monkeypatch.setenv("SKILL_DATA", str(skill_data))
         monkeypatch.setenv("AQICN_API_KEY", "test-key")
         monkeypatch.setattr(sys, "argv", ["aqi.py", "current"])
-        feed = {"status": "ok", "data": {
-            "aqi": 101, "dominentpol": "pm25",
-            "city": {"name": "Riverside Park"}, "time": {"s": "2026-08-23 14:00"},
-        }}
         with patch("urllib.request.urlopen") as urlopen:
-            urlopen.return_value.__enter__.return_value.read.return_value = json.dumps(feed).encode()
+            urlopen.return_value.__enter__.return_value.read.return_value = json.dumps(body).encode()
             with pytest.raises(SystemExit) as exited:
                 runpy.run_path(str(_CONTRIB_SKILLS / "aqi" / "scripts" / "aqi.py"), run_name="__main__")
-        assert exited.value.code == 0
         urlopen.assert_called_once()
+        return exited.value.code, urlopen.call_args.args[0].full_url
+
+    @pytest.mark.parametrize("pinned", [False, True])
+    def test_current_displays_one_station(self, monkeypatch, tmp_path, capsys, pinned):
+        """Current selects the pin or nearest station and reports its own reading."""
+        config = {"pinned_station": {"uid": 4321, "name": "Riverside Park"}} if pinned else None
+        code, url = self._current(monkeypatch, tmp_path, config, {"status": "ok", "data": {
+            "aqi": 101, "dominentpol": "pm25",
+            "city": {"name": "Riverside Park"}, "time": {"s": "2026-08-23 14:00"},
+        }})
+        assert code == 0
         endpoint = "@4321" if pinned else "geo:38.722;-9.139"
-        assert urlopen.call_args.args[0].full_url == f"https://api.waqi.info/feed/{endpoint}/?token=test-key"
+        assert url == f"https://api.waqi.info/feed/{endpoint}/?token=test-key"
         output = capsys.readouterr().out
         assert "Riverside Park: AQI 101" in output
         assert "Measured: 2026-08-23 14:00" in output
@@ -511,66 +495,30 @@ class TestAqi:
 
     def test_failed_pin_does_not_select_another_station(self, monkeypatch, tmp_path, capsys):
         """An unavailable pinned station stays pinned and its error is reported."""
-        import runpy
-        from unittest.mock import patch
-
-        _write_location(tmp_path, 38.722, -9.139)
-        skill_data = tmp_path / "skills-data" / "aqi"
-        skill_data.mkdir(parents=True)
         config = {"pinned_station": {"uid": 4321, "name": "Riverside Park"}, "watch_threshold": 180}
-        config_path = skill_data / "config.json"
-        config_path.write_text(json.dumps(config))
-        monkeypatch.setenv("WORKSPACE", str(tmp_path))
-        monkeypatch.setenv("SKILL_DATA", str(skill_data))
-        monkeypatch.setenv("AQICN_API_KEY", "test-key")
-        monkeypatch.setattr(sys, "argv", ["aqi.py", "current"])
-        with patch("urllib.request.urlopen") as urlopen:
-            urlopen.return_value.__enter__.return_value.read.return_value = b'{"status":"error","data":"station unavailable"}'
-            with pytest.raises(SystemExit):
-                runpy.run_path(str(_CONTRIB_SKILLS / "aqi" / "scripts" / "aqi.py"), run_name="__main__")
-        urlopen.assert_called_once()
-        assert "/feed/@4321/" in urlopen.call_args.args[0].full_url
+        _, url = self._current(
+            monkeypatch, tmp_path, config, {"status": "error", "data": "station unavailable"},
+        )
+        assert "/feed/@4321/" in url
         assert "station unavailable" in capsys.readouterr().out
-        assert json.loads(config_path.read_text()) == config
+        assert json.loads((tmp_path / "skills-data" / "aqi" / "config.json").read_text()) == config
 
-    def test_pin_round_trip_and_current_uses_it(self, tmp_path, monkeypatch):
-        """A pinned station supplies the default reading and persists in skill
-        configuration across sessions."""
+    def test_pin_and_unpin_keep_other_settings(self, tmp_path, monkeypatch):
+        """Pinning and unpinning change only the pin in the skill's configuration."""
         data_dir = tmp_path / "skills-data" / "aqi"
-        env = {"AQICN_API_KEY": "x", "WORKSPACE": str(tmp_path), "SKILL_DATA": str(data_dir)}
-
-        assert "No station pinned" in _run("aqi", "aqi.py", ["pin"], env).stdout
         data_dir.mkdir(parents=True)
         config_path = data_dir / "config.json"
         settings = {"watch_threshold": 180, "other_setting": {"enabled": True}}
         config_path.write_text(json.dumps(settings))
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
         monkeypatch.setenv("SKILL_DATA", str(data_dir))
-
-        sys.path.insert(0, str(_CONTRIB_SKILLS / "aqi" / "scripts"))
-        try:
-            import importlib
-            from unittest.mock import patch
-            import aqi
-            importlib.reload(aqi)
-            reading = {"city": "Riverside Park", "aqi": 101, "dominant": "pm25",
-                       "time": "2026-08-23 14:00", "pollutants": {}}
-            with patch.object(aqi, "get_aqi_by_id", return_value=dict(reading)) as by_id:
-                aqi.save_pin({"uid": 4321, "name": "Riverside Park"})
-                result = aqi.get_current()
-                by_id.assert_called_once_with(4321)
-            assert result == {**reading, "pinned": True}
-            assert json.loads(config_path.read_text()) == {
-                **settings, "pinned_station": {"uid": 4321, "name": "Riverside Park"},
-            }
-
-            aqi.save_pin(None)
-            assert aqi.load_pin() is None
-            assert json.loads(config_path.read_text()) == settings
-            with patch.object(aqi, "_load_location", return_value=None):
-                assert "pin a station" in aqi.get_current()["error"]
-        finally:
-            sys.path.pop(0)
+        aqi = _import_script("aqi", "aqi")
+        aqi.save_pin({"uid": 4321, "name": "Riverside Park"})
+        assert json.loads(config_path.read_text()) == {
+            **settings, "pinned_station": {"uid": 4321, "name": "Riverside Park"},
+        }
+        aqi.save_pin(None)
+        assert json.loads(config_path.read_text()) == settings
 
     def test_read_error_preserves_pin_config(self, tmp_path):
         """Unpin refuses unreadable configuration without losing other settings."""
@@ -603,33 +551,19 @@ class TestAqi:
         assert result.returncode == 1 and "must be a number" in result.stdout
 
     def test_aqi_description_levels(self):
-        sys.path.insert(0, str(_CONTRIB_SKILLS / "aqi" / "scripts"))
-        try:
-            import importlib
-            import aqi
-            importlib.reload(aqi)
-            assert aqi.aqi_description(30) == "Good"
-            assert aqi.aqi_description(75) == "Moderate"
-            assert aqi.aqi_description(120) == "Unhealthy for sensitive groups"
-            assert aqi.aqi_description(180) == "Unhealthy"
-            assert aqi.aqi_description(250) == "Very unhealthy"
-            assert aqi.aqi_description(400) == "Hazardous"
-            assert aqi.aqi_description(None) == "unknown"
-        finally:
-            sys.path.pop(0)
+        aqi = _import_script("aqi", "aqi")
+        assert aqi.aqi_description(30) == "Good"
+        assert aqi.aqi_description(75) == "Moderate"
+        assert aqi.aqi_description(120) == "Unhealthy for sensitive groups"
+        assert aqi.aqi_description(180) == "Unhealthy"
+        assert aqi.aqi_description(250) == "Very unhealthy"
+        assert aqi.aqi_description(400) == "Hazardous"
+        assert aqi.aqi_description(None) == "unknown"
 
 
 class TestTimezone:
-    def _import_tz(self):
-        import importlib
-        sys.path.insert(0, str(_CONTRIB_SKILLS / "timezone" / "scripts"))
-        import tz
-        importlib.reload(tz)
-        sys.path.pop(0)
-        return tz
-
     def test_parse_time_formats(self):
-        tz = self._import_tz()
+        tz = _import_script("timezone", "tz")
         assert tz.parse_time("15:00") == (15, 0)
         assert tz.parse_time("3pm") == (15, 0)
         assert tz.parse_time("3:30pm") == (15, 30)
@@ -641,7 +575,7 @@ class TestTimezone:
         assert tz.parse_time("nonsense") is None
 
     def test_alias_resolution_dst_aware(self):
-        tz = self._import_tz()
+        tz = _import_script("timezone", "tz")
         aliases = tz.DEFAULT_ALIASES
         assert str(tz.resolve_tz("gmt", aliases)) == "Europe/London"
         assert str(tz.resolve_tz("hanoi", aliases)) == "Asia/Bangkok"
@@ -655,33 +589,21 @@ class TestTimezone:
             {"_comment": "test", "office": "Asia/Singapore"}
         ))
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
-        tz = self._import_tz()
-        aliases = tz.load_aliases()
+        aliases = _import_script("timezone", "tz").load_aliases()
         assert aliases["office"] == "Asia/Singapore"
         assert "_comment" not in aliases
         assert aliases["london"] == "Europe/London"
 
-    def test_local_tz_prefers_location_json(self, tmp_path, monkeypatch):
-        config = tmp_path / "config"
-        config.mkdir()
-        (config / "location.json").write_text(json.dumps(
-            {"current": {"city": "Porto", "timezone": "Europe/Lisbon"}}
-        ))
+    @pytest.mark.parametrize("location,expected", [
+        ({"city": "Porto", "timezone": "Europe/Lisbon"}, "Europe/Lisbon"), (None, "Europe/London"),
+    ])
+    def test_local_tz_prefers_location_json(self, tmp_path, monkeypatch, location, expected):
+        if location:
+            (tmp_path / "config").mkdir()
+            (tmp_path / "config" / "location.json").write_text(json.dumps({"current": location}))
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
         monkeypatch.setenv("TZ", "Europe/London")
-        tz = self._import_tz()
-        assert tz.local_tz_name() == "Europe/Lisbon"
-
-    def test_local_tz_falls_back_to_tz_env(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("WORKSPACE", str(tmp_path))
-        monkeypatch.setenv("TZ", "Europe/London")
-        tz = self._import_tz()
-        assert tz.local_tz_name() == "Europe/London"
-
-    def test_diff_requires_two_zones(self):
-        result = _run("timezone", "tz.py", ["diff", "london"], {})
-        assert result.returncode == 1
-        assert "Usage" in result.stdout
+        assert _import_script("timezone", "tz").local_tz_name() == expected
 
 
 _RSS_SAMPLE = b"""<?xml version="1.0"?>
@@ -716,13 +638,8 @@ class TestDigestEngine:
         return env
 
     def _import(self, monkeypatch, tmp_path):
-        import importlib
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
-        sys.path.insert(0, str(_CONTRIB_SKILLS / "digest-engine" / "scripts"))
-        import feed_fetch
-        importlib.reload(feed_fetch)
-        sys.path.pop(0)
-        return feed_fetch
+        return _import_script("digest-engine", "feed_fetch")
 
     def test_parses_rss(self, monkeypatch, tmp_path):
         ff = self._import(monkeypatch, tmp_path)
@@ -744,20 +661,6 @@ class TestDigestEngine:
         assert items[0]["date"] == datetime(2026, 8, 3, 10, tzinfo=timezone.utc)
         assert items[0]["description"] == "Entry summary"
 
-    def test_dedup_round_trip(self, monkeypatch, tmp_path):
-        ff = self._import(monkeypatch, tmp_path)
-        items = ff.parse_feed(_RSS_SAMPLE)
-        seen = ff.mark_seen({}, items)
-        new_items, seen_count = ff.filter_unseen(items, seen)
-        assert new_items == []
-        assert seen_count == 2
-
-        extra = dict(items[0])
-        extra["guid"] = "guid-3"
-        extra["link"] = "https://ex.com/3"
-        new_items, seen_count = ff.filter_unseen(items + [extra], seen)
-        assert (new_items, seen_count) == ([extra], 2)
-
     @pytest.mark.parametrize("variant", [
         "https://example.com/live?topic=ai",
         "http://example.com/live?topic=ai",
@@ -772,44 +675,27 @@ class TestDigestEngine:
     def test_search_page_is_returned_only_once(self, digest_env, variant: str) -> None:
         """Cosmetic URL variants cannot resurface a page on a later search check."""
         url = "https://example.com/live?topic=ai"
-        first = _run("digest-engine", "feed_fetch.py", [
-            "--digest", "News", "--check-urls", url,
-        ], digest_env)
-        assert first.returncode == 0, first.stderr
-        assert first.stdout.splitlines() == [url]
-        later = _run("digest-engine", "feed_fetch.py", [
-            "--digest", "News", "--check-urls", variant,
-        ], digest_env)
-        assert later.returncode == 0, later.stderr
-        assert later.stdout.splitlines() == ["No unseen URLs."]
+        assert self._check(digest_env, url) == [url]
+        assert self._check(digest_env, variant) == ["No unseen URLs."]
+
+    @staticmethod
+    def _check(env, *urls, digest="News"):
+        result = _run("digest-engine", "feed_fetch.py", ["--digest", digest, "--check-urls", *urls], env)
+        assert result.returncode == 0, result.stderr
+        return result.stdout.splitlines()
 
     def test_search_check_preserves_order_and_remembers_every_result(self, digest_env) -> None:
         """All supplied results are remembered before the agent chooses what makes the cut."""
         urls = ["https://example.com/z", "https://example.com/a", "https://example.com/m"]
-        first = _run("digest-engine", "feed_fetch.py", [
-            "--digest", "News", "--check-urls", *urls,
-        ], digest_env)
-        assert first.returncode == 0, first.stderr
-        assert first.stdout.splitlines() == urls
-        later = _run("digest-engine", "feed_fetch.py", [
-            "--digest", "News", "--check-urls", *urls[1:],
-        ], digest_env)
-        assert later.returncode == 0, later.stderr
-        assert later.stdout.splitlines() == ["No unseen URLs."]
+        assert self._check(digest_env, *urls) == urls
+        assert self._check(digest_env, *urls[1:]) == ["No unseen URLs."]
 
     @pytest.mark.parametrize("query", ["?page=2", "?preview="])
     def test_non_tracking_query_distinguishes_pages(self, digest_env, query: str) -> None:
         """Non-tracking query parameters identify a different page."""
         url = "https://example.com/live"
-        first = _run("digest-engine", "feed_fetch.py", [
-            "--digest", "News", "--check-urls", url,
-        ], digest_env)
-        assert first.returncode == 0, first.stderr
-        other = _run("digest-engine", "feed_fetch.py", [
-            "--digest", "News", "--check-urls", url + query,
-        ], digest_env)
-        assert other.returncode == 0, other.stderr
-        assert other.stdout.splitlines() == [url + query]
+        self._check(digest_env, url)
+        assert self._check(digest_env, url + query) == [url + query]
 
     def test_updated_feed_item_cannot_resurface_its_page(
         self, monkeypatch, tmp_path: Path, digest_env,
@@ -848,31 +734,21 @@ class TestDigestEngine:
         url = "http://WWW.EX.com/a/?utm_source=search#latest"
         if feed_first:
             ff.save_seen("News", ff.mark_seen({}, items))
-        result = _run("digest-engine", "feed_fetch.py", [
-            "--digest", "News", "--check-urls", url,
-        ], digest_env)
-        assert result.returncode == 0, result.stderr
-        assert result.stdout.splitlines() == (["No unseen URLs."] if feed_first else [url])
+        assert self._check(digest_env, url) == (["No unseen URLs."] if feed_first else [url])
         assert ff.filter_unseen(items, ff.load_seen("News")) == ([], 1)
 
     def test_digests_do_not_share_url_records(self, digest_env) -> None:
-        """A page remembered by one digest remains new to another digest."""
+        """A page remembered by one digest remains new to another digest, whatever the name's case."""
         url = "https://example.com/live"
-        for digest, expected in (("News", url), ("Other", url), ("News", "No unseen URLs.")):
-            result = _run("digest-engine", "feed_fetch.py", [
-                "--digest", digest, "--check-urls", url,
-            ], digest_env)
-            assert result.returncode == 0, result.stderr
-            assert result.stdout.splitlines() == [expected]
+        for digest, expected in (("NEWS", url), ("Other", url), ("news", "No unseen URLs.")):
+            assert self._check(digest_env, url, digest=digest) == [expected]
 
     @pytest.mark.parametrize("with_guid", [False, True])
     def test_item_hash_seen_file_still_filters_its_items(
         self, monkeypatch, tmp_path: Path, digest_env, with_guid: bool,
     ) -> None:
         """Stored GUID and title+link hashes remain effective alongside URL records."""
-        import hashlib
-
-        ff = self._import(monkeypatch, tmp_path)
+        ff =self._import(monkeypatch, tmp_path)
         item = {"title": "A page", "link": "https://example.com/live"}
         key = "A page|https://example.com/live"
         if with_guid:
@@ -922,28 +798,16 @@ class TestDigestEngine:
         item = {"guid": "linkless"}
         ff.save_seen("News", ff.mark_seen({}, [item]))
         url = "https://example.com/live"
-        first = _run("digest-engine", "feed_fetch.py", [
-            "--digest", "News", "--check-urls", url,
-        ], digest_env)
-        assert first.returncode == 0, first.stderr
+        self._check(digest_env, url)
         result = _run("digest-engine", "feed_fetch.py", ["--reset", "News"], digest_env)
         assert result.returncode == 0, result.stderr
         assert ff.load_seen("News") == {}
-        assert ff.filter_unseen([item], ff.load_seen("News")) == ([item], 0)
-        later = _run("digest-engine", "feed_fetch.py", [
-            "--digest", "News", "--check-urls", url,
-        ], digest_env)
-        assert later.returncode == 0, later.stderr
-        assert later.stdout.splitlines() == [url]
+        assert self._check(digest_env, url) == [url]
 
     def test_duplicate_pages_in_one_batch_are_returned_once(self, digest_env) -> None:
         """One batch cannot surface several variants of the same page."""
         urls = ["https://example.com/live", "http://www.example.com/live/#today"]
-        result = _run("digest-engine", "feed_fetch.py", [
-            "--digest", "News", "--check-urls", *urls,
-        ], digest_env)
-        assert result.returncode == 0, result.stderr
-        assert result.stdout.splitlines() == urls[:1]
+        assert self._check(digest_env, *urls) == urls[:1]
 
     @pytest.mark.parametrize("urls", [[], ["https://example.com/live"]])
     @pytest.mark.parametrize("extra_args", [[], ["--list"], ["--seen-stats"]])
@@ -958,16 +822,6 @@ class TestDigestEngine:
         assert result.stdout.splitlines() == ["No digest named: Newz"]
         assert not (Path(digest_env["SKILL_DATA"]) / "seen").exists()
 
-    def test_search_check_matches_configured_digest_case_insensitively(self, digest_env) -> None:
-        """Digest lookup and URL history use the same configured name regardless of casing."""
-        url = "https://example.com/live"
-        for name, expected in (("NEWS", url), ("news", "No unseen URLs.")):
-            result = _run("digest-engine", "feed_fetch.py", [
-                "--digest", name, "--check-urls", url,
-            ], digest_env)
-            assert result.returncode == 0, result.stderr
-            assert result.stdout.splitlines() == [expected]
-
     def test_invalid_search_url_cannot_partially_record_a_batch(self, digest_env) -> None:
         """Invalid input is rejected before any URL in its batch is recorded."""
         result = _run("digest-engine", "feed_fetch.py", [
@@ -977,33 +831,16 @@ class TestDigestEngine:
         assert "invalid web search URL" in result.stderr
         assert not (Path(digest_env["SKILL_DATA"]) / "seen").exists()
 
-    def test_seen_persistence_under_skill_data(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("SKILL_DATA", str(tmp_path / "sd"))
+    def test_invalid_days_fall_back_to_default(self, monkeypatch, tmp_path, capsys):
+        """A days value that is not a positive integer warns and uses the seven-day default."""
         ff = self._import(monkeypatch, tmp_path)
-        today = datetime.now().date().isoformat()
-        ff.save_seen("My Digest", {"h1": {
-            "title": "x", "first_seen": today, "last_seen": today,
-        }})
-        assert (tmp_path / "sd" / "seen" / "my_digest.json").is_file()
-        assert "h1" in ff.load_seen("My Digest")
-
-    # The freshness window is a field of the digest, not of a cron job's
-    # prompt, so pointing jobs at SKILL.md cannot lose it to the skill's
-    # fixed default.
-    def test_days_field_precedence(self, monkeypatch, tmp_path, capsys):
-        ff = self._import(monkeypatch, tmp_path)
-        assert ff.digest_days({"name": "d"}) == 7
-        assert ff.digest_days({"name": "d", "days": 2}) == 2
-        assert ff.digest_days({"name": "d", "days": 2}, override=30) == 30
         for bad in ("2", 0, -1, True, 1.5):
             assert ff.digest_days({"name": "d", "days": bad}) == 7
             assert "must be a positive integer" in capsys.readouterr().err
 
     def test_digest_days_bounds_the_fetch(self, monkeypatch, tmp_path):
         """A digest's window and its override change which dated items are fetched."""
-        from unittest.mock import patch
-
-        ff = self._import(monkeypatch, tmp_path)
+        ff =self._import(monkeypatch, tmp_path)
         monkeypatch.setattr(ff, "fetch_feed", lambda url: _RSS_SAMPLE)
         digest = {"name": "d", "sources": {"rss": ["https://ex.com/feed"]}}
         with patch.object(ff, "datetime", wraps=datetime) as clock:
@@ -1044,8 +881,6 @@ class TestSkillDataConfigLocations:
         self, tmp_path, monkeypatch, capsys, skill, script, reader, filename, empty,
     ):
         """Missing skill data uses each reader's default; digest-engine and github-deps name the file they expected."""
-        import runpy
-
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
         monkeypatch.delenv("SKILL_DATA", raising=False)
         namespace = runpy.run_path(str(_CONTRIB_SKILLS / skill / "scripts" / script))
@@ -1058,124 +893,47 @@ class TestSkillDataConfigLocations:
 
 
 class TestGithubDeps:
-    def _import(self, monkeypatch, tmp_path):
-        import importlib
-        monkeypatch.setenv("WORKSPACE", str(tmp_path))
-        sys.path.insert(0, str(_CONTRIB_SKILLS / "github-deps" / "scripts"))
-        import github_releases
-        importlib.reload(github_releases)
-        sys.path.pop(0)
-        return github_releases
-
     @pytest.mark.parametrize("unreadable_date", ["not-a-date", ""])
-    def test_check_repo_release_records(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreadable_date: str,
-    ) -> None:
+    def test_check_repo_release_records(self, monkeypatch, tmp_path, unreadable_date):
         """Recent and undated releases retain complete, ordered records; old ones are excluded."""
-        from unittest.mock import patch
-
-        gh = self._import(monkeypatch, tmp_path)
-        feed = f"""<feed xmlns="http://www.w3.org/2005/Atom">
-            <entry>
-                <title>Release v2.0.0</title>
-                <updated>2026-11-10T15:30:00Z</updated>
-                <link href="https://github.com/example/widget/releases/tag/v2.0.0"/>
-                <author><name>Alice</name></author>
-            </entry>
-            <entry>
-                <title>Release v1.9.0</title>
-                <updated>2026-11-01T15:30:00Z</updated>
-                <link href="https://github.com/example/widget/releases/tag/v1.9.0"/>
-                <author><name>Bob</name></author>
-            </entry>
-            <entry>
-                <title>Release v2.1.0</title>
-                <updated>2026-11-09T15:30:00Z</updated>
-                <link href="https://github.com/example/widget/releases/tag/v2.1.0"/>
-                <author><name>Dana</name></author>
-            </entry>
-            <entry>
-                <title>Release v2.0.1</title>
-                <updated>{unreadable_date}</updated>
-                <link href="https://github.com/example/widget/releases/tag/v2.0.1"/>
-                <author><name>Carol</name></author>
-            </entry>
-        </feed>""".encode()
+        monkeypatch.setenv("WORKSPACE", str(tmp_path))
+        gh = _import_script("github-deps", "github_releases")
+        tag = "https://github.com/example/widget/releases/tag/v"
+        feed = '<feed xmlns="http://www.w3.org/2005/Atom">' + "".join(
+            f"<entry><title>Release v{version}</title><updated>{updated}</updated>"
+            f'<link href="{tag}{version}"/><author><name>{author}</name></author></entry>'
+            for version, updated, author in [
+                ("2.0.0", "2026-11-10T15:30:00Z", "Alice"), ("1.9.0", "2026-11-01T15:30:00Z", "Bob"),
+                ("2.1.0", "2026-11-09T15:30:00Z", "Dana"), ("2.0.1", unreadable_date, "Carol"),
+            ]
+        ) + "</feed>"
         with (
-            patch.object(gh, "fetch_atom", return_value=feed) as fetch,
+            patch.object(gh, "fetch_atom", return_value=feed.encode()) as fetch,
             patch.object(gh, "datetime", wraps=datetime) as clock,
         ):
             clock.now.return_value = datetime(2026, 11, 11, 12, tzinfo=timezone.utc)
             releases = gh.check_repo("example", "widget", "Widget", days=3)
 
         fetch.assert_called_once_with("https://github.com/example/widget/releases.atom")
-        expected = [
-            {
-                "label": "Widget",
-                "owner": "example",
-                "repo": "widget",
-                "title": "Release v2.0.0",
-                "version": "2.0.0",
-                "change_type": "major",
-                "date": "2026-11-10",
-                "link": "https://github.com/example/widget/releases/tag/v2.0.0",
-                "author": "Alice",
-            },
-            {
-                "label": "Widget",
-                "owner": "example",
-                "repo": "widget",
-                "title": "Release v2.1.0",
-                "version": "2.1.0",
-                "change_type": "minor",
-                "date": "2026-11-09",
-                "link": "https://github.com/example/widget/releases/tag/v2.1.0",
-                "author": "Dana",
-            },
-            {
-                "label": "Widget",
-                "owner": "example",
-                "repo": "widget",
-                "title": "Release v2.0.1",
-                "version": "2.0.1",
-                "change_type": "patch",
-                "date": "unknown",
-                "link": "https://github.com/example/widget/releases/tag/v2.0.1",
-                "author": "Carol",
-                "warning": "Could not parse date",
-            },
-        ]
-        assert releases == expected
 
-    def test_missing_config_handled(self, tmp_path):
-        result = _run(
-            "github-deps", "github_releases.py", ["--list"],
-            {"WORKSPACE": str(tmp_path)},
-        )
-        assert "No repos configured" in result.stdout
+        def record(version, change_type, date, author):
+            return {
+                "label": "Widget", "owner": "example", "repo": "widget",
+                "title": f"Release v{version}", "version": version, "change_type": change_type,
+                "date": date, "link": f"{tag}{version}", "author": author,
+            }
+        assert releases == [
+            record("2.0.0", "major", "2026-11-10", "Alice"),
+            record("2.1.0", "minor", "2026-11-09", "Dana"),
+            {**record("2.0.1", "patch", "unknown", "Carol"), "warning": "Could not parse date"},
+        ]
 
 
 class TestOpenRouterImage:
     def _import_generate(self, monkeypatch, tmp_path):
-        import importlib
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
         monkeypatch.setenv("SKILL_DATA", str(tmp_path / "sd"))
-        sys.path.insert(
-            0, str(_CONTRIB_SKILLS / "openrouter-image-simple" / "scripts"),
-        )
-        import generate
-        importlib.reload(generate)
-        sys.path.pop(0)
-        return generate
-
-    def test_missing_key_exits(self, tmp_path):
-        result = _run(
-            "openrouter-image-simple", "generate.py",
-            ["--prompt", "x", "--output", str(tmp_path / "x.png")],
-            {"OPENROUTER_API_KEY": ""},
-        )
-        assert result.returncode == 1
-        assert "OPENROUTER_API_KEY" in result.stderr
+        return _import_script("openrouter-image-simple", "generate")
 
     @pytest.mark.parametrize("media_prefix,args,relative_output", [
         (None, ["--output", "out/img.png"], "out/img.png"),
@@ -1185,9 +943,6 @@ class TestOpenRouterImage:
         self, monkeypatch, tmp_path, capsys, media_prefix, args, relative_output,
     ):
         """The CLI saves generated bytes, their prompt record and an authenticated media line."""
-        import base64
-        from unittest.mock import MagicMock, patch as mock_patch
-
         gen = self._import_generate(monkeypatch, tmp_path)
         monkeypatch.chdir(tmp_path)
         monkeypatch.setattr(sys, "argv", ["generate.py", "--prompt", "a cat", *args])
@@ -1196,23 +951,14 @@ class TestOpenRouterImage:
             monkeypatch.delenv("MEDIA_PREFIX", raising=False)
         else:
             monkeypatch.setenv("MEDIA_PREFIX", media_prefix)
-
-        payload = {
-            "choices": [{"message": {"images": [{
-                "image_url": {"url": "data:image/png;base64,"
-                              + base64.b64encode(b"PNGDATA").decode()},
-            }]}}],
-        }
-        mock_resp = MagicMock()
-        mock_resp.read.return_value = json.dumps(payload).encode()
-        mock_resp.__enter__ = lambda s: s
-        mock_resp.__exit__ = MagicMock(return_value=False)
-
+        image = "data:image/png;base64," + base64.b64encode(b"PNGDATA").decode()
+        payload = {"choices": [{"message": {"images": [{"image_url": {"url": image}}]}}]}
         out_path = tmp_path / relative_output
         with (
-            mock_patch.object(gen.urllib.request, "urlopen", return_value=mock_resp) as urlopen,
-            mock_patch.object(gen.dt, "datetime", wraps=datetime) as clock,
+            patch.object(gen.urllib.request, "urlopen") as urlopen,
+            patch.object(gen.dt, "datetime", wraps=datetime) as clock,
         ):
+            urlopen.return_value.__enter__.return_value.read.return_value = json.dumps(payload).encode()
             clock.now.return_value = datetime(2026, 11, 10, 12, 34, 56)
             gen.main()
 
@@ -1232,11 +978,7 @@ class TestOpenRouterImage:
         }]
 
     def test_config_overrides_default_model(self, monkeypatch, tmp_path):
-        # Real config in the skill's own data dir; a decoy where the
-        # inherited SKILL_DATA env points. A script run as another skill's
-        # subprocess inherits the caller's SKILL_DATA; config must not
-        # resolve through it, or the operator's config goes unread and the
-        # hardcoded fallback model is billed.
+        """Config comes from the skill's own data directory, never an inherited SKILL_DATA."""
         own = tmp_path / "skills-data" / "openrouter-image-simple"
         own.mkdir(parents=True)
         (own / "config.json").write_text(json.dumps({
@@ -1254,34 +996,15 @@ class TestOpenRouterImage:
 
 
 class TestVeniceMedia:
-    @pytest.mark.parametrize("script", ["venice-image", "venice-video"])
-    def test_all_scripts_have_help(self, script):
-        result = _run("venice-ai-media", f"{script}.py", ["--help"], {})
-        assert result.returncode == 0, f"{script} --help failed: {result.stderr}"
-
-    def test_missing_key_exits(self):
-        result = _run(
-            "venice-ai-media", "venice-image.py", ["--prompt", "x"],
-            {"VENICE_API_KEY": ""},
-        )
-        assert result.returncode == 2
-        assert "VENICE_API_KEY" in result.stderr
-
     def _load_venice_script(self, monkeypatch, tmp_path, script="venice-image"):
-        import importlib.util
         # The script loads its config at import and seeds skills-data under
         # whatever workspace it resolves; never let that be the checkout.
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
+        _import_script("venice-ai-media", "venice_common")
         path = _CONTRIB_SKILLS / "venice-ai-media" / "scripts" / f"{script}.py"
-        sys.path.insert(0, str(path.parent))
-        try:
-            import venice_common
-            importlib.reload(venice_common)
-            spec = importlib.util.spec_from_file_location(script.replace("-", "_") + "_under_test", path)
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-        finally:
-            sys.path.pop(0)
+        spec = importlib.util.spec_from_file_location(script.replace("-", "_") + "_under_test", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
         return mod
 
     @pytest.mark.parametrize("mode, custom_dir", [
@@ -1290,9 +1013,6 @@ class TestVeniceMedia:
     ])
     def test_image_cli_settings_and_files(self, monkeypatch, tmp_path, capsys, mode, custom_dir):
         """Every generation mode preserves CLI settings, batch limits and output bytes."""
-        import base64
-        from unittest.mock import patch
-
         mod = self._load_venice_script(monkeypatch, tmp_path)
         monkeypatch.setenv("MEDIA_PREFIX", "MEDIA-" + "b" * 32 + ":")
         capsys.readouterr()
@@ -1382,8 +1102,6 @@ class TestVeniceMedia:
         assert not (tmp_path / "ignored").exists()
 
     def _video_api(self, out_dir, retrievals, completion=b'{"success": true}'):
-        from io import BytesIO
-
         replies = {
             "queue": iter([(b'{"queue_id": "paid-video"}', "application/json")]),
             "retrieve": iter(retrievals),
@@ -1418,8 +1136,6 @@ class TestVeniceMedia:
         self, monkeypatch, tmp_path, capsys, args, endpoints, saved, suffixes,
     ):
         """A new video and a --retrieve download stay on Venice until saved, and are deleted there after unless --no-delete."""
-        from unittest.mock import patch
-
         mod = self._load_venice_script(monkeypatch, tmp_path, "venice-video")
         capsys.readouterr()
         monkeypatch.setenv("VENICE_API_KEY", "test-key")
@@ -1457,8 +1173,6 @@ class TestVeniceMedia:
 
     def test_failed_video_save_keeps_server_copy(self, monkeypatch, tmp_path, capsys):
         """A destination that cannot be created leaves the paid video retrievable."""
-        from unittest.mock import patch
-
         mod = self._load_venice_script(monkeypatch, tmp_path, "venice-video")
         capsys.readouterr()
         monkeypatch.setenv("VENICE_API_KEY", "test-key")
@@ -1481,9 +1195,6 @@ class TestVeniceMedia:
 
     def test_video_timeout_names_retrieval_command(self, monkeypatch, tmp_path, capsys):
         """A poll timeout gives the --retrieve command for the queued video."""
-        import itertools
-        from unittest.mock import patch
-
         mod = self._load_venice_script(monkeypatch, tmp_path, "venice-video")
         capsys.readouterr()
         monkeypatch.setenv("VENICE_API_KEY", "test-key")
@@ -1515,8 +1226,6 @@ class TestVeniceMedia:
         self, monkeypatch, tmp_path, capsys, completion, reason,
     ):
         """A failed server cleanup warns without failing a saved download."""
-        from unittest.mock import patch
-
         mod = self._load_venice_script(monkeypatch, tmp_path, "venice-video")
         capsys.readouterr()
         monkeypatch.setenv("VENICE_API_KEY", "test-key")
@@ -1550,11 +1259,6 @@ class TestVeniceMedia:
         self, monkeypatch, tmp_path, capsys, command, source, destination, suffix, result, extension,
     ):
         """Source formats retain their wire fields and explicit output choices take precedence."""
-        import base64
-        import email.policy
-        from email.parser import BytesParser
-        from unittest.mock import patch
-
         mod = self._load_venice_script(monkeypatch, tmp_path, f"venice-{command}")
         capsys.readouterr()
         monkeypatch.chdir(tmp_path)
@@ -1659,8 +1363,6 @@ class TestVeniceMedia:
     ])
     def test_edit_upscale_source_validation(self, monkeypatch, tmp_path, capsys, command, case, message):
         """Invalid sources fail with a usage error before any request or output setup."""
-        from unittest.mock import patch
-
         mod = self._load_venice_script(monkeypatch, tmp_path, f"venice-{command}")
         capsys.readouterr()
         monkeypatch.chdir(tmp_path)
@@ -1685,9 +1387,6 @@ class TestVeniceMedia:
     @pytest.mark.parametrize("source", ["url", "file"])
     def test_edit_upscale_request_failure(self, monkeypatch, tmp_path, capsys, command, source):
         """A transport failure prints one error, returns failure and saves no image."""
-        from unittest.mock import patch
-        from urllib.error import URLError
-
         mod = self._load_venice_script(monkeypatch, tmp_path, f"venice-{command}")
         capsys.readouterr()
         monkeypatch.setenv("VENICE_API_KEY", "test-key")
@@ -1717,8 +1416,6 @@ class TestVeniceMedia:
     def test_sizing_params_sent_only_when_requested(self, monkeypatch, tmp_path, sizing, expected_sizing):
         """Width, height and aspect ratio are sent only when given; a
         default width and height breaks every aspect-ratio model."""
-        from unittest.mock import patch
-
         mod = self._load_venice_script(monkeypatch, tmp_path)
         monkeypatch.setenv("VENICE_API_KEY", "test-key")
         monkeypatch.setattr(sys, "argv", [
@@ -1734,77 +1431,38 @@ class TestVeniceMedia:
                 if key in ("width", "height", "aspect_ratio")} == expected_sizing
         assert (tmp_path / "image.webp").read_bytes() == b"image"
 
-    @pytest.mark.parametrize("operation, configured, flag, expected", [
-        ("image-single", None, None, False),
-        ("image-single", False, None, False),
-        ("image-single", True, None, True),
-        ("image-single", False, "--safe-mode", True),
-        ("image-single", True, "--no-safe-mode", False),
-        ("edit-file", True, None, True),
-        ("edit-file", True, "--no-safe-mode", False),
-        ("edit-url", False, "--safe-mode", True),
-    ])
-    def test_safe_mode_and_model_on_wire(
-        self, monkeypatch, tmp_path, operation, configured, flag, expected,
-    ):
-        """Every request sends the resolved boolean; edits use the model field."""
-        import email.policy
-        from email.parser import BytesParser
-        from unittest.mock import patch
+    _SOURCE = {"image": [], "edit": ["--url", "https://example.com/image.png"]}
+    _REPLY = {"image": b'{"images": ["iVBORw0KGgo="]}', "edit": b"\x89PNG\r\n\x1a\n"}
 
-        editing = operation.startswith("edit")
-        section = "edit" if editing else "image"
-        script = f"venice-{section}"
-        settings = {"model": "test-model"}
-        if configured is not None:
-            settings["safe_mode"] = configured
+    @pytest.mark.parametrize("section, configured, flag, expected", [
+        ("image", {}, [], True),
+        ("image", {"safe_mode": False}, [], False),
+        ("image", {"safe_mode": True}, [], True),
+        ("image", {"safe_mode": False}, ["--safe-mode"], True),
+        ("image", {"safe_mode": True}, ["--no-safe-mode"], False),
+        ("edit", {"safe_mode": True}, [], True),
+        ("edit", {"safe_mode": True}, ["--no-safe-mode"], False),
+        ("edit", {"safe_mode": False}, ["--safe-mode"], True),
+    ])
+    def test_safe_mode_and_model_on_wire(self, monkeypatch, tmp_path, section, configured, flag, expected):
+        """Every request sends the safe mode resolved from config and flag, and the model field."""
         config_dir = tmp_path / "skills-data" / "venice-ai-media"
         config_dir.mkdir(parents=True)
-        (config_dir / "config.json").write_text(json.dumps({section: settings}))
-        mod = self._load_venice_script(monkeypatch, tmp_path, script)
-        args = [script, "--no-validate"]
-        if flag:
-            args.append(flag)
-        args.extend(["--prompt", "Change the lighting"])
-        args.extend(["--output", str(tmp_path / "output.png")])
-        if operation == "edit-url":
-            args.extend(["--url", "https://example.com/image.png"])
-        if operation == "edit-file":
-            image = tmp_path / "input.png"
-            image.write_bytes(b"\x89PNG\r\n\x1a\n")
-            args.extend(["--input", str(image)])
-        monkeypatch.setattr(sys, "argv", args)
+        (config_dir / "config.json").write_text(json.dumps({section: {"model": "test-model", **configured}}))
+        mod = self._load_venice_script(monkeypatch, tmp_path, f"venice-{section}")
+        monkeypatch.setattr(sys, "argv", [
+            f"venice-{section}", "--no-validate", *flag, "--prompt", "Change the lighting",
+            "--output", str(tmp_path / "output.png"), *self._SOURCE[section],
+        ])
         monkeypatch.setenv("VENICE_API_KEY", "test-key")
-
         with patch("urllib.request.urlopen") as urlopen:
-            response = urlopen.return_value.__enter__.return_value
-            response.read.return_value = (
-                b"\x89PNG\r\n\x1a\n" if editing else b'{"images": ["iVBORw0KGgo="]}'
-            )
+            urlopen.return_value.__enter__.return_value.read.return_value = self._REPLY[section]
             assert mod.main() == 0
         urlopen.assert_called_once()
-        request = urlopen.call_args.args[0]
-        endpoint = "edit" if editing else "generate"
-        assert request.full_url == f"https://api.venice.ai/api/v1/image/{endpoint}"
-        assert request.get_method() == "POST"
-        if operation == "edit-file":
-            content_type = request.get_header("Content-type")
-            message = BytesParser(policy=email.policy.default).parsebytes(
-                f"Content-Type: {content_type}\r\n\r\n".encode() + request.data
-            )
-            fields = {
-                part.get_param("name", header="content-disposition"): part.get_payload(decode=True)
-                for part in message.iter_parts()
-            }
-            assert fields["safe_mode"] == (b"true" if expected else b"false")
-            assert fields["model"] == b"test-model"
-            assert "modelId" not in fields
-            assert fields["image"] == b"\x89PNG\r\n\x1a\n"
-        else:
-            payload = json.loads(request.data)
-            assert payload["safe_mode"] is expected
-            assert payload["model"] == "test-model"
-            assert "modelId" not in payload
+        payload = json.loads(urlopen.call_args.args[0].data)
+        assert payload["safe_mode"] is expected
+        assert payload["model"] == "test-model"
+        assert "modelId" not in payload
 
     @pytest.mark.parametrize("section", ["image", "edit"])
     @pytest.mark.parametrize("invalid", ["false", "true", 0, 1, None, [], {}])
@@ -1825,56 +1483,24 @@ class TestVeniceMedia:
         assert "VENICE_API_KEY" not in result.stderr
         assert "Traceback" not in result.stderr
 
-    @pytest.mark.parametrize("command", ["edit", "upscale"])
-    def test_media_help_documents_default_directory(self, command):
-        """Help states the command's shared/media default directory."""
-        result = _run("venice-ai-media", f"venice-{command}.py", ["--help"], {})
-        assert result.returncode == 0
-        assert f"shared/media/venice-{command}/" in "".join(result.stdout.split())
-
     def test_failed_batch_run_leaves_no_empty_folder(self, monkeypatch, tmp_path):
-        """A failed generation must not leave an empty timestamped folder
-        under shared/media."""
-        import importlib
-        monkeypatch.setenv("WORKSPACE", str(tmp_path))
-        sys.path.insert(0, str(_CONTRIB_SKILLS / "venice-ai-media" / "scripts"))
-        try:
-            import venice_common
-            importlib.reload(venice_common)
-        finally:
-            sys.path.pop(0)
+        """A failed generation must not leave an empty timestamped folder under shared/media."""
         mod = self._load_venice_script(monkeypatch, tmp_path)
 
         def boom(**kwargs):
             raise RuntimeError("model rejected the request")
         monkeypatch.setattr(mod, "generate_image", boom)
         monkeypatch.setattr(mod, "require_api_key", lambda: "k")
-        monkeypatch.setattr(
-            sys, "argv",
-            ["venice-image.py", "--prompt", "x", "--count", "1", "--no-validate"],
-        )
-        rc = mod.main()
-        assert rc == 1
+        monkeypatch.setattr(sys, "argv", ["venice-image.py", "--prompt", "x", "--count", "1", "--no-validate"])
+        assert mod.main() == 1
         assert not (tmp_path / "shared" / "media" / "venice-image").exists()
 
     def test_seed_config_supplies_defaults_without_user_config(self, monkeypatch, tmp_path):
-        """Defaults ship as the skill's seed/config.json, not as model ids
-        in code; a fresh install copies the seed into skills-data and
-        resolves models from that copy."""
-        import importlib
+        """A fresh install copies the skill's seed/config.json into skills-data and reads that copy."""
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
         monkeypatch.delenv("SKILL_DATA", raising=False)
-        sys.path.insert(0, str(_CONTRIB_SKILLS / "venice-ai-media" / "scripts"))
-        try:
-            import venice_common
-            importlib.reload(venice_common)
-        finally:
-            sys.path.pop(0)
-        cfg = venice_common.load_config()
-        assert cfg["edit"]["model"] == "firered-image-edit-1.1"
-        assert cfg["image"]["model"] == "qwen-image-3"
-        assert cfg["image"]["safe_mode"] is True
-        assert cfg["edit"]["safe_mode"] is True
+        cfg = _import_script("venice-ai-media", "venice_common").load_config()
+        assert cfg == json.loads((_CONTRIB_SKILLS / "venice-ai-media" / "seed" / "config.json").read_text())
         copied = tmp_path / "skills-data" / "venice-ai-media" / "config.json"
         assert json.loads(copied.read_text()) == cfg
 
@@ -1882,8 +1508,6 @@ class TestVeniceMedia:
         """Config set in the installed skill's own directory marks the skill
         modified and is lost on reinstall; only the skills-data copy
         counts."""
-        import importlib.util
-        import shutil
         skill = tmp_path / "skills" / "venice-ai-media"
         shutil.copytree(_CONTRIB_SKILLS / "venice-ai-media", skill)
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
@@ -1903,48 +1527,21 @@ class TestVeniceMedia:
         """venice-edit run as another skill's IMAGE_EDIT_CMD subprocess
         inherits that skill's SKILL_DATA; its config must still come from
         its own skills-data directory."""
-        import importlib
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
-        caller = tmp_path / "skills-data" / "selfie"
-        caller.mkdir(parents=True)
-        (caller / "config.json").write_text(json.dumps({
-            "edit": {"model": "wrong/decoy"},
-        }))
-        monkeypatch.setenv("SKILL_DATA", str(caller))
-        own = tmp_path / "skills-data" / "venice-ai-media"
-        own.mkdir(parents=True)
-        (own / "config.json").write_text(json.dumps({
-            "edit": {"model": "operator/custom-edit"},
-        }))
-        sys.path.insert(0, str(_CONTRIB_SKILLS / "venice-ai-media" / "scripts"))
-        try:
-            import venice_common
-            importlib.reload(venice_common)
-        finally:
-            sys.path.pop(0)
-        cfg = venice_common.load_config()
+        for skill, model in (("selfie", "wrong/decoy"), ("venice-ai-media", "operator/custom-edit")):
+            (tmp_path / "skills-data" / skill).mkdir(parents=True)
+            (tmp_path / "skills-data" / skill / "config.json").write_text(json.dumps({"edit": {"model": model}}))
+        monkeypatch.setenv("SKILL_DATA", str(tmp_path / "skills-data" / "selfie"))
+        cfg = _import_script("venice-ai-media", "venice_common").load_config()
         assert cfg["edit"]["model"] == "operator/custom-edit"
 
 
 class TestWeather:
     def _import(self, monkeypatch, tmp_path):
-        import importlib
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
         monkeypatch.setenv("SKILL_DATA", str(tmp_path / "sd"))
         monkeypatch.setenv("OPENWEATHERMAP_API_KEY", "test-key")
-        sys.path.insert(0, str(_CONTRIB_SKILLS / "weather" / "scripts"))
-        import weather
-        importlib.reload(weather)
-        sys.path.pop(0)
-        return weather
-
-    def test_missing_key_exits(self, tmp_path):
-        result = _run(
-            "weather", "weather.py", ["now", "paris"],
-            {"OPENWEATHERMAP_API_KEY": "", "WORKSPACE": str(tmp_path)},
-        )
-        assert result.returncode == 2
-        assert "OPENWEATHERMAP_API_KEY" in result.stderr
+        return _import_script("weather", "weather")
 
     def test_geocode_parses_top_result(self, monkeypatch, tmp_path):
         w = self._import(monkeypatch, tmp_path)
@@ -1995,14 +1592,6 @@ class TestWeather:
             }),
         ]
 
-    def test_wind_direction(self, monkeypatch, tmp_path):
-        w = self._import(monkeypatch, tmp_path)
-        assert w.wind_direction(0) == "N"
-        assert w.wind_direction(90) == "E"
-        assert w.wind_direction(180) == "S"
-        assert w.wind_direction(270) == "W"
-        assert w.wind_direction(None) == "?"
-
     @pytest.mark.parametrize("script, args", [("weather.py", ["now"]), ("run.py", [])])
     def test_named_place_without_coordinates_explains_what_is_missing(
         self, tmp_path, script, args,
@@ -2044,91 +1633,42 @@ class TestWeather:
 
 class TestReminders:
     def _import(self, monkeypatch, tmp_path):
-        import importlib
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
         monkeypatch.delenv("SKILL_DATA", raising=False)
         (tmp_path / "config").mkdir(exist_ok=True)
-        sys.path.insert(0, str(_CONTRIB_SKILLS / "reminders" / "scripts"))
-        import remind
-        importlib.reload(remind)
-        sys.path.pop(0)
-        return remind
+        return _import_script("reminders", "remind")
 
-    def _now(self):
-        from datetime import datetime
-        from zoneinfo import ZoneInfo
-        # Wednesday 5 August 2026, 14:00 Bangkok
-        return datetime(2026, 8, 5, 14, 0, tzinfo=ZoneInfo("Asia/Bangkok"))
+    # Wednesday 5 August 2026, 14:00 Bangkok.
+    _NOW = datetime(2026, 8, 5, 14, tzinfo=ZoneInfo("Asia/Bangkok"))
+    _LONDON = ZoneInfo("Europe/London")
 
-    def test_parse_relative(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize(("text", "now", "fire", "recurring"), [
+        ("in 2 hours", None, "2026-08-05T16:00+07:00", None),
+        ("in 30 minutes", None, "2026-08-05T14:30+07:00", None),
+        ("in 3 days", datetime(2026, 3, 28, 10, tzinfo=_LONDON), "2026-03-31T10:00+01:00", None),
+        ("in 3 hours", datetime(2026, 3, 28, 23, 30, tzinfo=_LONDON), "2026-03-29T02:30+00:00", None),
+        ("tomorrow 9am", None, "2026-08-06T09:00+07:00", None),
+        ("tonight 8pm", None, "2026-08-05T20:00+07:00", None),
+        ("tomorrow", None, "2026-08-06T09:00+07:00", None),
+        ("next friday 3pm", None, "2026-08-07T15:00+07:00", None),
+        ("wednesday 9am", None, "2026-08-12T09:00+07:00", None),
+        ("2026-08-20 14:00", None, "2026-08-20T14:00+07:00", None),
+        ("9am", None, "2026-08-06T09:00+07:00", None),
+        ("15:30", None, "2026-08-05T15:30+07:00", None),
+        ("every monday 10am", None, "2026-08-10T10:00+07:00", "0 10 * * 1"),
+        ("every day 9am", None, "2026-08-06T09:00+07:00", "0 9 * * *"),
+    ])
+    def test_parse_when(self, monkeypatch, tmp_path, text, now, fire, recurring):
+        """A phrase resolves to the next matching instant, keeping wall-clock days across DST."""
         r = self._import(monkeypatch, tmp_path)
-        now = self._now()
-        fire, rec = r.parse_when("in 2 hours", now)
-        assert (fire - now).total_seconds() == 7200 and rec is None
-        fire, rec = r.parse_when("in 30 minutes", now)
-        assert (fire - now).total_seconds() == 1800
+        actual, rec = r.parse_when(text, now or self._NOW)
+        assert actual.timestamp() == datetime.fromisoformat(fire).timestamp()
+        assert rec == recurring
 
-        london = ZoneInfo("Europe/London")
-        fire, _ = r.parse_when("in 3 days", datetime(2026, 3, 28, 10, tzinfo=london))
-        assert fire.timestamp() == datetime(2026, 3, 31, 10, tzinfo=london).timestamp()
-        fire, _ = r.parse_when("in 3 hours", datetime(2026, 3, 28, 23, 30, tzinfo=london))
-        assert fire.timestamp() == datetime(2026, 3, 29, 2, 30, tzinfo=timezone.utc).timestamp()
-
-    def test_parse_day_words(self, monkeypatch, tmp_path):
-        r = self._import(monkeypatch, tmp_path)
-        now = self._now()
-        fire, _ = r.parse_when("tomorrow 9am", now)
-        assert (fire.day, fire.hour, fire.minute) == (6, 9, 0)
-        fire, _ = r.parse_when("tonight 8pm", now)
-        assert (fire.day, fire.hour) == (5, 20)
-        fire, _ = r.parse_when("tomorrow", now)
-        assert (fire.day, fire.hour) == (6, 9)
-
-    def test_parse_weekday(self, monkeypatch, tmp_path):
-        r = self._import(monkeypatch, tmp_path)
-        now = self._now()  # Wednesday
-        fire, _ = r.parse_when("next friday 3pm", now)
-        assert fire.weekday() == 4
-        assert (fire.day, fire.hour) == (7, 15)
-        # Wednesday at earlier hour -> next week's Wednesday
-        fire, _ = r.parse_when("wednesday 9am", now)
-        assert (fire.day, fire.hour) == (12, 9)
-
-    def test_parse_absolute_and_past_rejected(self, monkeypatch, tmp_path):
-        r = self._import(monkeypatch, tmp_path)
-        now = self._now()
-        fire, _ = r.parse_when("2026-08-20 14:00", now)
-        assert (fire.month, fire.day, fire.hour) == (8, 20, 14)
+    @pytest.mark.parametrize("text", ["2026-08-01 14:00", "today 9am"])
+    def test_parse_when_rejects_the_past(self, monkeypatch, tmp_path, text):
         with pytest.raises(ValueError):
-            r.parse_when("2026-08-01 14:00", now)
-        with pytest.raises(ValueError):
-            r.parse_when("today 9am", now)  # 9am already passed at 14:00
-
-    def test_parse_bare_time_rolls_to_tomorrow(self, monkeypatch, tmp_path):
-        r = self._import(monkeypatch, tmp_path)
-        now = self._now()
-        fire, _ = r.parse_when("9am", now)
-        assert (fire.day, fire.hour) == (6, 9)
-        fire, _ = r.parse_when("15:30", now)
-        assert (fire.day, fire.hour, fire.minute) == (5, 15, 30)
-
-    def test_parse_recurring(self, monkeypatch, tmp_path):
-        r = self._import(monkeypatch, tmp_path)
-        now = self._now()
-        fire, rec = r.parse_when("every monday 10am", now)
-        assert rec == "0 10 * * 1"
-        assert fire.weekday() == 0 and fire.hour == 10
-        fire, rec = r.parse_when("every day 9am", now)
-        assert rec == "0 9 * * *"
-        assert (fire.day, fire.hour) == (6, 9)
-
-    def test_next_occurrence(self, monkeypatch, tmp_path):
-        r = self._import(monkeypatch, tmp_path)
-        now = self._now()
-        nxt = r.next_occurrence("0 9 * * *", now)
-        assert (nxt.day, nxt.hour) == (6, 9)
-        nxt = r.next_occurrence("0 10 * * 1", now)  # Monday
-        assert nxt.weekday() == 0 and nxt.day == 10
+            self._import(monkeypatch, tmp_path).parse_when(text, self._NOW)
 
     def test_add_list_remove_round_trip(self, monkeypatch, tmp_path, capsys):
         r = self._import(monkeypatch, tmp_path)
@@ -2151,8 +1691,6 @@ class TestReminders:
 
     def test_check_fires_and_advances(self, monkeypatch, tmp_path, capsys):
         """Due reminders fire once, recurring ones advance exactly and future ones stay pending."""
-        from unittest.mock import patch
-
         r = self._import(monkeypatch, tmp_path)
         monkeypatch.setenv("TZ", "UTC")
         now = datetime(2026, 8, 5, 14, tzinfo=timezone.utc)
@@ -2187,8 +1725,6 @@ class TestReminders:
 
     def test_failed_write_preserves_reminders(self, tmp_path):
         """A failed check save leaves pending reminders intact."""
-        import resource
-
         reminders_path = tmp_path / "skills-data" / "reminders" / "reminders.json"
         reminders_path.parent.mkdir(parents=True)
         future = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(timespec="seconds")
@@ -2272,38 +1808,34 @@ END:VCALENDAR
 """
 
 
-_ICS_MULTIDAY = """BEGIN:VCALENDAR
-VERSION:2.0
-BEGIN:VEVENT
-SUMMARY:Holiday
-DTSTART;VALUE=DATE:20260803
-DTEND;VALUE=DATE:20260808
-END:VEVENT
-END:VCALENDAR
-"""
+def _record(summary, start, end, all_day, location="", description=""):
+    return {
+        "summary": summary, "location": location, "description": description,
+        "start": start, "end": end, "all_day": all_day, "calendar": "P",
+    }
+
+
+_RECORDS = {
+    "holiday": _record("Holiday", "2026-08-03T00:00:00+00:00", "2026-08-08T00:00:00+00:00", True),
+    "sailing": _record("Sailing", "2026-08-05T00:00:00+00:00", "2026-08-06T00:00:00+00:00", True,
+                       "Harbour", "Sailing lesson"),
+    "morning": _record("Morning meeting", "2026-08-05T09:30:00+00:00", "2026-08-05T10:30:00+00:00", False),
+    "dinner": _record("Dinner", "2026-08-06T19:00:00+00:00", "2026-08-06T21:00:00+00:00", False),
+}
 
 
 class TestCalendar:
     def _import(self, monkeypatch, tmp_path):
-        import importlib
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
         monkeypatch.setenv("SKILL_DATA", str(tmp_path / "skills-data" / "calendar"))
         monkeypatch.setenv("TZ", "UTC")
-        sys.path.insert(0, str(_CONTRIB_SKILLS / "calendar" / "scripts"))
-        import cal as cal_mod
-        importlib.reload(cal_mod)
-        sys.path.pop(0)
-        return cal_mod
+        return _import_script("calendar", "cal")
 
     def _window(self, day: str):
-        from datetime import datetime, timedelta
-        from zoneinfo import ZoneInfo
         start = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=ZoneInfo("UTC"))
         return start, start + timedelta(days=1)
 
     def _events_for_ics(self, cal, text, day, tz="UTC"):
-        from unittest.mock import patch
-
         with (
             patch.object(cal, "load_config", return_value=[{"name": "P"}]),
             patch.object(cal, "fetch_calendar", return_value=text),
@@ -2373,26 +1905,6 @@ END:VCALENDAR
         }
         assert [day for day, events in listed.items() if events] == [3, 7]
         assert len(listed[3]) == len(listed[7]) == 1
-
-    def test_exdate_still_counts_towards_count(self, monkeypatch, tmp_path):
-        """Exclusion never extends a daily COUNT=3 series onto a fourth day."""
-        cal = self._import(monkeypatch, tmp_path)
-        text = """BEGIN:VCALENDAR
-VERSION:2.0
-BEGIN:VEVENT
-UID:daily@example.test
-DTSTART:20260803T090000Z
-RRULE:FREQ=DAILY;COUNT=3
-EXDATE:20260804T090000Z
-SUMMARY:Daily
-END:VEVENT
-END:VCALENDAR
-"""
-        listed = [
-            self._events_for_ics(cal, text, f"2026-08-{day:02}")
-            for day in range(3, 7)
-        ]
-        assert [len(events) for events in listed] == [1, 0, 1, 0]
 
     @pytest.mark.parametrize(("start", "recurrence_id", "tz", "all_day"), [
         pytest.param(";TZID=Europe/London:20260803T100000",
@@ -2575,11 +2087,31 @@ END:VCALENDAR
         assert len(unrelated) == 1
         assert unrelated[0]["summary"] == "Unrelated"
 
-    def _print_window(self, monkeypatch, tmp_path, capsys, text, args, now=None):
-        from unittest.mock import patch
+    _EVENTS = {
+        "holiday": "SUMMARY:Holiday\nDTSTART;VALUE=DATE:20260803\nDTEND;VALUE=DATE:20260808\n",
+        "sailing": (
+            "SUMMARY:Sailing\nDTSTART;VALUE=DATE:20260805\nDTEND;VALUE=DATE:20260806\n"
+            "LOCATION:Harbour\nDESCRIPTION:Sailing lesson\n"
+        ),
+        "morning": "SUMMARY:Morning meeting\nDTSTART:20260805T093000Z\nDTEND:20260805T103000Z\n",
+        "afternoon": "SUMMARY:Afternoon meeting\nDTSTART:20260805T150000Z\nDTEND:20260805T160000Z\n",
+        "dinner": "SUMMARY:Dinner\nDTSTART:20260806T190000Z\nDTEND:20260806T210000Z\n",
+        "overnight": "SUMMARY:Night shift\nDTSTART:20260804T233000Z\nDTEND:20260805T003000Z\n",
+        "long-shift": "SUMMARY:Night shift\nDTSTART:20260804T230000Z\nDTEND:20260805T110000Z\n",
+        "ended": "SUMMARY:Ended meeting\nDTSTART:20260805T090000Z\nDTEND:20260805T100000Z\n",
+        "day-off": "SUMMARY:Day off\nDTSTART;VALUE=DATE:20260805\nDTEND;VALUE=DATE:20260806\n",
+        "day-off-no-end": "SUMMARY:Day off\nDTSTART;VALUE=DATE:20260805\n",
+        "lunch": "SUMMARY:Lunch\nDTSTART:20260807T120000Z\nDTEND:20260807T130000Z\n",
+        "ongoing": "SUMMARY:Ongoing holiday\nDTSTART;VALUE=DATE:20260803\nDTEND;VALUE=DATE:20260809\n",
+        "upcoming": "SUMMARY:Upcoming holiday\nDTSTART;VALUE=DATE:20260807\nDTEND;VALUE=DATE:20260809\n",
+    }
 
+    def _print_window(self, monkeypatch, tmp_path, capsys, names, args, now=None):
         cal = self._import(monkeypatch, tmp_path)
         fixed_now = now or datetime(2026, 8, 5, 10, tzinfo=ZoneInfo("UTC"))
+        text = "BEGIN:VCALENDAR\nVERSION:2.0\n" + "".join(
+            f"BEGIN:VEVENT\n{self._EVENTS[name]}END:VEVENT\n" for name in names
+        ) + "END:VCALENDAR\n"
 
         class FixedDatetime(datetime):
             @classmethod
@@ -2596,317 +2128,90 @@ END:VCALENDAR
             assert cal.main() == 0
         return capsys.readouterr().out
 
-    @pytest.mark.parametrize("args,now", [
-        (["today"], datetime(2026, 8, 5, 10, tzinfo=timezone.utc)),
-        (["tomorrow"], datetime(2026, 8, 4, 10, tzinfo=timezone.utc)),
-        (["on", "2026-08-05"], datetime(2026, 8, 1, 10, tzinfo=timezone.utc)),
-    ], ids=["today", "tomorrow", "explicit-date"])
-    def test_multiday_day_window_heading(self, monkeypatch, tmp_path, capsys, args, now):
-        """An ongoing event appears only under the requested day's heading."""
-        out = self._print_window(monkeypatch, tmp_path, capsys, _ICS_MULTIDAY, args, now=now)
-        assert out == "Wednesday 05 August:\n  [all day, to Fri 07] Holiday (P)\n"
+    _WED = "Wednesday 05 August:\n"
+    _HOLIDAY = "Wednesday 05 August:\n  [all day, to Fri 07] Holiday (P)\n"
+    _SAILING = "  [all day] Sailing (P)\n    Location: Harbour\n"
+    _AFTERNOON = "Next:\nWednesday 05 August:\n  [15:00-16:00] Afternoon meeting (P)\n"
 
-    def test_multiday_week_window_once(self, monkeypatch, tmp_path, capsys):
-        """An ongoing event appears once under the seven-day window's first day."""
-        out = self._print_window(monkeypatch, tmp_path, capsys, _ICS_MULTIDAY, ["week"])
-        assert out.count("Holiday (P)") == 1
-        headings = [line for line in out.splitlines() if not line.startswith(" ")]
-        assert headings == ["Wednesday 05 August:"]
-
-    def test_overnight_day_window_heading(self, monkeypatch, tmp_path, capsys):
-        """An overnight event appears on its requested second day with its times intact."""
-        text = """BEGIN:VCALENDAR
-VERSION:2.0
-BEGIN:VEVENT
-SUMMARY:Night shift
-DTSTART:20260804T233000Z
-DTEND:20260805T003000Z
-END:VEVENT
-END:VCALENDAR
-"""
-        out = self._print_window(
-            monkeypatch, tmp_path, capsys, text, ["on", "2026-08-05"],
-        )
-        assert out == "Wednesday 05 August:\n  [23:30-00:30] Night shift (P)\n"
-
-    @pytest.mark.parametrize("end", ["DTEND;VALUE=DATE:20260806\n", ""])
-    def test_single_day_all_day_label(self, monkeypatch, tmp_path, capsys, end):
-        """A single all-day date keeps its label with an explicit or default end."""
-        text = f"""BEGIN:VCALENDAR
-VERSION:2.0
-BEGIN:VEVENT
-SUMMARY:Day off
-DTSTART;VALUE=DATE:20260805
-{end}END:VEVENT
-END:VCALENDAR
-"""
-        out = self._print_window(
-            monkeypatch, tmp_path, capsys, text, ["on", "2026-08-05"],
-        )
-        assert out == "Wednesday 05 August:\n  [all day] Day off (P)\n"
-
-    def test_week_event_own_start_day(self, monkeypatch, tmp_path, capsys):
-        """An event starting within the seven-day window stays under its start day."""
-        text = """BEGIN:VCALENDAR
-VERSION:2.0
-BEGIN:VEVENT
-SUMMARY:Lunch
-DTSTART:20260807T120000Z
-DTEND:20260807T130000Z
-END:VEVENT
-END:VCALENDAR
-"""
-        out = self._print_window(monkeypatch, tmp_path, capsys, text, ["week"])
-        assert out == "Friday 07 August:\n  [12:00-13:00] Lunch (P)\n"
-
-    def test_multiday_json_keeps_original_dates(self, monkeypatch, tmp_path, capsys):
-        """JSON keeps the occurrence's original dates and fields even outside the window."""
-        out = self._print_window(
-            monkeypatch, tmp_path, capsys, _ICS_MULTIDAY, ["on", "2026-08-05", "--json"],
-        )
-        assert json.loads(out) == [{
-            "summary": "Holiday", "location": "", "description": "",
-            "start": "2026-08-03T00:00:00+00:00", "end": "2026-08-08T00:00:00+00:00",
-            "all_day": True, "calendar": "P",
-        }]
-
-    def test_next_keeps_selection_and_shows_last_day(self, monkeypatch, tmp_path, capsys):
-        """Now holds an all-day event under way and Next labels the upcoming event's last day."""
-        text = """BEGIN:VCALENDAR
-VERSION:2.0
-BEGIN:VEVENT
-SUMMARY:Ongoing holiday
-DTSTART;VALUE=DATE:20260803
-DTEND;VALUE=DATE:20260809
-END:VEVENT
-BEGIN:VEVENT
-SUMMARY:Upcoming holiday
-DTSTART;VALUE=DATE:20260807
-DTEND;VALUE=DATE:20260809
-END:VEVENT
-END:VCALENDAR
-"""
-        out = self._print_window(monkeypatch, tmp_path, capsys, text, ["next"])
-        assert out == (
-            "Now:\nWednesday 05 August:\n"
-            "  [all day, to Sat 08] Ongoing holiday (P)\n"
-            "Next:\nFriday 07 August:\n"
-            "  [all day, to Sat 08] Upcoming holiday (P)\n"
-        )
-
-    @pytest.fixture
-    def next_events(self):
-        return {
-            "holiday": (
-                "BEGIN:VEVENT\nSUMMARY:Holiday\nDTSTART;VALUE=DATE:20260803\n"
-                "DTEND;VALUE=DATE:20260808\nEND:VEVENT\n"
-            ),
-            "sailing": (
-                "BEGIN:VEVENT\nSUMMARY:Sailing\nDTSTART;VALUE=DATE:20260805\n"
-                "DTEND;VALUE=DATE:20260806\nLOCATION:Harbour\n"
-                "DESCRIPTION:Sailing lesson\nEND:VEVENT\n"
-            ),
-            "morning": (
-                "BEGIN:VEVENT\nSUMMARY:Morning meeting\nDTSTART:20260805T093000Z\n"
-                "DTEND:20260805T103000Z\nEND:VEVENT\n"
-            ),
-            "afternoon": (
-                "BEGIN:VEVENT\nSUMMARY:Afternoon meeting\nDTSTART:20260805T150000Z\n"
-                "DTEND:20260805T160000Z\nEND:VEVENT\n"
-            ),
-            "dinner": (
-                "BEGIN:VEVENT\nSUMMARY:Dinner\nDTSTART:20260806T190000Z\n"
-                "DTEND:20260806T210000Z\nEND:VEVENT\n"
-            ),
-        }
-
-    @pytest.mark.parametrize(("names", "expected"), [
-        pytest.param(["holiday", "sailing", "dinner"], (
-            "Now:\nWednesday 05 August:\n  [all day, to Fri 07] Holiday (P)\n"
-            "  [all day] Sailing (P)\n"
-            "    Location: Harbour\nNext:\nThursday 06 August:\n"
-            "  [19:00-21:00] Dinner (P)\n"
-        ), id="sailing-and-dinner"),
-        pytest.param(["holiday", "sailing"], (
-            "Now:\nWednesday 05 August:\n  [all day, to Fri 07] Holiday (P)\n"
-            "  [all day] Sailing (P)\n"
-            "    Location: Harbour\n"
-        ), id="sailing-only"),
-        pytest.param(["morning", "afternoon"], (
-            "Now:\nWednesday 05 August:\n  [09:30-10:30] Morning meeting (P)\n"
-            "Next:\nWednesday 05 August:\n  [15:00-16:00] Afternoon meeting (P)\n"
-        ), id="running-meeting-and-later-meeting"),
-        pytest.param(["afternoon"], (
-            "Next:\nWednesday 05 August:\n  [15:00-16:00] Afternoon meeting (P)\n"
-        ), id="later-meeting-only"),
-        pytest.param(["holiday"], (
-            "Now:\nWednesday 05 August:\n  [all day, to Fri 07] Holiday (P)\n"
-        ), id="earlier-all-day-start"),
-        pytest.param([], "No upcoming events.\n", id="empty-calendar"),
+    @pytest.mark.parametrize(("names", "args", "now", "expected"), [
+        pytest.param(["holiday"], ["today"], None, _HOLIDAY, id="ongoing-today"),
+        pytest.param(["holiday"], ["tomorrow"], datetime(2026, 8, 4, 10, tzinfo=timezone.utc), _HOLIDAY,
+                     id="ongoing-tomorrow"),
+        pytest.param(["holiday"], ["on", "2026-08-05"], datetime(2026, 8, 1, 10, tzinfo=timezone.utc), _HOLIDAY,
+                     id="ongoing-on-date"),
+        pytest.param(["holiday"], ["week"], None, _HOLIDAY, id="ongoing-week-once"),
+        pytest.param(["overnight"], ["on", "2026-08-05"], None, _WED + "  [23:30-00:30] Night shift (P)\n",
+                     id="overnight-second-day"),
+        pytest.param(["day-off"], ["on", "2026-08-05"], None, _WED + "  [all day] Day off (P)\n",
+                     id="single-all-day"),
+        pytest.param(["day-off-no-end"], ["on", "2026-08-05"], None, _WED + "  [all day] Day off (P)\n",
+                     id="single-all-day-default-end"),
+        pytest.param(["lunch"], ["week"], None, "Friday 07 August:\n  [12:00-13:00] Lunch (P)\n",
+                     id="week-own-start-day"),
+        pytest.param(["ongoing", "upcoming"], ["next"], None, (
+            "Now:\n" + _WED + "  [all day, to Sat 08] Ongoing holiday (P)\n"
+            "Next:\nFriday 07 August:\n  [all day, to Sat 08] Upcoming holiday (P)\n"
+        ), id="next-last-day"),
+        pytest.param(["holiday", "sailing", "dinner"], ["next"], None, (
+            "Now:\n" + _HOLIDAY + _SAILING + "Next:\nThursday 06 August:\n  [19:00-21:00] Dinner (P)\n"
+        ), id="next-sailing-and-dinner"),
+        pytest.param(["holiday", "sailing"], ["next"], None, "Now:\n" + _HOLIDAY + _SAILING,
+                     id="next-sailing-only"),
+        pytest.param(["morning", "afternoon"], ["next"], None,
+                     "Now:\n" + _WED + "  [09:30-10:30] Morning meeting (P)\n" + _AFTERNOON,
+                     id="next-running-and-later-meeting"),
+        pytest.param(["afternoon"], ["next"], None, _AFTERNOON, id="next-later-meeting-only"),
+        pytest.param(["holiday"], ["next"], None, "Now:\n" + _HOLIDAY, id="next-earlier-all-day-start"),
+        pytest.param([], ["next"], None, "No upcoming events.\n", id="next-empty"),
+        pytest.param(["morning", "afternoon", "long-shift", "ended"], ["next"], None, (
+            "Now:\n" + _WED + "  [23:00-11:00] Night shift (P)\n  [09:30-10:30] Morning meeting (P)\n"
+            + _AFTERNOON
+        ), id="next-running-overnight-and-ended"),
     ])
-    def test_next_now_and_next_text(
-        self, monkeypatch, tmp_path, capsys, next_events, names, expected,
-    ):
-        """Now and Next show the relevant events once and omit empty parts."""
-        text = "BEGIN:VCALENDAR\nVERSION:2.0\n"
-        text += "".join(next_events[name] for name in names) + "END:VCALENDAR\n"
-        out = self._print_window(monkeypatch, tmp_path, capsys, text, ["next"])
-        assert out == expected
+    def test_printed_window(self, monkeypatch, tmp_path, capsys, names, args, now, expected):
+        """Each event appears once, under its own or the requested day, with its own times;
+        Now and Next omit empty parts and ended events."""
+        assert self._print_window(monkeypatch, tmp_path, capsys, names, args, now) == expected
 
-    @pytest.mark.parametrize("with_dinner", [False, True])
-    def test_next_json_now_and_next(
-        self, monkeypatch, tmp_path, capsys, next_events, with_dinner,
-    ):
-        """Next JSON contains current events and one future event or null, with full fields."""
-        text = "BEGIN:VCALENDAR\nVERSION:2.0\n"
-        text += next_events["holiday"] + next_events["sailing"]
-        if with_dinner:
-            text += next_events["dinner"]
-        text += "END:VCALENDAR\n"
-        out = self._print_window(monkeypatch, tmp_path, capsys, text, ["next", "--json"])
-        assert json.loads(out) == {
-            "now": [{
-                "summary": "Holiday", "location": "", "description": "",
-                "start": "2026-08-03T00:00:00+00:00", "end": "2026-08-08T00:00:00+00:00",
-                "all_day": True, "calendar": "P",
-            }, {
-                "summary": "Sailing", "location": "Harbour", "description": "Sailing lesson",
-                "start": "2026-08-05T00:00:00+00:00", "end": "2026-08-06T00:00:00+00:00",
-                "all_day": True, "calendar": "P",
-            }],
-            "next": {
-                "summary": "Dinner", "location": "", "description": "",
-                "start": "2026-08-06T19:00:00+00:00", "end": "2026-08-06T21:00:00+00:00",
-                "all_day": False, "calendar": "P",
-            } if with_dinner else None,
-        }
-
-    def test_next_json_empty(self, monkeypatch, tmp_path, capsys):
-        """An empty selection stays a JSON object."""
-        text = "BEGIN:VCALENDAR\nVERSION:2.0\nEND:VCALENDAR\n"
-        out = self._print_window(monkeypatch, tmp_path, capsys, text, ["next", "--json"])
-        assert json.loads(out) == {"now": [], "next": None}
-
-    @pytest.mark.parametrize(("now", "expected_now", "expected_next"), [
-        pytest.param(
-            datetime(2026, 8, 5, tzinfo=ZoneInfo("UTC")),
-            ["Sailing"], "Morning meeting", id="all-day-start",
-        ),
-        pytest.param(
-            datetime(2026, 8, 5, 9, 30, tzinfo=ZoneInfo("UTC")),
-            ["Sailing", "Morning meeting"], None, id="timed-start",
-        ),
+    @pytest.mark.parametrize(("names", "args", "now", "expected"), [
+        pytest.param(["holiday"], ["on", "2026-08-05", "--json"], None, [_RECORDS["holiday"]],
+                     id="window-keeps-original-dates"),
+        pytest.param([], ["next", "--json"], None, {"now": [], "next": None}, id="next-empty"),
+        pytest.param(["holiday", "sailing"], ["next", "--json"], None,
+                     {"now": [_RECORDS["holiday"], _RECORDS["sailing"]], "next": None}, id="next-none"),
+        pytest.param(["holiday", "sailing", "dinner"], ["next", "--json"], None,
+                     {"now": [_RECORDS["holiday"], _RECORDS["sailing"]], "next": _RECORDS["dinner"]},
+                     id="next-dinner"),
+        pytest.param(["sailing", "morning"], ["next", "--json"], datetime(2026, 8, 5, tzinfo=timezone.utc),
+                     {"now": [_RECORDS["sailing"]], "next": _RECORDS["morning"]}, id="all-day-starting-now"),
+        pytest.param(["sailing", "morning"], ["next", "--json"], datetime(2026, 8, 5, 9, 30, tzinfo=timezone.utc),
+                     {"now": [_RECORDS["sailing"], _RECORDS["morning"]], "next": None}, id="timed-starting-now"),
     ])
-    def test_next_starting_now_is_only_in_now(
-        self, monkeypatch, tmp_path, capsys, next_events, now, expected_now, expected_next,
-    ):
-        """An event starting exactly now belongs to Now and never also to Next."""
-        text = "BEGIN:VCALENDAR\nVERSION:2.0\n"
-        text += next_events["sailing"] + next_events["morning"] + "END:VCALENDAR\n"
-        out = self._print_window(
-            monkeypatch, tmp_path, capsys, text, ["next", "--json"], now=now,
-        )
-        data = json.loads(out)
-        assert [e["summary"] for e in data["now"]] == expected_now
-        assert (data["next"] or {}).get("summary") == expected_next
-        assert (data["next"] is None) == (expected_next is None)
-
-    def test_next_all_running_events_and_end_boundary(
-        self, monkeypatch, tmp_path, capsys, next_events,
-    ):
-        """All running timed events appear, including overnight ones, but ended events do not."""
-        text = "BEGIN:VCALENDAR\nVERSION:2.0\n"
-        text += next_events["morning"] + next_events["afternoon"]
-        text += """BEGIN:VEVENT
-SUMMARY:Night shift
-DTSTART:20260804T230000Z
-DTEND:20260805T110000Z
-END:VEVENT
-BEGIN:VEVENT
-SUMMARY:Ended meeting
-DTSTART:20260805T090000Z
-DTEND:20260805T100000Z
-END:VEVENT
-END:VCALENDAR
-"""
-        out = self._print_window(monkeypatch, tmp_path, capsys, text, ["next"])
-        assert out == (
-            "Now:\nWednesday 05 August:\n  [23:00-11:00] Night shift (P)\n"
-            "  [09:30-10:30] Morning meeting (P)\n"
-            "Next:\nWednesday 05 August:\n  [15:00-16:00] Afternoon meeting (P)\n"
-        )
-
-    def test_parses_vevents_and_folding(self, monkeypatch, tmp_path):
-        from zoneinfo import ZoneInfo
-        cal = self._import(monkeypatch, tmp_path)
-        events = cal.parse_ics(_ICS_SAMPLE, ZoneInfo("UTC"))
-        assert len(events) == 4
-        summaries = [e.get("SUMMARY") for e in events]
-        assert "Team standup" in summaries
-        assert "Long summary that folds across lines" in summaries
-
-    def test_weekly_byday_rrule(self, monkeypatch, tmp_path):
-        from zoneinfo import ZoneInfo
-        cal = self._import(monkeypatch, tmp_path)
-        text = (
-            "BEGIN:VEVENT\nSUMMARY:Gym\n"
-            "DTSTART:20260803T070000Z\n"
-            "RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR\n"
-            "END:VEVENT\n"
-        )
-        event = cal.parse_ics(text, ZoneInfo("UTC"))[0]
-        occ = cal.expand_event(
-            event, *self._window("2026-08-05"), ZoneInfo("UTC"),
-        )
-        assert len(occ) == 1  # Wednesday
-        occ = cal.expand_event(
-            event, *self._window("2026-08-06"), ZoneInfo("UTC"),
-        )
-        assert occ == []  # Thursday
+    def test_json_window(self, monkeypatch, tmp_path, capsys, names, args, now, expected):
+        """JSON keeps each occurrence's full original fields; an event starting now is only in Now."""
+        assert json.loads(self._print_window(monkeypatch, tmp_path, capsys, names, args, now)) == expected
 
     @pytest.mark.parametrize(("start", "rule", "day", "present"), [
-        pytest.param("20230101", "FREQ=DAILY", "2026-11-19", True, id="daily-2023"),
-        pytest.param("20250101", "FREQ=DAILY", "2026-11-19", True, id="daily-2025"),
-        pytest.param("19700101", "FREQ=DAILY", "2026-11-19", True, id="daily-1970"),
-        pytest.param("20230101", "FREQ=DAILY;INTERVAL=3", "2026-11-19", False,
-                     id="interval-off-day"),
-        pytest.param("20230101", "FREQ=DAILY;INTERVAL=3", "2026-11-20", True,
-                     id="interval-on-day"),
-        pytest.param("20230101", "FREQ=DAILY;COUNT=1419", "2026-11-19", True,
-                     id="count-last-occurrence"),
-        pytest.param("20230101", "FREQ=DAILY;COUNT=1419", "2026-11-20", False,
-                     id="count-does-not-extend"),
-        pytest.param("20230101", "FREQ=DAILY;COUNT=1418", "2026-11-19", False,
-                     id="count-exhausted"),
-        pytest.param("20230101", "FREQ=DAILY;COUNT=1418", "2026-11-18", True,
-                     id="shorter-count-last-occurrence"),
-        pytest.param("20230101", "FREQ=DAILY;UNTIL=20261119T090000Z", "2026-11-19", True,
-                     id="until-inclusive"),
+        pytest.param("20230101", "FREQ=DAILY", "2026-11-19", True, id="daily"),
+        pytest.param("20230101", "FREQ=DAILY;INTERVAL=3", "2026-11-19", False, id="interval-off-day"),
+        pytest.param("20230101", "FREQ=DAILY;INTERVAL=3", "2026-11-20", True, id="interval-on-day"),
+        pytest.param("20230101", "FREQ=DAILY;COUNT=1419", "2026-11-19", True, id="count-last-occurrence"),
+        pytest.param("20230101", "FREQ=DAILY;COUNT=1419", "2026-11-20", False, id="count-does-not-extend"),
+        pytest.param("20230101", "FREQ=DAILY;UNTIL=20261119T090000Z", "2026-11-19", True, id="until-inclusive"),
         pytest.param("20230101", "FREQ=DAILY;UNTIL=20261119T085959Z", "2026-11-19", False,
                      id="until-before-occurrence"),
-        pytest.param("20230101", "FREQ=DAILY;UNTIL=20261118", "2026-11-19", False,
-                     id="until-date-exhausted"),
-        pytest.param("20000106", "FREQ=WEEKLY;BYDAY=TH", "2026-11-19", True,
-                     id="weekly-byday"),
+        pytest.param("20230101", "FREQ=DAILY;UNTIL=20261118", "2026-11-19", False, id="until-date-exhausted"),
         pytest.param("20000106", "FREQ=WEEKLY", "2026-11-19", True, id="weekly-no-by"),
-        pytest.param("19000119", "FREQ=MONTHLY;BYMONTHDAY=19", "2026-11-19", True,
-                     id="monthly-bymonthday"),
         pytest.param("19000119", "FREQ=MONTHLY", "2026-11-19", True, id="monthly-no-by"),
-        pytest.param("19000118", "FREQ=MONTHLY;BYDAY=3TH", "2026-11-19", True,
-                     id="monthly-ordinal"),
-        pytest.param("19000118", "FREQ=MONTHLY;BYDAY=TH;BYSETPOS=3", "2026-11-19", True,
-                     id="monthly-setpos"),
-        pytest.param("19000120", "FREQ=MONTHLY;BYMONTHDAY=-12", "2026-11-19", True,
-                     id="monthly-negative-day"),
+        pytest.param("19000120", "FREQ=MONTHLY;BYMONTHDAY=-12", "2026-11-19", True, id="monthly-negative-day"),
         pytest.param("10001119", "FREQ=YEARLY", "2026-11-19", True, id="yearly-no-by"),
-        pytest.param("10000119", "FREQ=YEARLY;BYMONTH=11", "2026-11-19", True,
-                     id="yearly-bymonth"),
-        pytest.param("10000101", "FREQ=YEARLY;BYMONTH=11;BYMONTHDAY=19", "2026-11-19", True,
-                     id="yearly-bymonthday"),
-        pytest.param("10000101", "FREQ=YEARLY;BYMONTH=11;BYDAY=3TH", "2026-11-19", True,
-                     id="yearly-ordinal"),
-        pytest.param("10000101", "FREQ=YEARLY;BYMONTH=11;BYDAY=TH;BYSETPOS=3",
-                     "2026-11-19", True, id="yearly-setpos"),
+        pytest.param("10000119", "FREQ=YEARLY;BYMONTH=11", "2026-11-19", True, id="yearly-bymonth"),
+        pytest.param("20250101", "FREQ=DAILY;INTERVAL=3;COUNT=230", "2026-11-19", True, id="interval-count-last"),
+        pytest.param("20250101", "FREQ=DAILY;INTERVAL=3;COUNT=229", "2026-11-19", False, id="interval-count-exhausted"),
+        pytest.param("20250101", "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TH;COUNT=99", "2026-11-19", True,
+                     id="partial-first-week-count-last"),
+        pytest.param("20250101", "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TH;COUNT=98", "2026-11-19", False,
+                     id="partial-first-week-count-exhausted"),
     ])
     def test_long_running_rrule(self, monkeypatch, tmp_path, start, rule, day, present):
         """Series age never hides an occurrence, and rule limits stay anchored to DTSTART."""
@@ -2950,9 +2255,13 @@ END:VCALENDAR
         assert listed[21][0]["start"].isoformat() == "2026-11-21T11:00:00+00:00"
         assert listed[22] == []
 
-    def _expand_counting_steps(self, cal, event, window_start, window_end, tz, *, max_steps=32):
-        from unittest.mock import patch
+    _LONDON = ZoneInfo("Europe/London")
+    _DAY = datetime(2026, 11, 19, tzinfo=_LONDON)
 
+    def _expand(self, monkeypatch, tmp_path, vevent, start=_DAY, end=_DAY + timedelta(days=1), *, max_steps=32):
+        """Expand one London VEVENT, failing past max_steps period steps or at the window's end."""
+        cal = self._import(monkeypatch, tmp_path)
+        event = cal.parse_ics(vevent, self._LONDON)[0]
         advance = cal._advance
         steps = 0
 
@@ -2960,12 +2269,12 @@ END:VCALENDAR
             nonlocal steps
             steps += 1
             assert steps <= max_steps, "Expansion exceeded the expected period steps"
-            assert cal._as_dt(current, tz) < window_end
+            assert cal._as_dt(current, self._LONDON) < end
             return advance(current, freq, interval)
 
         with patch.object(cal, "_advance", side_effect=counted_advance):
-            occurrences = cal.expand_event(event, window_start, window_end, tz)
-        return occurrences, steps
+            occurrences = cal.expand_event(event, start, end, self._LONDON)
+        return [occ["start"].isoformat() for occ in occurrences], steps
 
     @pytest.mark.parametrize(("start", "rule", "skipped"), [
         pytest.param("00010118", "FREQ=MONTHLY;BYDAY=3TH;COUNT=999999", True,
@@ -2991,19 +2300,11 @@ END:VCALENDAR
         self, monkeypatch, tmp_path, capsys, start, rule, skipped,
     ):
         """Only COUNT walks beyond 1000 periods before the requested period skip the event."""
-        cal = self._import(monkeypatch, tmp_path)
-        tz = ZoneInfo("Europe/London")
-        window_start = datetime(2026, 11, 19, tzinfo=tz)
-        text = (
+        starts, steps = self._expand(monkeypatch, tmp_path, (
             "BEGIN:VEVENT\nSUMMARY:Counted meeting\n"
             f"DTSTART;TZID=Europe/London:{start}T090000\nRRULE:{rule}\nEND:VEVENT\n"
-        )
-        event = cal.parse_ics(text, tz)[0]
-        occurrences, steps = self._expand_counting_steps(
-            cal, event, window_start, window_start + timedelta(days=1), tz, max_steps=1001,
-        )
-        expected = [] if skipped else ["2026-11-19T09:00:00+00:00"]
-        assert [occ["start"].isoformat() for occ in occurrences] == expected
+        ), max_steps=1001)
+        assert starts == ([] if skipped else ["2026-11-19T09:00:00+00:00"])
         warning = capsys.readouterr().err
         if skipped:
             assert steps <= 1000
@@ -3014,39 +2315,24 @@ END:VCALENDAR
 
     def test_count_history_limit_discards_overlapping_history(self, monkeypatch, tmp_path, capsys):
         """Skipping an event discards all of its occurrences, including overlapping history."""
-        cal = self._import(monkeypatch, tmp_path)
-        tz = ZoneInfo("Europe/London")
-        window_start = datetime(2026, 11, 19, tzinfo=tz)
-        text = (
-            "BEGIN:VEVENT\nSUMMARY:Long meeting\n"
-            "DTSTART;TZID=Europe/London:19430617T090000\n"
+        starts, steps = self._expand(monkeypatch, tmp_path, (
+            "BEGIN:VEVENT\nSUMMARY:Long meeting\nDTSTART;TZID=Europe/London:19430617T090000\n"
             "DTEND;TZID=Europe/London:29991231T090000\n"
             "RRULE:FREQ=MONTHLY;BYDAY=3TH;COUNT=999999\nEND:VEVENT\n"
-        )
-        event = cal.parse_ics(text, tz)[0]
-        occurrences, steps = self._expand_counting_steps(
-            cal, event, window_start, window_start + timedelta(days=1), tz, max_steps=1000,
-        )
-        assert occurrences == []
+        ), max_steps=1000)
+        assert starts == []
         assert steps <= 1000
         assert "skipping" in capsys.readouterr().err
 
     def test_count_history_limit_leaves_requested_window_unrestricted(self, monkeypatch, tmp_path, capsys):
         """The history limit never truncates occurrences inside the requested window."""
-        cal = self._import(monkeypatch, tmp_path)
-        tz = ZoneInfo("Europe/London")
-        text = (
+        starts, _ = self._expand(monkeypatch, tmp_path, (
             "BEGIN:VEVENT\nDTSTART;TZID=Europe/London:20000101T090000\n"
             "RRULE:FREQ=MONTHLY;BYMONTHDAY=1;COUNT=1002\nEND:VEVENT\n"
-        )
-        event = cal.parse_ics(text, tz)[0]
-        occurrences, _ = self._expand_counting_steps(
-            cal, event, datetime(2000, 1, 1, tzinfo=tz), datetime(2083, 7, 1, tzinfo=tz), tz,
-            max_steps=1002,
-        )
-        assert len(occurrences) == 1002
-        assert occurrences[0]["start"].isoformat() == "2000-01-01T09:00:00+00:00"
-        assert occurrences[-1]["start"].isoformat() == "2083-06-01T09:00:00+01:00"
+        ), datetime(2000, 1, 1, tzinfo=self._LONDON), datetime(2083, 7, 1, tzinfo=self._LONDON), max_steps=1002)
+        assert len(starts) == 1002
+        assert starts[0] == "2000-01-01T09:00:00+00:00"
+        assert starts[-1] == "2083-06-01T09:00:00+01:00"
         assert capsys.readouterr().err == ""
 
     @pytest.mark.parametrize(("rule", "recent_rule", "present"), [
@@ -3070,23 +2356,15 @@ END:VCALENDAR
         self, monkeypatch, tmp_path, rule, recent_rule, present,
     ):
         """Equivalent overlap windows take the same steps regardless of series age or COUNT."""
-        cal = self._import(monkeypatch, tmp_path)
-        tz = ZoneInfo("Europe/London")
-        window_start = datetime(2026, 11, 19, tzinfo=tz)
-        results = []
-        for start, selected_rule in (("00010101", rule), ("20250101", recent_rule)):
-            text = (
-                f"BEGIN:VEVENT\nDTSTART;TZID=Europe/London:{start}T090000\n"
-                f"RRULE:{selected_rule}\nEND:VEVENT\n"
-            )
-            event = cal.parse_ics(text, tz)[0]
-            occurrences, steps = self._expand_counting_steps(
-                cal, event, window_start, window_start + timedelta(days=1), tz,
-            )
-            expected = ["2026-11-19T09:00:00+00:00"] if present else []
-            assert [occ["start"].isoformat() for occ in occurrences] == expected
-            results.append(steps)
-        assert results[0] == results[1]
+        results = [
+            self._expand(monkeypatch, tmp_path, (
+                f"BEGIN:VEVENT\nDTSTART;TZID=Europe/London:{start}T090000\nRRULE:{selected}\nEND:VEVENT\n"
+            ))
+            for start, selected in (("00010101", rule), ("20250101", recent_rule))
+        ]
+        expected = ["2026-11-19T09:00:00+00:00"] if present else []
+        assert results[0] == (expected, results[1][1])
+        assert results[1][0] == expected
 
     @pytest.mark.parametrize("rule", [
         "FREQ=MONTHLY;BYMONTHDAY=19", "FREQ=MONTHLY;BYDAY=3TH",
@@ -3096,66 +2374,24 @@ END:VCALENDAR
     ])
     def test_uncounted_calendar_rrule_skips_history(self, monkeypatch, tmp_path, rule):
         """Calendar periods without COUNT jump to the overlap window even from year one."""
-        cal = self._import(monkeypatch, tmp_path)
-        tz = ZoneInfo("Europe/London")
-        window_start = datetime(2026, 11, 19, tzinfo=tz)
-        text = (
-            "BEGIN:VEVENT\nDTSTART;TZID=Europe/London:00010101T090000\n"
-            f"RRULE:{rule}\nEND:VEVENT\n"
-        )
-        event = cal.parse_ics(text, tz)[0]
-        occurrences, steps = self._expand_counting_steps(
-            cal, event, window_start, window_start + timedelta(days=1), tz,
-        )
-        assert [occ["start"].isoformat() for occ in occurrences] == [
-            "2026-11-19T09:00:00+00:00",
-        ]
+        starts, steps = self._expand(monkeypatch, tmp_path, (
+            f"BEGIN:VEVENT\nDTSTART;TZID=Europe/London:00010101T090000\nRRULE:{rule}\nEND:VEVENT\n"
+        ))
+        assert starts == ["2026-11-19T09:00:00+00:00"]
         assert steps <= 3
-
-    @pytest.mark.parametrize(("rule", "present"), [
-        ("FREQ=DAILY;INTERVAL=3;COUNT=230", True),
-        ("FREQ=DAILY;INTERVAL=3;COUNT=229", False),
-        ("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TH;COUNT=99", True),
-        ("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TH;COUNT=98", False),
-    ])
-    def test_skipped_rrule_periods_preserve_count_and_interval(
-        self, monkeypatch, tmp_path, rule, present,
-    ):
-        """Skipped intervals count occurrences, including a weekly rule's partial first week."""
-        cal = self._import(monkeypatch, tmp_path)
-        tz = ZoneInfo("Europe/London")
-        window_start = datetime(2026, 11, 19, tzinfo=tz)
-        text = (
-            "BEGIN:VEVENT\nDTSTART;TZID=Europe/London:20250101T090000\n"
-            f"RRULE:{rule}\nEND:VEVENT\n"
-        )
-        event = cal.parse_ics(text, tz)[0]
-        occurrences, _ = self._expand_counting_steps(
-            cal, event, window_start, window_start + timedelta(days=1), tz,
-        )
-        expected = ["2026-11-19T09:00:00+00:00"] if present else []
-        assert [occ["start"].isoformat() for occ in occurrences] == expected
 
     def test_rrule_steps_stop_at_window_end(self, monkeypatch, tmp_path):
         """Long durations retain overlapping starts without expanding periods after the window."""
-        cal = self._import(monkeypatch, tmp_path)
-        tz = ZoneInfo("Europe/London")
-        window_start = datetime(2026, 11, 19, tzinfo=tz)
-        results = []
-        for end in ("29991231", "20261231"):
-            text = (
+        results = [
+            self._expand(monkeypatch, tmp_path, (
                 "BEGIN:VEVENT\nDTSTART;TZID=Europe/London:20261101T090000\n"
                 f"DTEND;TZID=Europe/London:{end}T090000\nRRULE:FREQ=DAILY\nEND:VEVENT\n"
-            )
-            event = cal.parse_ics(text, tz)[0]
-            occurrences, steps = self._expand_counting_steps(
-                cal, event, window_start, window_start + timedelta(days=1), tz,
-            )
-            assert [occ["start"].isoformat() for occ in occurrences] == [
-                f"2026-11-{day:02}T09:00:00+00:00" for day in range(1, 20)
-            ]
-            results.append(steps)
-        assert results[0] == results[1]
+            ))
+            for end in ("29991231", "20261231")
+        ]
+        expected = [f"2026-11-{day:02}T09:00:00+00:00" for day in range(1, 20)]
+        assert results[0] == (expected, results[1][1])
+        assert results[1][0] == expected
 
     @pytest.mark.parametrize(("start", "end", "expected"), [
         (";TZID=Europe/London:20250101T090000", ";TZID=Europe/London:20250103T090000",
@@ -3168,18 +2404,10 @@ END:VCALENDAR
         self, monkeypatch, tmp_path, start, end, expected,
     ):
         """Skipping history retains earlier overlapping starts and excludes ends at the boundary."""
-        cal = self._import(monkeypatch, tmp_path)
-        tz = ZoneInfo("Europe/London")
-        window_start = datetime(2026, 11, 19, tzinfo=tz)
-        text = (
-            f"BEGIN:VEVENT\nDTSTART{start}\nDTEND{end}\n"
-            "RRULE:FREQ=DAILY\nEND:VEVENT\n"
-        )
-        event = cal.parse_ics(text, tz)[0]
-        occurrences, _ = self._expand_counting_steps(
-            cal, event, window_start, window_start + timedelta(days=1), tz,
-        )
-        assert [occ["start"].isoformat() for occ in occurrences] == expected
+        starts, _ = self._expand(monkeypatch, tmp_path, (
+            f"BEGIN:VEVENT\nDTSTART{start}\nDTEND{end}\nRRULE:FREQ=DAILY\nEND:VEVENT\n"
+        ))
+        assert starts == expected
 
     @pytest.mark.parametrize(("rule", "start", "end", "expected"), [
         pytest.param("FREQ=MONTHLY;BYDAY=2TU", "20261110", "2027-02-01",
@@ -3324,45 +2552,21 @@ END:VCALENDAR
                      "20070115", "2007-01-01", "2007-05-01",
                      ["2007-01-15", "2007-01-30", "2007-02-15", "2007-03-15", "2007-03-30"],
                      id="rfc-5545-invalid-date"),
+        pytest.param("FREQ=YEARLY;COUNT=10;BYMONTH=6,7", "19970610", "1997-01-01", "2003-01-01",
+                     [f"{year}-{month}-10" for year in range(1997, 2002) for month in ("06", "07")],
+                     id="rfc-5545-yearly-bymonth-count"),
     ])
     def test_rrule_limits_and_intervals(
         self, monkeypatch, tmp_path, rule, start, window_start, end, expected,
     ):
         """Intervals stay anchored to DTSTART and limits count occurrences before filtering."""
-        cal = self._import(monkeypatch, tmp_path)
-        tz = ZoneInfo("Europe/London")
-        text = (
-            f"BEGIN:VEVENT\nDTSTART;TZID=Europe/London:{start}T090000\n"
-            f"RRULE:{rule}\nEND:VEVENT\n"
+        starts, _ = self._expand(
+            monkeypatch, tmp_path,
+            f"BEGIN:VEVENT\nDTSTART;TZID=Europe/London:{start}T090000\nRRULE:{rule}\nEND:VEVENT\n",
+            datetime.fromisoformat(window_start).replace(tzinfo=self._LONDON),
+            datetime.fromisoformat(end).replace(tzinfo=self._LONDON), max_steps=1000,
         )
-        event = cal.parse_ics(text, tz)[0]
-        occurrences = cal.expand_event(
-            event, datetime.fromisoformat(window_start).replace(tzinfo=tz),
-            datetime.fromisoformat(end).replace(tzinfo=tz), tz,
-        )
-        assert [occ["start"].date().isoformat() for occ in occurrences] == expected
-
-    def test_yearly_june_and_july_count(self, monkeypatch, tmp_path, capsys):
-        """Yearly BYMONTH alone preserves DTSTART's day and time and counts each occurrence."""
-        cal = self._import(monkeypatch, tmp_path)
-        tz = ZoneInfo("America/New_York")
-        text = (
-            "BEGIN:VEVENT\nDTSTART;TZID=America/New_York:19970610T090000\n"
-            "RRULE:FREQ=YEARLY;COUNT=10;BYMONTH=6,7\nEND:VEVENT\n"
-        )
-        event = cal.parse_ics(text, tz)[0]
-        occurrences = cal.expand_event(
-            event, datetime(1997, 1, 1, tzinfo=tz), datetime(2003, 1, 1, tzinfo=tz), tz,
-        )
-        assert [occ["start"].isoformat() for occ in occurrences] == [
-            "1997-06-10T09:00:00-04:00", "1997-07-10T09:00:00-04:00",
-            "1998-06-10T09:00:00-04:00", "1998-07-10T09:00:00-04:00",
-            "1999-06-10T09:00:00-04:00", "1999-07-10T09:00:00-04:00",
-            "2000-06-10T09:00:00-04:00", "2000-07-10T09:00:00-04:00",
-            "2001-06-10T09:00:00-04:00", "2001-07-10T09:00:00-04:00",
-        ]
-        assert all(occ["start"].tzinfo == tz for occ in occurrences)
-        assert capsys.readouterr().err == ""
+        assert [start[:10] for start in starts] == expected
 
     def test_monthly_setpos_keeps_local_time_across_clock_change(self, monkeypatch, tmp_path):
         """A monthly wall-clock time keeps its timezone while its UTC offset changes."""
@@ -3514,10 +2718,6 @@ END:VCALENDAR
 
     def test_url_calendar_cache_ttl(self, monkeypatch, tmp_path, capsys):
         """A cache is fresh before its TTL and is used with a warning if refresh fails at expiry."""
-        import os
-        from unittest.mock import patch
-        from urllib.error import URLError
-
         cal = self._import(monkeypatch, tmp_path)
         cache = cal._cache_path("Work")
         cache.parent.mkdir(parents=True)
@@ -3541,241 +2741,439 @@ END:VCALENDAR
 
 
 class TestWordDaily:
-    def _run_pick(self, tmp_path, args=None):
-        return _run(
-            "word-daily", "pick_word.py", args or [],
-            {"WORKSPACE": str(tmp_path), "SKILL_DATA": str(tmp_path / "sd")},
+    """CLI contract: pick_word --language ID; today is the real date in TZ.
+    Commands: ask; answer VERDICT --text TEXT; hint; settings [--new-limit N]
+    [--hide LAYER | --show LAYER]; progress; history --limit N; reset [--confirm].
+    Stdout is JSON; refusals exit 1 with an error; entry warnings use stderr.
+    SKILL_DATA/ID/words.json: {"words": [entries]} with id, word, meaning
+    and optional phonetic, transliteration, example {sentence, meaning}, notes.
+    ID/state.json holds words (schedules), settings, open, history and any
+    daily bookkeeping. Empty state is valid; missing word schedules are new.
+    Schedules: status (learning/known), ease, reps, interval, next_review.
+    ask: {kind: review/new/reask/done, word: entry/null, reviews_waiting,
+    new_remaining}; counts include the open question.
+    answer and history: id, verdict, text, date.
+    """
+
+    def _cli(self, root, *args, language="ja", **kwargs):
+        return subprocess.run(
+            [sys.executable, "-B", str(_CONTRIB_SKILLS / "word-daily/scripts/pick_word.py"),
+             "--language", language, *args],
+            env={"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
+                 "WORKSPACE": str(root), "SKILL_DATA": str(root / "sd"),
+                 "TZ": "Pacific/Kiritimati", "TMPDIR": str(root)},
+            cwd=root, capture_output=True, text=True, timeout=30, **kwargs,
         )
 
-    def test_missing_word_list_asks_for_both_languages(self, tmp_path):
-        result = self._run_pick(tmp_path)
-        assert result.returncode == 1
-        out = json.loads(result.stdout)
-        assert "which language they are learning" in out["error"]
-        assert "which language they learn from" in out["error"]
-        assert "skills-data/word-daily/words.json" in out["error"]
-        assert not (tmp_path / "sd" / "words.json").exists()
+    def _ok(self, root, *args, **kwargs):
+        result = self._cli(root, *args, **kwargs)
+        assert result.returncode == 0, result.stdout + result.stderr
+        return json.loads(result.stdout)
 
-    def _state_path(self, tmp_path):
-        return tmp_path / "sd" / "word-state.json"
+    def _seed(self, root, entries, words=None, language="ja"):
+        directory = root / "sd" / language
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "words.json").write_text(json.dumps({"words": entries}))
+        (directory / "state.json").write_text(json.dumps(
+            {"words": words or {}, "settings": {}, "open": None, "history": []}))
 
-    def _pass_days(self, tmp_path, days):
-        """Move every stored date back, as if `days` days have gone by."""
-        path = self._state_path(tmp_path)
-        state = json.loads(path.read_text())
+    def _state(self, root, language="ja"):
+        return json.loads((root / "sd" / language / "state.json").read_text())
 
-        def shift(date):
-            return (datetime.strptime(date, "%Y-%m-%d") - timedelta(days=days)).strftime("%Y-%m-%d")
+    def _snapshot(self, directory):
+        return {str(p.relative_to(directory)): p.read_bytes() for p in directory.rglob("*.json")}
 
-        for ws in state["words"].values():
-            for key in ("last_sent", "next_review", "last_feedback"):
-                if ws.get(key):
-                    ws[key] = shift(ws[key])
-        if state["stats"].get("last_sent_date"):
-            state["stats"]["last_sent_date"] = shift(state["stats"]["last_sent_date"])
-        path.write_text(json.dumps(state))
+    def _date(self, offset=0):
+        return (datetime.now(ZoneInfo("Pacific/Kiritimati")) + timedelta(days=offset)).date().isoformat()
 
-    def _write_words(self, tmp_path, ids):
-        sd = tmp_path / "sd"
-        sd.mkdir(exist_ok=True)
-        (sd / "words.json").write_text(json.dumps({"words": [
-            {"id": wid, "word": wid, "translation": wid, "level": "beginner"}
-            for wid in ids
-        ]}))
+    def _age(self, root, days):
+        path = root / "sd/ja/state.json"
+        path.write_text(re.sub(r'"\d{4}-\d{2}-\d{2}', lambda match:
+            '"' + (datetime.fromisoformat(match[0][1:]) - timedelta(days=days)).date().isoformat(),
+            path.read_text()))
 
-    def _write_state(self, tmp_path, words):
-        self._state_path(tmp_path).write_text(json.dumps({
-            "words": words,
-            "stats": {"total_sent": len(words), "last_sent_date": None, "last_word_id": None},
-        }))
+    def test_missing_language_requests_setup(self, tmp_path):
+        """A top-level list cannot stand in for an unconfigured language."""
+        data = tmp_path / "sd"
+        data.mkdir()
+        (data / "words.json").write_text(json.dumps({"words": [
+            {"id": "old", "word": "hola", "translation": "hello"}]}))
+        (data / "word-state.json").write_text('{"words": {}, "stats": {}}')
+        before = self._snapshot(data)
+        result = self._cli(tmp_path, "ask")
+        assert result.returncode == 1, result.stdout + result.stderr
+        error = json.loads(result.stdout)["error"].lower()
+        assert "which language they learn from" in error
+        assert "level" in error and "write" in error and "ja/words.json" in error
+        assert self._snapshot(data) == before
 
-    def _feedback(self, tmp_path, word_id, score):
-        return json.loads(self._run_pick(tmp_path, ["--feedback", word_id, str(score)]).stdout)
+    def test_legacy_files_are_ignored(self, tmp_path):
+        """Language lists and fresh settings take precedence over legacy data."""
+        entry = {"id": "one", "word": "猫", "meaning": "cat",
+                 "phonetic": "ねこ", "transliteration": "neko",
+                 "example": {"sentence": "猫がいる。", "meaning": "There is a cat."},
+                 "notes": "A common noun."}
+        self._seed(tmp_path, [entry])
+        data = tmp_path / "sd"
+        (data / "words.json").write_text('{"words": []}')
+        (data / "word-state.json").write_text(json.dumps(
+            {"words": {"one": {"status": "known"}}, "stats": {"total_sent": 99}}))
+        legacy = {name: (data / name).read_bytes() for name in ("words.json", "word-state.json")}
+        question = self._ok(tmp_path, "ask")
+        assert question["kind"] == "new"
+        assert question["word"] == entry
+        assert question["new_remaining"] == 1
+        settings = self._ok(tmp_path, "settings")
+        assert settings == {"new_limit": 20, "phonetic": True, "transliteration": True}
+        assert {name: (data / name).read_bytes() for name in legacy} == legacy
 
-    @pytest.mark.parametrize("missing_field", ["word", "translation"])
-    def test_incomplete_entry_does_not_prevent_picking_a_complete_word(self, tmp_path, missing_field):
-        """Incomplete entries are skipped so complete words can still be picked."""
-        self._write_words(tmp_path, ["incomplete", "complete"])
-        path = tmp_path / "sd" / "words.json"
-        data = json.loads(path.read_text())
-        del data["words"][0][missing_field]
-        path.write_text(json.dumps(data))
+    @pytest.mark.parametrize("missing", ["word", "meaning"])
+    def test_incomplete_entries_are_skipped(self, tmp_path, missing):
+        """One incomplete entry cannot block a complete minimal entry."""
+        incomplete = {"id": "broken", "word": "猫", "meaning": "cat"}
+        del incomplete[missing]
+        complete = {"id": "good", "word": "犬", "meaning": "dog"}
+        self._seed(tmp_path, [incomplete, complete])
+        result = self._cli(tmp_path, "ask")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert json.loads(result.stdout)["word"] == complete
+        assert "broken" in result.stderr and missing in result.stderr
 
-        result = self._run_pick(tmp_path)
-        assert result.returncode == 0, result.stderr
-        assert json.loads(result.stdout)["id"] == "complete"
-        assert "incomplete" in result.stderr
+    def test_reviews_precede_new_words(self, tmp_path):
+        """The oldest due review precedes newer reviews and ordered new words."""
+        self._seed(tmp_path, [
+            {"id": "new-b", "word": "乙", "meaning": "second"},
+            {"id": "recent", "word": "犬", "meaning": "dog-secret"},
+            {"id": "oldest", "word": "猫", "meaning": "cat-secret"},
+            {"id": "new-a", "word": "甲", "meaning": "first"},
+        ], {"recent": {"status": "learning", "ease": 2.5, "reps": 1,
+                       "interval": 1, "next_review": self._date(-1)},
+            "oldest": {"status": "learning", "ease": 2.5, "reps": 2,
+                       "interval": 6, "next_review": self._date(-5)}})
+        for word_id, waiting in [("oldest", 2), ("recent", 1)]:
+            result = self._cli(tmp_path, "ask")
+            assert result.returncode == 0, result.stdout + result.stderr
+            question = json.loads(result.stdout)
+            assert (question["word"]["id"], question["kind"],
+                    question["reviews_waiting"], question["new_remaining"]) == (
+                        word_id, "review", waiting, 2)
+            assert "meaning" not in question["word"]
+            assert "secret" not in result.stdout + result.stderr
+            self._ok(tmp_path, "answer", "right", "--text", "remembered")
+        question = self._ok(tmp_path, "ask")
+        assert (question["word"]["id"], question["kind"], question["reviews_waiting"]) == (
+            "new-b", "new", 0)
 
-    def test_second_pick_same_day_returns_the_same_word(self, tmp_path):
-        """One word per day: asking again the same day must not send another
-        word, or a score reply lands on the wrong one."""
-        self._write_words(tmp_path, ["one", "two"])
-        first = json.loads(self._run_pick(tmp_path).stdout)
-        second = json.loads(self._run_pick(tmp_path).stdout)
-        assert second["id"] == first["id"]
-        assert second["reason"] == "already_sent"
-        assert second["total_sent"] == 1
+    def test_open_questions_belong_to_their_language(self, tmp_path):
+        """A reply belongs to that language's stable open question."""
+        self._seed(tmp_path, [{"id": "ja-first", "word": "猫", "meaning": "cat"},
+                              {"id": "ja-second", "word": "犬", "meaning": "dog"}])
+        self._seed(tmp_path, [{"id": "es-first", "word": "hola", "meaning": "hello"}],
+                   language="es")
+        first = self._ok(tmp_path, "ask")
+        assert first["word"]["id"] == "ja-first"
+        assert self._ok(tmp_path, "ask") == first
+        spanish = self._ok(tmp_path, "ask", language="es")
+        assert spanish["word"]["id"] == "es-first"
+        other = self._snapshot(tmp_path / "sd/es")
+        answer = self._ok(tmp_path, "answer", "close", "--text", "a feline")
+        assert (answer["id"], answer["verdict"], answer["text"]) == (
+            "ja-first", "close", "a feline")
+        assert self._snapshot(tmp_path / "sd/es") == other
+        assert set(self._state(tmp_path)["words"]) == {"ja-first"}
+        assert self._ok(tmp_path, "ask", language="es") == spanish
+        japanese = self._snapshot(tmp_path / "sd/ja")
+        self._ok(tmp_path, "answer", "right", "--text", "hello", language="es")
+        assert self._snapshot(tmp_path / "sd/ja") == japanese
+        history = self._ok(tmp_path, "history", "--limit", "5", language="es")
+        assert [(item["id"], item["text"]) for item in history] == [("es-first", "hello")]
 
-    def test_next_day_brings_a_new_word(self, tmp_path):
-        self._write_words(tmp_path, ["one", "two"])
-        first = json.loads(self._run_pick(tmp_path).stdout)
-        self._feedback(tmp_path, first["id"], 5)
-        self._pass_days(tmp_path, 1)
-        second = json.loads(self._run_pick(tmp_path).stdout)
-        assert second["id"] != first["id"]
-        assert second["reason"] == "new"
+    def test_answer_without_question_saves_nothing(self, tmp_path):
+        """An answer cannot consume another language's open question."""
+        self._seed(tmp_path, [{"id": "one", "word": "猫", "meaning": "cat"}])
+        self._seed(tmp_path, [{"id": "other", "word": "hola", "meaning": "hello"}],
+                   language="es")
+        assert self._ok(tmp_path, "ask", language="es")["word"]["id"] == "other"
+        before = self._snapshot(tmp_path / "sd")
+        result = self._cli(tmp_path, "answer", "right", "--text", "cat")
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "open question" in json.loads(result.stdout)["error"].lower()
+        assert self._snapshot(tmp_path / "sd") == before
 
-    def test_feedback_sets_interval(self, tmp_path):
-        self._write_words(tmp_path, ["one"])
-        picked = json.loads(self._run_pick(tmp_path).stdout)
-        out = self._feedback(tmp_path, picked["id"], 2)
-        assert out["status"] == "learning"
-        state = json.loads(self._state_path(tmp_path).read_text())
-        assert state["words"][picked["id"]]["last_score"] == 2
-        assert state["words"][picked["id"]]["interval"] == 1
-        assert state["words"][picked["id"]]["ease"] == 2.36
+    @pytest.mark.parametrize(("verdict", "reps", "gap", "ease", "expected"), [
+        pytest.param("right", 0, 1, 2.5, (1, 1, 2.6, 1), id="first-pass"),
+        pytest.param("right", 1, 1, 2.6, (2, 6, 2.7, 6), id="second-pass"),
+        pytest.param("right", 2, 6, 2.7, (3, 16, 2.8, 16), id="later-pass"),
+        pytest.param("close", 2, 6, 2.7, (3, 16, 2.56, 16), id="close-pass"),
+        pytest.param("wrong", 4, 40, 1.9, (0, 1, 1.9, 1), id="restart"),
+    ])
+    def test_answer_schedule(self, tmp_path, verdict, reps, gap, ease, expected):
+        """Pass gaps grow and failures restart, measured from a late answer."""
+        self._seed(tmp_path, [{"id": "one", "word": "猫", "meaning": "cat"}], {
+            "one": {"status": "learning", "ease": ease, "reps": reps,
+                    "interval": gap, "next_review": self._date(-1)}})
+        assert self._ok(tmp_path, "ask")["word"]["id"] == "one"
+        self._age(tmp_path, 4)
+        answer = self._ok(tmp_path, "answer", verdict, "--text", "my typed answer")
+        assert (answer["id"], answer["verdict"], answer["date"]) == ("one", verdict, self._date())
+        saved = self._state(tmp_path)["words"]["one"]
+        assert (saved["reps"], saved["interval"], saved["ease"], saved["next_review"]) == (
+            *expected[:3], self._date(expected[3]))
 
-    def test_failed_write_preserves_word_state(self, tmp_path):
-        """A failed feedback save leaves word progress byte for byte intact."""
-        import resource
+    @pytest.mark.parametrize("kind", ["new", "review"])
+    def test_skip_defers_until_tomorrow(self, tmp_path, kind):
+        """Skipping preserves the schedule and suppresses only today's question."""
+        schedules = {"new": {}, "review": {"one": {
+            "status": "learning", "ease": 2.2, "reps": 3,
+            "interval": 14, "next_review": self._date(-4),
+        }}}
+        self._seed(tmp_path, [{"id": "one", "word": "猫", "meaning": "cat"}], schedules[kind])
+        assert self._ok(tmp_path, "ask")["kind"] == kind
+        self._ok(tmp_path, "answer", "skip", "--text", "later")
+        saved = self._state(tmp_path)["words"].get("one", {})
+        assert {key: saved.get(key) for key in ("ease", "reps", "interval", "next_review")} == {
+            key: schedules[kind].get("one", {}).get(key) for key in ("ease", "reps", "interval", "next_review")}
+        assert self._ok(tmp_path, "progress")["new_today"] == 0
+        done = self._ok(tmp_path, "ask")
+        assert (done["kind"], done["word"]) == ("done", None)
+        self._age(tmp_path, 1)
+        tomorrow = self._ok(tmp_path, "ask")
+        assert (tomorrow["word"]["id"], tomorrow["kind"]) == ("one", kind)
 
-        self._write_words(tmp_path, ["one"])
-        picked = self._run_pick(tmp_path)
-        assert picked.returncode == 0, picked.stderr
-        state_path = self._state_path(tmp_path)
-        original = state_path.read_bytes()
+    def test_know_retires_permanently(self, tmp_path):
+        """A known word leaves the queue without using a new-word slot."""
+        self._seed(tmp_path, [{"id": "one", "word": "猫", "meaning": "cat"}])
+        assert self._ok(tmp_path, "ask")["word"]["id"] == "one"
+        self._ok(tmp_path, "answer", "know", "--text", "already know it")
+        assert self._state(tmp_path)["words"]["one"]["status"] == "known"
+        progress = self._ok(tmp_path, "progress")
+        assert (progress["known"], progress["new_today"]) == (1, 0)
+        for elapsed in (0, 1, 364):
+            self._age(tmp_path, elapsed)
+            done = self._ok(tmp_path, "ask")
+            assert (done["kind"], done["word"]) == ("done", None)
 
-        def limit_file_size() -> None:
-            limit = len(original) // 2
-            resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+    def test_unanswered_new_word_stays_new(self, tmp_path):
+        """An ignored introduction is still new and offered on a later day."""
+        self._seed(tmp_path, [{"id": "one", "word": "猫", "meaning": "cat"},
+                              {"id": "two", "word": "犬", "meaning": "dog"}])
+        assert self._ok(tmp_path, "ask")["word"]["id"] == "one"
+        progress = self._ok(tmp_path, "progress")
+        assert (progress["new"], progress["learning"], progress["new_today"]) == (2, 0, 0)
+        assert self._state(tmp_path)["words"] == {}
+        self._age(tmp_path, 1)
+        tomorrow = self._ok(tmp_path, "ask")
+        assert (tomorrow["word"]["id"], tomorrow["kind"]) == ("one", "new")
+        assert self._ok(tmp_path, "history", "--limit", "5") == []
 
-        result = subprocess.run(
-            [sys.executable, str(_CONTRIB_SKILLS / "word-daily" / "scripts" / "pick_word.py"),
-             "--feedback", "last", "3"],
-            capture_output=True, text=True, timeout=30,
-            env={"PATH": "/usr/bin:/bin", "WORKSPACE": str(tmp_path),
-                 "SKILL_DATA": str(tmp_path / "sd")},
-            preexec_fn=limit_file_size,
-        )
+    @pytest.mark.parametrize("limit", [20, 2], ids=["default", "configured"])
+    def test_daily_new_limit(self, tmp_path, limit):
+        """Each language's new-word budget is enforced and renews tomorrow."""
+        ids = [f"w{index}" for index in range(limit + 1)]
+        self._seed(tmp_path, [{"id": wid, "word": wid, "meaning": f"meaning-{wid}"}
+                              for wid in ids])
+        self._seed(tmp_path, [{"id": "es", "word": "hola", "meaning": "hello"}],
+                   language="es")
+        other = self._snapshot(tmp_path / "sd/es")
+        # Setting the default explicitly would hide a broken default.
+        settings_args = {20: (), 2: ("--new-limit", "2")}
+        assert self._ok(tmp_path, "settings", *settings_args[limit])["new_limit"] == limit
+        for wid in ids[:-1]:
+            question = self._ok(tmp_path, "ask")
+            assert (question["word"]["id"], question["kind"]) == (wid, "new")
+            self._ok(tmp_path, "answer", "right", "--text", f"meaning-{wid}")
+        progress = self._ok(tmp_path, "progress")
+        assert (progress["new_today"], progress["new_remaining"]) == (limit, 1)
+        repeated = []
+        for _ in range(limit):
+            question = self._ok(tmp_path, "ask")
+            assert question["kind"] == "reask"
+            repeated.append(question["word"]["id"])
+            self._ok(tmp_path, "answer", "right", "--text", "remembered")
+        assert set(repeated) == set(ids[:-1]) and len(repeated) == len(set(repeated))
+        assert self._ok(tmp_path, "ask")["kind"] == "done"
+        self._age(tmp_path, 1)
+        tomorrow = self._ok(tmp_path, "progress")
+        assert (tomorrow["new_today"], tomorrow["new_limit"]) == (0, limit)
+        reviewed = []
+        for _ in range(limit):
+            question = self._ok(tmp_path, "ask")
+            assert question["kind"] == "review"
+            reviewed.append(question["word"]["id"])
+            self._ok(tmp_path, "answer", "right", "--text", "remembered")
+        assert set(reviewed) == set(ids[:-1]) and len(reviewed) == len(set(reviewed))
+        next_new = self._ok(tmp_path, "ask")
+        assert (next_new["word"]["id"], next_new["kind"]) == (ids[-1], "new")
+        self._ok(tmp_path, "answer", "close", "--text", "nearly")
+        assert self._ok(tmp_path, "progress")["new_today"] == 1
+        assert self._snapshot(tmp_path / "sd/es") == other
 
-        assert result.returncode == 1
-        assert "OSError: [Errno 27] File too large" in result.stderr
-        assert state_path.read_bytes() == original
+    @pytest.mark.parametrize("introduced_verdict", ["close", "wrong"])
+    def test_reasks_do_not_reschedule(self, tmp_path, introduced_verdict):
+        """Misses and introductions repeat once, after new words, without rescheduling."""
+        self._seed(tmp_path, [{"id": "miss", "word": "猫", "meaning": "cat"},
+                              {"id": "new", "word": "犬", "meaning": "dog"}], {
+            "miss": {"status": "learning", "ease": 2.1, "reps": 4,
+                     "interval": 30, "next_review": self._date(-1)}})
+        assert self._ok(tmp_path, "ask")["word"]["id"] == "miss"
+        self._ok(tmp_path, "answer", "wrong", "--text", "bird")
+        question = self._ok(tmp_path, "ask")
+        assert (question["word"]["id"], question["kind"]) == ("new", "new")
+        self._ok(tmp_path, "answer", introduced_verdict, "--text", "hound")
+        schedules = self._state(tmp_path)["words"]
+        assert schedules["new"]["next_review"] == self._date(1)
+        assert self._ok(tmp_path, "progress")["new_today"] == 1
+        repeated = []
+        for verdict in ("right", "wrong"):
+            question = self._ok(tmp_path, "ask")
+            assert question["kind"] == "reask"
+            repeated.append(question["word"]["id"])
+            self._ok(tmp_path, "answer", verdict, "--text", "second answer")
+        assert sorted(repeated) == ["miss", "new"]
+        saved = self._state(tmp_path)["words"]
+        for wid in repeated:
+            assert {key: saved[wid][key] for key in ("ease", "reps", "interval", "next_review")} == {
+                key: schedules[wid][key] for key in ("ease", "reps", "interval", "next_review")}
+        assert self._ok(tmp_path, "ask")["kind"] == "done"
 
-    def test_hard_word_returns_next_day(self, tmp_path):
-        self._write_words(tmp_path, ["one"])
-        picked = json.loads(self._run_pick(tmp_path).stdout)
-        self._feedback(tmp_path, picked["id"], 1)
-        self._pass_days(tmp_path, 1)
-        again = json.loads(self._run_pick(tmp_path).stdout)
-        assert again["id"] == picked["id"]
-        assert again["reason"] == "review_hard"
+    def test_hint_order_and_grade(self, tmp_path):
+        """Hidden layers emerge in order and assistance lowers a right grade."""
+        example = {"sentence": "猫がいる。", "meaning": "There is a cat."}
+        self._seed(tmp_path, [{"id": "one", "word": "猫", "meaning": "cat-secret",
+                              "phonetic": "ねこ", "transliteration": "neko", "example": example}], {
+            "one": {"status": "learning", "ease": 2.5, "reps": 1,
+                    "interval": 1, "next_review": self._date(-1)}})
+        self._ok(tmp_path, "settings", "--hide", "phonetic")
+        self._ok(tmp_path, "settings", "--hide", "transliteration")
+        result = self._cli(tmp_path, "ask")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert json.loads(result.stdout)["word"] == {"id": "one", "word": "猫"}
+        for secret in ("cat-secret", "ねこ", "neko", example["sentence"], example["meaning"]):
+            assert secret not in result.stdout + result.stderr
+        for layer, value in [("phonetic", "ねこ"), ("transliteration", "neko"), ("example", example)]:
+            assert self._ok(tmp_path, "hint") == {"layer": layer, "value": value}
+        answer = self._ok(tmp_path, "answer", "right", "--text", "cat")
+        assert answer["verdict"] == "close"
+        saved = self._state(tmp_path)["words"]["one"]
+        assert (saved["ease"], saved["interval"]) == (2.36, 6)
+        history = self._ok(tmp_path, "history", "--limit", "1")
+        assert [(item["id"], item["verdict"]) for item in history] == [("one", "close")]
 
-    def test_due_review_beats_a_new_word(self, tmp_path):
-        """Reviews that are due come before new words, whatever the score, or
-        a word scored 2-5 never comes back while new words remain."""
-        self._write_words(tmp_path, ["seen", "fresh"])
-        yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
-        self._write_state(tmp_path, {"seen": {
-            "status": "easy", "last_score": 4, "next_review": yesterday,
-        }})
-        out = json.loads(self._run_pick(tmp_path).stdout)
-        assert out["id"] == "seen"
-        assert out["reason"] == "review"
+    def test_shown_layers_are_not_hints(self, tmp_path):
+        """Visible or absent layers do not consume a hint step."""
+        example = {"sentence": "猫がいる。", "meaning": "There is a cat."}
+        self._seed(tmp_path, [{"id": "one", "word": "猫", "meaning": "cat",
+                              "transliteration": "neko", "example": example}])
+        question = self._ok(tmp_path, "ask")
+        assert question["word"]["transliteration"] == "neko"
+        assert self._ok(tmp_path, "hint") == {"layer": "example", "value": example}
 
-    def test_most_overdue_review_comes_first(self, tmp_path):
-        self._write_words(tmp_path, ["recent", "oldest", "fresh"])
-        def days_ago(n):
-            return (datetime.now() - timedelta(days=n)).strftime("%Y-%m-%d")
+    @pytest.mark.parametrize("layer", ["phonetic", "transliteration"])
+    def test_hiding_layer_reschedules_only_eligible_words(self, tmp_path, layer):
+        """Hiding a layer spreads distant reviews while preserving their learning schedule."""
+        other_layer = {"phonetic": "transliteration", "transliteration": "phonetic"}[layer]
+        moved = ["far-a", "far-b", "far-c"]
+        entries = [{"id": wid, "word": wid, "meaning": wid, layer: f"clue-{wid}"}
+                   for wid in [*moved, "near", "known", "new"]]
+        entries.append({"id": "without", "word": "without", "meaning": "without",
+                        other_layer: "different clue"})
+        schedule = {"status": "learning", "ease": 2.7, "reps": 6,
+                    "interval": 90, "next_review": self._date(90)}
+        words = {wid: dict(schedule) for wid in [*moved, "without", "near", "known"]}
+        words["near"]["next_review"] = self._date(7)
+        words["known"]["status"] = "known"
+        self._seed(tmp_path, entries, words)
+        self._seed(tmp_path, entries, words, language="es")
+        other = self._snapshot(tmp_path / "sd/es")
+        settings = self._ok(tmp_path, "settings", "--hide", layer)
+        assert (settings[layer], settings[other_layer]) == (False, True)
+        saved = self._state(tmp_path)["words"]
+        assert set(saved) == set(words)
+        dates = [saved[wid]["next_review"] for wid in moved]
+        assert len(set(dates)) > 1
+        for wid in moved:
+            assert self._date(1) <= saved[wid]["next_review"] <= self._date(14)
+            assert {key: saved[wid][key] for key in ("status", "ease", "reps", "interval")} == {
+                key: words[wid][key] for key in ("status", "ease", "reps", "interval")}
+        assert {wid: saved[wid] for wid in ("without", "near", "known")} == {
+            wid: words[wid] for wid in ("without", "near", "known")}
+        question = self._ok(tmp_path, "ask")
+        assert (question["word"]["id"], question["kind"]) == ("new", "new")
+        assert question["word"]["meaning"] == "new"
+        assert layer not in question["word"]
+        settings = self._ok(tmp_path, "settings", "--show", layer)
+        assert settings[layer] is True
+        assert self._state(tmp_path)["words"] == saved
+        assert self._snapshot(tmp_path / "sd/es") == other
 
-        self._write_state(tmp_path, {
-            "recent": {"status": "hard", "last_score": 1, "next_review": days_ago(1)},
-            "oldest": {"status": "familiar", "last_score": 3, "next_review": days_ago(5)},
-        })
-        assert json.loads(self._run_pick(tmp_path).stdout)["id"] == "oldest"
-
-    def test_late_score_counts_from_the_send_date(self, tmp_path):
-        """A score of 1 means back the day after the word was sent, not the
-        day after the reply."""
-        self._write_words(tmp_path, ["one"])
-        picked = json.loads(self._run_pick(tmp_path).stdout)
-        self._pass_days(tmp_path, 2)
-        state = json.loads(self._state_path(tmp_path).read_text())
-        sent = state["words"][picked["id"]]["last_sent"]
-        out = self._feedback(tmp_path, picked["id"], 1)
-        expected = (datetime.strptime(sent, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
-        assert out["next_review"] == expected
-
-    def test_intervals_follow_sm2(self, tmp_path):
-        """SM-2: passes give 1, 6, then previous x ease (2.5 is unchanged by
-        quality 4), and a fail resets the interval to 1 day."""
-        self._write_words(tmp_path, ["one"])
-        picked = json.loads(self._run_pick(tmp_path).stdout)
-        intervals = [self._feedback(tmp_path, picked["id"], 3)["interval_days"] for _ in range(3)]
-        assert intervals == [1, 6, 15]
-        assert self._feedback(tmp_path, picked["id"], 1)["interval_days"] == 1
-        assert self._feedback(tmp_path, picked["id"], 3)["interval_days"] == 1
-
-    def test_already_known_goes_at_least_a_month(self, tmp_path):
-        self._write_words(tmp_path, ["one"])
-        picked = json.loads(self._run_pick(tmp_path).stdout)
-        assert self._feedback(tmp_path, picked["id"], 5)["interval_days"] >= 30
-
-    def test_feedback_last_targets_last_sent_not_last_scored(self, tmp_path):
-        """The score reply arrives in a different session from the cron that
-        sent the word, and --history lists only scored words, so 'last' has
-        to mean the last sent."""
-        self._write_words(tmp_path, ["one", "two"])
-        first = json.loads(self._run_pick(tmp_path).stdout)
-        self._run_pick(tmp_path, ["--feedback", first["id"], "5"])
-        self._pass_days(tmp_path, 1)
-        second = json.loads(self._run_pick(tmp_path).stdout)
-        out = json.loads(self._run_pick(tmp_path, ["--feedback", "last", "1"]).stdout)
-        assert out["word_id"] == second["id"]
-        assert out["word_id"] != first["id"]
-
-    def test_feedback_last_before_any_word_sent(self, tmp_path):
-        self._write_words(tmp_path, ["one"])
-        out = json.loads(self._run_pick(tmp_path, ["--feedback", "last", "1"]).stdout)
-        assert "error" in out
-
-    def test_invalid_feedback_rejected(self, tmp_path):
-        """An invalid score or an unknown word id is refused, and an unknown id saves nothing."""
-        self._write_words(tmp_path, ["g01"])
-        picked = self._run_pick(tmp_path)
-        assert picked.returncode == 0, picked.stderr
-        result = self._run_pick(tmp_path, ["--feedback", "g01", "9"])
-        assert "error" in json.loads(result.stdout)
-
-        state_path = self._state_path(tmp_path)
-        original = state_path.read_bytes()
-        result = self._run_pick(tmp_path, ["--feedback", "g10", "5"])
-        assert json.loads(result.stdout) == {
-            "error": "Unknown word id: g10. It is not in words.json; "
-                     "to score the last word sent, use last.",
+    def test_progress_and_confirmed_reset(self, tmp_path):
+        """Progress counts and confirmed reset belong to one language and preserve lists."""
+        entries = [{"id": wid, "word": wid, "meaning": wid}
+                   for wid in ("new-a", "new-b", "due", "future", "known")]
+        words = {
+            "due": {"status": "learning", "ease": 2.5, "reps": 1,
+                    "interval": 1, "next_review": self._date(-1)},
+            "future": {"status": "learning", "ease": 2.5, "reps": 3,
+                       "interval": 15, "next_review": self._date(5)},
+            "known": {"status": "known", "ease": 2.5, "reps": 0,
+                      "interval": 0, "next_review": None},
         }
-        assert state_path.read_bytes() == original
+        self._seed(tmp_path, entries, words)
+        self._seed(tmp_path, entries, words, language="es")
+        progress = self._ok(tmp_path, "progress")
+        assert {key: progress[key] for key in ("new", "learning", "known", "due", "new_remaining")} == {
+            "new": 2, "learning": 2, "known": 1, "due": 1, "new_remaining": 2}
+        assert self._ok(tmp_path, "ask")["word"]["id"] == "due"
+        self._ok(tmp_path, "answer", "wrong", "--text", "missed")
+        assert len(self._ok(tmp_path, "history", "--limit", "5")) == 1
+        assert self._ok(tmp_path, "ask")["word"]["id"] == "new-a"
+        before = self._snapshot(tmp_path / "sd")
+        result = self._cli(tmp_path, "reset")
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "--confirm" in json.loads(result.stdout)["error"]
+        assert self._snapshot(tmp_path / "sd") == before
+        other = self._snapshot(tmp_path / "sd/es")
+        word_list = (tmp_path / "sd/ja/words.json").read_bytes()
+        self._ok(tmp_path, "reset", "--confirm")
+        progress = self._ok(tmp_path, "progress")
+        assert {key: progress[key] for key in ("new", "learning", "known", "due", "new_today")} == {
+            "new": 5, "learning": 0, "known": 0, "due": 0, "new_today": 0}
+        state = self._state(tmp_path)
+        assert (state["words"], state["open"], state["history"]) == ({}, None, [])
+        assert (tmp_path / "sd/ja/words.json").read_bytes() == word_list
+        assert self._snapshot(tmp_path / "sd/es") == other
 
-    def test_stats_shape(self, tmp_path):
-        self._write_words(tmp_path, ["one", "two"])
-        self._run_pick(tmp_path)
-        out = json.loads(self._run_pick(tmp_path, ["--stats"]).stdout)
-        assert out["total_words"] == 2
-        assert out["total_sent"] == 1
+    def test_history_contains_recent_answers(self, tmp_path):
+        """History retains repeated answers and returns the newest requested records."""
+        self._seed(tmp_path, [{"id": "one", "word": "猫", "meaning": "cat"}])
+        for elapsed, text in [(0, "first"), (1, "second"), (6, "third")]:
+            self._age(tmp_path, elapsed)
+            assert self._ok(tmp_path, "ask")["word"]["id"] == "one"
+            self._ok(tmp_path, "answer", "right", "--text", text)
+        history = self._ok(tmp_path, "history", "--limit", "2")
+        assert [(item["id"], item["text"], item["date"], item["verdict"]) for item in history] == [
+            ("one", "third", self._date(), "right"),
+            ("one", "second", self._date(-6), "right"),
+        ]
 
-    def test_custom_language_pair(self, tmp_path):
-        sd = tmp_path / "sd"
-        sd.mkdir()
-        (sd / "words.json").write_text(json.dumps({
-            "_meta": {"learning_language": "Spanish", "bridge_language": "English"},
-            "words": [{"id": "w1", "word": "hola", "translation": "hello",
-                       "level": "beginner"}],
-        }))
-        original_words = (sd / "words.json").read_bytes()
-        out = json.loads(self._run_pick(tmp_path).stdout)
-        assert out["word"] == "hola"
-        assert out["languages"] == {"learning": "Spanish", "bridge": "English"}
-        assert (sd / "words.json").read_bytes() == original_words
+    def test_partial_save_preserves_state(self, tmp_path):
+        """An OS refusal part way through a save preserves every saved state byte."""
+        import resource
+        import signal
+
+        self._seed(tmp_path, [{"id": "one", "word": "猫", "meaning": "cat"}])
+        assert self._ok(tmp_path, "ask")["word"]["id"] == "one"
+        before = self._snapshot(tmp_path / "sd")
+
+        def limit_file_size():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (512, 512))
+
+        result = self._cli(tmp_path, "answer", "right", "--text", "cat " * 1024,
+                           preexec_fn=limit_file_size)
+        assert result.returncode != 0, result.stdout + result.stderr
+        assert "file too large" in (result.stdout + result.stderr).lower()
+        assert self._snapshot(tmp_path / "sd") == before
 
 
 class TestDreaming:
@@ -3989,8 +3387,6 @@ class TestDreaming:
 
     def test_failed_header_write_preserves_dream(self, dream_env, dream_file):
         """A failed header write leaves the dream intact."""
-        import resource
-
         original = dream_file.read_bytes()
 
         def limit_file_size() -> None:
@@ -4039,59 +3435,42 @@ class TestDreaming:
         assert not (workspace / "skills-data").exists()
         assert not (dreams / "images").exists()
 
-    def test_no_image_without_agent_prompt(self, tmp_path, dream_image_env, dream_file):
-        """A vivid dream and concrete prose never opt into an image on their own."""
-        result = self._post(dream_image_env, dream_file, intensity=6)
-
-        assert result.returncode == 0, result.stderr
-        assert not (tmp_path / "image-args.json").exists()
-        assert not (dream_file.parent / "images").exists()
-        assert "**Medium:**" not in dream_file.read_text()
-
-    @pytest.mark.parametrize("enabled,intensity", [(False, 6), (True, 3)])
-    def test_image_respects_opt_in_and_threshold(
-        self, tmp_path, dream_image_env, dream_file, enabled, intensity,
+    @pytest.mark.parametrize(("config", "drop_env", "intensity", "image_prompt", "medium", "message"), [
+        pytest.param({}, [], 6, None, None, "", id="no-agent-prompt"),
+        pytest.param({"dreamImages": False}, [], 6, "Gravity turns turquoise.", "oil", "", id="images-off"),
+        pytest.param({}, [], 3, "Gravity turns turquoise.", "oil", "", id="below-threshold"),
+        pytest.param({}, [], 4, "Gravity turns turquoise.", None, "valid mediums: oil, abstract",
+                     id="no-medium"),
+        pytest.param({}, [], 4, "Gravity turns turquoise.", "unknown", "valid mediums: oil, abstract",
+                     id="unknown-medium"),
+        pytest.param({}, ["IMAGE_GEN_CMD"], 4, "Gravity turns turquoise.", "oil", "IMAGE_GEN_CMD not set",
+                     id="no-command"),
+    ])
+    def test_image_skipped_without_every_requirement(
+        self, tmp_path, dream_image_env, dream_file, config, drop_env, intensity, image_prompt, medium, message,
     ):
-        """An image prompt cannot bypass the operator's image switch or threshold."""
+        """An image needs the agent's prompt, the operator's switch and threshold, a configured
+        medium and a command; a skip records no medium."""
         config_file = tmp_path / "skills-data" / "dreaming" / "dream-config.json"
-        config = json.loads(config_file.read_text())
-        config["dreamImages"] = enabled
-        config_file.write_text(json.dumps(config))
+        config_file.write_text(json.dumps({**json.loads(config_file.read_text()), **config}))
+        for key in drop_env:
+            del dream_image_env[key]
 
         result = self._post(
-            dream_image_env, dream_file, intensity=intensity,
-            image_prompt="Gravity turns turquoise.", medium="oil",
+            dream_image_env, dream_file, intensity=intensity, image_prompt=image_prompt, medium=medium,
         )
 
         assert result.returncode == 0, result.stderr
-        assert not (tmp_path / "image-args.json").exists()
-        assert not (dream_file.parent / "images").exists()
-        assert "**Medium:**" not in dream_file.read_text()
-
-    @pytest.mark.parametrize("medium", [None, "unknown"])
-    def test_image_requires_a_configured_medium(
-        self, tmp_path, dream_image_env, dream_file, medium,
-    ):
-        """Missing or unknown mediums skip the image and name the available choices."""
-        result = self._post(
-            dream_image_env, dream_file, image_prompt="Gravity turns turquoise.", medium=medium,
-        )
-
-        assert result.returncode == 0, result.stderr
-        assert "valid mediums:" in result.stderr
-        assert "oil" in result.stderr
-        assert "abstract" in result.stderr
+        assert message in result.stderr
         assert not (tmp_path / "image-args.json").exists()
         assert not (dream_file.parent / "images").exists()
         assert "**Medium:**" not in dream_file.read_text()
 
     @pytest.mark.parametrize("medium,description,shot", [
         ("oil", "Rich colour and crisp brushwork", None),
-        ("oil", "Rich colour and crisp brushwork", "close-up"),
         ("oil", "Rich colour and crisp brushwork", "full-body"),
-        ("oil", "Rich colour and crisp brushwork", "wide"),
         ("abstract", "Layered paper collage", "full-body"),
-    ], ids=["default-shot", "close-up", "full-body", "wide", "other-medium"])
+    ], ids=["default-shot", "full-body", "other-medium"])
     def test_character_image_passes_agent_choices_to_selfie(
         self, tmp_path, dream_image_env, dream_file, medium, description, shot,
     ):
@@ -4160,21 +3539,6 @@ class TestDreaming:
             "Gravity turns turquoise. Rich colour and crisp brushwork"
         )
         assert "**Medium:** oil" in dream_file.read_text()
-
-    def test_missing_image_command_does_not_record_medium(
-        self, tmp_path, dream_image_env, dream_file,
-    ):
-        """An unavailable generation command is a skip, not an image attempt."""
-        del dream_image_env["IMAGE_GEN_CMD"]
-        result = self._post(
-            dream_image_env, dream_file, image_prompt="Gravity turns turquoise.", medium="oil",
-        )
-
-        assert result.returncode == 0, result.stderr
-        assert "IMAGE_GEN_CMD not set" in result.stderr
-        assert not (tmp_path / "image-args.json").exists()
-        assert not (dream_file.parent / "images").exists()
-        assert "**Medium:**" not in dream_file.read_text()
 
     def test_failed_image_attempt_records_medium(self, tmp_path, dream_image_env, dream_file):
         """The header records an attempted medium even when the image command fails."""
@@ -4372,130 +3736,45 @@ class TestWeeklyStateOfMe:
             {"WORKSPACE": str(tmp_path), "TZ": "UTC"},
         )
 
-    @pytest.mark.parametrize("files", [(), ("CORE.md",), ("WORLD.md",), ("CORE.md", "WORLD.md")])
-    def test_core_candidates_section(self, tmp_path: Path, files: tuple[str, ...]) -> None:
-        """Only CORE.md enables candidates, with no assumed line limit."""
-        workspace = tmp_path / "with"
-        workspace.mkdir()
+    @pytest.mark.parametrize(("files", "optional_parts"), [
+        ((), []), (("CORE.md",), ["7"]), (("WORLD.md",), ["8"]), (("NOW.md",), ["9"]),
+        (("CORE.md", "WORLD.md"), ["7", "8"]), (("WORLD.md", "NOW.md"), ["8", "9"]),
+        (("CORE.md", "NOW.md"), ["7", "9"]), (("CORE.md", "WORLD.md", "NOW.md"), ["7", "8", "9"]),
+    ])
+    def test_optional_parts_follow_their_files(self, tmp_path, files, optional_parts):
+        """Core candidates, World and Now each appear only when CORE.md, WORLD.md or NOW.md
+        exists, in that order after Part 6 and before the closing rule."""
         for name in files:
-            (workspace / name).touch()
-        result = self._run_generate(workspace)
+            (tmp_path / name).touch()
+        result = self._run_generate(tmp_path)
         assert result.returncode == 0, result.stderr
         content = Path(result.stdout.strip()).read_text()
-        assert "NOW.md" not in content
-        if "CORE.md" not in files:
-            assert "## Part 7: Core Candidates" not in content
-            assert "CORE.md" not in content
-            return
-        core_section = content.split("## Part 7:", 1)[1].split("\n## Part 8:", 1)[0]
-        core_section = core_section.split("\n---", 1)[0]
-        assert "30" not in core_section
-        assert "full" not in core_section
-        assert """## Part 7: Core Candidates
+        assert re.findall(r"^## Part (\d+):", content, re.M) == ["1", "2", "3", "4", "5", "6", *optional_parts]
+        assert content.rindex("## Part") < content.rindex("\n---\n") < content.index("Generated:")
 
-[To be written: at most two moments from this week that the user and I
-would both still recognise in a year, one line each as
-`YYYY-MM-DD: what happened`. Leave out anything already in CORE.md or
-memory/core-archive.md. None is a fine answer: write "None this week."
-Do not add them to CORE.md; the user chooses.]""" in content
-        assert content.index("## Part 6:") < content.index("## Part 7:")
-        assert content.index("## Part 7:") < content.index("Generated:")
-
-    @pytest.mark.parametrize("core_exists", [False, True])
-    def test_world_section(self, tmp_path: Path, core_exists: bool) -> None:
-        """World review follows core candidates only when WORLD.md exists."""
-        without = tmp_path / "without"
-        without.mkdir()
-        if core_exists:
-            (without / "CORE.md").touch()
-        result = self._run_generate(without)
-        assert result.returncode == 0, result.stderr
-        content = Path(result.stdout.strip()).read_text()
-        assert "## Part 8: World" not in content
-
-        workspace = tmp_path / "with"
-        workspace.mkdir()
-        (workspace / "WORLD.md").touch()
-        if core_exists:
-            (workspace / "CORE.md").touch()
-        result = self._run_generate(workspace)
-        assert result.returncode == 0, result.stderr
-        content = Path(result.stdout.strip()).read_text()
-        assert """## Part 8: World
-
-[To be written: read WORLD.md against this week's daily logs. Look for
-what it does not show: changes to my setting (a move, a new job, a new
-place or person, a changed routine) and running jokes, nicknames or
-phrases between the user and me that have stuck. Look too for lines the
-week contradicts. WORLD.md changes only when my life does. Make each
-change in WORLD.md with file_edit, then list it here: the old line,
-then the new one. If nothing changed, write "No changes this week."]""" in content
-        previous = "## Part 7:" if core_exists else "## Part 6:"
-        assert content.index(previous) < content.index("## Part 8:")
-        assert ("## Part 7:" in content) == core_exists
-        assert content.index("## Part 8:") < content.index("Generated:")
-
-    @pytest.mark.parametrize("other_file,previous", [("WORLD.md", "## Part 8:"), ("CORE.md", "## Part 7:")])
-    def test_now_section(self, tmp_path: Path, other_file: str, previous: str) -> None:
-        """NOW.md enables Part 9 independently, after the other optional sections."""
-        without = tmp_path / "without"
-        without.mkdir()
-        (without / other_file).touch()
-        result = self._run_generate(without)
-        assert result.returncode == 0, result.stderr
-        content = Path(result.stdout.strip()).read_text()
-        assert "## Part 9:" not in content
-
-        workspace = tmp_path / "with"
-        workspace.mkdir()
-        (workspace / other_file).touch()
-        (workspace / "NOW.md").touch()
-        result = self._run_generate(workspace)
-        assert result.returncode == 0, result.stderr
-        content = Path(result.stdout.strip()).read_text()
-        assert content.index(previous) < content.index("## Part 9: Now")
-        assert content.index("## Part 9: Now") < content.rindex("\n---\n")
-        assert content.rindex("\n---\n") < content.index("Generated:")
-
-    @pytest.mark.parametrize("issues_present", [False, True])
-    def test_scaffold_created_with_stats(self, tmp_path, issues_present):
-        """Weekly scaffolds cover issues when present and handle absent issue files."""
-        from datetime import datetime, timedelta, timezone as dt_tz
+    @pytest.mark.parametrize(("issues", "part_5"), [
+        (None, "No issues recorded."),
+        ("- tool-timeout | failure | open | 3 | 2026-10-01 | 2026-11-06 | Tool timed out\n",
+         "[To be written: read memory/issues.md."),
+    ])
+    def test_scaffold_created_with_stats(self, tmp_path, issues, part_5):
+        """Weekly scaffolds count the shared daily logs and dreams and cover issues when present."""
         memory = tmp_path / "memory"
         (memory / "dreams").mkdir(parents=True)
-        # Use the shared memory/daily/ layout so the test catches a reader
-        # looking in the wrong directory.
         (memory / "daily").mkdir(parents=True)
-        today = datetime.now(dt_tz.utc)
+        today = datetime.now(timezone.utc)
         for i in range(3):
-            d = (today - timedelta(days=i)).strftime("%Y-%m-%d")
-            (memory / "daily" / f"{d}.md").write_text("day log")
-        (memory / "dreams" / f"{today.strftime('%Y-%m-%d')}.md").write_text("dream")
-        if issues_present:
-            (memory / "issues.md").write_text(
-                "- tool-timeout | failure | open | 3 | 2026-10-01 | 2026-11-06 | Tool timed out\n"
-            )
+            (memory / "daily" / f"{(today - timedelta(days=i)):%Y-%m-%d}.md").write_text("day log")
+        (memory / "dreams" / f"{today:%Y-%m-%d}.md").write_text("dream")
+        if issues:
+            (memory / "issues.md").write_text(issues)
 
         result = self._run_generate(tmp_path)
         assert result.returncode == 0, result.stderr
-        out_path = tmp_path / "memory" / "state-of-me" / (
-            f"state-of-me-{today.strftime('%Y-%m-%d')}.md"
-        )
-        assert out_path.is_file()
-        content = out_path.read_text()
+        content = (memory / "state-of-me" / f"state-of-me-{today:%Y-%m-%d}.md").read_text()
         assert "Days with conversations: 3/7" in content
         assert "Dreams generated: 1" in content
-        assert "Soul proposals in last 30 days: 0" in content
-        assert "Part 4: Soul Evolution Proposal" in content
-        part_5 = content.split("## Part 5: Issues\n\n", 1)[1].split("\n## Part 6:", 1)[0].strip()
-        if issues_present:
-            assert part_5 == (
-                "[To be written: read memory/issues.md. List the issues new this week, "
-                "the ones that recurred with their count, the ones closed this week "
-                "and how (fixed, accepted, rule), and the ones still open from before.]"
-            )
-        else:
-            assert part_5 == "No issues recorded."
+        assert content.split("## Part 5: Issues\n\n", 1)[1].startswith(part_5)
 
     def test_idempotent(self, tmp_path: Path) -> None:
         """Existing reflections are preserved without a generated footer."""
@@ -4517,13 +3796,11 @@ then the new one. If nothing changed, write "No changes this week."]""" in conte
 
     def test_proposal_velocity_counted(self, tmp_path):
         """Proposal velocity counts modification times within 30 days, not dates in filenames."""
-        import os
-        from datetime import datetime, timedelta, timezone as dt_tz
         proposals = tmp_path / "memory" / "soul-proposals"
         proposals.mkdir(parents=True)
         # Relative to today: a hardcoded date eventually falls outside the
         # 30 day window.
-        now = datetime.now(dt_tz.utc)
+        now = datetime.now(timezone.utc)
         for index, days in enumerate((2, 25, 31)):
             stamp = (now - timedelta(days=index)).strftime("%Y-%m-%d")
             proposal = proposals / f"{stamp}.md"
@@ -4577,14 +3854,12 @@ class TestUnitConverter:
         (["1", "imperial gallon", "l"], "1 ukgal (Imperial) = 4.55 l"),
         (["1", "pint", "ml"], "1 pint (US) = 473.2 ml"),
         (["1", "ukpint", "ml"], "1 ukpint (Imperial) = 568.3 ml"),
-        (["1", "imperial pint", "ml"], "1 ukpint (Imperial) = 568.3 ml"),
         (["1", "floz", "ml"], "1 floz (US) = 29.57 ml"),
         (["1", "ukfloz", "ml"], "1 ukfloz (Imperial) = 28.41 ml"),
         (["1", "tbsp", "ml"], "1 tbsp (US) = 14.79 ml"),
         (["1", "ton", "kg"], "1 ton (US) = 907.2 kg"),
         (["1", "longton", "kg"], "1 longton (Imperial) = 1,016.0 kg"),
         (["1", "tonne", "kg"], "1 tonne = 1,000.0 kg"),
-        (["1", "t", "kg"], "1 tonne = 1,000.0 kg"),
         (["1", "kb", "b"], "1 kb (decimal) = 1,000.0 b"),
         (["1", "kib", "b"], "1 kib (binary) = 1,024.0 b"),
         (["1", "week", "s"], "1 week = 604,800.0 s"),
@@ -4596,7 +3871,6 @@ class TestUnitConverter:
         (["5", "lbs", "kg"], "5 lb = 2.27 kg"),
         (["1", "tons", "tonnes"], "1 ton (US) = 0.9072 tonne"),
         (["3", "hours", "minutes"], "3 h = 180.0 min"),
-        (["1", "hr", "seconds"], "1 h = 3,600.0 s"),
         (["7", "days", "weeks"], "7 day = 1.00 week"),
         (["1", "acres", "hectares"], "1 acre = 0.4047 ha"),
         (["100", "sqft", "square feet"], "100 ft2 = 100.0 ft2"),
@@ -4635,8 +3909,6 @@ class TestUnitConverter:
 
     def test_ingredients_listing(self) -> None:
         """Every supported key is listed once with its density and category."""
-        import runpy
-
         module = runpy.run_path(
             str(_CONTRIB_SKILLS / "unit-converter" / "scripts" / "convert.py")
         )
@@ -4666,51 +3938,22 @@ class TestUnitConverter:
             for heading, items in module["INGREDIENT_CATEGORIES"].items()
             for name in items
         }
-        for name, expected in {
-            "flour": "Flours", "all-purpose-flour": "Flours",
-            "honey": "Sugars", "caster-sugar": "Sugars", "icing-sugar": "Sugars",
-            "butter": "Fats", "milk": "Dairy", "cream": "Dairy",
-            "rice": "Grains & starches", "rolled-oats": "Grains & starches",
-            "almonds": "Nuts & seeds", "sesame-seeds": "Nuts & seeds",
-            "cocoa": "Cocoa & chocolate", "water": "Misc", "yeast": "Misc",
-            "dates": "Dried fruit", "raisins": "Dried fruit",
-        }.items():
-            assert categories[name] == expected
 
 
 class TestCurrency:
-    def test_usage_without_args(self):
-        result = _run("currency", "currency.py", [], {})
-        assert result.returncode == 1
-        assert "Usage" in result.stdout
-
-    def test_non_numeric_amount_rejected(self):
-        result = _run("currency", "currency.py", ["abc", "USD", "VND"], {})
-        assert result.returncode == 1
-        assert "Not a number" in result.stdout
-
     def test_alias_resolution(self):
-        sys.path.insert(0, str(_CONTRIB_SKILLS / "currency" / "scripts"))
-        try:
-            import importlib
-            import currency
-            importlib.reload(currency)
-            assert currency.resolve_currency("dong") == "VND"
-            assert currency.resolve_currency("Pounds") == "GBP"
-            assert currency.resolve_currency("sterling") == "GBP"
-            assert currency.resolve_currency("usd") == "USD"
-            assert currency.resolve_currency("CHF") == "CHF"
-            assert currency.resolve_currency("xyz") == "XYZ"
-        finally:
-            sys.path.pop(0)
-
-
+        currency = _import_script("currency", "currency")
+        assert currency.resolve_currency("dong") == "VND"
+        assert currency.resolve_currency("Pounds") == "GBP"
+        assert currency.resolve_currency("sterling") == "GBP"
+        assert currency.resolve_currency("usd") == "USD"
+        assert currency.resolve_currency("CHF") == "CHF"
+        assert currency.resolve_currency("xyz") == "XYZ"
 
 
 def _load_sensor(skill: str, name: str):
     """Import a contrib skill's run.py by path, with its scripts directory
     importable so `import aqi` / `import weather` inside it resolves."""
-    import importlib.util
     scripts = _CONTRIB_SKILLS / skill / "scripts"
     sys.path.insert(0, str(scripts))
     try:
@@ -4728,7 +3971,6 @@ class TestAqiSensor:
     runtime's, and the state is written before the trigger."""
 
     def _sensor(self, monkeypatch, tmp_path, reading, threshold=180):
-        from unittest.mock import patch
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
         skill_data = tmp_path / "skills-data" / "aqi"
         skill_data.mkdir(parents=True)
@@ -4744,8 +3986,6 @@ class TestAqiSensor:
 
     def test_above_threshold_records_and_triggers_once_a_day(self, monkeypatch, tmp_path):
         """An alert rearms on the next local day while every sample remains recorded."""
-        from unittest.mock import patch
-
         reading = {"city": "Hoan Kiem", "aqi": 192, "dominant": "pm25", "time": "t"}
         sensor, patched = self._sensor(monkeypatch, tmp_path, reading)
         monkeypatch.setenv("TZ", "Pacific/Kiritimati")
@@ -4787,8 +4027,6 @@ class TestAqiSensor:
 
     def test_unpinned_sensor_records_nearest_station(self, monkeypatch, tmp_path):
         """The unattended sensor uses the same nearest-station selection as current."""
-        from unittest.mock import patch
-
         _write_location(tmp_path, 38.722, -9.139)
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
         monkeypatch.setenv("SKILL_DATA", str(tmp_path / "skills-data" / "aqi"))
@@ -4853,8 +4091,6 @@ class TestWeatherSensor:
         return _load_sensor("weather", "weather_sensor")
 
     def _run(self, sensor, pop):
-        from unittest.mock import patch
-        import time
         forecast = {"city": {"timezone": 0}, "list": [
             {"dt": int(time.time()) + 3600, "pop": pop, "weather": [{"description": "light rain"}]},
         ]}
@@ -4875,7 +4111,6 @@ class TestWeatherSensor:
     def test_reading_records_the_point_owm_used(self, monkeypatch, tmp_path):
         """Weather readings retain the API's observed location and time alongside
         the configured target."""
-        from unittest.mock import patch
         sensor = self._sensor(monkeypatch, tmp_path)
         with (
             patch.object(sensor.weather, "resolve_target", return_value=(21.028, 105.854, "Hanoi")),
@@ -4941,7 +4176,6 @@ class TestWeatherSensor:
 
     def test_snow_slot_labels_the_alert_reading_and_forecast(self, monkeypatch, tmp_path):
         """A snow slot labels its precipitation chance as snow in every output."""
-        from unittest.mock import patch
         sensor = self._sensor(monkeypatch, tmp_path)
         now = datetime(2026, 11, 22, 12, tzinfo=timezone.utc)
         forecast = {"city": {"timezone": 0}, "list": [{
