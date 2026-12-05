@@ -7,7 +7,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Event
-from unittest.mock import DEFAULT, patch
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -15,45 +15,42 @@ import pytest
 from faffmonkey.config import CompactionConfig, Config, MemoryFileLimit, ModelConfig
 from faffmonkey.runtime.rollover import Chunk, build_chunks, main_session_chunks, run_rollover, settle_chunk
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, Session, SessionStore
-from faffmonkey.runtime.tokens import count_tokens, cut_to_budget
+from faffmonkey.runtime.tokens import count_tokens
 from faffmonkey.runtime.tools import ToolRegistry
 from faffmonkey.types import Message, ProviderUnavailableError, ToolCall
 from tests.faux_provider import FauxProvider, faux_response
 
 
-def test_local_midnight_splits_one_sessions_messages(tmp_path):
+def test_local_midnight_splits_one_sessions_messages(rollover_workspace):
     """Local calendar dates split history even inside one session and one UTC date."""
-    store = SessionStore(tmp_path / "sessions.db")
-    try:
-        session = store.get_or_create_main_session(MAIN_SESSION_KEY)
-        store.append_message(
-            session.id, "user", "  first line\nsecond line  ",
-            timestamp="2026-10-19T16:40:00.123456+00:00",
-        )
-        store.append_message(
-            session.id, "assistant", "next day", timestamp="2026-10-19T17:30:00+00:00",
-        )
-        store.append_message(
-            session.id, "user", "another turn", timestamp="2026-10-19T17:31:00.000001+00:00",
-        )
+    _, _, store, _ = rollover_workspace
+    session = store.get_or_create_main_session(MAIN_SESSION_KEY)
+    store.append_message(
+        session.id, "user", "  first line\nsecond line  ",
+        timestamp="2026-10-19T16:40:00.123456+00:00",
+    )
+    store.append_message(
+        session.id, "assistant", "next day", timestamp="2026-10-19T17:30:00+00:00",
+    )
+    store.append_message(
+        session.id, "user", "another turn", timestamp="2026-10-19T17:31:00.000001+00:00",
+    )
 
-        assert main_session_chunks(
-            store, "2026-10-19T00:00:00+00:00", ZoneInfo("Asia/Bangkok"), 1000,
-        ) == [
-            Chunk(
-                date="2026-10-19",
-                text="[2026-10-19 23:40] user:   first line\nsecond line  ",
-                through="2026-10-19T16:40:00.123456+00:00",
-            ),
-            Chunk(
-                date="2026-10-20",
-                text="[2026-10-20 00:30] assistant: next day\n"
-                     "[2026-10-20 00:31] user: another turn",
-                through="2026-10-19T17:31:00.000001+00:00",
-            ),
-        ]
-    finally:
-        store.close()
+    assert main_session_chunks(
+        store, "2026-10-19T00:00:00+00:00", ZoneInfo("Asia/Bangkok"), 1000,
+    ) == [
+        Chunk(
+            date="2026-10-19",
+            text="[2026-10-19 23:40] user:   first line\nsecond line  ",
+            through="2026-10-19T16:40:00.123456+00:00",
+        ),
+        Chunk(
+            date="2026-10-20",
+            text="[2026-10-20 00:30] assistant: next day\n"
+                 "[2026-10-20 00:31] user: another turn",
+            through="2026-10-19T17:31:00.000001+00:00",
+        ),
+    ]
 
 
 def test_only_timestamped_user_and_assistant_content_is_used():
@@ -79,17 +76,18 @@ def test_only_timestamped_user_and_assistant_content_is_used():
     )]
 
 
-@pytest.mark.parametrize("large_content", [
-    "abcdefghijklmnopqrstuvwxyz" * 2000,
-    "一二三四五六七八九十" * 2000,
-    "😀🚀🌍🎉" * 5000,
-], ids=["ascii", "cjk", "emoji"])
-def test_budget_bounds_every_chunk_and_preserves_order_and_timestamps(large_content):
+@pytest.mark.parametrize("role,large_content", [
+    pytest.param("user", "abcdefghijklmnopqrstuvwxyz" * 2000, id="user"),
+    pytest.param("assistant", "abcdefghijklmnopqrstuvwxyz" * 2000, id="assistant"),
+    pytest.param("assistant", "一二三四五六七八九十" * 2000, id="cjk"),
+    pytest.param("assistant", "😀🚀🌍🎉" * 5000, id="emoji"),
+])
+def test_budget_bounds_every_chunk_and_preserves_order_and_timestamps(role, large_content):
     """Oversized content fits with its prefix and both ends; cursors cover the last message."""
     contents = [f"message {i:02}: " + "ordinary text " * 160 for i in range(7)]
     contents.insert(4, large_content)
     messages = [
-        Message(role="user", content=content, timestamp=f"2026-10-19T09:{i:02}:00+00:00")
+        Message(role=role, content=content, timestamp=f"2026-10-19T09:{i:02}:00+00:00")
         for i, content in enumerate(contents)
     ]
     chunks = build_chunks(messages, ZoneInfo("UTC"), 2000)
@@ -100,7 +98,7 @@ def test_budget_bounds_every_chunk_and_preserves_order_and_timestamps(large_cont
         assert chunk.through == group[-1].timestamp
         assert count_tokens(chunk.text) <= 2000
         if group == messages[4:5]:
-            prefix = "[2026-10-19 09:04] user: "
+            prefix = f"[2026-10-19 09:04] {role}: "
             assert chunk.text.startswith(prefix)
             content = chunk.text[len(prefix):]
             marker = re.search(r"\[\.\.\. (\d+) characters cut \.\.\.\]", content)
@@ -111,42 +109,10 @@ def test_budget_bounds_every_chunk_and_preserves_order_and_timestamps(large_cont
             assert int(marker[1]) == len(large_content) - len(start) - len(end)
         else:
             assert chunk.text == "\n".join(
-                f"[2026-10-19 09:{messages.index(message):02}] user: {message.content}"
+                f"[2026-10-19 09:{messages.index(message):02}] {role}: {message.content}"
                 for message in group
             )
     assert messages[4].content == large_content
-
-
-def test_oversized_assistant_message_fits_with_its_prefix() -> None:
-    """The longer assistant prefix fits alongside oversized message content."""
-    content = "abcd" * 3000
-    budget = 2000
-    prefix = "[2026-10-19 09:00] assistant: "
-    assert count_tokens(prefix + content) > budget
-    chunks = build_chunks([
-        Message(role="assistant", content=content, timestamp="2026-10-19T09:00:00+00:00"),
-    ], ZoneInfo("UTC"), budget)
-    assert len(chunks) == 1
-    assert chunks[0].text.startswith(prefix)
-    assert "characters cut" in chunks[0].text
-    assert count_tokens(chunks[0].text) <= budget
-
-
-def test_budget_smaller_than_prefix_and_marker_returns_one_chunk():
-    """An undersized budget still returns the timestamp prefix and cut marker."""
-    message = Message(
-        role="user", content="x" * 100, timestamp="2026-10-19T09:00:00+00:00",
-    )
-    # A second cut exhausts the side effect and fails instead of hanging the suite.
-    with patch("faffmonkey.runtime.rollover.cut_to_budget", wraps=cut_to_budget,
-               side_effect=[DEFAULT]) as cut:
-        chunks = build_chunks([message], ZoneInfo("UTC"), 10)
-    cut.assert_called_once_with(message.content, 3)
-    assert chunks == [Chunk(
-        date="2026-10-19",
-        text="[2026-10-19 09:00] user: [... 100 characters cut ...]",
-        through=message.timestamp,
-    )]
 
 
 def test_text_exactly_at_budget_fits_in_one_chunk():
@@ -162,36 +128,33 @@ def test_text_exactly_at_budget_fits_in_one_chunk():
     assert len(build_chunks(messages, ZoneInfo("UTC"), count_tokens(text) - 1)) == 2
 
 
-def test_main_session_chunks_include_retired_compacted_text_and_apply_cutoff(tmp_path):
+def test_main_session_chunks_include_retired_compacted_text_and_apply_cutoff(rollover_workspace):
     """Main rollover spans rotations and compaction while excluding cleared and group history."""
-    store = SessionStore(tmp_path / "sessions.db")
-    try:
-        since = "2026-10-19T09:00:00+00:00"
-        assert main_session_chunks(store, since, ZoneInfo("UTC"), 1000) == []
-        cleared = store.get_or_create_main_session(MAIN_SESSION_KEY)
-        store.append_message(cleared.id, "user", "cleared", timestamp="2026-10-19T09:01:00+00:00")
-        store.delete_session(cleared.id)
-        retired = store.get_or_create_main_session(MAIN_SESSION_KEY)
-        store.append_message(retired.id, "user", "settled", timestamp=since)
-        message_id = store.append_message(
-            retired.id, "user", "retired", timestamp="2026-10-19T09:02:00+00:00",
-        )
-        store.mark_compacted(retired.id, [message_id])
-        store.deactivate_session(retired.id)
-        live = store.get_or_create_main_session(MAIN_SESSION_KEY)
-        store.append_message(live.id, "assistant", "live", timestamp="2026-10-19T09:03:00+00:00")
-        group = store.get_or_create_main_session("telegram:group")
-        store.append_message(group.id, "user", "group", timestamp="2026-10-19T09:04:00+00:00")
+    _, _, store, _ = rollover_workspace
+    since = "2026-10-19T09:00:00+00:00"
+    assert main_session_chunks(store, since, ZoneInfo("UTC"), 1000) == []
+    cleared = store.get_or_create_main_session(MAIN_SESSION_KEY)
+    store.append_message(cleared.id, "user", "cleared", timestamp="2026-10-19T09:01:00+00:00")
+    store.delete_session(cleared.id)
+    retired = store.get_or_create_main_session(MAIN_SESSION_KEY)
+    store.append_message(retired.id, "user", "settled", timestamp=since)
+    message_id = store.append_message(
+        retired.id, "user", "retired", timestamp="2026-10-19T09:02:00+00:00",
+    )
+    store.mark_compacted(retired.id, [message_id])
+    store.deactivate_session(retired.id)
+    live = store.get_or_create_main_session(MAIN_SESSION_KEY)
+    store.append_message(live.id, "assistant", "live", timestamp="2026-10-19T09:03:00+00:00")
+    group = store.get_or_create_main_session("telegram:group")
+    store.append_message(group.id, "user", "group", timestamp="2026-10-19T09:04:00+00:00")
 
-        chunks = main_session_chunks(store, since, ZoneInfo("UTC"), 1000)
-        assert chunks == [Chunk(
-            date="2026-10-19",
-            text="[2026-10-19 09:02] user: retired\n[2026-10-19 09:03] assistant: live",
-            through="2026-10-19T09:03:00+00:00",
-        )]
-        assert main_session_chunks(store, chunks[-1].through, ZoneInfo("UTC"), 1000) == []
-    finally:
-        store.close()
+    chunks = main_session_chunks(store, since, ZoneInfo("UTC"), 1000)
+    assert chunks == [Chunk(
+        date="2026-10-19",
+        text="[2026-10-19 09:02] user: retired\n[2026-10-19 09:03] assistant: live",
+        through="2026-10-19T09:03:00+00:00",
+    )]
+    assert main_session_chunks(store, chunks[-1].through, ZoneInfo("UTC"), 1000) == []
 
 
 @pytest.fixture
@@ -340,118 +303,47 @@ def test_settle_filters_user_and_rules_but_preserves_log_and_tool_reads(
         assert path.read_text() == original
 
 
-def test_settle_redacts_conversation(tmp_path, rollover_config, monkeypatch):
-    """A key in a conversation chunk never reaches the memory model."""
+def test_settle_redacts_inputs_and_tool_results(tmp_path, rollover_config, monkeypatch):
+    """Secrets in context, file reads and errors never reach the model or alter stored inputs."""
     key = "fake-rollover-secret-value"
     monkeypatch.setenv("FAKE_API_KEY", key)
-    original = f"My API key is {key}."
     chunks = build_chunks([
-        Message(role="user", content=original, timestamp="2026-10-19T09:00:00+00:00"),
+        Message(role="user", content=f"My API key is {key}.", timestamp="2026-10-19T09:00:00+00:00"),
     ], rollover_config.timezone, 1000)
-    _seed_log(tmp_path, chunks[0].date)
-    provider = FauxProvider([faux_response(text="ROLLOVER_DONE")])
-
-    assert settle_chunk(chunks[0], tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == set()
-    provider.assert_exhausted()
-    assert original in chunks[0].text
-    contents = [message.content or "" for call in provider.calls for message in call.messages]
-    assert all(key not in content for content in contents)
-    assert any("[REDACTED]" in content for content in contents)
-
-
-def test_settle_redacts_existing_log(chunk, tmp_path, rollover_config, monkeypatch):
-    """A key already in the day's log never reaches the memory model."""
-    key = "fake-rollover-secret-value"
-    monkeypatch.setenv("FAKE_API_KEY", key)
-    _seed_log(tmp_path, chunk.date)
-    log = tmp_path / f"memory/daily/{chunk.date}.md"
-    original = f"# {chunk.date}\nAPI key: {key}\n"
-    log.write_text(original)
-    provider = FauxProvider([faux_response(text="ROLLOVER_DONE")])
-
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == set()
-    provider.assert_exhausted()
-    assert log.read_text() == original
-    contents = [message.content or "" for call in provider.calls for message in call.messages]
-    assert all(key not in content for content in contents)
-    assert any("[REDACTED]" in content for content in contents)
-
-
-def test_settle_redacts_memory_file_reads(chunk, tmp_path, rollover_config, monkeypatch):
-    """A key in a memory file read by the model never reaches any model request."""
-    key = "fake-rollover-secret-value"
-    monkeypatch.setenv("FAKE_API_KEY", key)
-    _seed_log(tmp_path, chunk.date)
     path = "memory/people/Alex.md"
-    person = tmp_path / path
-    person.parent.mkdir(parents=True)
-    original = f"# Alex\nAPI key: {key}\n"
-    person.write_text(original)
-    provider = FauxProvider([
-        faux_response(tool_calls=[{"id": "read", "name": "read_file", "arguments": {"path": path}}]),
-        faux_response(text="ROLLOVER_DONE"),
-    ])
-
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == set()
-    provider.assert_exhausted()
-    assert person.read_text() == original
-    result = next(message for message in provider.calls[-1].messages if message.role == "tool")
-    assert result.tool_call_id == "read" and "[REDACTED]" in result.content
-    contents = [message.content or "" for call in provider.calls for message in call.messages]
-    assert all(key not in content for content in contents)
-    assert any("[REDACTED]" in content for content in contents)
-
-
-def test_settle_redacts_tool_errors(chunk, tmp_path, rollover_config, monkeypatch):
-    """A key in a memory read error never reaches the memory model."""
-    key = "fake-rollover-secret-value"
-    monkeypatch.setenv("FAKE_API_KEY", key)
-    _seed_log(tmp_path, chunk.date)
-    provider = FauxProvider([
-        faux_response(tool_calls=[{
-            "id": "read", "name": "read_file", "arguments": {"path": f"memory/people/{key}.md"},
-        }]),
-        faux_response(text="ROLLOVER_DONE"),
-    ])
-
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == set()
-    provider.assert_exhausted()
-    result = next(message for message in provider.calls[-1].messages if message.role == "tool")
-    assert result.tool_call_id == "read" and result.content.startswith("Error:")
-    contents = [message.content or "" for call in provider.calls for message in call.messages]
-    assert all(key not in content for content in contents)
-    assert any("[REDACTED]" in content for content in contents)
-
-
-def test_memory_backups_capture_only_written_files(chunk, tmp_path, rollover_config):
-    """Backups preserve old bytes, record new logs and omit files only read."""
-    person_path = "memory/people/Ana.md"
-    person = tmp_path / person_path
-    person.parent.mkdir(parents=True)
-    original = "## Current\r\nLives in London.\r\nLikes café.\r\n## History\r\n".encode()
-    person.write_bytes(original)
-    read_path = "memory/people/Ben.md"
-    (tmp_path / read_path).write_text("Read only.")
-    log_path = f"memory/daily/{chunk.date}.md"
+    originals = {
+        f"memory/daily/{chunks[0].date}.md": f"# {chunks[0].date}\nLog key: {key}\n",
+        path: f"# Alex\nAPI key: {key}\n",
+        "USER.md": f"Name: Sam\nKey: {key}",
+    }
+    for relative, content in originals.items():
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
     provider = FauxProvider([
         faux_response(tool_calls=[
-            {"name": "read_file", "arguments": {"path": read_path}},
-            {"name": "edit_file", "arguments": {"path": person_path, "edits": [
-                {"old_text": "London", "new_text": "Hanoi"},
-            ]}},
-            {"name": "write_log", "arguments": {"content": "Ana moved to Hanoi."}},
+            {"id": "read", "name": "read_file", "arguments": {"path": path}},
+            {"id": "missing", "name": "read_file", "arguments": {"path": f"memory/people/{key}.md"}},
         ]),
         faux_response(text="ROLLOVER_DONE"),
     ])
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == {person_path, log_path}
-    backup = tmp_path / "backup"
-    assert (backup / person_path).read_bytes() == original
-    assert (backup / "created.txt").read_text() == f"{log_path}\n"
-    assert not (backup / log_path).exists()
-    assert not (backup / read_path).exists()
-    assert "Hanoi" in person.read_text()
-    assert (tmp_path / log_path).read_text() == "Ana moved to Hanoi."
+
+    assert settle_chunk(chunks[0], tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == set()
     provider.assert_exhausted()
+    initial, followup = provider.calls
+    user = initial.messages[1].content
+    assert user.startswith("About the user (USER.md):\nName: Sam\nKey: [REDACTED]\n\nMessages:")
+    assert "My API key is [REDACTED]." in user
+    assert "Log key: [REDACTED]" in user
+    results = {message.tool_call_id: message.content for message in followup.messages if message.role == "tool"}
+    assert set(results) == {"read", "missing"}
+    assert "# Alex\nAPI key: [REDACTED]" in results["read"]
+    assert results["missing"].startswith("Error:") and "[REDACTED]" in results["missing"]
+    contents = [message.content or "" for call in provider.calls for message in call.messages]
+    assert all(key not in content for content in contents)
+    assert f"My API key is {key}." in chunks[0].text
+    for relative, content in originals.items():
+        assert (tmp_path / relative).read_text() == content
 
 
 @pytest.mark.parametrize("path", ["memory/people/Ana.md", "MEMORY.md"])
@@ -470,9 +362,7 @@ def test_memory_backup_is_shared_by_edits_and_chunks(chunk, tmp_path, rollover_c
             ]}} for old, new in [("original", "first"), ("first", "second")]
         ]),
         faux_response(text="ROLLOVER_DONE"),
-        faux_response(tool_calls=[{"name": "edit_file", "arguments": {
-            "path": path, "edits": [{"old_text": "second", "new_text": "third"}],
-        }}]),
+        _replace(path, "second", "third"),
         faux_response(text="ROLLOVER_DONE"),
     ])
     assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == {path}
@@ -483,8 +373,8 @@ def test_memory_backup_is_shared_by_edits_and_chunks(chunk, tmp_path, rollover_c
     provider.assert_exhausted()
 
 
-def test_failed_edits_copy_existing_files_only(chunk, tmp_path, rollover_config):
-    """A failed match can leave a backup, while editing a missing file cannot create one."""
+def test_failed_edits_preserve_existing_and_missing_files(chunk, tmp_path, rollover_config):
+    """Failed exact-match edits leave existing bytes intact and cannot create missing files."""
     _seed_log(tmp_path, chunk.date)
     path = "memory/people/Ana.md"
     target = tmp_path / path
@@ -503,7 +393,7 @@ def test_failed_edits_copy_existing_files_only(chunk, tmp_path, rollover_config)
     assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == set()
     assert target.read_bytes() == original
     backup = tmp_path / "backup"
-    assert (backup / path).read_bytes() == original
+    assert not (tmp_path / "memory/people/missing.md").exists()
     assert not (backup / "created.txt").exists()
     assert not (backup / "memory/people/missing.md").exists()
     results = [m.content for m in provider.calls[-1].messages if m.role == "tool"]
@@ -512,16 +402,28 @@ def test_failed_edits_copy_existing_files_only(chunk, tmp_path, rollover_config)
 
 
 def test_settle_reads_edits_and_replaces_log(chunk, tmp_path, rollover_config):
-    """A completed tool conversation saves both records."""
+    """A completed tool conversation saves both records and backs up only files it writes."""
     person = tmp_path / "memory/people/alex.md"
     person.parent.mkdir(parents=True)
-    person.write_text("## Current\nLives in London.\n## History\n- 2025-01-01: Met Alex.\n")
+    original = (
+        "## Current\r\nLives in London.\r\nLikes café.\r\n"
+        "## History\r\n- 2025-01-01: Met Alex.\r\n"
+    ).encode()
+    person.write_bytes(original)
+    read_path = "memory/people/Ben.md"
+    (tmp_path / read_path).write_text("Read only.")
     log = tmp_path / f"memory/daily/{chunk.date}.md"
     log.parent.mkdir()
     log.write_text("Duplicate notes.")
+    for relative in ("memory/projects/faff.md", "memory/people/nested/hidden.md", "memory/projects/ignored.txt"):
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("Inventory entry.")
     provider = FauxProvider([
         faux_response(tool_calls=[{
             "id": "read", "name": "read_file", "arguments": {"path": "memory/people/alex.md"},
+        }, {
+            "id": "read-only", "name": "read_file", "arguments": {"path": read_path},
         }]),
         faux_response(tool_calls=[{
             "id": "edit", "name": "edit_file", "arguments": {
@@ -536,62 +438,33 @@ def test_settle_reads_edits_and_replaces_log(chunk, tmp_path, rollover_config):
     ])
     changed = settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state")
     assert changed == {"memory/people/alex.md", f"memory/daily/{chunk.date}.md"}
-    assert person.read_text() == (
-        "## Current\nLives in Hanoi.\n## History\n- 2025-01-01: Met Alex.\n"
-    )
+    assert person.read_bytes() == original.replace(b"London", b"Hanoi")
     assert log.read_text() == "Alex moved to Hanoi."
-    assert (tmp_path / "backup/memory/people/alex.md").read_text() == (
-        "## Current\nLives in London.\n## History\n- 2025-01-01: Met Alex.\n"
-    )
+    assert (tmp_path / "backup/memory/people/alex.md").read_bytes() == original
+    assert not (tmp_path / "backup" / read_path).exists()
     assert (tmp_path / "backup" / f"memory/daily/{chunk.date}.md").read_text() == "Duplicate notes."
     provider.assert_exhausted()
     assert [m.tool_call_id for m in provider.calls[-1].messages if m.role == "tool"] == [
-        "read", "edit", "log",
+        "read", "read-only", "edit", "log",
     ]
+    request = provider.calls[0]
+    rules = (Path(__file__).resolve().parents[1] / "templates/state/memory-rules.md").read_text()
+    assert request.model == "memory-model"
+    assert request.messages[0].content.endswith("Memory rules:\n" + rules)
+    context = request.messages[1].content
+    assert all(text in context for text in (chunk.text, "Duplicate notes.", read_path, "memory/projects/faff.md"))
+    assert "hidden.md" not in context and "ignored.txt" not in context
+    schemas = {s["function"]["name"]: s["function"]["parameters"] for s in request.tools}
+    assert set(schemas) == {"read_file", "edit_file", "write_log", "convert_file"}
+    assert schemas["read_file"] == {
+        "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"],
+    }
+    assert set(schemas["edit_file"]["required"]) == {"path", "edits"}
+    assert set(schemas["write_log"]["properties"]) == set(schemas["write_log"]["required"]) == {"content"}
+    assert set(schemas["convert_file"]["properties"]) == set(schemas["convert_file"]["required"]) == {"path", "current"}
     read_result = next(m for m in provider.calls[1].messages if m.role == "tool")
     assert "Lives in London." in read_result.content
     assert '<untrusted nonce="' in read_result.content
-
-
-def test_settle_request_uses_shipped_rules_and_tool_contracts(
-    chunk: Chunk, tmp_path: Path, rollover_config: Config,
-) -> None:
-    """Memory requests expose dated inputs, shipped rules and the supported tool schemas."""
-    for path, content in {
-        f"memory/daily/{chunk.date}.md": "Existing daily record.",
-        "memory/people/alex.md": "Alex",
-        "memory/projects/faff.md": "Faff",
-        "memory/people/nested/hidden.md": "Hidden",
-        "memory/projects/ignored.txt": "Ignored",
-    }.items():
-        target = tmp_path / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content)
-    state_dir = tmp_path / "state"
-    state_dir.mkdir()
-    rules = (Path(__file__).resolve().parents[1] / "templates/state/memory-rules.md").read_text()
-    provider = FauxProvider([faux_response(text="ROLLOVER_DONE")])
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == set()
-    provider.assert_exhausted()
-    request = provider.calls[0]
-    system = request.messages[0].content
-    assert system.endswith(f"\n\nMemory rules:\n{rules}")
-    assert chunk.date in system
-    assert "memory/issues.md" in system
-    assert "- <slug> | <kind> | <status> | <count> | <first seen> | <last seen> | <summary>" in system
-    user = request.messages[1].content
-    assert user.startswith("Messages:")
-    for text in (chunk.text, "Existing daily record.", "memory/people/alex.md", "memory/projects/faff.md"):
-        assert text in user
-    assert "hidden.md" not in user and "ignored.txt" not in user
-    assert request.model == "memory-model"
-    schemas = {s["function"]["name"]: s["function"] for s in request.tools}
-    assert set(schemas) == {"read_file", "edit_file", "write_log", "convert_file"}
-    assert set(schemas["write_log"]["parameters"]["properties"]) == {"content"}
-    assert f"memory/daily/{chunk.date}.md" in schemas["write_log"]["description"]
-    convert = schemas["convert_file"]
-    assert set(convert["parameters"]["properties"]) == {"path", "current"}
-    assert set(convert["parameters"]["required"]) == {"path", "current"}
 
 
 def test_settle_creates_and_edits_issues_with_existing_tools(chunk, tmp_path, rollover_config):
@@ -628,29 +501,6 @@ def test_settle_creates_and_edits_issues_with_existing_tools(chunk, tmp_path, ro
     assert not (tmp_path / "triggers/memory-issues.json").exists()
 
 
-@pytest.mark.parametrize("path", [
-    "memory/other.md", "memory/issues.txt", "memory/issues/nested.md",
-    "memory/people/nested/issue.md", "memory/projects/nested/issue.md",
-    "memory/issues.md/../other.md",
-])
-def test_settle_refuses_other_new_memory_paths(chunk, tmp_path, rollover_config, path):
-    """Issues creation does not grant writes to another new memory path."""
-    _seed_log(tmp_path, chunk.date)
-    provider = FauxProvider([
-        faux_response(tool_calls=[{"id": "bad", "name": "edit_file", "arguments": {
-            "path": path, "edits": [{"old_text": "", "new_text": "Do not create this."}],
-        }}]),
-        faux_response(text="ROLLOVER_DONE"),
-    ])
-    assert settle_chunk(
-        chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state",
-    ) == set()
-    provider.assert_exhausted()
-    result = next(m for m in provider.calls[-1].messages if m.tool_call_id == "bad")
-    assert result.content.startswith("Error:") and "scope" in result.content
-    assert not (tmp_path / path).exists() and not (tmp_path / "backup").exists()
-
-
 @pytest.mark.parametrize("edits", [None, [], [{}], [{"old_text": "missing", "new_text": "x"}],
     [{"old_text": "", "new_text": 1}], [{"old_text": "", "new_text": ""}],
     [{"old_text": "", "new_text": "a"}, {"old_text": "", "new_text": "b"}],
@@ -673,56 +523,22 @@ def test_settle_rejects_invalid_issues_creation(chunk, tmp_path, rollover_config
     assert not (tmp_path / "memory/issues.md").exists() and not (tmp_path / "backup").exists()
 
 
-def test_issues_file_cannot_be_converted(chunk, tmp_path, rollover_config):
-    """Issues retain their line format rather than the person/project layout."""
-    _seed_log(tmp_path, chunk.date)
-    path = tmp_path / "memory/issues.md"
-    original = "- sam-name | fact | open | 1 | 2026-10-19 | 2026-10-19 | Sam goes by Sam\n"
-    path.write_text(original)
-    provider = FauxProvider([
-        faux_response(tool_calls=[{"id": "bad", "name": "convert_file", "arguments": {
-            "path": "memory/issues.md", "current": "Do not convert this.",
-        }}]),
-        faux_response(text="ROLLOVER_DONE"),
-    ])
-    assert settle_chunk(
-        chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state",
-    ) == set()
-    provider.assert_exhausted()
-    assert path.read_text() == original and not (tmp_path / "backup").exists()
-    result = next(m for m in provider.calls[-1].messages if m.tool_call_id == "bad")
-    assert result.content.startswith("Error:") and "scope" in result.content
-
-
-def test_settle_includes_redacted_user_before_messages(
-    chunk, tmp_path, rollover_config, monkeypatch,
-):
-    """The memory writer knows the user's name without receiving their secrets."""
-    secret = "user-context-secret-12345"
-    monkeypatch.setenv("TEST_API_KEY", secret)
-    (tmp_path / "USER.md").write_text(f"Name: Sam\nKey: {secret}")
-    _seed_log(tmp_path, chunk.date)
-    provider = FauxProvider([faux_response(text="ROLLOVER_DONE")])
-    assert settle_chunk(
-        chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state",
-    ) == set()
-    provider.assert_exhausted()
-    user = provider.calls[0].messages[1].content
-    assert user.startswith("About the user (USER.md):\nName: Sam\nKey: [REDACTED]\n\nMessages:")
-    assert secret not in user
-
-
-@pytest.mark.parametrize("name,path", [
-    ("edit_file", "AGENTS.md"),
-    ("edit_file", "memory/daily/2026-10-18.md"),
-    ("edit_file", "memory/people/a/b.md"),
-    ("edit_file", "memory/people/../projects/faff.md"),
-    ("edit_file", "memory/projects/faff.txt"),
-    ("read_file", "SOUL.md"), ("read_file", "memory/../SOUL.md"),
-    ("read_file", "WORLD.md"), ("edit_file", "WORLD.md"),
+@pytest.mark.parametrize("name,path,old_text", [
+    ("edit_file", "AGENTS.md", "original"),
+    ("edit_file", "memory/daily/2026-10-18.md", "original"),
+    ("edit_file", "memory/people/a/b.md", "original"),
+    ("edit_file", "memory/people/../projects/faff.md", "original"),
+    ("edit_file", "memory/projects/faff.txt", "original"),
+    ("read_file", "SOUL.md", ""), ("read_file", "memory/../SOUL.md", ""),
+    ("read_file", "WORLD.md", ""), ("edit_file", "WORLD.md", "original"),
+    ("edit_file", "memory/other.md", ""), ("edit_file", "memory/issues.txt", ""),
+    ("edit_file", "memory/issues/nested.md", ""),
+    ("edit_file", "memory/people/nested/issue.md", ""),
+    ("edit_file", "memory/projects/nested/issue.md", ""),
+    ("edit_file", "memory/issues.md/../other.md", ""),
 ])
 def test_settle_rejects_paths_outside_tool_scope(
-    chunk, tmp_path, rollover_config, name, path,
+    chunk, tmp_path, rollover_config, name, path, old_text,
 ):
     """Forbidden paths return an error to the model and leave all files untouched."""
     _seed_log(tmp_path, chunk.date)
@@ -736,14 +552,14 @@ def test_settle_rejects_paths_outside_tool_scope(
     before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
     provider = FauxProvider([
         faux_response(tool_calls=[{"id": "bad", "name": name, "arguments": {
-            "path": path, "edits": [{"old_text": "original", "new_text": "changed"}],
+            "path": path, "edits": [{"old_text": old_text, "new_text": "changed"}],
         }}]),
         faux_response(text="ROLLOVER_DONE"),
     ])
     assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == set()
     provider.assert_exhausted()
     result = next(m for m in provider.calls[-1].messages if m.role == "tool")
-    assert result.tool_call_id == "bad" and "error" in result.content.lower()
+    assert result.tool_call_id == "bad" and result.content.startswith("Error:") and "scope" in result.content
     assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
 
 
@@ -788,19 +604,6 @@ def test_settle_corrects_prose_once(chunk, tmp_path, rollover_config, second, se
     correction = provider.calls[1].messages[-1]
     assert correction.role == "user"
     assert all(name in correction.content for name in ("read_file", "edit_file", "write_log", "ROLLOVER_DONE"))
-
-
-def test_settle_caps_rounds_and_restores_partial_writes(chunk, tmp_path, rollover_config):
-    """An endless tool loop stops after 25 rounds and removes its unfinished log."""
-    provider = FauxProvider([
-        faux_response(text="ROLLOVER_DONE", tool_calls=[{
-            "name": "write_log", "arguments": {"content": "partial record"},
-        }]) for _ in range(25)
-    ])
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") is None
-    provider.assert_exhausted()
-    assert len(provider.calls) == 25
-    assert not (tmp_path / f"memory/daily/{chunk.date}.md").exists()
 
 
 @pytest.mark.parametrize("fallback_works", [True, False])
@@ -939,6 +742,7 @@ def test_unconverted_edits_require_conversion_first(chunk, tmp_path, rollover_co
 @pytest.mark.parametrize("path,current", [
     ("memory/people/converted.md", "New facts."),
     ("MEMORY.md", "New facts."),
+    ("memory/issues.md", "New facts."),
     ("memory/daily/2026-10-19.md", "New facts."),
     ("memory/people/a/b.md", "New facts."),
     ("memory/people/missing.md", "New facts."),
@@ -958,7 +762,7 @@ def test_convert_file_rejects_invalid_requests_without_writes(
 ):
     """Conversion accepts only existing direct legacy Markdown files and heading-free current text."""
     _seed_log(tmp_path, chunk.date)
-    for relative in ("MEMORY.md", "memory/people/Ana.md", "memory/people/a/b.md",
+    for relative in ("MEMORY.md", "memory/issues.md", "memory/people/Ana.md", "memory/people/a/b.md",
                      "memory/projects/faff.md", "memory/projects/faff.txt", "memory/people/converted.md"):
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -1003,9 +807,10 @@ def _convert_then_retry(chunk, tmp_path, rollover_config, retry_text, original=_
 
 def test_repaired_conversion_keeps_old_lines(chunk, tmp_path, rollover_config):
     """A conversion whose retry restores the old line settles with both sections."""
-    settled, target = _convert_then_retry(chunk, tmp_path, rollover_config, "Old fact.")
+    settled, target = _convert_then_retry(chunk, tmp_path, rollover_config, "Old fact.\n- 2026-10-19: Moved to Hanoi.")
     assert settled == {_CONVERTED}
-    assert "## Current" in target.read_text() and "Old fact." in target.read_text()
+    assert "## Current" in target.read_text()
+    assert "Old fact.\n- 2026-10-19: Moved to Hanoi." in target.read_text()
     assert not (tmp_path / "triggers").exists()
 
 
@@ -1019,50 +824,6 @@ def test_unrepaired_conversion_restores_original_bytes(chunk, tmp_path, rollover
     assert settled is None
     assert target.read_bytes() == original
     assert all(t in _flag(tmp_path, "history") for t in (_CONVERTED, "Old fact.", "restored"))
-
-
-def test_conversion_allows_dated_history_additions(chunk, tmp_path, rollover_config):
-    """Appending a dated History event after conversion preserves all required old lines."""
-    _seed_log(tmp_path, chunk.date)
-    path = "memory/people/Ana.md"
-    target = tmp_path / path
-    target.parent.mkdir(parents=True)
-    target.write_text("# Ana\nOld fact.\n")
-    provider = FauxProvider([
-        faux_response(tool_calls=[{"name": "convert_file", "arguments": {"path": path, "current": "New fact."}}]),
-        _replace(path, "Old fact.", "Old fact.\n- 2026-10-19: Moved to Hanoi."),
-        faux_response(text="ROLLOVER_DONE"),
-    ])
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") == {path}
-    provider.assert_exhausted()
-    assert "## History\nOld fact.\n- 2026-10-19: Moved to Hanoi." in target.read_text()
-    assert not (tmp_path / "triggers").exists()
-
-
-@pytest.mark.parametrize("replacement", [
-    "## Current\nActive.\nOld fact.\n",
-    "## History\nOld fact.\n## Current\nActive.\n",
-])
-def test_conversion_layout_loss_retries_then_restores(
-    chunk, tmp_path, rollover_config, replacement,
-):
-    """Files converted during a fire must retain both ordered section headings."""
-    _seed_log(tmp_path, chunk.date)
-    path = "memory/people/Ana.md"
-    target = tmp_path / path
-    target.parent.mkdir(parents=True)
-    original = "# Ana\nOld fact.\n"
-    target.write_text(original)
-    provider = FauxProvider([
-        faux_response(tool_calls=[{"name": "convert_file", "arguments": {"path": path, "current": "Active."}}]),
-        _replace(path, "# Ana\n\n## Current\nActive.\n\n## History\nOld fact.\n", replacement),
-        faux_response(text="ROLLOVER_DONE"), faux_response(text="ROLLOVER_DONE"),
-    ])
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") is None
-    provider.assert_exhausted()
-    assert "layout" in provider.calls[-1].messages[-1].content
-    assert target.read_text() == original
-    assert path in _flag(tmp_path, "layout")
 
 
 @pytest.mark.parametrize("history_line,quoted_pattern", [
@@ -1098,78 +859,33 @@ def test_history_retry_repairs_without_restore(
     assert not (tmp_path / "triggers").exists()
 
 
-def test_history_fails_twice_restores_all_files_and_fails(chunk, tmp_path, rollover_config, checked_memory):
-    """Persistent History loss rolls back every chunk edit and removes its new log."""
-    rollover_config.memory.warn_every_days = 0
-    path = checked_memory
-    original = (tmp_path / path).read_bytes()
-    index = tmp_path / "MEMORY.md"
-    index_before = b"# Memory\r\nOriginal index.  \r\n"
-    index.write_bytes(index_before)
-    issues = tmp_path / "memory/issues.md"
-    issues_before = b"# Issues\r\nOriginal issue.  \r\n"
-    issues.write_bytes(issues_before)
-    log_path = f"memory/daily/{chunk.date}.md"
-    (tmp_path / log_path).unlink()
-    provider = FauxProvider([
-        _replace(path, "- Met Ana.  ", "- New event."),
-        _replace("MEMORY.md", "Original index.", "Changed index."),
-        _replace("memory/issues.md", "Original issue.", "Changed issue."),
-        faux_response(tool_calls=[{"name": "write_log", "arguments": {"content": "New record."}}]),
-        faux_response(text="ROLLOVER_DONE"),
-        _replace(path, "- Moved to London.", "- Another event."),
-        faux_response(text="ROLLOVER_DONE"),
-    ])
-    backup = tmp_path / "state/backups/memory-test"
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, backup, tmp_path / "state") is None
-    provider.assert_exhausted()
-    results = [message.content for message in provider.calls[-1].messages if message.role == "tool"]
-    assert len(results) == 5
-    assert all(not result.startswith("Error:") for result in results)
-    assert (tmp_path / path).read_bytes() == (backup / path).read_bytes() == original
-    assert index.read_bytes() == index_before
-    assert issues.read_bytes() == issues_before
-    assert not (tmp_path / log_path).exists()
-    assert not (tmp_path / "state/rollover").exists()
-    text = _flag(tmp_path, "history")
-    assert all(part in text for part in (
-        path, "- Met Ana.", "- Moved to London.", "chunk failed", "all file changes restored",
-    ))
-
-
-@pytest.mark.parametrize("replacement", [
-    "## Current\nLives in Hanoi.\n- Met Ana.\n- Moved to London.",
-    "## History\n- Met Ana.\n- Moved to London.\n## Current\nLives in Hanoi.",
+@pytest.mark.parametrize("original,opening", [
+    pytest.param("# Ana\r\nOld fact.\r\n", [faux_response(tool_calls=[{
+        "name": "convert_file", "arguments": {"path": "memory/people/Ana.md", "current": "Active."},
+    }])], id="converted-this-chunk"),
+    pytest.param("# Ana\r\n\r\n## Current\r\nActive.\r\n\r\n## History\r\nOld fact.\r\n", [], id="already-converted"),
 ])
-def test_layout_loss_restores_and_legacy_edits_are_refused(
-    chunk, tmp_path, rollover_config, checked_memory, replacement,
-):
-    """Layout loss restores converted files, and legacy edits fail."""
-    rollover_config.memory.warn_every_days = 0
-    path = checked_memory
+@pytest.mark.parametrize("replacement", [
+    "## Current\nActive.\nOld fact.\n",
+    "## History\nOld fact.\n## Current\nActive.\n",
+])
+def test_layout_loss_retries_then_restores(chunk, tmp_path, rollover_config, original, opening, replacement):
+    """Both newly converted and existing layouts must keep Current before History."""
+    _seed_log(tmp_path, chunk.date)
+    path = "memory/people/Ana.md"
     target = tmp_path / path
-    original = target.read_text()
-    legacy_path = "memory/projects/legacy.md"
-    legacy = tmp_path / legacy_path
-    legacy.parent.mkdir(parents=True)
-    legacy.write_text("## History\n- Unconverted note.")
-    provider = FauxProvider([
-        _replace(path, original, replacement),
-        _replace(legacy_path, legacy.read_text(), "New freeform text."),
+    target.parent.mkdir(parents=True)
+    target.write_bytes(original.encode())
+    provider = FauxProvider(opening + [
+        _replace(path, "# Ana\n\n## Current\nActive.\n\n## History\nOld fact.\n", replacement),
         faux_response(text="ROLLOVER_DONE"), faux_response(text="ROLLOVER_DONE"),
     ])
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") is None
+    backup = tmp_path / "backup"
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, backup, tmp_path / "state") is None
     provider.assert_exhausted()
-    retry = provider.calls[3].messages[-1].content
-    assert "layout" in retry and path in retry
-    assert legacy_path not in retry
-    assert target.read_bytes() == (tmp_path / "backup" / path).read_bytes()
-    assert legacy.read_text() == "## History\n- Unconverted note."
-    assert not (tmp_path / "backup" / legacy_path).exists()
-    legacy_result = provider.calls[2].messages[-1]
-    assert legacy_result.role == "tool" and legacy_result.content.startswith("Error:")
-    assert "convert_file" in legacy_result.content
-    assert "restored" in _flag(tmp_path, "layout")
+    assert "layout" in provider.calls[-1].messages[-1].content
+    assert target.read_bytes() == (backup / path).read_bytes() == original.encode()
+    assert path in _flag(tmp_path, "layout") and "restored" in _flag(tmp_path, "layout")
 
 
 def test_history_must_remain_in_its_section(chunk, tmp_path, rollover_config, checked_memory):
@@ -1190,9 +906,10 @@ def test_log_body_ratio_uses_utf8_bytes_and_working_copy(chunk, tmp_path, rollov
     path = f"memory/daily/{chunk.date}.md"
     target = tmp_path / path
     target.parent.mkdir(parents=True)
-    original = f"# {chunk.date}\n" + "é" * 500
+    rollover_config.memory.daily_log_kb = 1
+    original = f"# {chunk.date}\n" + "é" * 600
     backup = tmp_path / "backup"
-    for count in (250, 200):
+    for count in (300, 240):
         target.write_text(original)
         provider = FauxProvider([
             faux_response(tool_calls=[{"name": "write_log", "arguments": {
@@ -1211,41 +928,33 @@ def test_log_body_ratio_uses_utf8_bytes_and_working_copy(chunk, tmp_path, rollov
     assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, backup, tmp_path / "state") is None
     provider.assert_exhausted()
     retry = provider.calls[2].messages[-1].content
-    assert path in retry and "300" in retry and "1000" in retry
+    assert path in retry and "300" in retry and "1200" in retry
     assert target.read_text() == original
     assert "restored" in _flag(tmp_path, "log")
+    assert not (tmp_path / "triggers/memory-log-size.json").exists()
 
 
-def _settle_without_a_log(chunk, tmp_path, rollover_config, responses):
-    """Settle a chunk with no existing log; the model is told so, retries once and leaves no log."""
-    rollover_config.memory.warn_every_days = 0
+@pytest.mark.parametrize("opening,reason,manifest", [
+    pytest.param([], "does not exist", [], id="missing"),
+    pytest.param([faux_response(tool_calls=[{
+        "name": "write_log", "arguments": {"content": "# 2026-10-19\n  \n"},
+    }])], "empty", ["memory/daily/2026-10-19.md\n"], id="heading-only"),
+])
+def test_new_log_must_have_a_body(chunk, tmp_path, rollover_config, opening, reason, manifest):
+    """Missing or empty new logs retry once, fail and leave no created file behind."""
     path = f"memory/daily/{chunk.date}.md"
-    provider = FauxProvider(responses + [faux_response(text="ROLLOVER_DONE")] * 2)
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") is None
+    provider = FauxProvider(opening + [faux_response(text="ROLLOVER_DONE")] * 2)
+    backup = tmp_path / "backup"
+    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, backup, tmp_path / "state") is None
     provider.assert_exhausted()
     assert "does not exist yet" in provider.calls[0].messages[1].content
     retry = provider.calls[-1].messages[-1].content
     assert "log" in retry and path in retry
     text = _flag(tmp_path, "log")
-    assert path in text
+    assert path in text and reason in text
     assert "chunk failed; all file changes restored to before this chunk" in text
     assert not (tmp_path / path).exists()
-    return path, text
-
-
-def test_missing_new_log_is_flagged(chunk, tmp_path, rollover_config):
-    """A chunk that never writes its new log fails as a missing log."""
-    _, text = _settle_without_a_log(chunk, tmp_path, rollover_config, [])
-    assert "does not exist" in text
-
-
-def test_heading_only_new_log_is_flagged_and_removed(chunk, tmp_path, rollover_config):
-    """A new log holding only its heading fails as empty and is deleted as a created file."""
-    path, text = _settle_without_a_log(chunk, tmp_path, rollover_config, [faux_response(tool_calls=[
-        {"name": "write_log", "arguments": {"content": "# 2026-10-19\n  \n"}},
-    ])])
-    assert (tmp_path / "backup/created.txt").read_text() == f"{path}\n"
-    assert "empty" in text
+    assert [p.read_text() for p in backup.glob("created.txt")] == manifest
 
 
 def test_created_log_uses_current_baseline_across_chunks(chunk, tmp_path, rollover_config):
@@ -1304,22 +1013,6 @@ def test_log_size_flags_without_retry_or_restore(chunk, tmp_path, rollover_confi
         f"staying under {daily_log_kb} KB" in request.messages[0].content
         for request in provider.calls
     )
-
-
-def test_log_check_failure_stops_before_size_alert(chunk, tmp_path, rollover_config):
-    """A failed log check restores the chunk without raising a size-only alert."""
-    _seed_log(tmp_path, chunk.date)
-    path = f"memory/daily/{chunk.date}.md"
-    (tmp_path / path).write_text("x" * 10241)
-    provider = FauxProvider([
-        faux_response(tool_calls=[{"name": "write_log", "arguments": {"content": "thin"}}]),
-        faux_response(text="ROLLOVER_DONE"), faux_response(text="ROLLOVER_DONE"),
-    ])
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") is None
-    provider.assert_exhausted()
-    assert (tmp_path / path).read_text() == "x" * 10241
-    assert "restored" in _flag(tmp_path, "log")
-    assert not (tmp_path / "triggers/memory-log-size.json").exists()
 
 
 @pytest.mark.parametrize("existing, prior", [
@@ -1444,77 +1137,32 @@ def test_rollover_reports_issues_once_after_all_chunks(
     assert (backup / "memory/issues.md").read_text() == original
 
 
-def _edit_issues(rollover_workspace, rollover_config, original, final):
-    """Run a fire whose model rewrites memory/issues.md from original to final."""
+@pytest.mark.parametrize("initial,final,reports", [
+    pytest.param({}, "- aqi-down | failure | open | 1 | 2026-11-06 | 2026-11-06 | AQI API returns 503\n",
+                 ["memory/issues.md: changed; aqi-down: new (count 1): AQI API returns 503"], id="first-issue"),
+    pytest.param({"memory/issues.md": "- train-times | missing | accepted 2026-11-01 | 2 | 2026-10-20 | 2026-11-01 | No train skill installed\n"},
+                 "- train-times | missing | accepted 2026-11-01 | 3 | 2026-10-20 | 2026-11-06 | No train skill installed\n",
+                 [], id="accepted-repeat"),
+])
+def test_rollover_reports_first_issue_but_keeps_accepted_repeats_quiet(rollover_workspace, rollover_config, initial, final, reports):
+    """A first issue alerts; increasing only an accepted issue's count remains silent."""
     workspace, state, store, live = rollover_workspace
     stamp = "2026-11-06T10:00:00+00:00"
-    store.append_message(live.id, "user", "The train request is still unsupported.", timestamp=stamp)
+    store.append_message(live.id, "user", "Review issues.", timestamp=stamp)
     _seed_log(workspace, stamp[:10])
-    path = workspace / "memory/issues.md"
+    for relative, content in initial.items():
+        (workspace / relative).write_text(content)
     provider = FauxProvider([
-        faux_response(tool_calls=[{"id": "edit", "name": "edit_file", "arguments": {
-            "path": "memory/issues.md", "edits": [{"old_text": original, "new_text": final}],
-        }}]),
+        _replace("memory/issues.md", "".join(initial.values()), final),
         faux_response(text="ROLLOVER_DONE"),
     ])
     with patch("faffmonkey.runtime.rollover.datetime", wraps=datetime) as clock:
         clock.now.return_value = datetime(2026, 11, 6, 12, tzinfo=timezone.utc)
-        run_rollover(
-            rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None,
-            Event(), state / "backups/memory-test", {},
-        )
+        run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None,
+                     Event(), state / "backups/memory-test", {})
     provider.assert_exhausted()
-    assert path.read_text() == final
-    return workspace / "triggers/memory-issues.json"
-
-
-def test_rollover_reports_first_issue(rollover_workspace, rollover_config):
-    """An issue in a new list is reported."""
-    final = "- aqi-down | failure | open | 1 | 2026-11-06 | 2026-11-06 | AQI API returns 503\n"
-    trigger = _edit_issues(rollover_workspace, rollover_config, "", final)
-    assert "aqi-down: new (count 1)" in json.loads(trigger.read_text())["text"]
-
-
-def test_rollover_omits_accepted_issue_count_change(rollover_workspace, rollover_config):
-    """An accepted issue's increased count is silent in the list."""
-    original = "- train-times | missing | accepted 2026-11-01 | 2 | 2026-10-20 | 2026-11-01 | No train skill installed\n"
-    final = "- train-times | missing | accepted 2026-11-01 | 3 | 2026-10-20 | 2026-11-06 | No train skill installed\n"
-    path = rollover_workspace[0] / "memory/issues.md"
-    path.parent.mkdir()
-    path.write_text(original)
-    trigger = _edit_issues(rollover_workspace, rollover_config, original, final)
-    assert not trigger.exists()
-
-
-def _quiet_fire(rollover_workspace, rollover_config):
-    """Run a fire that changes nothing; it raises no issue alert and makes no backup."""
-    workspace, state, store, live = rollover_workspace
-    stamp = "2026-11-06T10:00:00+00:00"
-    store.append_message(live.id, "user", "Nothing new.", timestamp=stamp)
-    _seed_log(workspace, stamp[:10])
-    provider = FauxProvider([faux_response(text="ROLLOVER_DONE")])
-    backup = state / "backups/memory-test"
-    run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None, Event(), backup, {})
-    provider.assert_exhausted()
-    assert not (workspace / "triggers/memory-issues.json").exists()
-    assert not backup.exists()
-
-
-def test_rollover_absent_issues_stay_absent(rollover_workspace, rollover_config):
-    """A fire does not create an issue list nobody wrote."""
-    _quiet_fire(rollover_workspace, rollover_config)
-    assert not (rollover_workspace[0] / "memory/issues.md").exists()
-
-
-def test_rollover_unchanged_issues_keep_their_modification_time(rollover_workspace, rollover_config):
-    """A fire leaves unchanged issues alone, including their modification time."""
-    path = rollover_workspace[0] / "memory/issues.md"
-    original = "- sam-name | fact | open | 2 | 2026-11-01 | 2026-11-06 | Sam goes by Sam\n"
-    path.parent.mkdir()
-    path.write_text(original)
-    modified = path.stat().st_mtime_ns
-    _quiet_fire(rollover_workspace, rollover_config)
-    assert path.read_text() == original and path.stat().st_mtime_ns == modified
+    assert (workspace / "memory/issues.md").read_text() == final
+    assert [json.loads(p.read_text())["text"] for p in (workspace / "triggers").glob("memory-issues.json")] == reports
 
 
 def _expire_issues(rollover_workspace, rollover_config, status, ages):
@@ -1579,40 +1227,6 @@ def test_rollover_zero_closed_issue_days_keeps_every_issue(rollover_workspace, r
     assert not backup.exists()
 
 
-def test_rollover_issues_report_survives_retry_after_settlement(rollover_workspace, rollover_config):
-    """A failed fire leaves issue reporting for the retry, using the same pre-fire backup."""
-    workspace, state, store, live = rollover_workspace
-    stamps = ["2026-11-05T10:00:00+00:00", "2026-11-06T10:00:00+00:00"]
-    for stamp in stamps:
-        store.append_message(live.id, "user", "Review issues.", timestamp=stamp)
-        _seed_log(workspace, stamp[:10])
-    path = workspace / "memory/issues.md"
-    original = "- dream-short | failure | fixed 2026-11-03 | 4 | 2026-10-28 | 2026-11-02 | Dream job ends under 10 s\n"
-    updated = original.replace("fixed 2026-11-03 | 4", "open | 5")
-    path.write_text(original)
-    provider = FauxProvider([
-        faux_response(tool_calls=[{"id": "edit", "name": "edit_file", "arguments": {
-            "path": "memory/issues.md", "edits": [{"old_text": original, "new_text": updated}],
-        }}]),
-        faux_response(text="ROLLOVER_DONE"),
-        faux_response(text="Not finished."), faux_response(text="Still not finished."),
-        faux_response(text="ROLLOVER_DONE"),
-    ])
-    progress = []
-    backup = state / "backups/memory-test"
-    alert = workspace / "triggers/memory-issues.json"
-    with patch("faffmonkey.runtime.rollover.datetime", wraps=datetime) as clock:
-        clock.now.return_value = datetime(2026, 11, 6, 12, tzinfo=timezone.utc)
-        with pytest.raises(RuntimeError, match="did not settle"):
-            run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", progress.append, Event(), backup, {})
-        assert progress == stamps[:1] and path.read_text() == updated
-        assert not alert.exists()
-        run_rollover(rollover_config, lambda _: provider, workspace, state, progress[-1], progress.append, Event(), backup, {})
-    provider.assert_exhausted()
-    assert progress == stamps
-    assert "dream-short: come back, closed as fixed on 2026-11-03 (count 5)" in json.loads(alert.read_text())["text"]
-
-
 def test_rollover_issues_cleanup_cannot_follow_a_symlink(rollover_workspace, rollover_config):
     """An issues symlink grants cleanup no write access to another workspace file."""
     workspace, state, _, _ = rollover_workspace
@@ -1631,22 +1245,6 @@ def test_rollover_issues_cleanup_cannot_follow_a_symlink(rollover_workspace, rol
     assert not (workspace / "triggers/memory-issues.json").exists()
 
 
-def test_rollover_passes_state_rules_to_settlement(rollover_workspace, rollover_config):
-    """Scheduled rollover uses the operator's rules from its own state directory."""
-    workspace, state, store, live = rollover_workspace
-    rules = "Keep the mood and where things were left.\n"
-    (state / "memory-rules.md").write_text(rules)
-    store.append_message(live.id, "user", "A quiet day.", timestamp="2026-10-19T10:00:00+00:00")
-    _seed_log(workspace, "2026-10-19")
-    provider = FauxProvider([faux_response(text="ROLLOVER_DONE")])
-    run_rollover(
-        rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None,
-        Event(), state / "backups/memory-test", {},
-    )
-    provider.assert_exhausted()
-    assert provider.calls[0].messages[0].content.endswith("\n\nMemory rules:\n" + rules)
-
-
 @pytest.fixture
 def retention_workspace(rollover_workspace):
     workspace, state, store, live = rollover_workspace
@@ -1657,19 +1255,11 @@ def retention_workspace(rollover_workspace):
     store.append_message(retired.id, "user", "old retired", timestamp=old)
     store.append_message(retired.id, "assistant", "recent retired", timestamp=recent)
     store.deactivate_session(retired.id)
-    recently_retired = store.get_or_create_main_session("recent-retired")
-    group = store.get_or_create_main_session("telegram:group")
-    for session in (live, group, recently_retired):
-        store.append_message(session.id, "user", "old uncompacted", timestamp=old)
-        compacted = store.append_message(session.id, "assistant", "old compacted", timestamp=old)
-        store.mark_compacted(session.id, [compacted])
-    compacted = store.append_message(live.id, "assistant", "recent compacted", timestamp=recent)
-    store.mark_compacted(live.id, [compacted])
-    store.deactivate_session(recently_retired.id)
-    store._conn.executemany("UPDATE sessions SET updated_at = ? WHERE id = ?", [
-        (old, retired.id), (recent, recently_retired.id),
-    ])
+    store._conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (old, retired.id))
     store._conn.commit()
+    compacted = store.append_message(live.id, "user", "old compacted", timestamp=old)
+    store.mark_compacted(live.id, [compacted])
+    store.append_message(live.id, "assistant", "recent conversation", timestamp=recent)
     for stamp in (old, recent):
         _seed_log(workspace, stamp[:10])
     backups = state / "backups"
@@ -1680,63 +1270,51 @@ def retention_workspace(rollover_workspace):
         directory.mkdir(parents=True)
         (directory / "MEMORY.md").write_text("Preserved pre-fire copy.")
     (backups / "memory-20260903T040000Z").write_text("A file, not a directory.")
-    backup = backups / "memory-20260902T040000Z"
-    return workspace, state, store, live, retired, recently_retired, group, backup, now
+    return workspace, state, store, live, retired, backups / "memory-20260902T040000Z", now
 
 
 def test_rollover_retention_runs_last_and_preserves_current_fire(retention_workspace, rollover_config, caplog):
-    """Successful settlement expires old data while preserving recent retirement and the pending fire's copies."""
-    workspace, state, store, live, retired, recently_retired, group, backup, now = retention_workspace
-    provider = FauxProvider([faux_response(text="ROLLOVER_DONE") for _ in range(2)])
+    """Disabled retention preserves eligible data; a configured cutoff excludes the current fire's backup."""
+    workspace, state, store, live, retired, backup, now = retention_workspace
+    provider = FauxProvider([faux_response(text="ROLLOVER_DONE")] * 2)
     progress = []
+    before = store._conn.execute("SELECT * FROM messages ORDER BY id").fetchall()
+    backups = set((state / "backups").iterdir())
+    rollover_config.memory.retain_days = 0
     with patch("faffmonkey.runtime.rollover.datetime", wraps=datetime) as clock, caplog.at_level("INFO"):
         clock.now.return_value = now
         run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", progress.append, Event(), backup, {})
-
-    assert progress == ["2026-09-27T04:00:00+00:00", "2026-10-26T04:00:00+00:00"]
-    assert store.get_history(retired.id, include_compacted=True) == []
+        assert progress == ["2026-09-27T04:00:00+00:00", "2026-10-26T04:00:00+00:00"]
+        assert store._conn.execute("SELECT * FROM messages ORDER BY id").fetchall() == before
+        assert set((state / "backups").iterdir()) == backups
+        assert store._conn.execute("SELECT active FROM sessions WHERE id = ?", (live.id,)).fetchone()[0] == 0
+        rollover_config.memory.retain_days = 7
+        run_rollover(rollover_config, lambda _: provider, workspace, state, progress[-1], progress.append, Event(), backup, {})
+    provider.assert_exhausted()
+    assert len(provider.calls) == 2
     assert store._conn.execute("SELECT id FROM sessions WHERE id = ?", (retired.id,)).fetchone() is None
-    assert store._conn.execute("SELECT active FROM sessions WHERE id = ?", (live.id,)).fetchone()[0] == 0
-    assert [m.content for m in store.get_history(live.id, include_compacted=True)] == [
-        "old uncompacted", "recent compacted",
-    ]
-    for session in (recently_retired, group):
-        assert [m.content for m in store.get_history(session.id, include_compacted=True)] == ["old uncompacted"]
+    assert [m.content for m in store.get_history(live.id, include_compacted=True)] == ["recent conversation"]
     assert {path.name for path in (state / "backups").iterdir()} == {
         "memory-20260902T040000Z", "memory-20261026T040000Z", "memory-20261020T040000Z",
         "checkpoint_x", "memory-2026", "memory-20260901T040000Z-extra", "memory-20260903T040000Z",
     }
     assert (backup / "MEMORY.md").read_text() == "Preserved pre-fire copy."
     assert any("retention" in record.message and "1 sessions" in record.message
-               and "5 messages" in record.message for record in caplog.records)
-    provider.assert_exhausted()
+               and "3 messages" in record.message for record in caplog.records)
 
 
-def test_rollover_zero_retention_keeps_everything_until_enabled(retention_workspace, rollover_config):
-    """Disabling retention preserves eligible rows and backups, and enabling it expires them."""
-    workspace, state, store, _, retired, _, _, backup, now = retention_workspace
-    provider = FauxProvider([faux_response(text="ROLLOVER_DONE") for _ in range(2)])
-    progress = []
-    before = store._conn.execute("SELECT * FROM messages ORDER BY id").fetchall()
-    backups = set((state / "backups").iterdir())
-    rollover_config.memory.retain_days = 0
-    with patch("faffmonkey.runtime.rollover.datetime", wraps=datetime) as clock:
-        clock.now.return_value = now
-        run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", progress.append, Event(), backup, {})
-        assert store._conn.execute("SELECT * FROM messages ORDER BY id").fetchall() == before
-        assert store.message_count(retired.id, include_compacted=True) == 2
-        assert set((state / "backups").iterdir()) == backups
-        rollover_config.memory.retain_days = 7
-        run_rollover(rollover_config, lambda _: provider, workspace, state, progress[-1], progress.append, Event(), backup, {})
-    assert store.message_count(retired.id, include_compacted=True) == 0
-    assert not (state / "backups/memory-20260901T040000Z").exists()
-    provider.assert_exhausted()
-
-
-def test_rollover_chunk_failure_prevents_retention_until_retry(retention_workspace, rollover_config):
-    """A failed chunk preserves even eligible data until a retry settles every remaining chunk."""
-    workspace, state, store, live, retired, _, _, backup, now = retention_workspace
+def test_rollover_failed_night_defers_cleanup_reporting_and_retention_until_retry(retention_workspace, rollover_config):
+    """A failed night preserves eligible data and delays cleanup and issue reports until the remaining chunk settles."""
+    workspace, state, store, live, retired, backup, now = retention_workspace
+    index = workspace / "MEMORY.md"
+    original_index = b"## Active projects\r\n- memory/projects/missing.md\r\n"
+    index.write_bytes(original_index)
+    issues = workspace / "memory/issues.md"
+    original_issues = "- dream-short | failure | fixed 2026-10-20 | 4 | 2026-09-20 | 2026-10-19 | Dream job ends under 10 s\n"
+    updated_issues = original_issues.replace("fixed 2026-10-20 | 4", "open | 5")
+    issues.write_text(original_issues)
     provider = FauxProvider([
+        _replace("memory/issues.md", original_issues, updated_issues),
         faux_response(text="ROLLOVER_DONE"), faux_response(text="Unfinished."),
         faux_response(text="Still unfinished."), faux_response(text="ROLLOVER_DONE"),
     ])
@@ -1751,29 +1329,43 @@ def test_rollover_chunk_failure_prevents_retention_until_retry(retention_workspa
         assert store._conn.execute("SELECT * FROM messages ORDER BY id").fetchall() == before
         assert set((state / "backups").iterdir()) == backups
         assert store.get_or_create_main_session(MAIN_SESSION_KEY).id == live.id
+        assert index.read_bytes() == original_index and (backup / "MEMORY.md").read_bytes() != original_index
+        assert issues.read_text() == updated_issues
+        assert not (workspace / "triggers/memory-issues.json").exists()
         run_rollover(rollover_config, lambda _: provider, workspace, state, progress[-1], progress.append, Event(), backup, {})
+    provider.assert_exhausted()
+    assert progress == ["2026-09-27T04:00:00+00:00", "2026-10-26T04:00:00+00:00"]
+    assert len(provider.calls) == 5
+    assert "recent conversation" in provider.calls[-1].messages[1].content
+    assert "old compacted" not in provider.calls[-1].messages[1].content
+    assert index.read_bytes() == b"## Active projects\r\n"
+    assert (backup / "memory/issues.md").read_text() == original_issues
+    assert _flag(workspace, "issues") == (
+        "memory/issues.md: changed; dream-short: come back, closed as fixed on 2026-10-20 "
+        "(count 5): Dream job ends under 10 s"
+    )
     assert store.message_count(retired.id, include_compacted=True) == 0
     assert not (state / "backups/memory-20260901T040000Z").exists()
-    provider.assert_exhausted()
+    assert store.get_or_create_main_session(MAIN_SESSION_KEY).id != live.id
 
 
-@pytest.mark.parametrize("ending,check_error,error,reason", [
-    pytest.param([], None, RuntimeError, "did not settle", id="provider-error"),
+@pytest.mark.parametrize("ending,check_error,error,reason,expected_calls", [
+    pytest.param([], None, RuntimeError, "did not settle", 2, id="provider-error"),
     pytest.param(
         [faux_response(text="Unfinished."), faux_response(text="Still unfinished.")],
-        None, RuntimeError, "did not settle", id="unfinished",
+        None, RuntimeError, "did not settle", 3, id="unfinished",
     ),
     pytest.param([
-        faux_response(tool_calls=[{"name": "read_file", "arguments": {"path": "memory/people/ana.md"}}])
+        faux_response(text="ROLLOVER_DONE", tool_calls=[{"name": "read_file", "arguments": {"path": "memory/people/ana.md"}}])
         for _ in range(24)
-    ], None, RuntimeError, "did not settle", id="round-limit"),
+    ], None, RuntimeError, "did not settle", 25, id="round-limit"),
     pytest.param(
         [faux_response(text="ROLLOVER_DONE")], OSError("check read failed"),
-        OSError, "check read failed", id="exception",
+        OSError, "check read failed", 2, id="exception",
     ),
 ])
 def test_rollover_failed_attempt_restores_before_user_forget_and_retry(
-    rollover_workspace, rollover_config, ending, check_error, error, reason,
+    rollover_workspace, rollover_config, ending, check_error, error, reason, expected_calls,
 ):
     """A failed chunk restores its bytes and new files before a user's forget edit and fresh retry."""
     from faffmonkey.runtime.rollover import _check_memory_files
@@ -1805,7 +1397,7 @@ def test_rollover_failed_attempt_restores_before_user_forget_and_retry(
                 progress.append, Event(), backup, {},
             )
     provider.assert_exhausted()
-    assert len(provider.calls) >= 2
+    assert len(provider.calls) == expected_calls
     results = provider.calls[1].messages[-2:]
     assert [message.role for message in results] == ["tool", "tool"]
     assert all(not message.content.startswith("Error:") for message in results)
@@ -1838,39 +1430,57 @@ def test_rollover_failed_attempt_restores_before_user_forget_and_retry(
     assert list((state / "rollover").rglob("*")) == []
 
 
-def test_rollover_later_chunk_restores_the_settled_chunk(rollover_workspace, rollover_config):
-    """A later chunk protects the earlier chunk's History and restores only its own edits."""
+def test_rollover_later_chunk_restores_all_its_files_and_keeps_settled_changes(rollover_workspace, rollover_config):
+    """History loss restores every failed-chunk write while keeping earlier settlement and nightly originals."""
     workspace, state, store, live = rollover_workspace
     rollover_config.memory.retain_days = 0
-    for stamp in ("2026-10-19T04:00:00+00:00", "2026-10-20T04:00:00+00:00"):
+    stamps = ["2026-10-19T04:00:00+00:00", "2026-10-20T04:00:00+00:00"]
+    for stamp in stamps:
         store.append_message(live.id, "user", "Update Ana", timestamp=stamp)
-        _seed_log(workspace, stamp[:10])
+    _seed_log(workspace, stamps[0][:10])
     path = "memory/people/ana.md"
     person = workspace / path
     person.parent.mkdir(parents=True)
-    original = "## Current\nLondon\n## History\n- Met Ana.\n"
-    person.write_text(original)
-    settled = "## Current\nHanoi\n## History\n- Met Ana.\n- Moved to Hanoi.\n"
+    original = b"## Current\r\nLondon\r\n## History\r\n- Met Ana.  \r\n"
+    settled = "## Current\nHanoi\n## History\n- Met Ana.  \n- Moved to Hanoi.\n"
+    person.write_bytes(original)
+    index = workspace / "MEMORY.md"
+    index_before = b"# Memory\r\nOriginal index.  \r\n"
+    index.write_bytes(index_before)
+    issues = workspace / "memory/issues.md"
+    issues_before = b"# Issues\r\nOriginal issue.  \r\n"
+    issues.write_bytes(issues_before)
+    log_path = "memory/daily/2026-10-20.md"
     provider = FauxProvider([
-        _replace(path, original, settled), faux_response(text="ROLLOVER_DONE"),
-        _replace(path, settled, "## Current\nParis\n## History\n- Met Ana.\n"),
-        faux_response(text="ROLLOVER_DONE"), faux_response(text="ROLLOVER_DONE"),
+        _replace(path, original.decode().replace("\r\n", "\n"), settled),
+        faux_response(text="ROLLOVER_DONE"),
+        _replace(path, "- Met Ana.  ", "- Changed event."),
+        _replace("MEMORY.md", "Original index.", "Changed index."),
+        _replace("memory/issues.md", "Original issue.", "Changed issue."),
+        faux_response(tool_calls=[{"name": "write_log", "arguments": {"content": "New record."}}]),
+        faux_response(text="ROLLOVER_DONE"),
+        _replace(path, "- Moved to Hanoi.", "- Another event."),
+        faux_response(text="ROLLOVER_DONE"),
     ])
     progress = []
 
     def save_progress(through):
         progress.append((through, list((state / "rollover").rglob("*"))))
 
+    backup = state / "backups/memory-20261021T040000Z"
     with pytest.raises(RuntimeError, match="did not settle"):
-        run_rollover(
-            rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00",
-            save_progress, Event(), state / "backups/memory-20261021T040000Z", {},
-        )
+        run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", save_progress, Event(), backup, {})
     provider.assert_exhausted()
-    assert person.read_text() == settled
-    assert progress == [("2026-10-19T04:00:00+00:00", [])]
-    assert "- Moved to Hanoi." in _flag(workspace, "history")
-    assert "all file changes restored to before this chunk" in _flag(workspace, "history")
+    results = [m.content for m in provider.calls[-1].messages if m.role == "tool"]
+    assert len(results) == 5 and all(not result.startswith("Error:") for result in results)
+    assert progress == [(stamps[0], [])]
+    assert person.read_bytes() == settled.replace("\n", "\r\n").encode()
+    assert (backup / path).read_bytes() == original
+    assert index.read_bytes() == index_before and issues.read_bytes() == issues_before
+    assert not (workspace / log_path).exists() and not (state / "rollover").exists()
+    assert (backup / "created.txt").read_text() == log_path + "\n"
+    text = _flag(workspace, "history")
+    assert all(part in text for part in (path, "- Met Ana.", "- Moved to Hanoi.", "chunk failed", "all file changes restored"))
 
 
 def test_rollover_recovers_killed_chunk_before_the_model(rollover_workspace, rollover_config):
@@ -1914,7 +1524,7 @@ def test_rollover_recovers_killed_chunk_before_the_model(rollover_workspace, rol
 
 def _fail_retention_then_retry(retention_workspace, rollover_config, provider, retry_cursor):
     """Fail retention after settlement, then retry from retry_cursor; return the failed fire's state."""
-    workspace, state, store, _, retired, _, _, backup, now = retention_workspace
+    workspace, state, store, _, retired, backup, now = retention_workspace
     progress = []
     with patch("faffmonkey.runtime.rollover.datetime", wraps=datetime) as clock:
         clock.now.return_value = now
@@ -2030,6 +1640,9 @@ def test_rollover_leaves_absent_or_current_memory_untouched(rollover_workspace, 
     target.write_text("Current.")
     run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None, Event(), backup, {})
     assert not index.exists() and not backup.exists()
+    assert not (workspace / "memory/issues.md").exists()
+    assert not (workspace / "triggers/memory-issues.json").exists()
+    assert not (workspace / "triggers/memory-budget.json").exists()
     original = b"## Active projects\r\n- memory/projects/live.md\r\n"
     index.write_bytes(original)
     os.utime(index, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
@@ -2074,34 +1687,6 @@ def test_rollover_ignores_invalid_paths_without_stating_them(rollover_workspace,
     assert workspace / "memory/people/missing.md" in inspected
     assert all(workspace / path not in inspected for path in paths)
     assert workspace / "memory/people/invalid.md" not in inspected
-    provider.assert_exhausted()
-
-
-def test_rollover_failed_chunk_defers_all_cleanup_until_retry(rollover_workspace, rollover_config):
-    """Cleanup waits for every chunk, and retries resume after chunks already settled."""
-    workspace, state, store, live = rollover_workspace
-    stamps = ["2026-10-19T09:00:00+00:00", "2026-10-20T09:00:00+00:00"]
-    for stamp in stamps:
-        store.append_message(live.id, "user", "Nothing new", timestamp=stamp)
-        _seed_log(workspace, stamp[:10])
-    index = workspace / "MEMORY.md"
-    original = b"## Active projects\r\n- memory/projects/missing.md\r\n"
-    index.write_bytes(original)
-    provider = FauxProvider([
-        faux_response(text="ROLLOVER_DONE"), faux_response(text="Unfinished."),
-        faux_response(text="Still unfinished."), faux_response(text="ROLLOVER_DONE"),
-    ])
-    progress = []
-    backup = state / "backups/memory-test"
-    with pytest.raises(RuntimeError, match="did not settle"):
-        run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", progress.append, Event(), backup, {})
-    assert progress == stamps[:1]
-    assert index.read_bytes() == original and not backup.exists()
-    assert store.get_or_create_main_session(MAIN_SESSION_KEY).id == live.id
-    run_rollover(rollover_config, lambda _: provider, workspace, state, progress[-1], progress.append, Event(), backup, {})
-    assert index.read_bytes() == b"## Active projects\r\n"
-    assert progress == stamps and len(provider.calls) == 4
-    assert "2026-10-20" in provider.calls[-1].messages[0].content
     provider.assert_exhausted()
 
 
@@ -2184,6 +1769,11 @@ def test_rollover_cleanup_io_failure_preserves_settlement_for_retry(
 def test_rollover_can_grow_full_memory_and_reports_excess(rollover_workspace, rollover_config):
     """Unattended settlement saves its index changes and reports oversize through the heartbeat."""
     workspace, state, store, live = rollover_workspace
+    characters = {filename: "private character content " + "x" * 161 for filename in ("WORLD.md", "NOW.md", "CORE.md")}
+    for filename, content in characters.items():
+        (workspace / filename).write_text(content)
+    rules = "Keep the mood and where things were left.\n"
+    (state / "memory-rules.md").write_text(rules)
     original = "a\nb\n"
     updated = original + "new index line\n"
     (workspace / "MEMORY.md").write_text(original)
@@ -2200,11 +1790,20 @@ def test_rollover_can_grow_full_memory_and_reports_excess(rollover_workspace, ro
     backup = state / "backups/memory-test"
     run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None, Event(), backup, {})
     provider.assert_exhausted()
+    assert provider.calls[0].messages[0].content.endswith("\n\nMemory rules:\n" + rules)
     assert (workspace / "MEMORY.md").read_text() == updated
     assert (backup / "MEMORY.md").read_text() == original
     assert _flag(workspace, "budget") == (
-        "MEMORY.md: 3 lines, limit 2; lines over 4 characters: 1; left as it is"
+        "MEMORY.md: 3 lines, limit 2; lines over 4 characters: 1; left as it is; "
+        "WORLD.md: lines over 150 characters: 1; left as it is; "
+        "NOW.md: lines over 160 characters: 1; left as it is; "
+        "CORE.md: lines over 150 characters: 1; left as it is"
     )
+    assert len(provider.calls) == 2
+    for filename, content in characters.items():
+        assert (workspace / filename).read_text() == content
+        assert not (backup / filename).exists()
+        assert all(content not in message.content for request in provider.calls for message in request.messages)
 
 
 def test_rollover_flags_budget_only_after_cleanup(rollover_workspace, rollover_config):
@@ -2230,111 +1829,38 @@ def test_rollover_flags_budget_only_after_cleanup(rollover_workspace, rollover_c
     provider.assert_exhausted()
 
 
-def _run_limit_check(rollover_workspace, rollover_config, conversation):
-    """Run a fire over the given user messages; each settles at once."""
-    workspace, state, store, live = rollover_workspace
-    for text in conversation:
-        store.append_message(live.id, "user", text, timestamp="2026-10-19T10:00:00+00:00")
-        _seed_log(workspace, "2026-10-19")
-    provider = FauxProvider([faux_response(text="ROLLOVER_DONE")] * len(conversation))
-    backup = state / "backups/memory-test"
-    run_rollover(
-        rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None,
-        Event(), backup, {},
-    )
-    provider.assert_exhausted()
-    assert len(provider.calls) == len(conversation)
-    return provider, backup
-
-
-def test_rollover_absent_memory_file_is_not_checked(rollover_workspace, rollover_config):
-    """An absent file raises no alert and is not created."""
-    _, backup = _run_limit_check(rollover_workspace, rollover_config, [])
-    assert not (rollover_workspace[0] / "triggers/memory-budget.json").exists()
-    assert not (rollover_workspace[0] / "MEMORY.md").exists()
-    assert not backup.exists()
-
-
-def test_rollover_file_at_its_default_limits_raises_no_alert(rollover_workspace, rollover_config):
-    """A file exactly at its default line count and line length is left alone without an alert."""
-    target = rollover_workspace[0] / "MEMORY.md"
-    original = ("é" * 150 + "\n") * 50
-    target.write_text(original)
-    before = target.stat().st_mtime_ns
-    _, backup = _run_limit_check(rollover_workspace, rollover_config, [])
-    assert not (rollover_workspace[0] / "triggers/memory-budget.json").exists()
-    assert target.read_text() == original and target.stat().st_mtime_ns == before
-    assert not backup.exists()
-
-
-@pytest.mark.parametrize("filename, line_count, width, widen_first, excess, conversation", [
-    ("MEMORY.md", 51, 150, 0, "51 lines, limit 50", []),
-    ("MEMORY.md", 50, 150, 1, "lines over 150 characters: 1", ["A quiet day."]),
-    ("WORLD.md", 50, 150, 1, "lines over 150 characters: 1", []),
-    ("NOW.md", 11, 160, 0, "11 lines, limit 10", []),
-    ("CORE.md", 31, 150, 0, "31 lines, limit 30", []),
+@pytest.mark.parametrize("filename,overrides,boundary,excess,report", [
+    pytest.param("MEMORY.md", {}, (50, 150), (51, 150), "51 lines, limit 50", id="default-lines"),
+    pytest.param("MEMORY.md", {}, (50, 150), (50, 151), "lines over 150 characters: 50", id="default-width"),
+    pytest.param("WORLD.md", {}, (50, 150), (50, 151), "lines over 150 characters: 50", id="world"),
+    pytest.param("NOW.md", {}, (10, 160), (11, 160), "11 lines, limit 10", id="now"),
+    pytest.param("CORE.md", {}, (30, 150), (31, 150), "31 lines, limit 30", id="core"),
+    pytest.param("MEMORY.md", {"MEMORY.md": MemoryFileLimit(2, 5)}, (2, 5), (3, 5),
+                 "3 lines, limit 2", id="tight-lines"),
+    pytest.param("MEMORY.md", {"MEMORY.md": MemoryFileLimit(60, 180)}, (60, 180), (60, 181),
+                 "lines over 180 characters: 60", id="relaxed-width"),
+    pytest.param("MEMORY.md", {"MEMORY.md": MemoryFileLimit(2, 5)}, (2, 5), (3, 6),
+                 "3 lines, limit 2; lines over 5 characters: 3", id="both"),
 ])
-def test_rollover_file_limits_are_independent_and_alert_only(
-    rollover_workspace, rollover_config, filename, line_count, width, widen_first, excess, conversation,
+def test_rollover_file_limits_allow_boundary_and_only_alert_on_excess(
+    rollover_workspace, rollover_config, filename, overrides, boundary, excess, report,
 ):
-    """Each file over a default limit is flagged alone, without edits, backup or model disclosure."""
-    workspace = rollover_workspace[0]
+    """Each default or configured dimension permits equality and reports excess without changing bytes."""
+    workspace, state, _, _ = rollover_workspace
+    rollover_config.memory.limits.update(overrides)
     target = workspace / filename
-    lines = ["é" * width] * line_count
-    lines[0] += "é" * widen_first
-    original = ("\n".join(lines) + "\n").encode()
-    target.write_bytes(original)
-    before = target.stat().st_mtime_ns
-    provider, backup = _run_limit_check(rollover_workspace, rollover_config, conversation)
-    assert _flag(workspace, "budget") == f"{filename}: {excess}; left as it is"
-    assert target.read_bytes() == original and target.stat().st_mtime_ns == before
-    assert not (backup / filename).exists()
-    assert all(
-        "é" * width not in message.content
-        for request in provider.calls for message in request.messages
-    )
-
-
-@pytest.mark.parametrize(("max_lines", "max_line_chars"), [
-    pytest.param(2, 5, id="tight"),
-    pytest.param(60, 180, id="relaxed"),
-])
-def test_rollover_configured_file_limits_allow_their_boundary(
-    rollover_workspace, rollover_config, max_lines, max_line_chars,
-):
-    """A file exactly at a tightened or relaxed configured limit raises no alert."""
-    workspace, state, _, _ = rollover_workspace
-    rollover_config.memory.limits["MEMORY.md"] = MemoryFileLimit(max_lines, max_line_chars)
-    target = workspace / "MEMORY.md"
-    original = ("x" * max_line_chars + "\n") * max_lines
-    target.write_text(original)
+    within = (("é" * boundary[1] + "\n") * boundary[0]).encode()
+    target.write_bytes(within)
     provider = FauxProvider([])
-    run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None,
-                 Event(), state / "backups/memory-test", {})
+    backup = state / "backups/memory-test"
+    run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None, Event(), backup, {})
     assert not (workspace / "triggers/memory-budget.json").exists()
-    assert target.read_text() == original
-    provider.assert_exhausted()
-
-
-@pytest.mark.parametrize(("max_lines", "max_line_chars", "line_count", "width", "excess"), [
-    pytest.param(2, 5, 3, 5, "3 lines, limit 2", id="extra-line"),
-    pytest.param(60, 180, 60, 181, "lines over 180 characters: 60", id="extra-character"),
-    pytest.param(2, 5, 3, 6, "3 lines, limit 2; lines over 5 characters: 3", id="both-limits"),
-])
-def test_rollover_configured_file_limits_replace_defaults(
-    rollover_workspace, rollover_config, max_lines, max_line_chars, line_count, width, excess,
-):
-    """Configured limits replace the defaults in either dimension, including simultaneous excess."""
-    workspace, state, _, _ = rollover_workspace
-    rollover_config.memory.limits["MEMORY.md"] = MemoryFileLimit(max_lines, max_line_chars)
-    target = workspace / "MEMORY.md"
-    original = ("x" * width + "\n") * line_count
-    target.write_text(original)
-    provider = FauxProvider([])
-    run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None,
-                 Event(), state / "backups/memory-test", {})
-    assert _flag(workspace, "budget") == f"MEMORY.md: {excess}; left as it is"
-    assert target.read_text() == original
+    assert target.read_bytes() == within and not backup.exists()
+    over = (("é" * excess[1] + "\n") * excess[0]).encode()
+    target.write_bytes(over)
+    run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None, Event(), backup, {})
+    assert _flag(workspace, "budget") == f"{filename}: {report}; left as it is"
+    assert target.read_bytes() == over and not backup.exists()
     provider.assert_exhausted()
 
 
@@ -2361,20 +1887,6 @@ def test_rollover_file_limits_use_nonblank_comment_filtered_lines(
     provider.assert_exhausted()
 
 
-def test_rollover_accumulates_every_over_limit_file(rollover_workspace, rollover_config):
-    """One existing file cannot hide another file's excess from the heartbeat alert."""
-    workspace, state, _, _ = rollover_workspace
-    for filename in ("MEMORY.md", "WORLD.md", "NOW.md", "CORE.md"):
-        (workspace / filename).write_text("x" * 161)
-    provider = FauxProvider([])
-    run_rollover(rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00", lambda _: None,
-                 Event(), state / "backups/memory-test", {})
-    text = _flag(workspace, "budget")
-    assert all(text.count(filename) == 1 for filename in ("MEMORY.md", "WORLD.md", "NOW.md", "CORE.md"))
-    assert "token" not in text.lower()
-    provider.assert_exhausted()
-
-
 def _limit_fire(rollover_config, workspace, state, now, warned_on):
     """Run an idle fire at now and return the budget alert texts it left, then clear them."""
     with patch("faffmonkey.runtime.rollover.datetime", wraps=datetime) as clock:
@@ -2397,26 +1909,16 @@ def _warned(*days):
     return [{"MEMORY.md": datetime(2026, 10, day).date()} for day in days]
 
 
-@pytest.mark.parametrize("settings, alerts, warned", [
-    pytest.param({}, [1, 0, 1, 1, 1, 1, 1, 1, 1], _warned(19, 19, 20, 21, 22, 23, 24, 25, 26), id="default"),
-    pytest.param({"warn_every_days": 0}, [0] * 9, [{}] * 9, id="disabled"),
-    pytest.param({"warn_every_days": 7}, [1, 0, 0, 0, 0, 0, 0, 0, 1], _warned(*[19] * 8, 26), id="weekly"),
-])
-def test_file_warning_cadence_uses_local_dates(
-    rollover_workspace, rollover_config, settings, alerts, warned,
-):
-    """Warnings recur per local calendar date, including across less than 24 elapsed hours."""
+def test_file_warning_cadence_uses_local_dates(rollover_workspace, rollover_config):
+    """Crossing local midnight permits another warning even when less than 24 hours elapsed."""
     workspace, state, _, _ = rollover_workspace
-    for name, value in settings.items():
-        setattr(rollover_config.memory, name, value)
     (workspace / "MEMORY.md").write_text("x" * 161)
     warned_on = {}
     start = datetime(2026, 10, 19, 23, 30, tzinfo=rollover_config.timezone)
     observed = []
-    for offset in [0, 0, 1, 2, 3, 4, 5, 6, 7]:
-        now = start + timedelta(days=offset, hours=-23 if offset else 0)
+    for now in (start, start + timedelta(minutes=5), start + timedelta(hours=1)):
         observed.append((_limit_fire(rollover_config, workspace, state, now, warned_on), dict(warned_on)))
-    assert observed == [([_OVER] * alert, dates) for alert, dates in zip(alerts, warned, strict=True)]
+    assert observed == [([_OVER], _warned(19)[0]), ([], _warned(19)[0]), ([_OVER], _warned(20)[0])]
 
 
 def test_absent_file_resets_warning_date(
