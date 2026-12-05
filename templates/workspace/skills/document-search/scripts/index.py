@@ -14,7 +14,6 @@ import math
 import os
 import sqlite3
 import sys
-import time
 from pathlib import Path
 
 from extract import SUPPORTED_EXTENSIONS, extract_text
@@ -67,7 +66,6 @@ def init_db(db_path: Path) -> sqlite3.Connection:
         CREATE TABLE IF NOT EXISTS files (
             source_file TEXT PRIMARY KEY,
             content_hash TEXT NOT NULL,
-            indexed_at REAL NOT NULL,
             reason TEXT NOT NULL,
             page_count INTEGER,
             pages_without_text INTEGER
@@ -158,9 +156,9 @@ def _reindex_file(
     conn.execute("DELETE FROM chunks WHERE source_file = ?", (rel,))
     conn.execute(
         "INSERT OR REPLACE INTO files"
-        " (source_file, content_hash, indexed_at, reason)"
-        " VALUES (?, ?, ?, 'reading did not finish')",
-        (rel, content_hash, time.time()),
+        " (source_file, content_hash, reason)"
+        " VALUES (?, ?, 'reading did not finish')",
+        (rel, content_hash),
     )
     conn.commit()
     page_counts = PdfPageCounts() if path.suffix.lower() == ".pdf" else None
@@ -241,9 +239,9 @@ def index_documents(*, quiet: bool = False) -> int:
                 conn.execute("DELETE FROM chunks WHERE source_file = ?", (rel,))
                 conn.execute(
                     "INSERT OR REPLACE INTO files"
-                    " (source_file, content_hash, indexed_at, reason)"
-                    " VALUES (?, '', ?, ?)",
-                    (rel, time.time(), reason),
+                    " (source_file, content_hash, reason)"
+                    " VALUES (?, '', ?)",
+                    (rel, reason),
                 )
                 conn.commit()
                 continue
