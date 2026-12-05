@@ -16,7 +16,7 @@ No setup required. Optional configuration, with paths relative to
   ```
 
 - `skills-data/timezone/aliases.json`: custom aliases merged over the
-  70+ built-ins. Keys starting with `_` are ignored (use `_comment` for
+  built-in ones. Keys starting with `_` are ignored (use `_comment` for
   notes).
 
   ```json
@@ -25,7 +25,11 @@ No setup required. Optional configuration, with paths relative to
 
 ## Notes
 
-- Abbreviations are deliberately mapped to DST-aware regions: "gmt" means
-  Europe/London (so BST is handled), "est" means America/New_York. If you
-  genuinely need fixed UTC, use "utc".
+- Abbreviations are fixed offsets all year: GMT UTC+0, BST UTC+1,
+  EST UTC-5, EDT UTC-4, CST UTC-6, PST UTC-8, PDT UTC-7, CET UTC+1,
+  AEST UTC+10. City and country names follow clock changes.
+- An unreadable, invalid or non-object `aliases.json` stops the script
+  with an error naming the file. An entry naming an unknown or invalid zone
+  also stops every call, with the file and entry named in the error.
+  A missing file uses the built-in aliases.
 - Purely on-demand; no cron jobs.

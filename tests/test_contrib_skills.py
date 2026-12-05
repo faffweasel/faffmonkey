@@ -562,6 +562,26 @@ class TestAqi:
 
 
 class TestTimezone:
+    def _main(self, monkeypatch, capsys, tmp_path, args, instant):
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
+
+        monkeypatch.setenv("WORKSPACE", str(tmp_path))
+        monkeypatch.setenv("TZ", "UTC")
+        monkeypatch.delenv("SKILL_DATA", raising=False)
+        monkeypatch.setattr(sys, "argv", ["tz.py", *args])
+        code = 0
+        with patch("datetime.datetime", Clock):
+            try:
+                runpy.run_path(str(_CONTRIB_SKILLS / "timezone" / "scripts" / "tz.py"),
+                               run_name="__main__")
+            except SystemExit as exited:
+                code = exited.code
+        captured = capsys.readouterr()
+        return code, captured.out + captured.err
+
     def test_parse_time_formats(self):
         tz = _import_script("timezone", "tz")
         assert tz.parse_time("15:00") == (15, 0)
@@ -574,13 +594,112 @@ class TestTimezone:
         assert tz.parse_time("3p") == (15, 0)
         assert tz.parse_time("nonsense") is None
 
-    def test_alias_resolution_dst_aware(self):
+    def test_city_aliases_and_iana_names(self):
         tz = _import_script("timezone", "tz")
         aliases = tz.DEFAULT_ALIASES
-        assert str(tz.resolve_tz("gmt", aliases)) == "Europe/London"
         assert str(tz.resolve_tz("hanoi", aliases)) == "Asia/Bangkok"
         assert str(tz.resolve_tz("Europe/Paris", aliases)) == "Europe/Paris"
         assert tz.resolve_tz("not-a-zone-xyz", aliases) is None
+
+    def test_conversion_uses_date_in_source_zone(self, monkeypatch, capsys, tmp_path):
+        """A dated conversion uses that day's offsets and preserves midnight crossings."""
+        code, output = self._main(monkeypatch, capsys, tmp_path, [
+            "00:30", "london", "nyc", "--date", "2026-03-20",
+        ], datetime(2026, 7, 15, 12, tzinfo=timezone.utc))
+
+        assert code == 0, output
+        destination = re.search(r"^\*\*nyc:\*\* (.+)$", output, re.M)
+        assert destination is not None, output
+        assert destination[1].startswith("20:30 "), output
+        assert "19 March" in destination[1], output
+        assert "[-1 day]" in destination[1], output
+
+    def test_diff_uses_requested_date(self, monkeypatch, capsys, tmp_path):
+        """Diff uses the first zone's requested date during staggered clock changes."""
+        code, output = self._main(monkeypatch, capsys, tmp_path, [
+            "diff", "london", "nyc", "--date", "2026-03-20",
+        ], datetime(2026, 7, 15, 12, tzinfo=timezone.utc))
+
+        assert code == 0, output
+        assert "Difference: nyc is -4h from london" in output
+        assert "20 March" in output
+
+    @pytest.mark.parametrize("args", [
+        ["12:00", "london", "utc"], ["diff", "london", "utc"],
+    ], ids=["conversion", "diff"])
+    def test_invalid_date_is_refused(self, monkeypatch, capsys, tmp_path, args):
+        """Both date-taking commands refuse impossible calendar dates."""
+        code, output = self._main(monkeypatch, capsys, tmp_path, [
+            *args, "--date", "2026-02-30",
+        ], datetime(2026, 7, 15, 12, tzinfo=timezone.utc))
+
+        assert code != 0, output
+        assert "date" in output.lower()
+
+    def test_missing_hour_is_refused(self, monkeypatch, capsys, tmp_path):
+        """A source time skipped by the spring clock change cannot be converted."""
+        code, output = self._main(monkeypatch, capsys, tmp_path, [
+            "01:30", "london", "utc", "--date", "2026-03-29",
+        ], datetime(2026, 3, 29, 12, tzinfo=timezone.utc))
+
+        assert code != 0, output
+        assert re.search(r"does not exist|nonexistent|non-existent", output, re.I), output
+        assert "**utc:**" not in output
+
+    def test_repeated_hour_converts_both_occurrences(self, monkeypatch, capsys, tmp_path):
+        """Both instants of an autumn repeated hour are converted with distinct labels."""
+        code, output = self._main(monkeypatch, capsys, tmp_path, [
+            "01:30", "london", "utc", "--date", "2026-10-25",
+        ], datetime(2026, 10, 25, 12, tzinfo=timezone.utc))
+
+        assert code == 0, output
+        assert sorted(re.findall(r"^\*\*utc:\*\* (\d{2}:\d{2})", output, re.M)) == [
+            "00:30", "01:30",
+        ], output
+        assert "BST" in output and "GMT" in output
+
+    @pytest.mark.parametrize("month,regional", [
+        (1, {"uk": "12:00", "nyc": "07:00", "sydney": "23:00"}),
+        (7, {"uk": "13:00", "nyc": "08:00", "sydney": "22:00"}),
+    ], ids=["january", "july"])
+    def test_abbreviations_have_fixed_offsets(self, monkeypatch, capsys, tmp_path, month, regional):
+        """Abbreviations keep fixed offsets while city and country aliases follow DST."""
+        expected = {
+            "gmt": "12:00", "bst": "13:00", "est": "07:00", "edt": "08:00",
+            "cst": "06:00", "pst": "04:00", "pdt": "05:00", "cet": "13:00",
+            "aest": "22:00", **regional,
+        }
+        code, output = self._main(monkeypatch, capsys, tmp_path, [
+            "12:00", "utc", *expected,
+        ], datetime(2026, month, 15, 12, tzinfo=timezone.utc))
+
+        assert code == 0, output
+        times = dict(re.findall(r"^\*\*([^*]+):\*\* (\d{2}:\d{2})", output, re.M))
+        assert times == {"utc": "12:00", **expected}, output
+
+    def test_multi_word_iana_city_without_alias(self, monkeypatch, capsys, tmp_path):
+        """A quoted city name resolves without an entry in the alias table."""
+        code, output = self._main(monkeypatch, capsys, tmp_path, [
+            "12:00", "utc", "ho chi minh",
+        ], datetime(2026, 7, 15, 12, tzinfo=timezone.utc))
+
+        assert code == 0, output
+        assert "**ho chi minh:** 19:00" in output
+
+    @pytest.mark.parametrize("source,target,hours,day", [
+        ("Pacific/Auckland", "Pacific/Honolulu", "+1h", "-1 day"),
+        ("Pacific/Honolulu", "Pacific/Auckland", "-1h", "+1 day"),
+    ], ids=["previous-day", "next-day"])
+    def test_diff_across_date_line(self, monkeypatch, capsys, tmp_path, source, target, hours, day):
+        """Date-line neighbours have a small clock difference and a separate day difference."""
+        code, output = self._main(monkeypatch, capsys, tmp_path, [
+            "diff", source, target,
+        ], datetime(2026, 1, 15, 12, tzinfo=timezone.utc))
+
+        assert code == 0, output
+        assert f"Difference: {target} is {hours} from {source}" in output
+        assert day in output
+        assert "Good overlap" in output
 
     def test_custom_aliases_from_workspace(self, tmp_path, monkeypatch):
         config = tmp_path / "skills-data" / "timezone"
@@ -593,6 +712,38 @@ class TestTimezone:
         assert aliases["office"] == "Asia/Singapore"
         assert "_comment" not in aliases
         assert aliases["london"] == "Europe/London"
+
+    @pytest.mark.parametrize("prepare,error_pattern", [
+        pytest.param(lambda path: path.write_text("{broken"), r"aliases\.json", id="invalid-json"),
+        pytest.param(lambda path: path.write_text("[]"), r"aliases\.json", id="non-object"),
+        pytest.param(lambda path: path.mkdir(), r"aliases\.json", id="directory"),
+        pytest.param(
+            lambda path: path.write_text('{"office": "Europe/Berln"}'),
+            r"aliases\.json.*\boffice\b", id="unknown-zone",
+        ),
+        pytest.param(
+            lambda path: path.write_text('{"holiday": "Europe/Berln"}'),
+            r"aliases\.json.*\bholiday\b", id="unused-unknown-zone",
+        ),
+        pytest.param(
+            lambda path: path.write_text('{"holiday": "../Europe/Berlin"}'),
+            r"aliases\.json.*\bholiday\b", id="unused-invalid-zone-name",
+        ),
+    ])
+    def test_broken_aliases_stop_cli(self, tmp_path, prepare, error_pattern):
+        """Broken alias files identify the file and invalid entry even when unused."""
+        path = tmp_path / "skills-data" / "timezone" / "aliases.json"
+        path.parent.mkdir(parents=True)
+        prepare(path)
+
+        result = _run("timezone", "tz.py", ["12:00", "utc", "office"], {
+            "WORKSPACE": str(tmp_path), "TZ": "UTC",
+        })
+
+        output = result.stdout + result.stderr
+        assert result.returncode != 0, output
+        assert "Traceback" not in output
+        assert re.search(error_pattern, output), output
 
     @pytest.mark.parametrize("location,expected", [
         ({"city": "Porto", "timezone": "Europe/Lisbon"}, "Europe/Lisbon"), (None, "Europe/London"),
