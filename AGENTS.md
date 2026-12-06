@@ -30,11 +30,7 @@ Do not install packages globally. Do not run `pip install` outside the venv.
 - No `typing.Any`. Type hints on all public functions.
 - One file per concern. Don't split prematurely, don't combine unrelated logic.
 - No dead code, no commented-out blocks, no TODO comments that aren't tracked in an issue.
-- Comments and docstrings describe the present: why the code is the way it
-  is now. No history ("previously", "used to", "the old code did X"), no
-  dates, no review or finding ids, no references to documents that are not
-  in the repo. What changed and why belongs in the commit message. A
-  comment that restates the code ("# validate input") is deleted.
+- Comments and docstrings describe the present: why the code is the way it is now. No history ("previously", "used to", "the old code did X"), no dates, no review or finding ids, no references to documents that are not in the repo. What changed and why belongs in the commit message. A comment that restates the code ("# validate input") is deleted.
 
 ## Architecture: Read Before Writing
 
@@ -44,17 +40,13 @@ Key constraints:
 - All seam interfaces are in `src/faffmonkey/seams/`. They are `typing.Protocol` classes, not `abc.ABC`.
 - All config-driven seam wiring happens in `src/faffmonkey/wiring.py`. It is the only place a seam implementation is chosen from config; the CLI resolves channels through the same helpers. A loaded implementation is checked against its Protocol.
 - Noop defaults exist for every optional seam. The agent runs with zero optional config.
-- `workspace/` is the agent's world. `state/` is runtime config. Telegram, Discord and `faff chat` can request approval for `ask` tools. Cron agent jobs and the heartbeat cannot; there shell_exec runs only single commands matching `tools.shell_preapproved`, or, at `always`, any command the blocklist allows.
+- `workspace/` is the agent's world. `state/` is runtime config.
 
 ## File Structure
 
-Top level: `bin/faff` (host-side CLI wrapper, used by the compose
-quickstart), `src/`, `contrib/`, `templates/`, `tests/`, `docs/`,
-`conftest.py`.
+Top level: `bin/faff` (host-side CLI wrapper, used by the compose quickstart), `src/`, `contrib/`, `templates/`, `tests/`, `docs/`, `conftest.py`.
 
-The trees below draw every file in `src/faffmonkey/` and `contrib/`
-except package `__init__.py` files and what is in `contrib/skills/` and
-`contrib/personas/`. Ask before adding a file they do not draw.
+The trees below draw every file in `src/faffmonkey/` and `contrib/` except package `__init__.py` files and what is in `contrib/skills/`. Ask before adding a file they do not draw.
 
 ```
 src/faffmonkey/
@@ -110,7 +102,6 @@ contrib/
 ├── transcriber_openai.py        ← OpenAI-compatible STT (stdlib-only)
 ├── synthesiser_openai.py        ← OpenAI-compatible TTS (stdlib-only)
 ├── skills/                      ← optional skills, installed via faff skill install
-├── personas/                    ← sample personas
 └── providers/
     └── openai-compatible/
         ├── ollama-local.json
@@ -125,76 +116,39 @@ Do not add subdirectories within `runtime/` or `seams/`.
 
 - Run the test suite on Python 3.14.
 - `dataclasses` for all data types, not dicts. No pydantic, no attrs.
-- `sqlite3` with the rollback journal (`journal_mode=DELETE`) for sessions and search indexes; WAL corrupts databases on macOS Docker bind mounts. Memory is Markdown; config and other state are JSON.
+- `sqlite3` for sessions and search indexes, with `journal_mode=DELETE`. Not WAL.
+- Memory is Markdown; config and other state are JSON.
 - `urllib.request` for HTTP. Not requests, not httpx, not aiohttp.
 - `subprocess` for shell execution: `Popen` for a process-group kill or an output cap, `run()` otherwise. Not os.system, not sh.
 - `zoneinfo.ZoneInfo` for timezone handling. Not pytz.
 - `json` for config. Not YAML.
 - `pathlib.Path` throughout. Not os.path.
 - f-strings for formatting. Not .format(), not %.
-- `logging` module, not print(), for anything the operator reads in a log. There is no JSON formatter and adding one is not planned.
-- No async in `src/faffmonkey/`: asyncio doubles complexity for zero benefit in a single-user agent. A channel built on an async library runs its event loop on its own thread.
+- `logging` module, not print(), for anything the operator reads in a log. No JSON log formatter.
+- No async in `src/faffmonkey/`. A channel built on an async library runs its event loop on its own thread.
 
 ## Testing
 
 - pytest only. No unittest.TestCase subclasses.
 - Tests are flat `tests/test_<module>.py` files, plus `tests/e2e/`.
-- `tests/` also holds the machinery the suite is built on, which pytest
-  does not collect because it is not named `test_*`: `fakes.py` and
-  `faux_provider.py` (the seam fakes), `e2e/scripted_provider.py`, and
-  `mutations.py` (the mutation harness, run directly rather than under
-  pytest). Test machinery belongs in `tests/`, not in a scratch directory.
-- A test must derive from something other than the code it tests: a defect
-  that actually happened, a Protocol or wire format, an invariant that
-  survives a rewrite, or adversarial input. A test written by reading the
-  implementation can only confirm it.
-- Before adding a test, name the requirement, the production route that
-  reaches it, the nearest existing test anywhere in `tests/`, and the
-  defect the new case catches that the suite does not. Different names,
-  fixtures or entry points are not different behaviour. Extend an
-  existing test when that is simpler. An integration test earns its place
-  beside a unit test only by checking wiring the unit test cannot.
-- Test reachable behaviour only. Trace it from a production entry point:
-  persisted data, config, provider output, model-written tool arguments.
-  Malformed external input, disk failures and interrupted work are
-  reachable; a state that earlier validation blocks is not. Test a
-  reusable function by its contract, not by one caller.
-- Prove the assertion runs. An assertion in a callback that never fires,
-  `all()` over an empty collection, or a loop with no iterations passes
-  without checking anything. Assert first that the expected requests,
-  messages or results exist; assert an expected empty outcome directly.
-- Every assertion catches a plausible defect that a stronger assertion in
-  the same test does not. A test that confirms its own mock's return
-  value, stdlib behaviour or a copy of the implementation's calculation
-  is deleted.
-- Each parameter case covers a distinct contract, boundary or failure
-  mode. Do not multiply a case by settings its path does not read. An
-  override test uses input whose result differs from the default: a
-  20-day-old file under a 7-day override, not a 40-day-old one that both
-  remove.
-- Check observable outcomes: saved files, messages, refusals, state.
-  Check an interaction only when the interaction is the requirement. A
-  harmless refactor must not break a test. No conditional setup or
-  assertions, no fixture framework, no second implementation of the
-  product inside a test.
+- `tests/` also holds the machinery the suite is built on, which pytest does not collect because it is not named `test_*`: `fakes.py` and `faux_provider.py` (the seam fakes), `e2e/scripted_provider.py`, and `mutations.py` (the mutation harness, run directly rather than under pytest). Test machinery belongs in `tests/`, not in a scratch directory.
+- A test must derive from something other than the code it tests: a defect that actually happened, a Protocol or wire format, an invariant that survives a rewrite, or adversarial input.
+- Before adding a test, name the requirement, the production route that reaches it, the nearest existing test anywhere in `tests/`, and the defect the new case catches that the suite does not. Different names, fixtures or entry points are not different behaviour. Extend an existing test when that is simpler. An integration test earns its place beside a unit test only by checking wiring the unit test cannot.
+- Test reachable behaviour only. Trace it from a production entry point: persisted data, config, provider output, model-written tool arguments. Malformed external input, disk failures and interrupted work are reachable; a state that earlier validation blocks is not. Test a reusable function by its contract, not by one caller.
+- Prove the assertion runs. An assertion in a callback that never fires, `all()` over an empty collection, or a loop with no iterations passes without checking anything. Assert first that the expected requests, messages or results exist; assert an expected empty outcome directly.
+- Every assertion catches a plausible defect that a stronger assertion in the same test does not. A test that confirms its own mock's return value, stdlib behaviour or a copy of the implementation's calculation is deleted.
+- Each parameter case covers a distinct contract, boundary or failure mode. Do not multiply a case by settings its path does not read. An override test uses input whose result differs from the default: a 20-day-old file under a 7-day override, not a 40-day-old one that both remove.
+- Check observable outcomes: saved files, messages, refusals, state. Check an interaction only when the interaction is the requirement. A harmless refactor must not break a test. No conditional setup or assertions, no fixture framework, no second implementation of the product inside a test.
 - Coverage, test count and line count are not targets.
-- A test docstring states the invariant, not the incident. "A timeout
-  mid-batch still answers every remaining call", not "P4-M3: the remaining
-  calls were left unanswered forever". The defect is the reason the test
-  exists; the invariant is what it checks.
-- A failing test is a question about which side is wrong. Do not edit
-  whichever of the two is cheaper to change until that question is answered.
+- A test docstring states the invariant, not the incident. "A timeout mid-batch still answers every remaining call", not "P4-M3: the remaining calls were left unanswered forever".
+- A failing test is a question about which side is wrong. Do not edit whichever of the two is cheaper to change until that question is answered.
 - Stand in for a seam with the fakes, not a mock. Patch other network calls with `unittest.mock.patch`.
 - Filesystem tests use real files under tmp_path. Never write to real workspace/state.
 - The root conftest.py puts src/ on sys.path. Do not add sys.path changes to test or source files, except a test importing a skill script, which adds that script's directory. `wiring.py` adds the data root for `extensions.`.
 
 ## Verification requirements
 
-After any code change, run the lint check and the test files the change
-can make fail. Find those test files by grepping `tests/` for the modules,
-functions and files the change touches. If the grep finds
-`tests/mutations.py`, run `tests/test_mutations_anchored.py` too. A test
-that cannot fail from the change proves nothing about it and is not run.
+After any code change, run the lint check and the test files the change can make fail. Find those test files by grepping `tests/` for the modules, functions and files the change touches. If the grep finds `tests/mutations.py`, run `tests/test_mutations_anchored.py` too. A test that cannot fail from the change proves nothing about it and is not run.
 ```bash
 .venv/bin/ruff check src contrib tests
 .venv/bin/pytest tests/test_<file>.py -v --tb=short
