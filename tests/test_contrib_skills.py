@@ -1008,77 +1008,156 @@ class TestDigestEngine:
 class TestSkillDataConfigLocations:
     """Single-consumer settings are read from their skill's data directory."""
 
-    def test_github_deps_reads_skills_data(self, tmp_path):
-        sd = tmp_path / "skills-data" / "github-deps"
-        sd.mkdir(parents=True)
-        (sd / "repos.json").write_text(json.dumps({
-            "repos": [{"owner": "x", "repo": "y", "label": "XY"}],
-        }))
-        result = _run(
-            "github-deps", "github_releases.py", ["--list"],
-            {"WORKSPACE": str(tmp_path)},
-        )
-        assert result.returncode == 0
-        assert "XY" in result.stdout
-        assert "x/y" in result.stdout
-
     @pytest.mark.parametrize("skill,script,reader,filename,empty", [
         ("calendar", "cal.py", "load_config", "calendars.json", []),
         ("digest-engine", "feed_fetch.py", "load_digests", "digests.json", []),
-        ("github-deps", "github_releases.py", "load_repos", "repos.json", []),
         ("reminders", "remind.py", "load_reminders", "reminders.json", {"reminders": []}),
         ("timezone", "tz.py", "load_aliases", "aliases.json", None),
     ])
     def test_missing_skill_data_uses_defaults(
         self, tmp_path, monkeypatch, capsys, skill, script, reader, filename, empty,
     ):
-        """Missing skill data uses each reader's default; digest-engine and github-deps name the file they expected."""
+        """Missing skill data uses each reader's default; digest-engine names the expected file."""
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
         monkeypatch.delenv("SKILL_DATA", raising=False)
         namespace = runpy.run_path(str(_CONTRIB_SKILLS / skill / "scripts" / script))
         if skill == "timezone":
             empty = namespace["DEFAULT_ALIASES"]
         assert namespace[reader]() == empty
-        if skill in ("digest-engine", "github-deps"):
+        if skill == "digest-engine":
             path = tmp_path / "skills-data" / skill / filename
             assert capsys.readouterr().err == f"Config not found: {path}\n"
 
 
 class TestGithubDeps:
-    @pytest.mark.parametrize("unreadable_date", ["not-a-date", ""])
-    def test_check_repo_release_records(self, monkeypatch, tmp_path, unreadable_date):
-        """Recent and undated releases retain complete, ordered records; old ones are excluded."""
+    def _config(self, monkeypatch, tmp_path, prereleases=False):
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
+        monkeypatch.delenv("SKILL_DATA", raising=False)
+        data = tmp_path / "skills-data" / "github-deps"
+        data.mkdir(parents=True, exist_ok=True)
+        (data / "repos.json").write_text(json.dumps({"repos": [
+            {"owner": "x", "repo": "widget", "label": "Widget", "prereleases": prereleases},
+            {"owner": "x", "repo": "other", "label": "Other"},
+        ]}))
+
+    def _release(self, tag, body="", prerelease=False, repo="widget"):
+        return {"tag_name": tag, "name": f"Release {tag}", "body": body,
+                "html_url": f"https://github.com/x/{repo}/releases/tag/{tag}",
+                "prerelease": prerelease, "draft": False, "published_at": "2020-01-01T00:00:00Z"}
+
+    def _command(self, capsys, replies, *argv):
+        def respond(request, **kwargs):
+            assert request.get_method() == "GET"
+            endpoints = {f"https://api.github.com/repos/x/{repo}/releases": body
+                         for repo, body in replies.items()}
+            body = endpoints[request.full_url]
+            if isinstance(body, Exception):
+                raise body
+            return BytesIO(json.dumps(body).encode())
+
         gh = _import_script("github-deps", "github_releases")
-        tag = "https://github.com/example/widget/releases/tag/v"
-        feed = '<feed xmlns="http://www.w3.org/2005/Atom">' + "".join(
-            f"<entry><title>Release v{version}</title><updated>{updated}</updated>"
-            f'<link href="{tag}{version}"/><author><name>{author}</name></author></entry>'
-            for version, updated, author in [
-                ("2.0.0", "2026-11-10T15:30:00Z", "Alice"), ("1.9.0", "2026-11-01T15:30:00Z", "Bob"),
-                ("2.1.0", "2026-11-09T15:30:00Z", "Dana"), ("2.0.1", unreadable_date, "Carol"),
-            ]
-        ) + "</feed>"
-        with (
-            patch.object(gh, "fetch_atom", return_value=feed.encode()) as fetch,
-            patch.object(gh, "datetime", wraps=datetime) as clock,
-        ):
-            clock.now.return_value = datetime(2026, 11, 11, 12, tzinfo=timezone.utc)
-            releases = gh.check_repo("example", "widget", "Widget", days=3)
+        with patch("urllib.request.urlopen", side_effect=respond):
+            gh.main(list(argv))
+        return capsys.readouterr().out
 
-        fetch.assert_called_once_with("https://github.com/example/widget/releases.atom")
+    def test_check_reports_each_release_until_told(self, monkeypatch, tmp_path, capsys):
+        """Check is silent until seeded, then reports only untold releases with bounded notes."""
+        self._config(monkeypatch, tmp_path)
+        old = self._release("v1.0.0", "already told notes")
+        replies = {"widget": [old], "other": [self._release("v8.0.0-rc1", "hidden", True, "other")]}
+        assert self._command(capsys, replies, "check") == ""
+        self._command(capsys, replies, "told")
+        prefix = "INTRO\n" + "a" * 1993 + "\n"
+        extra = "BREAKING API\nsecurity fix\nCVE-2026-1234\nmigration guide\ndeprecation notice\n"
+        extra = (extra + "security ").ljust(1000, "z")
+        notes = prefix + "ordinary tail omitted\n" + extra + "OVERFLOW\n"
+        newest = self._release("v2.0.0", notes)
+        preview = self._release("v3.0.0-rc1", "preview notes", True)
+        replies["widget"] = [preview, newest, self._release("v1.5.0"), old]
+        out = self._command(capsys, replies, "check")
+        assert out.count("Widget") == 1
+        assert all(text in out for text in ("v1.0.0", "v1.5.0", "v2.0.0", newest["html_url"], prefix, extra))
+        assert "no notes" in out.lower()
+        assert not any(text in out for text in ("Other", "hidden", "v8.0.0-rc1", "v3.0.0-rc1", "preview notes",
+                                               "already told notes", "ordinary tail omitted", "OVERFLOW"))
+        assert re.search(r"\b(major|minor|patch)\b", out.lower()) is None
+        repeated = self._command(capsys, replies, "check")
+        assert all(text in repeated for text in ("Widget", "v1.0.0", "v2.0.0", "v1.5.0", prefix, extra))
+        self._command(capsys, replies, "told")
+        assert self._command(capsys, replies, "check") == ""
+        self._config(monkeypatch, tmp_path, prereleases=True)
+        out = self._command(capsys, replies, "check")
+        assert all(text in out for text in ("Widget", "v2.0.0", "v3.0.0-rc1", "preview notes", preview["html_url"]))
+        assert prefix not in out
+        self._command(capsys, replies, "told")
+        assert self._command(capsys, replies, "check") == ""
+        replies["widget"] = [self._release("v5.0.0", "latest notes"), self._release("v4.0.0", "gap notes")]
+        out = self._command(capsys, replies, "check")
+        assert all(text in out for text in ("v3.0.0-rc1", "v5.0.0", "latest notes", "gap notes"))
+        self._command(capsys, replies, "told")
+        assert self._command(capsys, replies, "check") == ""
 
-        def record(version, change_type, date, author):
-            return {
-                "label": "Widget", "owner": "example", "repo": "widget",
-                "title": f"Release v{version}", "version": version, "change_type": change_type,
-                "date": date, "link": f"{tag}{version}", "author": author,
-            }
-        assert releases == [
-            record("2.0.0", "major", "2026-11-10", "Alice"),
-            record("2.1.0", "minor", "2026-11-09", "Dana"),
-            {**record("2.0.1", "patch", "unknown", "Carol"), "warning": "Could not parse date"},
-        ]
+    def test_show_and_list_do_not_acknowledge(self, monkeypatch, tmp_path, capsys):
+        """On-demand reads leave the scheduled report and its acknowledgement unchanged."""
+        self._config(monkeypatch, tmp_path, prereleases=True)
+        replies = {"widget": [self._release("v1.0.0", "first notes")], "other": []}
+        out = self._command(capsys, replies, "show", "Widget")
+        assert all(text in out for text in ("Widget", "v1.0.0", "first notes", replies["widget"][0]["html_url"]))
+        assert "v1.0.0" not in self._command(capsys, replies, "list")
+        assert self._command(capsys, replies, "check") == ""
+        self._command(capsys, replies, "told")
+        out = self._command(capsys, replies, "show", "Widget")
+        assert "v1.0.0" in out and re.search(r"nothing new|no new|up.to.date", out.lower())
+        out = self._command(capsys, replies, "list")
+        assert all(text in out for text in ("Widget", "x/widget", "Other", "x/other", "v1.0.0"))
+        assert re.search(r"\b(true|on|yes|enabled)\b", out.lower())
+        assert re.search(r"\b(false|off|no|disabled)\b", out.lower())
+        replies["widget"].insert(0, self._release("v2.0.0", "second notes"))
+        shown = self._command(capsys, replies, "show", "Widget")
+        expected = ("Widget", "v1.0.0", "v2.0.0", "second notes", replies["widget"][0]["html_url"])
+        assert all(text in shown for text in expected)
+        assert "first notes" not in shown and "Other" not in shown
+        out = self._command(capsys, replies, "check")
+        assert all(text in out for text in expected)
+        replies["unlisted"] = [self._release("v9.0.0", "ad hoc notes", repo="unlisted")]
+        out = self._command(capsys, replies, "show", "x/unlisted")
+        assert all(text in out for text in ("x/unlisted", "v9.0.0", "ad hoc notes", replies["unlisted"][0]["html_url"]))
+        repeated = self._command(capsys, replies, "show", "x/unlisted")
+        assert all(text in repeated for text in ("x/unlisted", "v9.0.0", "ad hoc notes"))
+        out = self._command(capsys, replies, "check")
+        assert all(text in out for text in expected)
+        assert "ad hoc notes" not in out and "x/unlisted" not in out
+
+    @pytest.mark.parametrize("failure,error", [
+        (HTTPError("https://api.github.com", 429, "Too Many Requests", {}, None), "429"),
+        (URLError("offline"), "offline"),
+        ({"message": "unexpected object"}, "list"),
+    ], ids=["rate-limit", "network", "non-list"])
+    def test_failed_repo_is_retried_after_told(self, monkeypatch, tmp_path, capsys, failure, error):
+        """A failed fetch preserves its baseline while successful repos advance independently."""
+        self._config(monkeypatch, tmp_path)
+        old = self._release("v1.0.0", "old notes")
+        other_old = self._release("v1.0.0", "old notes", repo="other")
+        replies = {"widget": [old], "other": [other_old]}
+        self._command(capsys, replies, "check")
+        self._command(capsys, replies, "told")
+        new = self._release("v2.0.0", "successful notes", repo="other")
+        replies.update(widget=failure, other=[new, other_old])
+        out = self._command(capsys, replies, "check")
+        assert "x/widget" in out and error in out.lower()
+        assert all(text in out for text in ("Other", "v1.0.0", "v2.0.0", "successful notes", new["html_url"]))
+        replies["other"] = [self._release("v3.0.0", "arrived after check", repo="other"), new, other_old]
+        self._command(capsys, replies, "told")
+        replies["other"] = [new, other_old]
+        out = self._command(capsys, replies, "check")
+        assert "x/widget" in out and error in out.lower()
+        assert "Other" not in out and "successful notes" not in out
+        replies["widget"] = [self._release("v4.0.0", "recovered notes"), old]
+        out = self._command(capsys, replies, "check")
+        assert all(text in out for text in ("Widget", "v1.0.0", "v4.0.0", "recovered notes"))
+        assert "Other" not in out
+        self._command(capsys, replies, "told")
+        assert self._command(capsys, replies, "check") == ""
 
 
 class TestOpenRouterImage:

@@ -64,7 +64,7 @@ Installing does not create cron jobs or change settings. It prints the skill's m
 | **timezone** | Multi-timezone conversion with DST handling | |
 | **unit-converter** | Offline unit conversion, including cooking measures | |
 | **digest-engine** | Multi-topic RSS/Atom digests with duplicate tracking across runs | |
-| **github-deps** | Watch GitHub repos for new releases via their Atom feeds | |
+| **github-deps** | Tell you once about new releases of GitHub repos you depend on, and which need your attention | |
 | **weekly-state-of-me** | Weekly self-reflection over memory and issues, with optional images | |
 | **dreaming** | Dreams in quiet hours from recent memory, written to `memory/dreams/`, with optional images | |
 | **selfie** | Images of the character edited from reference photos, for chat and dream images that show the character | An image skill set as `IMAGE_EDIT_CMD` in `state/commands.json` |

@@ -1,317 +1,213 @@
 #!/usr/bin/env python3
-"""
-GitHub release monitor via Atom feeds.
+"""Report GitHub release notes until explicitly acknowledged.
 
-Fetches and parses Atom XML from GitHub releases feeds using stdlib only.
-Handles namespace-prefixed Atom XML, classifies semver changes, filters
-by date range.
-
-Usage:
-  github_releases.py                     — check all repos from config, last 7 days
-  github_releases.py --days 14           — check all repos, last 14 days
-  github_releases.py --repo react        — check single repo by label
-  github_releases.py --owner facebook --repo react  — check by owner/repo
-  github_releases.py --list              — list configured repos
-  github_releases.py --json              — output as JSON
-
-Config: reads repos from skills-data/github-deps/repos.json.
+Usage: github_releases.py check | told | show <label|owner/repo> | list
+Config and state live in skills-data/github-deps/, overridden by SKILL_DATA.
 """
 
+import argparse
+import http.client
 import json
 import os
 import re
 import sys
-import urllib.error
+import tempfile
 import urllib.request
-import xml.etree.ElementTree as ET
-from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).absolute().parent
 SKILL_DIR = SCRIPT_DIR.parent
-
-WORKSPACE = os.environ.get("WORKSPACE", "")
-if not WORKSPACE:
-    WORKSPACE = str(SKILL_DIR.parent.parent)
+WORKSPACE = os.environ.get("WORKSPACE") or str(SKILL_DIR.parent.parent)
 SKILL_DATA = Path(os.environ.get(
     "SKILL_DATA", str(Path(WORKSPACE) / "skills-data" / "github-deps"),
 ))
-# Skill-specific config belongs in the skill's own data dir; config/ holds
-# core data that skills read, such as location.json.
 REPOS_FILE = SKILL_DATA / "repos.json"
-
+TOLD_FILE = SKILL_DATA / "told.json"
+CHECKED_FILE = SKILL_DATA / "checked.json"
 USER_AGENT = "faffmonkey"
 
 
-def load_repos():
-    if not REPOS_FILE.is_file():
-        print(f"Config not found: {REPOS_FILE}", file=sys.stderr)
-        return []
+@dataclass(frozen=True)
+class Repo:
+    owner: str
+    repo: str
+    label: str
+    prereleases: bool = False
+
+    @property
+    def key(self) -> str:
+        return f"{self.owner}/{self.repo}"
+
+
+@dataclass(frozen=True)
+class Release:
+    tag: str
+    name: str
+    body: str
+    url: str
+
+
+def _repo(owner: str, repo: str, label: str, prereleases: bool = False) -> Repo:
+    for part in (owner, repo):
+        if re.fullmatch(r"[A-Za-z0-9_.-]+", part) is None or part in (".", ".."):
+            raise ValueError(f"Invalid repository: {owner}/{repo}")
+    return Repo(owner, repo, label, prereleases)
+
+
+def load_repos() -> list[Repo]:
+    data = json.loads(REPOS_FILE.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("repos"), list):
+        raise ValueError(f"{REPOS_FILE} must contain a repos list")
+    repos = []
+    for record in data["repos"]:
+        if (not isinstance(record, dict)
+                or not all(isinstance(record.get(key), str) and record[key]
+                           for key in ("owner", "repo", "label"))
+                or not isinstance(record.get("prereleases", False), bool)):
+            raise ValueError(f"Invalid repository entry in {REPOS_FILE}")
+        repos.append(_repo(record["owner"], record["repo"], record["label"],
+                           record.get("prereleases", False)))
+    return repos
+
+
+def _load_state(path: Path) -> dict[str, str]:
     try:
-        with open(REPOS_FILE, encoding="utf-8") as f:
-            data = json.load(f)
-    except (json.JSONDecodeError, OSError) as e:
-        print(f"Cannot read {REPOS_FILE}: {e}", file=sys.stderr)
-        return []
-    if not isinstance(data, dict):
-        print(f"{REPOS_FILE} must contain a JSON object", file=sys.stderr)
-        return []
-    repos = data.get("repos", [])
-    return repos if isinstance(repos, list) else []
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if (not isinstance(data, dict)
+            or not all(isinstance(key, str) and isinstance(value, str) and value
+                       for key, value in data.items())):
+        raise ValueError(f"{path} must map repositories to release tags")
+    return data
 
 
-def fetch_atom(url):
-    """Fetch Atom XML from URL. Returns bytes or None."""
-    headers = {
-        "User-Agent": USER_AGENT,
-        "Accept": "application/atom+xml, application/xml, text/xml",
-    }
-    try:
-        req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            return resp.read()
-    except urllib.error.HTTPError as e:
-        print(f"  HTTP {e.code} fetching {url}", file=sys.stderr)
-        return None
-    except Exception as e:
-        print(f"  Error fetching {url}: {e}", file=sys.stderr)
-        return None
+def _save_state(path: Path, state: dict[str, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, delete=False,
+    ) as handle:
+        temporary = Path(handle.name)
+        try:
+            handle.write(json.dumps(state, indent=2) + "\n")
+            handle.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
-def parse_atom_entries(xml_bytes):
-    """
-    Parse Atom XML bytes into a list of release dicts.
-    Handles both namespaced and non-namespaced Atom feeds.
-    """
-    if xml_bytes is None:
-        return []
-
-    try:
-        root = ET.fromstring(xml_bytes)
-    except ET.ParseError as e:
-        print(f"  XML parse error: {e}", file=sys.stderr)
-        return []
-
-    # Detect namespace — GitHub feeds use the Atom namespace
-    tag = root.tag
-    ns = ""
-    if tag.startswith("{"):
-        ns = tag[1:tag.index("}")]
-
-    def find(element, name):
-        if ns:
-            child = element.find(f"{{{ns}}}{name}")
-        else:
-            child = element.find(name)
-        return child
-
-    def findall(element, name):
-        if ns:
-            return element.findall(f"{{{ns}}}{name}")
-        return element.findall(name)
-
-    entries = []
-    for entry_el in findall(root, "entry"):
-        title_el = find(entry_el, "title")
-        updated_el = find(entry_el, "updated")
-        link_el = find(entry_el, "link")
-        id_el = find(entry_el, "id")
-        author_el = find(entry_el, "author")
-        content_el = find(entry_el, "content")
-
-        title = title_el.text.strip() if title_el is not None and title_el.text else ""
-        updated = updated_el.text.strip() if updated_el is not None and updated_el.text else ""
-        link = link_el.get("href", "") if link_el is not None else ""
-        entry_id = id_el.text.strip() if id_el is not None and id_el.text else ""
-
-        author_name = ""
-        if author_el is not None:
-            name_el = find(author_el, "name")
-            if name_el is not None and name_el.text:
-                author_name = name_el.text.strip()
-
-        content = ""
-        if content_el is not None and content_el.text:
-            content = content_el.text.strip()
-
-        parsed_date = None
-        if updated:
-            try:
-                # GitHub format: 2026-03-20T15:30:00Z or 2026-03-20T15:30:00+00:00
-                cleaned = updated.replace("Z", "+00:00")
-                parsed_date = datetime.fromisoformat(cleaned)
-            except ValueError:
-                pass
-
-        entries.append({
-            "title": title,
-            "updated": updated,
-            "parsed_date": parsed_date,
-            "link": link,
-            "id": entry_id,
-            "author": author_name,
-            "content_preview": content[:200] if content else "",
-        })
-
-    return entries
+def _fetch_releases(repo: Repo) -> list[Release]:
+    request = urllib.request.Request(
+        f"https://api.github.com/repos/{repo.key}/releases",
+        headers={"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"},
+    )
+    with urllib.request.urlopen(request, timeout=20) as response:
+        data = json.load(response)
+    if not isinstance(data, list):
+        raise ValueError("Expected a JSON list of releases")
+    releases = []
+    for record in data:
+        if (not isinstance(record, dict)
+                or not isinstance(record.get("draft"), bool)
+                or not isinstance(record.get("prerelease"), bool)):
+            raise ValueError("Invalid release record")
+        if record["draft"] or (record["prerelease"] and not repo.prereleases):
+            continue
+        tag, name, body, url = (record.get(key) for key in
+                                ("tag_name", "name", "body", "html_url"))
+        if (not isinstance(tag, str) or not tag or not isinstance(url, str)
+                or (name is not None and not isinstance(name, str))
+                or (body is not None and not isinstance(body, str))):
+            raise ValueError("Invalid release record")
+        releases.append(Release(tag, name or tag, body or "", url))
+    return releases
 
 
-def classify_version(title):
-    """
-    Extract version from title and classify as major/minor/patch.
-    Returns (version_str, change_type) or (title, "unknown").
-    """
-    # Match common version patterns: v1.2.3, 1.2.3, v1.2.3-beta.1, etc.
-    match = re.search(r"v?(\d+)\.(\d+)\.(\d+)", title)
-    if not match:
-        # Try two-part version: v1.2
-        match2 = re.search(r"v?(\d+)\.(\d+)", title)
-        if match2:
-            return f"{match2.group(1)}.{match2.group(2)}", "minor"
-        return title, "unknown"
+def _notes(body: str) -> str:
+    if not body.strip():
+        return "No notes."
+    extra = "".join(
+        line for line in body[2000:].splitlines(keepends=True)
+        if re.search(r"breaking|security|cve|migration|deprecation", line, re.IGNORECASE)
+    )[:1000]
+    return body[:2000] + ("\n" + extra if extra else "")
 
-    major, minor, patch = match.group(1), match.group(2), match.group(3)
-    version = f"{major}.{minor}.{patch}"
 
-    # Classify based on which component changed (heuristic — we don't know
-    # the previous version, so we use zero-checks as proxy):
-    #   - x.0.0 → likely major
-    #   - x.y.0 → likely minor
-    #   - x.y.z → likely patch
-    if minor == "0" and patch == "0":
-        return version, "major"
-    elif patch == "0":
-        return version, "minor"
+def _report(repo: Repo, releases: list[Release], last: str | None, show: bool) -> None:
+    if last is None:
+        newer = releases[:1] if show else []
     else:
-        return version, "patch"
+        boundary = next((i for i, release in enumerate(releases) if release.tag == last),
+                        len(releases))
+        newer = releases[:boundary]
+    if newer:
+        print(f"{repo.label}: {last or 'never told'} -> {newer[0].tag}")
+        print(newer[0].url)
+        for release in newer:
+            print(f"\n{release.tag}: {release.name}")
+            print(_notes(release.body))
+        print()
+    elif show:
+        print(f"{repo.label}: nothing new. Last told: {last or 'never told'}.")
 
 
-def check_repo(owner, repo, label, days=7):
-    """
-    Check a single repo for releases in the last N days.
-    Returns list of release dicts (may be empty).
-    """
-    url = f"https://github.com/{owner}/{repo}/releases.atom"
-    xml_bytes = fetch_atom(url)
-    entries = parse_atom_entries(xml_bytes)
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for command in ("check", "told", "list"):
+        commands.add_parser(command)
+    commands.add_parser("show").add_argument("target", help="label or owner/repo")
+    args = parser.parse_args(argv)
 
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    try:
+        told = _load_state(TOLD_FILE)
+        if args.command == "told":
+            told.update(_load_state(CHECKED_FILE))
+            _save_state(TOLD_FILE, told)
+            return 0
 
-    results = []
-    for entry in entries:
-        if entry["parsed_date"] is not None and entry["parsed_date"] < cutoff:
-            continue
+        # An ad-hoc repository does not require a configured watch list.
+        configured = load_repos() if REPOS_FILE.exists() or args.command != "show" else []
+        repos = configured
+        if args.command == "list":
+            for repo in repos:
+                setting = "on" if repo.prereleases else "off"
+                print(f"{repo.label}: {repo.key}, prereleases: {setting}, "
+                      f"last told: {told.get(repo.key, 'never told')}")
+            return 0
+        if args.command == "show":
+            matches = [repo for repo in repos
+                       if args.target.lower() in (repo.label.lower(), repo.key.lower())]
+            if matches:
+                repos = matches[:1]
+            elif args.target.count("/") == 1:
+                owner, name = args.target.split("/")
+                repos = [_repo(owner, name, args.target)]
+            else:
+                raise ValueError(f"No configured repo matching: {args.target}")
 
-        version, change_type = classify_version(entry["title"])
-        release = {
-            "label": label,
-            "owner": owner,
-            "repo": repo,
-            "title": entry["title"],
-            "version": version,
-            "change_type": change_type,
-            "date": entry["updated"][:10] if entry["updated"] else "unknown",
-            "link": entry["link"],
-            "author": entry["author"],
-        }
-        if entry["parsed_date"] is None:
-            release["date"] = "unknown"
-            release["warning"] = "Could not parse date"
-        results.append(release)
-
-    return results
-
-
-def check_all(repos, days=7):
-    """Check all configured repos. Returns dict of label → releases."""
-    all_results = {}
-    for r in repos:
-        owner = r.get("owner", "")
-        repo = r.get("repo", "")
-        label = r.get("label", f"{owner}/{repo}")
-        if not owner or not repo:
-            continue
-
-        releases = check_repo(owner, repo, label, days=days)
-        if releases:
-            all_results[label] = releases
-
-    return all_results
-
-
-def format_results(results, quiet=False):
-    if not results:
-        print("No new releases in the configured timeframe.")
-        return
-
-    change_icons = {"major": "🔴", "minor": "🟡", "patch": "🟢", "unknown": "⚪"}
-
-    for label, releases in results.items():
-        for rel in releases:
-            icon = change_icons[rel["change_type"]]
-            print(f"{icon} {label}: {rel['title']} ({rel['change_type']}) — {rel['date']}")
-            if not quiet:
-                print(f"  {rel['link']}")
+        checked = {}
+        failed = False
+        for repo in repos:
+            try:
+                releases = _fetch_releases(repo)
+            except (OSError, ValueError, http.client.HTTPException) as error:
+                print(f"{repo.key}: {error}")
+                failed = True
+                continue
+            if releases:
+                checked[repo.key] = releases[0].tag
+            last = told.get(repo.key) if repo in configured else None
+            _report(repo, releases, last, args.command == "show")
+        if args.command == "check":
+            # Replace the snapshot so failed fetches cannot acknowledge stale observations.
+            _save_state(CHECKED_FILE, checked)
+        return int(failed)
+    except (OSError, ValueError) as error:
+        print(f"Error: {error}")
+        return 1
 
 
 if __name__ == "__main__":
-    import argparse
-
-    parser = argparse.ArgumentParser(description="GitHub release monitor")
-    parser.add_argument("--days", type=int, default=7, help="Look back N days (default: 7)")
-    parser.add_argument("--repo", type=str, help="Filter to a specific repo label")
-    parser.add_argument("--owner", type=str, help="GitHub owner (use with --repo for ad-hoc check)")
-    parser.add_argument("--list", action="store_true", help="List configured repos")
-    parser.add_argument("--json", action="store_true", help="Output as JSON")
-    parser.add_argument("--quiet", action="store_true", help="Compact output (no links)")
-
-    args = parser.parse_args()
-
-    repos = load_repos()
-
-    if args.list:
-        if not repos:
-            print("No repos configured.")
-        else:
-            print(f"Configured repos ({len(repos)}):")
-            for r in repos:
-                print(f"  {r.get('label', '?'):20s}  {r['owner']}/{r['repo']}")
-                print(f"    https://github.com/{r['owner']}/{r['repo']}/releases.atom")
-        sys.exit(0)
-
-    if args.owner and args.repo:
-        releases = check_repo(args.owner, args.repo, f"{args.owner}/{args.repo}", days=args.days)
-        if args.json:
-            print(json.dumps(releases, indent=2, default=str))
-        elif releases:
-            results = {f"{args.owner}/{args.repo}": releases}
-            format_results(results, quiet=args.quiet)
-        else:
-            print(f"No releases for {args.owner}/{args.repo} in the last {args.days} days.")
-        sys.exit(0)
-
-    if args.repo:
-        repos = [r for r in repos if r.get("label", "").lower() == args.repo.lower()
-                 or r.get("repo", "").lower() == args.repo.lower()]
-        if not repos:
-            print(f"No configured repo matching: {args.repo}")
-            sys.exit(1)
-
-    if not repos:
-        print("No repos to check. Add repos to skills-data/github-deps/repos.json.")
-        sys.exit(1)
-
-    print(f"Checking {len(repos)} repos for releases in the last {args.days} days...\n")
-    results = check_all(repos, days=args.days)
-
-    if args.json:
-        print(json.dumps(results, indent=2, default=str))
-    else:
-        format_results(results, quiet=args.quiet)
-
-        total = sum(len(v) for v in results.values())
-        silent = len(repos) - len(results)
-        if total > 0:
-            print(f"\n{total} release(s) across {len(results)} repo(s). {silent} repo(s) quiet.")
-        else:
-            print(f"\nAll {len(repos)} repos quiet.")
+    sys.exit(main())
