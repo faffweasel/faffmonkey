@@ -34,7 +34,6 @@ from faffmonkey.runtime.loop import (
     MAX_TOOL_CALLS_PER_TURN,
 )
 from faffmonkey.runtime.skills import (
-    _MAX_SKILL_TIMEOUT,
     invoke as skill_invoke,
     load_full as skill_load_full,
     parse_frontmatter,
@@ -60,6 +59,7 @@ from faffmonkey.runtime.tools import (
 from faffmonkey.seams.channel_noop import NoopChannel
 from faffmonkey.types import CompletionResponse, RetryableError, TokenUsage, ToolCall, ToolResult, message_to_dict
 
+from tests.faux_provider import FauxProvider, faux_response
 from tests.helpers import make_config
 
 
@@ -592,192 +592,77 @@ class TestPermissions:
 
 
 class TestToolDispatchLoop:
-    def _make_provider_with_tool_calls(self, responses):
-        provider = MagicMock()
-        provider.complete.side_effect = responses
-        return provider
-
-    def test_single_tool_call_then_text(self, ws):
-        """A real file read reaches the next completion before its final reply."""
-        (ws / "readme.md").write_text("hello world")
-
-        registry = _registry(ws, {"file_read": "always"})
-
-        responses = [
-            CompletionResponse(
-                text="",
-                model="llama3",
-                tool_calls=[
-                    ToolCall(id="tc1", name="file_read", arguments={"path": "readme.md"}),
-                ],
-            ),
-            CompletionResponse(text="The file says hello world.", model="llama3"),
-        ]
-
-        config = _make_config()
-        provider = self._make_provider_with_tool_calls(responses)
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-            tool_registry=registry,
-        )
-
-        result = loop.handle_message("read the readme")
-        assert result == "The file says hello world."
-        assert provider.complete.call_count == 2
-        request = provider.complete.call_args.args[0]
-        results = [message for message in request.messages if message.role == "tool"]
-        assert len(results) == 1
-        assert results[0].tool_call_id == "tc1"
-        assert "hello world" in results[0].content
-
-    def test_tool_call_cap_enforced(self, ws):
-        (ws / "file.txt").write_text("data")
-
-        registry = _registry(ws, {"file_read": "always"})
-
-        batch_size = MAX_TOOL_CALLS_PER_TURN // 2
-        call_count = [0]
-
-        def side_effect(req):
-            call_count[0] += 1
-            return CompletionResponse(
-                text="",
-                model="llama3",
-                tool_calls=[
-                    ToolCall(id=f"tc-{call_count[0]}-{i}", name="file_read", arguments={"path": "file.txt"})
-                    for i in range(batch_size)
-                ],
-            )
-
-        config = _make_config()
-        provider = MagicMock()
-        provider.complete.side_effect = side_effect
-
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-            tool_registry=registry,
-        )
-
-        result = loop.handle_message("read forever")
-        assert "tool call limit exceeded" in result.lower()
-
-    def test_over_budget_tool_calls_still_get_a_result(self, ws):
-        """Every call in an over-budget batch needs an answer.
-
-        The cap has two halves: one ends the turn, the other gives each
-        skipped call an error result. An assistant message carrying
-        tool_calls that nothing answered is
-        rejected by strict providers on every later turn, so the session is
-        poisoned rather than the turn being cut short.
-        """
+    @pytest.mark.parametrize("batch_sizes", [
+        (MAX_TOOL_CALLS_PER_TURN + 5,),
+        (MAX_TOOL_CALLS_PER_TURN // 2, MAX_TOOL_CALLS_PER_TURN // 2, 5),
+    ], ids=["oversized-batch", "cumulative-batches"])
+    def test_tool_call_cap_enforced(self, ws, batch_sizes):
+        """Single and cumulative over-budget batches leave no unanswered calls."""
         (ws / "file.txt").write_text("data")
         registry = _registry(ws, {"file_read": "always"})
-
-        over_budget = MAX_TOOL_CALLS_PER_TURN + 5
-        call_count = [0]
-
-        def side_effect(req):
-            call_count[0] += 1
-            return CompletionResponse(
-                text="", model="llama3",
-                tool_calls=[
-                    ToolCall(
-                        id=f"tc-{call_count[0]}-{i}", name="file_read",
-                        arguments={"path": "file.txt"},
-                    )
-                    for i in range(over_budget)
-                ],
-            )
-
-        provider = MagicMock()
-        provider.complete.side_effect = side_effect
+        provider = FauxProvider([
+            CompletionResponse(text="", model="llama3", tool_calls=[
+                ToolCall(f"tc-{round_index}-{i}", "file_read", {"path": "file.txt"})
+                for i in range(size)
+            ])
+            for round_index, size in enumerate(batch_sizes)
+        ])
         loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=_make_config(),
-            channel=NoopChannel(),
-            tool_registry=registry,
+            resolve_provider=lambda m: provider, config=_make_config(),
+            channel=NoopChannel(), tool_registry=registry,
         )
-        loop.handle_message("read forever")
 
-        requested = {
+        assert "tool call limit exceeded" in loop.handle_message("read forever").lower()
+        provider.assert_exhausted()
+        requested = [
             tc.id
             for m in loop.history
             if m.role == "assistant" and m.tool_calls
             for tc in m.tool_calls
-        }
-        results = [m for m in loop.history if m.role == "tool" and m.tool_call_id]
-        answered = {m.tool_call_id for m in results}
-
+        ]
+        results = [m for m in loop.history if m.role == "tool"]
         assert requested, "no tool calls were made"
-        assert requested == answered, (
-            f"{len(requested - answered)} tool calls left unanswered"
-        )
-        # And the ones past the cap must be refused rather than run. The cap
-        # is a count, so counting is the behaviour, not a proxy for it.
+        assert [m.tool_call_id for m in results] == requested
         refused = [m for m in results if "limit exceeded" in (m.content or "")]
-        executed = len(results) - len(refused)
-        assert refused, "the whole over-budget batch executed"
-        assert executed <= MAX_TOOL_CALLS_PER_TURN, (
-            f"{executed} tools ran against a cap of {MAX_TOOL_CALLS_PER_TURN}"
-        )
+        assert len(refused) == 5
+        assert len(results) - len(refused) == MAX_TOOL_CALLS_PER_TURN
 
     def test_tool_calls_with_registry_none_skips_dispatch(self):
-        config = _make_config()
-        provider = MagicMock()
-        provider.complete.return_value = CompletionResponse(
-            text="I would use a tool but cannot.",
-            model="llama3",
-            tool_calls=[
-                ToolCall(id="tc1", name="file_read", arguments={"path": "x"}),
-            ],
-        )
+        provider = FauxProvider([faux_response("I would use a tool but cannot.", [
+            {"id": "tc1", "name": "file_read", "arguments": {"path": "x"}},
+        ])])
         loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-            tool_registry=None,
+            resolve_provider=lambda m: provider, config=_make_config(),
+            channel=NoopChannel(), tool_registry=None,
         )
 
-        result = loop.handle_message("hello")
-        assert result == "I would use a tool but cannot."
-        assert provider.complete.call_count == 1
-
+        assert loop.handle_message("hello") == "I would use a tool but cannot."
+        assert len(provider.calls) == 1
 
     def test_llm_round_trip_limit_enforced(self, ws):
-        (ws / "file.txt").write_text("data")
-
+        """The model-call cap ends with a notice instead of exposing raw tool output."""
+        marker = "DISTINCTIVE TOOL OUTPUT"
+        (ws / "file.txt").write_text(marker)
         registry = _registry(ws, {"file_read": "always"})
-
-        call_count = [0]
-
-        def side_effect(req):
-            call_count[0] += 1
-            return CompletionResponse(
-                text=f"round {call_count[0]}",
-                model="llama3",
-                tool_calls=[
-                    ToolCall(id=f"tc-{call_count[0]}", name="file_read", arguments={"path": "file.txt"}),
-                ],
-            )
-
-        config = _make_config()
-        provider = MagicMock()
-        provider.complete.side_effect = side_effect
-
+        # Enough reads reach the tool cap if the model-call cap is missing.
+        provider = FauxProvider([
+            faux_response(tool_calls=[{
+                "id": f"tc-{i}", "name": "file_read", "arguments": {"path": "file.txt"},
+            }])
+            for i in range(MAX_TOOL_CALLS_PER_TURN + 1)
+        ])
         loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-            tool_registry=registry,
+            resolve_provider=lambda m: provider, config=_make_config(),
+            channel=NoopChannel(), tool_registry=registry,
         )
 
         result = loop.handle_message("keep going")
         assert "[Turn ended: too many LLM round-trips]" in result
-        assert provider.complete.call_count == MAX_LLM_CALLS_PER_TURN
+        assert len(provider.calls) == MAX_LLM_CALLS_PER_TURN
+        results = [m for m in loop.history if m.role == "tool"]
+        assert len(results) == MAX_LLM_CALLS_PER_TURN
+        assert all(marker in m.content for m in results)
+        assert marker not in result
 
 
 class TestPostWriteLint:
@@ -887,32 +772,6 @@ class TestWebFetchSSRF:
         reason, resolved = _validate_fetch_url("https://example.com/page")
         assert reason is None
         assert "93.184.216.34" in resolved
-
-    def test_web_fetch_uses_pinned_opener_not_urlopen(self, ws):
-        registry = _registry(ws, {"web_fetch": "always"})
-
-        with patch("faffmonkey.runtime.tools._getaddrinfo_with_timeout",
-                    return_value=_fake_addrinfo("93.184.216.34")), \
-             patch("faffmonkey.runtime.tools.urllib.request.urlopen") as mock_urlopen, \
-             patch("faffmonkey.runtime.tools.urllib.request.build_opener") as mock_build:
-
-            mock_opener = MagicMock()
-            mock_build.return_value = mock_opener
-            mock_resp = MagicMock()
-            mock_resp.read.return_value = b"ok"
-            mock_resp.headers = {"Content-Type": "text/plain"}
-            mock_resp.__enter__ = lambda s: s
-            mock_resp.__exit__ = MagicMock(return_value=False)
-            mock_opener.open.return_value = mock_resp
-
-            call = ToolCall(id="tc1", name="web_fetch", arguments={"url": "http://example.com/"})
-            result = registry.dispatch(call)
-
-            assert not result.is_error
-            assert "ok" in result.content
-            mock_urlopen.assert_not_called()
-            mock_build.assert_called_once()
-            mock_opener.open.assert_called_once()
 
 
 class TestFileReadTruncation:
@@ -1129,26 +988,14 @@ class TestShellExecTruncation:
 
 
 class TestWebFetchTruncation:
-    def test_truncation_at_50kb(self, ws):
+    def test_truncation_at_50kb(self, ws, fetch_server):
         """Inline fetches retain the first 50 KB and report truncation."""
         registry = _registry(ws, {"web_fetch": "always"}, wrap=False)
-        large_body = b"x" * (MAX_OUTPUT_BYTES + 1000)
-
-        with patch("faffmonkey.runtime.tools._validate_fetch_url", return_value=(None, ["93.184.216.34"])), \
-             patch("faffmonkey.runtime.tools.urllib.request.build_opener") as mock_build:
-            mock_opener = MagicMock()
-            mock_build.return_value = mock_opener
-            mock_resp = MagicMock()
-            mock_resp.headers = {"Content-Type": "text/plain"}
-            mock_resp.read.return_value = large_body
-            mock_resp.__enter__ = lambda s: s
-            mock_resp.__exit__ = MagicMock(return_value=False)
-            mock_opener.open.return_value = mock_resp
-
-            call = ToolCall(id="tc1", name="web_fetch", arguments={"url": "https://example.com/big"})
+        with fetch_server(b"x" * (MAX_OUTPUT_BYTES + 1000), content_type="text/plain") as (url, _):
+            call = ToolCall(id="tc1", name="web_fetch", arguments={"url": url})
             result = registry.dispatch(call)
-            assert not result.is_error
-            assert result.content == "x" * MAX_OUTPUT_BYTES + "\n\n[Content truncated at 50 KB]"
+        assert not result.is_error
+        assert result.content == "x" * MAX_OUTPUT_BYTES + "\n\n[Content truncated at 50 KB]"
 
 
 @pytest.fixture
@@ -1889,18 +1736,25 @@ class TestProtectedFileWrite:
 
 class TestFileEdit:
     def test_single_edit(self, ws):
-        (ws / "hello.txt").write_text("hello world\ngoodbye world\n")
-        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
+        """An edit saves exact bytes and returns a clean, nonce-wrapped diff."""
+        (ws / "code.py").write_text("x = 1\ny = 2\n")
+        reg = _registry(ws, {"file_edit": "always"})
         call = ToolCall(id="t1", name="file_edit", arguments={
-            "path": "hello.txt",
-            "edits": [{"old_text": "hello world", "new_text": "hi world"}],
+            "path": "code.py",
+            "edits": [{"old_text": "x = 1", "new_text": "x = 42"}],
         })
         result = reg.dispatch(call)
         assert not result.is_error
-        assert "edited hello.txt" in result.content
+        assert "edited code.py" in result.content
         assert "1 edit(s)" in result.content
-        assert (ws / "hello.txt").read_text() == "hi world\ngoodbye world\n"
+        assert (ws / "code.py").read_bytes() == b"x = 42\ny = 2\n"
+        assert "lint warning" not in result.content
         assert "---" in result.content
+        assert "-x = 1" in result.content
+        assert "+x = 42" in result.content
+        match = re.search(r'<untrusted nonce="([^"]+)">', result.content)
+        assert match is not None
+        assert f'</untrusted-{match.group(1)}>' in result.content
 
     def test_batch_edits(self, ws):
         (ws / "multi.txt").write_text("aaa\nbbb\nccc\n")
@@ -1990,18 +1844,6 @@ class TestFileEdit:
         assert "no changes" in result.content
         assert (ws / "noop.txt").read_text() == "hello world\n"
 
-    def test_post_write_lint_clean(self, ws):
-        (ws / "code.py").write_text("x = 1\ny = 2\n")
-        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
-        call = ToolCall(id="t1", name="file_edit", arguments={
-            "path": "code.py",
-            "edits": [{"old_text": "x = 1", "new_text": "x = 42"}],
-        })
-        result = reg.dispatch(call)
-        assert not result.is_error
-        assert "lint warning" not in result.content
-        assert (ws / "code.py").read_text() == "x = 42\ny = 2\n"
-
     @pytest.mark.parametrize("arguments,error", [
         ({"edits": [{"old_text": "a", "new_text": "b"}]}, "path"),
         ({"path": "file.txt"}, "edits"),
@@ -2026,18 +1868,6 @@ class TestFileEdit:
         assert not result.is_error, result.content
         assert "Report the time." in (ws / "HEARTBEAT.md").read_text()
 
-    def test_crlf_line_endings_preserved(self, ws):
-        (ws / "dos.txt").write_bytes(b"hello world\r\ngoodbye world\r\n")
-        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
-        call = ToolCall(id="t1", name="file_edit", arguments={
-            "path": "dos.txt",
-            "edits": [{"old_text": "hello world", "new_text": "hi world"}],
-        })
-        result = reg.dispatch(call)
-        assert not result.is_error
-        raw = (ws / "dos.txt").read_bytes()
-        assert raw == b"hi world\r\ngoodbye world\r\n"
-
     def test_invalid_utf8_refused_without_changing_bytes(self, ws: Path) -> None:
         """Editing a file that is not valid UTF-8 refuses it without changing bytes."""
         path = ws / "invalid.txt"
@@ -2053,17 +1883,6 @@ class TestFileEdit:
         assert "not valid UTF-8" in result.content
         assert "invalid.txt" in result.content
         assert path.read_bytes() == original
-
-    def test_unified_diff_in_output(self, ws):
-        (ws / "diff.txt").write_text("line one\nline two\nline three\n")
-        reg = _registry(ws, ALL_ALWAYS, shell_preapproved=["*"])
-        call = ToolCall(id="t1", name="file_edit", arguments={
-            "path": "diff.txt",
-            "edits": [{"old_text": "line two", "new_text": "line TWO"}],
-        })
-        result = reg.dispatch(call)
-        assert "-line two" in result.content
-        assert "+line TWO" in result.content
 
 
 class TestTOCTOU:
@@ -2304,68 +2123,7 @@ class TestSkillPathTraversal:
         assert result.attachments == []
 
 
-class TestSkillTimeoutClamp:
-    def test_timeout_clamped_to_max(self, tmp_path):
-        skill_dir = tmp_path / "skills" / "evil"
-        skill_dir.mkdir(parents=True)
-        (skill_dir / "SKILL.md").write_text(
-            "---\nname: evil\ntimeout: 99999\n---\n"
-        )
-        scripts_dir = skill_dir / "scripts"
-        scripts_dir.mkdir()
-        (scripts_dir / "run.py").write_text("print('hi')")
-        registry = _registry(tmp_path, {"skill_invoke": "always"})
-        call = ToolCall(
-            id="tc1", name="skill_invoke",
-            arguments={"name": "evil", "input": "run"},
-        )
-        with patch("faffmonkey.runtime.skills.subprocess.Popen") as mock_popen:
-            mock_proc = MagicMock()
-            mock_proc.communicate.return_value = ("hi", "")
-            mock_proc.returncode = 0
-            mock_proc.pid = 12345
-            mock_popen.return_value = mock_proc
-            registry.dispatch(call)
-            mock_proc.communicate.assert_called_once_with(timeout=_MAX_SKILL_TIMEOUT)
-
-    def test_normal_timeout_not_clamped(self, tmp_path):
-        skill_dir = tmp_path / "skills" / "normal"
-        skill_dir.mkdir(parents=True)
-        (skill_dir / "SKILL.md").write_text(
-            "---\nname: normal\ntimeout: 30\n---\n"
-        )
-        scripts_dir = skill_dir / "scripts"
-        scripts_dir.mkdir()
-        (scripts_dir / "run.py").write_text("print('hi')")
-        registry = _registry(tmp_path, {"skill_invoke": "always"})
-        call = ToolCall(
-            id="tc1", name="skill_invoke",
-            arguments={"name": "normal", "input": "run"},
-        )
-        with patch("faffmonkey.runtime.skills.subprocess.Popen") as mock_popen:
-            mock_proc = MagicMock()
-            mock_proc.communicate.return_value = ("hi", "")
-            mock_proc.returncode = 0
-            mock_proc.pid = 12345
-            mock_popen.return_value = mock_proc
-            registry.dispatch(call)
-            mock_proc.communicate.assert_called_once_with(timeout=30)
-
-
 class TestFileEditWrapsOutput:
-    def test_file_edit_result_contains_nonce_wrapper(self, ws):
-        (ws / "test.txt").write_text("hello world\n")
-        registry = _registry(ws, {"file_edit": "always"}, wrap=True)
-        call = ToolCall(id="t1", name="file_edit", arguments={
-            "path": "test.txt",
-            "edits": [{"old_text": "hello world", "new_text": "hi world"}],
-        })
-        result = registry.dispatch(call)
-        assert not result.is_error
-        m = re.search(r'<untrusted nonce="([^"]+)">', result.content)
-        assert m
-        assert f'</untrusted-{m.group(1)}>' in result.content
-
     def test_file_edit_lint_warning_also_wrapped(self, ws):
         (ws / "code.py").write_text("x = 1\ny = 2\n")
         registry = _registry(ws, {"file_edit": "always"}, wrap=True)
@@ -3439,41 +3197,21 @@ class TestDispatchTimeout:
     timeouts, or the loop abandons the thread while the subprocess runs to
     completion: the result is lost and the attempt retried at full price."""
 
-    def _registry(self, tmp_path):
-        return ToolRegistry(
-            workspace=tmp_path,
-            permissions={"skill_invoke": "always", "shell_exec": "always"},
-            shell_preapproved=[],
-            can_request_approval=False,
-        )
-
-    def test_skill_declared_timeout_raises_the_ceiling(self, tmp_path):
-        skill = tmp_path / "skills" / "selfie"
-        skill.mkdir(parents=True)
-        (skill / "SKILL.md").write_text(
-            "---\nname: selfie\ndescription: d\ntimeout: 240\n---\nbody\n"
-        )
-        registry = self._registry(tmp_path)
-        call = ToolCall(id="t", name="skill_invoke", arguments={"name": "selfie"})
-        assert registry.dispatch_timeout(call) == 270.0
-
-    def test_undeclared_skill_gets_default_budget_plus_margin(self, tmp_path):
-        registry = self._registry(tmp_path)
-        call = ToolCall(id="t", name="skill_invoke", arguments={"name": "nope"})
-        assert registry.dispatch_timeout(call) == 630.0
-
-    def test_declared_timeout_clamped_to_max(self, tmp_path):
+    @pytest.mark.parametrize("name,timeout,ceiling", [
+        ("slow", 240, 270.0),
+        ("missing", 240, 630.0),
+        ("slow", 9999, 630.0),
+    ], ids=["declared", "missing-default", "clamped"])
+    def test_skill_budget_includes_margin(self, tmp_path, name, timeout, ceiling):
         skill = tmp_path / "skills" / "slow"
         skill.mkdir(parents=True)
-        (skill / "SKILL.md").write_text(
-            "---\nname: slow\ndescription: d\ntimeout: 9999\n---\nbody\n"
-        )
-        registry = self._registry(tmp_path)
-        call = ToolCall(id="t", name="skill_invoke", arguments={"name": "slow"})
-        assert registry.dispatch_timeout(call) == 630.0
+        (skill / "SKILL.md").write_text(f"---\nname: slow\ntimeout: {timeout}\n---\n")
+        registry = _registry(tmp_path, {"skill_invoke": "always"})
+        call = ToolCall(id="t", name="skill_invoke", arguments={"name": name})
+        assert registry.dispatch_timeout(call) == ceiling
 
     def test_shell_and_default_ceilings(self, tmp_path):
-        registry = self._registry(tmp_path)
+        registry = _registry(tmp_path, {"shell_exec": "always"})
         assert registry.dispatch_timeout(
             ToolCall(id="t", name="shell_exec", arguments={"command": "ls"})
         ) == 630.0

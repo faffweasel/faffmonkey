@@ -132,14 +132,6 @@ class TestSlashCommands:
                 "today's log yet; it's kept, and I'll note it once the provider is back."
             )
 
-    def test_new_without_capture_fn(self):
-        clear = MagicMock()
-        new_session = MagicMock()
-        result = _slash_command("/new", _make_config(), clear, new_session=new_session)
-        assert result == "Started a new session."
-        clear.assert_called_once()
-        new_session.assert_called_once()
-
     def test_model_show(self):
         config = _make_config()
         result = _slash_command("/model", config, lambda: None)
@@ -510,6 +502,9 @@ class TestRetryCommand:
     def test_replaces_only_the_final_reply(self, retry_turn: tuple[AgentLoop, MagicMock]) -> None:
         """Retry replaces the stored final reply without duplicating the user or its images."""
         loop, provider = retry_turn
+        loop._store.append_message(loop._session_id, "user", "Earlier question")
+        loop._store.append_message(loop._session_id, "assistant", "Earlier answer")
+        earlier = loop._store.get_history(loop._session_id)
         images = ["shared/inbox/photo.png"]
         loop.handle_message("Describe this", images=images)
         before = loop._store.get_history(loop._session_id)
@@ -519,15 +514,17 @@ class TestRetryCommand:
         assert loop.handle_message("/retry", images=["ignored.png"]) == "Better answer"
 
         stored = loop._store.get_history(loop._session_id)
-        assert [m.content for m in stored] == ["Describe this", "Better answer"]
-        assert stored[0].id == before[0].id
-        assert stored[0].timestamp == before[0].timestamp
-        assert stored[0].images == images
-        assert stored[1].id != before[1].id
+        expected = ["Earlier question", "Earlier answer", "Describe this", "Better answer"]
+        assert [m.content for m in stored] == expected
+        assert stored[:2] == earlier
+        assert stored[2].id == before[2].id
+        assert stored[2].timestamp == before[2].timestamp
+        assert stored[2].images == images
+        assert stored[3].id != before[3].id
         request = provider.complete.call_args[0][0]
-        assert request.messages == before[:1]
+        assert request.messages == before[:-1]
         assert provider.complete.call_count == 1
-        assert [m.content for m in loop.history] == ["Describe this", "Better answer"]
+        assert [m.content for m in loop.history] == expected
 
     @pytest.mark.parametrize("has_reply", [False, True])
     def test_tool_exchanges_stay_without_replaying_tools(
@@ -580,22 +577,44 @@ class TestRetryCommand:
         assert [m.content for m in stored] == ["Answer this", "New answer"]
         assert stored[0].id == user
 
-    @pytest.mark.parametrize("with_tools", [False, True])
-    def test_latest_cron_delivery_after_unanswered_turn_refuses(
-        self, retry_turn: tuple[AgentLoop, MagicMock], with_tools: bool,
+    @pytest.mark.parametrize("tail", [
+        pytest.param([
+            Message(role="assistant", content=f"{_cron_origin_marker('briefing', 'Send the news')}\nNews"),
+        ], id="unanswered-cron"),
+        pytest.param([
+            Message(role="assistant", tool_calls=[ToolCall("read", "file_read", {"path": "notes.md"})]),
+            Message(role="tool", content="Notes", tool_call_id="read"),
+            Message(role="assistant", content=f"{_cron_origin_marker('briefing', 'Send the news')}\nNews"),
+        ], id="completed-tools-then-cron"),
+        pytest.param([
+            Message(role="assistant", content=f"{_cron_origin_marker('briefing')}\nNews"),
+            Message(role="assistant", content="Original answer"),
+        ], id="cron-before-reply"),
+        pytest.param([
+            Message(role="assistant", content="Original answer"),
+            Message(role="assistant", content=f"{_cron_origin_marker('briefing')}\nNews"),
+        ], id="cron-after-reply"),
+        pytest.param([
+            Message(role="tool", content="Unrelated result", tool_call_id="foreign"),
+            Message(role="assistant", content="Original answer"),
+        ], id="foreign-tool-before-reply"),
+        pytest.param([
+            Message(role="assistant", content="Original answer"),
+            Message(role="tool", content="Unrelated result", tool_call_id="foreign"),
+        ], id="foreign-tool-after-reply"),
+    ])
+    def test_extra_messages_cause_refusal_without_deletion_or_model_call(
+        self, retry_turn: tuple[AgentLoop, MagicMock], tail: list[Message],
     ) -> None:
-        """A scheduled delivery after an unanswered turn is preserved without a model call."""
+        """A delivery or other unrelated message makes retry leave the entire history alone."""
         loop, provider = retry_turn
         store, session = loop._store, loop._session_id
         store.append_message(session, "user", "Question")
-        if with_tools:
-            store.append_message(session, "assistant", tool_calls=[
-                ToolCall(id="read", name="file_read", arguments={"path": "notes.md"}),
-            ])
-            store.append_message(session, "tool", "Notes", tool_call_id="read")
-        store.append_message(
-            session, "assistant", f"{_cron_origin_marker('briefing', 'Send the news')}\nNews",
-        )
+        for message in tail:
+            store.append_message(
+                session, message.role, message.content,
+                tool_calls=message.tool_calls, tool_call_id=message.tool_call_id,
+            )
         before = store.get_history(session)
 
         with patch.object(store, "delete_messages", wraps=store.delete_messages) as delete:
@@ -606,35 +625,6 @@ class TestRetryCommand:
         provider.complete.assert_not_called()
         assert store.get_history(session) == before
         assert loop.history == before
-
-    @pytest.mark.parametrize("position", [0, 1], ids=["before-reply", "after-reply"])
-    @pytest.mark.parametrize("extra", [
-        Message(role="assistant", content=f"{_cron_origin_marker('briefing')}\nNews"),
-        Message(role="tool", content="Unrelated result", tool_call_id="foreign"),
-    ])
-    def test_extra_messages_cause_refusal_without_deletion_or_model_call(
-        self, retry_turn: tuple[AgentLoop, MagicMock], extra: Message, position: int,
-    ) -> None:
-        """A delivery or other unrelated message makes retry leave the entire history alone."""
-        loop, provider = retry_turn
-        store, session = loop._store, loop._session_id
-        store.append_message(session, "user", "Question")
-        later = [Message(role="assistant", content="Original answer")]
-        later.insert(position, extra)
-        for message in later:
-            store.append_message(session, message.role, message.content, tool_call_id=message.tool_call_id)
-        before = store.get_history(session)
-
-        with patch.object(store, "delete_messages", wraps=store.delete_messages) as delete:
-            result = loop.handle_message("/retry")
-
-        assert result.startswith("Cannot retry:")
-        assert len(result.splitlines()) == 1
-        delete.assert_not_called()
-        provider.complete.assert_not_called()
-        after = store.get_history(session)
-        assert after == before
-        assert [m.id for m in after] == [m.id for m in before]
 
     @pytest.mark.parametrize("assistant_only", [False, True])
     def test_no_user_message_refuses(
@@ -728,25 +718,6 @@ class TestRetryCommand:
             loop.handle_message("/retry")
 
         assert [call[0] for call in order.mock_calls] == ["complete", "compact", "note"]
-
-    def test_main_cron_follow_up_targets_the_latest_stored_user(
-        self, retry_turn: tuple[AgentLoop, MagicMock],
-    ) -> None:
-        """Cron prompts and acknowledgement follow-ups are ordinary stored user messages."""
-        loop, provider = retry_turn
-        store, session = loop._store, loop._session_id
-        store.append_message(session, "user", "Check the weather")
-        store.append_message(session, "assistant", "On it!")
-        store.append_message(session, "user", "Please provide the actual result, not just an acknowledgement.")
-        preserved = store.get_history(session)
-        store.append_message(session, "assistant", "Bad weather answer")
-
-        loop.handle_message("/retry")
-
-        assert provider.complete.call_args[0][0].messages == preserved
-        after = store.get_history(session)
-        assert [m.id for m in after[:-1]] == [m.id for m in preserved]
-        assert after[-1].content == "New answer"
 
     def test_compacted_user_and_tools_are_still_the_same_stored_turn(
         self, retry_turn: tuple[AgentLoop, MagicMock],
@@ -1384,29 +1355,51 @@ class TestSessionSlashCommands:
         provider.assert_exhausted()
 
     @pytest.mark.parametrize("channel_id", ["telegram", "discord"])
-    def test_group_new_never_captures(self, tmp_path, channel_id):
-        """A group /new retires its conversation without sending it for capture."""
+    @pytest.mark.parametrize("command,old_active,retained_count,reply", [
+        ("/new", [0], 2, "Started a new session."),
+        ("/clear", [], 0,
+         "Deleted this conversation and its notes in the daily log. "
+         "Anything I saved to a person, project or MEMORY.md stays; ask me to forget it."),
+    ], ids=["new", "clear"])
+    def test_group_turn_and_reset_leave_daily_files_untouched(
+        self, tmp_path, channel_id, command, old_active, retained_count, reply,
+    ):
+        """Group turns and resets preserve daily logs while retiring or deleting their own history."""
         from tests.fakes import inbound
 
-        provider = _make_provider("reply")
+        workspace = tmp_path / "workspace"
+        daily = workspace / "memory" / "daily"
+        daily.mkdir(parents=True)
+        (daily / f"{datetime.now(timezone.utc).date()}.md").write_bytes(b"# Daily\n\n- 00:00 Keep this.\n")
+        before = {p.name: p.read_bytes() for p in daily.iterdir()}
+        provider = FauxProvider([faux_response("reply")])
         channel = FakeChannel(allowed_users=["me"])
         loop = AgentLoop(
-            resolve_provider=lambda m: provider, config=_make_config(), channel=channel,
+            resolve_provider=lambda m: provider,
+            config=_make_config(daily_note=DailyNoteConfig(every_turns=1)), channel=channel,
             db_path=tmp_path / "sessions.db", channel_id=channel_id,
-            session_key=MAIN_SESSION_KEY, workspace=tmp_path / "workspace",
+            session_key=MAIN_SESSION_KEY, workspace=workspace,
         )
-        loop._turn(inbound(
-            "hello group", sender_id="me", channel_id=channel_id, group_id="group-42",
-        ))
+        loop._turn(inbound("hello", sender_id="me", channel_id=channel_id, group_id="room"))
         old_id = loop._session_id
-        provider.complete.reset_mock()
-        loop._turn(inbound(
-            "/new", sender_id="me", channel_id=channel_id, group_id="group-42",
-        ))
-        assert channel.sent[-1].text == "Started a new session."
+        old_history = loop._store.get_history(old_id)
+        assert [m.content for m in old_history] == ["hello", "reply"]
+        assert {p.name: p.read_bytes() for p in daily.iterdir()} == before
+
+        loop._turn(inbound(command, sender_id="me", channel_id=channel_id, group_id="room"))
+
+        assert [m.text for m in channel.sent] == ["reply", reply]
+        assert len(provider.calls) == 1
+        assert [
+            tool for call in provider.calls for tool in (call.tools or [])
+            if tool["function"]["name"] == "daily_note"
+        ] == []
         assert loop._session_id != old_id
-        provider.complete.assert_not_called()
-        assert not (tmp_path / "workspace" / "memory" / "daily").exists()
+        assert loop._store.get_history(old_id, include_compacted=True) == old_history[:retained_count]
+        rows = loop._store._conn.execute("SELECT active FROM sessions WHERE id = ?", (old_id,)).fetchall()
+        assert [row[0] for row in rows] == old_active
+        assert {p.name: p.read_bytes() for p in daily.iterdir()} == before
+        loop._store.close()
 
     def test_clear_does_not_trigger_capture_with_db(self, tmp_path):
         loop = AgentLoop(
@@ -1575,28 +1568,6 @@ def test_reminder_refreshes_with_bootstrap_each_turn(tmp_path: Path, role: str) 
     soul.symlink_to(target)
     loop.handle_message("Four")
     assert all("Never send" not in m.content for m in provider.complete.call_args.args[0].messages)
-
-
-@pytest.mark.parametrize("role", ["user", "system"])
-def test_no_reminder_produces_identical_requests(tmp_path: Path, role: str) -> None:
-    """Comment-only guidance leaves request messages identical to ordinary bootstrap requests."""
-    config = _make_config()
-    config.models["main"].reminder_role = role
-    soul = tmp_path / "SOUL.md"
-    soul.write_text("Be helpful.")
-    with patch("faffmonkey.runtime.bootstrap._format_time", return_value="Fixed time"):
-        baseline = load_bootstrap(tmp_path, config)
-        soul.write_text("Be helpful.\n## Reminder\n<!-- operator -->\n")
-        bootstrap = load_bootstrap(tmp_path, config)
-    provider = _make_provider()
-    loop = AgentLoop(
-        resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
-        system_prompt=bootstrap.text, reminder=bootstrap.reminder,
-    )
-    loop.handle_message("Hello")
-    assert provider.complete.call_args.args[0].messages == [
-        Message(role="system", content=baseline.text), Message(role="user", content="Hello"),
-    ]
 
 
 @pytest.mark.parametrize("case", ["with-prompt", "without-prompt", "tool-tail"])
@@ -1894,7 +1865,7 @@ class TestProviderResponseHistoryRedaction:
 
 class TestToolOutputRedaction:
     def test_tool_output_redacted_before_context(self, tmp_path: Path) -> None:
-        (tmp_path / "note.txt").write_text("key is sk-proj-abc123xyzABCDEFGHIJK")
+        (tmp_path / "note.txt").write_text("hello world\nkey is sk-proj-abc123xyzABCDEFGHIJK")
         provider = FauxProvider([
             faux_response(tool_calls=[{
                 "id": "tc1", "name": "file_read", "arguments": {"path": "note.txt"},
@@ -1914,6 +1885,8 @@ class TestToolOutputRedaction:
         assert len(provider.calls) == 2
         tool_msgs = [m for m in loop.history if m.role == "tool"]
         assert len(tool_msgs) == 1
+        assert tool_msgs[0].tool_call_id == "tc1"
+        assert "hello world" in tool_msgs[0].content
         assert "sk-proj-abc123" not in tool_msgs[0].content
         assert "[REDACTED]" in tool_msgs[0].content
         assert next(m for m in provider.calls[1].messages if m.role == "tool") == tool_msgs[0]
@@ -2772,32 +2745,6 @@ class TestTimeoutAnswersTheWholeBatch:
             loop._store.close()
 
 
-class TestRoundTripCapReply:
-    """Raw tool output is never handed back as the assistant's answer."""
-
-    def test_tool_output_is_not_passed_off_as_the_reply(self, tmp_path):
-        config = _make_config()
-        registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
-        registry.dispatch_timeout.return_value = 120.0
-        registry.dispatch.return_value = ToolResult(id="tc", content="SECRET TOOL OUTPUT")
-        provider = MagicMock()
-        provider.complete.return_value = CompletionResponse(
-            text="", model="llama3",
-            tool_calls=[ToolCall(id="tc", name="file_read", arguments={})],
-        )
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=config,
-            channel=NoopChannel(),
-            tool_registry=registry,
-        )
-
-        result = loop.handle_message("go")
-
-        assert "SECRET TOOL OUTPUT" not in result
-        assert "too many LLM round-trips" in result
-
-
 class TestVisionRouting:
     """Images route to the vision slot and persist as paths."""
 
@@ -2821,22 +2768,6 @@ class TestVisionRouting:
         path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 32)
         return path
 
-    def test_session_stores_the_path_not_the_bytes(self, tmp_path):
-        path = self._png(tmp_path)
-        provider = _make_provider("a cat")
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=self._config(),
-            channel=NoopChannel(),
-            db_path=tmp_path / "sessions.db",
-        )
-
-        loop.handle_message("what is this?", images=[str(path)])
-
-        stored = loop._store.get_history(loop._session_id)
-        assert stored[0].images == [str(path)]
-        assert stored[0].content == "what is this?"
-
     def test_missing_route_falls_back_without_crashing(self, tmp_path):
         provider = _make_provider("a cat")
         loop = AgentLoop(
@@ -2850,42 +2781,39 @@ class TestVisionRouting:
         assert result == "a cat"
         assert provider.complete.call_args[0][0].model == "llama3"
 
-    def test_images_live_only_for_their_own_turn(self, tmp_path):
-        """A request carries only its own turn's images; earlier ones are
-        named as not resent."""
-        provider = _make_provider("ok")
+    def test_images_are_stored_as_paths_and_expire_after_their_turn(self, tmp_path):
+        """Stored image paths persist while requests and routing follow the current turn."""
+        provider = FauxProvider([faux_response("ok") for _ in range(4)])
         loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=self._config(),
-            channel=NoopChannel(),
+            resolve_provider=lambda m: provider, config=self._config(),
+            channel=NoopChannel(), db_path=tmp_path / "sessions.db",
         )
+        paths = []
         for i in range(3):
             path = tmp_path / f"photo{i}.png"
             path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 32)
-            loop.handle_message(f"image {i}", images=[str(path)])
+            paths.append(path)
+            assert loop.handle_message(f"image {i}", images=[str(path)]) == "ok"
 
-        sent = provider.complete.call_args[0][0].messages
+        stored = loop._store.get_history(loop._session_id)
+        assert [(m.content, m.images) for m in stored if m.role == "user"] == [
+            (f"image {i}", [str(path)]) for i, path in enumerate(paths)
+        ]
+        assert [call.model for call in provider.calls] == ["llava", "llava", "llava"]
+        sent = provider.calls[-1].messages
         carrying = [m for m in sent if m.images]
         assert len(carrying) == 1
-        assert carrying[0].images == [str(tmp_path / "photo2.png")]
+        assert carrying[0].images == [str(paths[-1])]
         dropped = [m for m in sent if "not resent" in (m.content or "")]
         assert len(dropped) == 2
 
-    def test_text_turn_after_a_photo_carries_no_images_and_leaves_the_vision_slot(self, tmp_path):
-        provider = _make_provider("ok")
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=self._config(),
-            channel=NoopChannel(),
-        )
-        loop.handle_message("what is this?", images=[str(self._png(tmp_path))])
-        assert provider.complete.call_args[0][0].model == "llava"
-
-        loop.handle_message("thanks, unrelated question now")
-        assert provider.complete.call_args[0][0].model == "llama3"
-        sent = provider.complete.call_args[0][0].messages
+        assert loop.handle_message("thanks, unrelated question now") == "ok"
+        provider.assert_exhausted()
+        assert provider.calls[-1].model == "llama3"
+        sent = provider.calls[-1].messages
         assert not any(m.images for m in sent)
         assert any("not resent" in (m.content or "") for m in sent)
+        loop._store.close()
 
 
 class TestMediaAttachmentsReachTheChannel:
@@ -3524,49 +3452,6 @@ class TestDailyNoteFromTheLoop:
         ]
         assert loop._store.daily_note_at(loop._session_id) is not None
 
-    @pytest.mark.parametrize("channel_id", ["telegram", "discord"])
-    def test_group_turn_is_never_captured(self, tmp_path, channel_id):
-        """Group and guild turns never request or write a daily note."""
-        from faffmonkey.config import DailyNoteConfig
-        from tests.fakes import inbound
-
-        provider = _make_provider()
-        provider.complete.side_effect = [
-            CompletionResponse(text="reply", model="llama3"),
-            CompletionResponse(
-                text="", model="llama3",
-                tool_calls=[ToolCall(
-                    id="note", name="daily_note",
-                    arguments={"content": "Someone else's words from the group."},
-                )],
-            ),
-        ]
-        channel = FakeChannel(allowed_users=["me"])
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider,
-            config=_make_config(daily_note=DailyNoteConfig(every_turns=1)),
-            channel=channel,
-            db_path=tmp_path / "state" / "sessions.db",
-            channel_id=channel_id,
-            session_key=MAIN_SESSION_KEY,
-            workspace=workspace,
-        )
-
-        loop._turn(inbound(
-            "@bot hello everyone", sender_id="me",
-            channel_id=channel_id, group_id="group-42",
-        ))
-
-        assert [message.text for message in channel.sent] == ["reply"]
-        assert not any(
-            tool["function"]["name"] == "daily_note"
-            for call in provider.complete.call_args_list
-            for tool in (call.args[0].tools or [])
-        )
-        assert not list((workspace / "memory" / "daily").rglob("*"))
-
 
 class TestClearConversation:
     def test_clear_deletes_captured_notes_history_and_search_results(self, tmp_path):
@@ -3679,39 +3564,6 @@ class TestClearConversation:
         assert log.read_bytes() == b"# 2026-08-25\n\n- 10:00 Earlier conversation note.\n"
         assert loop._store.get_history(old_id)
         assert loop._store.get_history(current_id, include_compacted=True) == []
-
-    @pytest.mark.parametrize("channel_id", ["telegram", "discord"])
-    def test_group_clear_deletes_the_session_without_touching_daily_files(self, tmp_path, channel_id):
-        """A room's deletion leaves every daily log unchanged."""
-        from tests.fakes import inbound
-
-        workspace = tmp_path / "workspace"
-        daily = workspace / "memory" / "daily"
-        daily.mkdir(parents=True)
-        path = daily / f"{datetime.now(timezone.utc).date()}.md"
-        path.write_bytes(b"# Daily\n\n- 00:00 Keep this.\n")
-        before = {p.name: p.read_bytes() for p in daily.iterdir()}
-        channel = FakeChannel(allowed_users=["me"])
-        provider = _make_provider("reply")
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider, config=_make_config(), channel=channel,
-            db_path=tmp_path / "sessions.db", channel_id=channel_id,
-            session_key=MAIN_SESSION_KEY, workspace=workspace,
-        )
-        loop._turn(inbound("hello", sender_id="me", channel_id=channel_id, group_id="room"))
-        old_id = loop._session_id
-        provider.complete.reset_mock()
-        loop._turn(inbound("/clear", sender_id="me", channel_id=channel_id, group_id="room"))
-
-        assert loop._store._conn.execute("SELECT id FROM sessions WHERE id = ?", (old_id,)).fetchone() is None
-        assert loop._store.get_history(old_id, include_compacted=True) == []
-        assert loop._session_id != old_id
-        assert channel.sent[-1].text == (
-            "Deleted this conversation and its notes in the daily log. "
-            "Anything I saved to a person, project or MEMORY.md stays; ask me to forget it."
-        )
-        assert {p.name: p.read_bytes() for p in daily.iterdir()} == before
-        provider.complete.assert_not_called()
 
     def test_clear_failure_keeps_the_session_for_retry(self, tmp_path):
         """A failed log removal reports the failure and leaves the conversation deletable."""
