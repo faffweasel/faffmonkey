@@ -555,7 +555,10 @@ TOOL_SCHEMAS: list[dict] = [
         "function": {
             "name": "skill_invoke",
             "description": (
-                "Run a command from a skill's SKILL.md. This is the only way "
+                "Run a command from a skill's SKILL.md. Call skill_invoke with "
+                "only the skill's name to load its SKILL.md before running any "
+                "of its commands, unless that SKILL.md is already in this "
+                "conversation. This is the only way "
                 "to run a skill's scripts; never run them through shell_exec. "
                 "Example: name=\"carry-over\", "
                 "input=\"done 1 3\". When an argument "
