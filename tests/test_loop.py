@@ -3646,7 +3646,7 @@ def _assert_answered_calls(messages: list[Message]) -> None:
 class TestConversationApprovals:
     @pytest.mark.parametrize("channel_id", ["telegram", "discord", "cli"])
     def test_request_ends_turn_and_answers_the_entire_batch(self, tmp_path, channel_id):
-        """Requesting approval stops the turn and leaves no orphaned tool calls."""
+        """Approval prompts stay out of history and leave no orphaned tool calls."""
         command = "printf '" + "full command " * 300 + "'"
         calls = [
             ToolCall(id="ask", name="shell_exec", arguments={"command": command}),
@@ -3666,7 +3666,7 @@ class TestConversationApprovals:
         assert "shell_exec" in [s["function"]["name"] for s in request.tools]
         assert "shell_exec: ask" in request.messages[0].content
         history = loop._store.get_history(loop._session_id)
-        assert history[-1].content == reply
+        assert not any(m.role == "assistant" and m.content == reply for m in history)
         results = [m for m in history if m.role == "tool"]
         assert [(m.tool_call_id, m.content) for m in results] == [
             ("ask", "Approval requested. The result arrives in a later message. Do not retry this call or ask again."),
@@ -3773,7 +3773,8 @@ class TestConversationApprovals:
         requesting_provider = _make_provider()
         requesting_provider.complete.return_value = CompletionResponse(model="llama3", text="", tool_calls=[call])
         requester = _approval_loop(tmp_path, requesting_provider)
-        requester.handle_message("run")
+        reply = requester.handle_message("run")
+        assert reply == "Approval needed: echo approved. Reply /approve or /decline."
         original_store = requester._store
         if restart:
             original_store.close()
@@ -3797,8 +3798,12 @@ class TestConversationApprovals:
         assert history[-2].content == "approved output"
         assert answerer._store.get_approval(answerer._session_id) is None
         _assert_answered_calls(history)
-        for recorded in answering_provider.complete.call_args_list:
-            _assert_answered_calls(recorded.args[0].messages)
+        messages = answering_provider.complete.call_args.args[0].messages
+        _assert_answered_calls(messages)
+        assert (call.id, "Approval requested. The result arrives in a later message. Do not retry this call or ask again.") in [
+            (m.tool_call_id, m.content) for m in messages if m.role == "tool"
+        ]
+        assert not any(m.content == reply for m in messages)
 
     @pytest.mark.parametrize("change", ["modified", "created", "created-bare", "deleted", "glob-created", "redirect-created"])
     def test_changed_file_prevents_execution(self, tmp_path, change):

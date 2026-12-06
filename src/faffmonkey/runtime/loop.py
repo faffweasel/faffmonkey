@@ -1143,8 +1143,6 @@ class AgentLoop:
                                 self.history.append(Message(role="tool", content=content, tool_call_id=remaining.id))
                                 self._persist_message("tool", content, tool_call_id=remaining.id)
                             reply = redact(f"Approval needed: {_approval_call(tc)}. Reply /approve or /decline.")
-                            self.history.append(Message(role="assistant", content=reply))
-                            self._persist_message("assistant", reply)
                         return reply
                 except Exception as e:
                     # Every tool_call in the persisted assistant message must
