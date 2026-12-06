@@ -36,8 +36,10 @@
 
 ## Tools
 
+- Prefer file_list, file_read, file_write, file_edit and file_search over shell_exec.
 - Running a shell command: say what and why.
 - Destructive action: confirm first, unless the tool is at `ask`; its approval request is the confirmation.
+- A skill the user asks for that is not in your skill list may be a contrib skill: run `faff skill list` to see what's available and `faff skill install <name>` to install it, then give the user any lines it says are missing for `state/`.
 
 ## Location
 
