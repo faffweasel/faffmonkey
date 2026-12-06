@@ -64,7 +64,7 @@ src/faffmonkey/
 ├── wiring.py          ← single point: reads config, exports live seam instances
 ├── runtime/
 │   ├── loop.py        ← main agent loop, tool dispatch
-│   ├── session.py     ← SQLite session store (WAL mode)
+│   ├── session.py     ← SQLite session store (rollback journal)
 │   ├── bootstrap.py   ← system prompt assembly from workspace files
 │   ├── tokens.py      ← token counting heuristic and budget checking
 │   ├── tools.py       ← tool registry, permissions, approval flow
@@ -125,7 +125,7 @@ Do not add subdirectories within `runtime/` or `seams/`.
 
 - Run the test suite on Python 3.14.
 - `dataclasses` for all data types, not dicts. No pydantic, no attrs.
-- `sqlite3` with WAL mode for sessions and search indexes. Memory is Markdown; config and other state are JSON.
+- `sqlite3` with the rollback journal (`journal_mode=DELETE`) for sessions and search indexes; WAL corrupts databases on macOS Docker bind mounts. Memory is Markdown; config and other state are JSON.
 - `urllib.request` for HTTP. Not requests, not httpx, not aiohttp.
 - `subprocess` for shell execution: `Popen` for a process-group kill or an output cap, `run()` otherwise. Not os.system, not sh.
 - `zoneinfo.ZoneInfo` for timezone handling. Not pytz.

@@ -174,11 +174,11 @@ MUTATIONS: list[Mutation] = [
         why="A late tick or brief restart drops an owed fire from an earlier minute.",
     ),
     Mutation(
-        name="wal-mode-off",
+        name="wal-mode-on",
         path="src/faffmonkey/runtime/session.py",
-        old='self._conn.execute("PRAGMA journal_mode=WAL")',
-        new='self._conn.execute("PRAGMA journal_mode=DELETE")',
-        why="Scheduler and loop threads contend on writes.",
+        old='self._conn.execute("PRAGMA journal_mode=DELETE")',
+        new='self._conn.execute("PRAGMA journal_mode=WAL")',
+        why="The session database is corrupted on macOS Docker Desktop and OrbStack bind mounts.",
     ),
     Mutation(
         name="protected-tail-ignored",

@@ -454,8 +454,8 @@ a rule, its status becomes `fixed`, `accepted` or `rule` with the date.
 `memory.retain_days` applies at the end of a successful run. Retired sessions and their messages older than
 that are deleted, as are older compacted messages in any session; uncompacted
 messages in a live session stay whatever their age. Deleted rows are
-overwritten (SQLite `secure_delete`), though an old page can remain in
-`sessions.db` until the next checkpoint. Memory backup directories older
+overwritten in `sessions.db` when deletion is committed (SQLite
+`secure_delete`). Memory backup directories older
 than the cutoff are removed, except the current fire's. Nothing is
 deleted after a failure, so unsettled messages are never lost.
 

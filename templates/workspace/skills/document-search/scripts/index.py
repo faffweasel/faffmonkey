@@ -55,7 +55,7 @@ def _load_limits() -> tuple[float, float, float]:
 def init_db(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path))
-    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA journal_mode=DELETE")
     if conn.execute("PRAGMA user_version").fetchone()[0] < 2:
         # Read failures and workspace-relative paths require a fresh index.
         conn.execute("DROP TABLE IF EXISTS chunks_fts")

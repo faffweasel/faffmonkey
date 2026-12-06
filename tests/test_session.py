@@ -67,14 +67,14 @@ class TestDeleteMessages:
         assert store.get_history(session.id) == before
 
 
-class TestWALMode:
-    def test_wal_mode_enabled(self, db_path):
+class TestRollbackJournalMode:
+    def test_delete_journal_mode_enabled(self, db_path):
         store = SessionStore(db_path)
         conn = sqlite3.connect(str(db_path))
         mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
         conn.close()
         store.close()
-        assert mode == "wal"
+        assert mode == "delete"
 
 class TestSchemaVersioning:
     def test_existing_database_preserves_history_and_session_lifecycle(
@@ -705,8 +705,8 @@ def test_retention_uses_retirement_time_and_only_expires_compacted_messages(stor
 
 
 @pytest.mark.parametrize("operation", ["retention", "clear"])
-def test_deleted_message_bytes_are_erased_after_checkpoint(tmp_path, operation):
-    """Deleted content is overwritten in the live database once WAL pages are checkpointed."""
+def test_deleted_message_bytes_are_erased_after_commit(tmp_path, operation):
+    """Deleted content is overwritten in the live database once deletion is committed."""
     path = tmp_path / "sessions.db"
     store = SessionStore(path)
     try:
@@ -716,13 +716,11 @@ def test_deleted_message_bytes_are_erased_after_checkpoint(tmp_path, operation):
             session.id, "user", distinctive, timestamp="2026-09-27T04:00:00+00:00",
         )
         store.mark_compacted(session.id, [message])
-        store._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         assert distinctive.encode() in path.read_bytes()
         if operation == "retention":
             assert store.delete_expired("2026-10-20T04:00:00+00:00") == (0, 1)
         else:
             store.delete_session(session.id)
-        store._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         assert distinctive.encode() not in path.read_bytes()
         assert store._conn.execute("PRAGMA secure_delete").fetchone()[0] == 1
     finally:

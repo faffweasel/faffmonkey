@@ -15,7 +15,6 @@ def _init_db(db_path: Path) -> sqlite3.Connection:
     store = SessionStore(db_path)
     store.close()
     conn = sqlite3.connect(str(db_path))
-    conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
 

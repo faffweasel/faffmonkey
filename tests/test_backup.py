@@ -40,19 +40,19 @@ class TestBackup:
 
         db_path = state_dir / "sessions.db"
         conn = sqlite3.connect(str(db_path))
-        conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("CREATE TABLE test_data (id INTEGER, value TEXT)")
         conn.execute("INSERT INTO test_data VALUES (1, 'hello')")
         conn.commit()
+        conn.execute("UPDATE test_data SET value = 'pending' WHERE id = 1")
 
         try:
+            assert (state_dir / "sessions.db-journal").is_file()
             assert run_backup(tmp_path) == 0
 
             tarballs = list((tmp_path / "backups").glob("*.tar.gz"))
             assert len(tarballs) == 1
             with tarfile.open(tarballs[0], "r:gz") as tar:
-                assert "state/sessions.db-wal" not in tar.getnames()
-                assert "state/sessions.db-shm" not in tar.getnames()
+                assert "state/sessions.db-journal" not in tar.getnames()
                 tar.extractall(tmp_path / "extract", filter="data")
 
             restored = sqlite3.connect(tmp_path / "extract" / "state" / "sessions.db")

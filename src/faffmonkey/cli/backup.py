@@ -68,9 +68,10 @@ def snapshot_data(root: Path, backups_dir: Path, prefix: str = "") -> Path:
 
     # state/backups is skipped: it holds rollover's memory backups, which
     # snapshots leave out. The root backups/ directory is outside the
-    # snapshotted paths. sessions.db and its -wal and -shm files are
-    # skipped because the safe copy above supersedes them.
-    skip_names = {"backups", "sessions.db", "sessions.db-wal", "sessions.db-shm"}
+    # snapshotted paths. sessions.db is superseded by the safe copy above;
+    # its rollback journal is skipped so restore cannot roll its pages
+    # into the snapshot and corrupt it.
+    skip_names = {"backups", "sessions.db", "sessions.db-journal"}
     for item in sorted(state_dir.iterdir()):
         if item.is_symlink():
             print(f"  skipped symlink: {item.relative_to(root)}")
