@@ -24,7 +24,7 @@ skill-name/
   assets/           <- optional: templates, data files used in output
 ```
 
-Companion data directory (indexes, caches, queues): `workspace/skills-data/<name>/`
+Companion data directory (the user's settings, indexes, caches, queues): `workspace/skills-data/<name>/`. What the user chose to track goes there, not in a script.
 
 ### Frontmatter
 
