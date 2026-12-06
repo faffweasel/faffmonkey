@@ -1,14 +1,17 @@
-"""Sensor entry point: what a session "none" cron job runs.
+"""Weather sensor for session "none" cron jobs.
 
-Appends the current conditions and the short-range precipitation outlook
-to workspace/readings/weather.jsonl, and drops a heartbeat trigger when
-precipitation becomes likely within the lookahead. The trigger fires on
-the dry-to-wet transition and re-arms once the outlook is dry again, so
-a showery day warns once per shower, not once per run.
+Appends current conditions and rain or snow, thunderstorm, wind,
+heat, and cold and ice outlooks to workspace/readings/weather.jsonl.
+Open-Meteo decides alerts, with OpenWeatherMap disagreement notes when keyed,
+or a reason when not cross-checked. If Open-Meteo is unavailable or incomplete,
+OpenWeatherMap supplies current conditions and three-hour hazard outlooks.
+Each hazard alerts once per onset across sources, naming its first local
+hour or slot period and peak.
+State in skills-data/weather/watch.json is written before separate triggers.
+If neither source supplies usable data, nothing is saved.
 
-Config in skills-data/weather/config.json (all optional):
-
-    {"rain_lookahead_hours": 3, "rain_probability": 0.5}
+skills-data/weather/config.json supplies the shared hazard thresholds and
+lookahead_hours (default 3), including both ends from the current hour.
 """
 from __future__ import annotations
 
@@ -20,9 +23,19 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import weather
+from hazards import (
+    _HazardPeriod,
+    _HazardThresholds,
+    _combine_conditions,
+    _forecast_slots,
+    _hazard_outlooks,
+    _hazards,
+    _load_thresholds,
+    _local,
+    _meteo_conditions,
+)
 
 READINGS_KEEP_DAYS = 7
-FORECAST_STEP_SECONDS = 3 * 3600
 
 
 def _workspace() -> Path:
@@ -74,90 +87,135 @@ def write_trigger(workspace: Path, name: str, trigger: dict) -> None:
     (tray / f"{name}.json").write_text(json.dumps(trigger, indent=2) + "\n")
 
 
-def rain_outlook(forecast: dict, now_ts: float, lookahead_hours: int, threshold: float) -> tuple[bool, str, str]:
-    """Whether precipitation is likely, a phrase saying so, and its type.
+def _meteo_periods(
+    hourly: dict, start: datetime, thresholds: _HazardThresholds,
+) -> list[_HazardPeriod]:
+    horizon = start + timedelta(hours=thresholds.lookahead_hours)
+    hours = []
+    for index, stamp in enumerate(hourly["time"]):
+        local = datetime.fromisoformat(stamp)
+        if start <= local <= horizon:
+            hours.append((local, _meteo_conditions(hourly, index), hourly["weather_code"][index]))
+    hours.sort(key=lambda hour: hour[0])
+    expected = {start + timedelta(hours=offset) for offset in range(thresholds.lookahead_hours + 1)}
+    if not hours or {hour[0] for hour in hours} != expected:
+        raise ValueError("incomplete hourly weather within the lookahead")
 
-    Forecast slots are three-hourly, so the slot that started before now
-    still counts: it is the one describing the next hour or two.
-    """
-    offset = forecast.get("city", {}).get("timezone", 0)
-    horizon = now_ts + lookahead_hours * 3600
-    best: tuple[float, int, str, str] | None = None
-    for entry in forecast.get("list", []):
-        dt = int(entry.get("dt", 0))
-        if dt < now_ts - FORECAST_STEP_SECONDS or dt > horizon:
-            continue
-        pop = float(entry.get("pop") or 0)
-        if best is None or pop > best[0]:
-            conditions = (entry.get("weather") or [{}])[0]
-            precipitation = "snow" if conditions.get("main") == "Snow" else "rain"
-            best = (pop, dt, conditions.get("description", ""), precipitation)
-    if best is None:
-        return False, "no forecast slots within the lookahead", "rain"
-    pop, dt, description, precipitation = best
-    when = weather._local(dt, offset).strftime("%H:%M")
-    phrase = f"{int(pop * 100)}% chance of {precipitation} around {when}"
-    if description:
-        phrase += f" ({description})"
-    return pop >= threshold, phrase, precipitation
+    return [_HazardPeriod(
+        f"{local:%H:%M}", conditions, code in (71, 73, 75, 77, 85, 86),
+    ) for local, conditions, code in hours]
+
+
+def _owm_periods(
+    lat: float, lon: float, now: datetime, thresholds: _HazardThresholds,
+) -> list[_HazardPeriod]:
+    forecast = weather._fetch("/data/2.5/forecast", {"lat": lat, "lon": lon, "units": "metric"})
+    start = _local(now.timestamp(), forecast["city"]["timezone"]).replace(
+        minute=0, second=0, microsecond=0, tzinfo=None,
+    )
+    hours = {start + timedelta(hours=offset) for offset in range(thresholds.lookahead_hours + 1)}
+    slots = [slot for slot in _forecast_slots(forecast) if any(
+        slot.end - timedelta(hours=3) < hour <= slot.end for hour in hours
+    )]
+    if not slots:
+        raise ValueError("no OpenWeatherMap slots within the lookahead")
+    if any("pop" not in slot.entry or "gust" not in slot.entry.get("wind", {}) for slot in slots):
+        raise ValueError("missing OpenWeatherMap precipitation probability or gusts")
+    return [_HazardPeriod(
+        f"{slot.end - timedelta(hours=3):%H:%M} to {slot.end:%H:%M}",
+        slot.conditions, 600 <= float(slot.entry["weather"][0]["id"]) <= 622,
+    ) for slot in slots]
 
 
 def main() -> int:
     now = datetime.now(ZoneInfo(os.environ.get("TZ", "UTC")))
     workspace = _workspace()
     skill_data = _skill_data()
-    config = _load_json(skill_data / "config.json")
-    lookahead = int(config.get("rain_lookahead_hours", 3))
-    probability = float(config.get("rain_probability", 0.5))
+    thresholds = _load_thresholds(workspace)
 
     lat, lon, label = weather.resolve_target(None)
-    current = weather.get_current(lat, lon)
-    forecast = weather.get_forecast(lat, lon)
-
-    main_block = current.get("main", {})
-    conditions = (current.get("weather") or [{}])[0].get("description", "unknown")
-    wind = current.get("wind", {})
-    wet, outlook, precipitation = rain_outlook(forecast, now.timestamp(), lookahead, probability)
-    place, observed = weather.observation(current)
+    try:
+        forecast = weather.get_open_meteo(lat, lon, "sensor")
+        local_now = now.astimezone(ZoneInfo(forecast["timezone"]))
+        start = local_now.replace(minute=0, second=0, microsecond=0, tzinfo=None)
+        outlooks = _hazard_outlooks(_meteo_periods(forecast["hourly"], start, thresholds), thresholds)
+        current = {field: float(forecast["current"][field]) for field in weather._CURRENT_FIELDS}
+        conditions = weather._WMO.get(current["weather_code"], "unknown")
+        observed = datetime.fromisoformat(forecast["current"]["time"]).strftime("%Y-%m-%d %H:%M")
+        place = f"grid point ({float(forecast['latitude']):g}, {float(forecast['longitude']):g})"
+    except (weather._SourceError, *weather._DATA_ERRORS) as meteo_error:
+        if not weather.API_KEY:
+            print(f"error: Open-Meteo sensor: {meteo_error}", file=sys.stderr)
+            return 1
+        try:
+            periods = _owm_periods(lat, lon, now, thresholds)
+            answer = weather._fetch("/data/2.5/weather", {"lat": lat, "lon": lon, "units": "metric"})
+            current = {
+                "temperature_2m": float(answer["main"]["temp"]),
+                "apparent_temperature": float(answer["main"]["feels_like"]),
+                "relative_humidity_2m": float(answer["main"]["humidity"]),
+                "wind_speed_10m": float(answer["wind"]["speed"]),
+            }
+            conditions = answer["weather"][0]["description"]
+            place, observed = weather._owm_observation(answer)
+            outlooks = {hazard: f"{text}; Not cross-checked: Open-Meteo was unavailable."
+                        for hazard, text in _hazard_outlooks(periods, thresholds).items()}
+        except (weather._SourceError, *weather._DATA_ERRORS) as owm_error:
+            print(f"error: Open-Meteo sensor: {meteo_error}", file=sys.stderr)
+            print(f"error: OpenWeatherMap sensor: {owm_error}", file=sys.stderr)
+            return 1
+    else:
+        note = "Not cross-checked: OPENWEATHERMAP_API_KEY is not set."
+        comparison = None
+        if weather.API_KEY:
+            try:
+                periods = _owm_periods(lat, lon, now, thresholds)
+                comparison = _hazards(_combine_conditions([
+                    period.conditions for period in periods
+                ]), thresholds)
+            except (weather._SourceError, *weather._DATA_ERRORS):
+                note = "Not cross-checked: OpenWeatherMap was unavailable."
+        if comparison is None:
+            outlooks = {hazard: f"{text}; {note}" for hazard, text in outlooks.items()}
+        else:
+            for hazard, active, figure in comparison:
+                if hazard in outlooks and not active:
+                    outlooks[hazard] += f"; OpenWeatherMap disagrees: {figure}."
+    outlook = "; ".join(outlooks.values()) or "no hazards"
     summary = (
-        f"{conditions}, {main_block.get('temp', '?')}C feels {main_block.get('feels_like', '?')}C, "
-        f"humidity {main_block.get('humidity', '?')}%, wind {wind.get('speed', '?')} m/s at {label} "
-        f"(observed {observed} at {place}); next {lookahead}h: {outlook}"
+        f"{conditions}, {current['temperature_2m']:g}C feels {current['apparent_temperature']:g}C, "
+        f"humidity {current['relative_humidity_2m']:g}%, wind {current['wind_speed_10m']:g} m/s "
+        f"at {label} (observed {observed} local at {place}); "
+        f"next {thresholds.lookahead_hours}h: {outlook}"
     )
     if not append_reading(workspace, "weather", {
         "at": now.isoformat(timespec="seconds"),
         "summary": summary,
         "data": {
-            "temp": main_block.get("temp"),
-            "feels_like": main_block.get("feels_like"),
-            "humidity": main_block.get("humidity"),
-            "wind": wind.get("speed"),
+            **current,
             "conditions": conditions,
             "place": place,
             "observed": observed,
-            "rain_likely": wet,
-            "rain_outlook": outlook,
+            "hazards": outlooks,
         },
     }, now):
         return 1
 
     state_path = skill_data / "watch.json"
     state = _load_json(state_path)
-    last_state = state.get("last_state", "dry")
-    new_state = "wet" if wet else "dry"
-    if new_state != last_state:
-        skill_data.mkdir(parents=True, exist_ok=True)
-        state_path.write_text(json.dumps({**state, "last_state": new_state}, indent=2) + "\n")
-    if wet and last_state == "dry":
-        write_trigger(workspace, "weather-rain", {
+    previous = state.get("hazards", [])
+    skill_data.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps({"hazards": list(outlooks)}, indent=2) + "\n")
+    for hazard, text in outlooks.items():
+        if hazard in previous:
+            continue
+        write_trigger(workspace, f"weather-{hazard.replace(' ', '-')}", {
             "at": now.isoformat(timespec="seconds"),
             "source": "weather",
             "kind": "alert",
-            "text": f"{precipitation.capitalize()} likely within {lookahead}h: {outlook}",
+            "text": text,
         })
-        print(f"reading: {summary}; trigger written")
-        return 0
-    print(f"reading: {summary}; {new_state}")
+    print(f"reading: {summary}")
     return 0
 
 

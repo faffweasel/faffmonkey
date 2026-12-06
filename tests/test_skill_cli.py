@@ -453,7 +453,7 @@ class TestInstallSetupChecklist:
         ("dreaming", ["after the nightly rollover", "Optional dream images"]),
         ("selfie", ["one or two reference photos inside the workspace", "No cron job is needed"]),
         ("aqi", ["Optional automation", "watch_threshold", "On-demand queries need no job"]),
-        ("weather", ["Optional automation", "rain alerts", "On-demand queries need no job"]),
+        ("weather", ["Optional automation", "warn of rain or snow", "On-demand queries need no job"]),
         ("calendar", ["at least one calendar source", "No scheduled job is needed"]),
         ("openrouter-image-simple", ["Optional integration", "IMAGE_GEN_CMD", "add them yourself"]),
         ("venice-ai-media", ["Optional integration", "IMAGE_GEN_CMD", "add them yourself"]),

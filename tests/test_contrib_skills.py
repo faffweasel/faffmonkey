@@ -16,7 +16,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 from datetime import datetime, timedelta, timezone
 from email.parser import BytesParser
 from io import BytesIO
@@ -438,19 +437,6 @@ def _write_location(workspace: Path, lat: float, lng: float) -> None:
     (config / "location.json").write_text(json.dumps(
         {"current": {"city": "Hanoi", "lat": lat, "lng": lng}}
     ))
-
-
-# What OpenWeatherMap returns for lat 0, lng 0 at 10:05 UTC in late August.
-_NULL_ISLAND = {
-    "coord": {"lon": 0, "lat": 0},
-    "weather": [{"description": "scattered clouds"}],
-    "main": {"temp": 21.1, "feels_like": 21.3, "humidity": 79, "pressure": 1013},
-    "wind": {"speed": 4.5, "deg": 225},
-    "dt": 1756461900,
-    "sys": {},
-    "timezone": 0,
-    "name": "",
-}
 
 
 class TestAqi:
@@ -1818,60 +1804,635 @@ class TestVeniceMedia:
 
 
 class TestWeather:
-    def _import(self, monkeypatch, tmp_path):
+    def _command(
+        self, monkeypatch, tmp_path, capsys, command,
+        *, meteo=None, openweathermap=None, requests=None,
+        current=None, failures=None, city="kiritimati",
+        instant=datetime(2026, 12, 5, 21, tzinfo=timezone.utc),
+    ):
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
-        monkeypatch.setenv("SKILL_DATA", str(tmp_path / "sd"))
-        monkeypatch.setenv("OPENWEATHERMAP_API_KEY", "test-key")
-        return _import_script("weather", "weather")
-
-    def test_geocode_parses_top_result(self, monkeypatch, tmp_path):
-        w = self._import(monkeypatch, tmp_path)
-        monkeypatch.setattr(
-            w, "_fetch",
-            lambda path, params: [{"name": "Paris", "country": "FR",
-                                   "lat": 48.85, "lon": 2.35},
-                                  {"name": "Paris", "country": "US", "lat": 33.66, "lon": -95.56}],
-        )
-        assert w.geocode("paris") == (48.85, 2.35, "Paris, FR")
-
-    def test_format_current(self, monkeypatch, tmp_path):
-        w = self._import(monkeypatch, tmp_path)
+        monkeypatch.delenv("OPENWEATHERMAP_API_KEY", raising=False)
+        if openweathermap is not None:
+            monkeypatch.setenv("OPENWEATHERMAP_API_KEY", "test-key")
+        monkeypatch.setenv("TZ", "UTC")
+        monkeypatch.setattr(sys, "argv", ["weather.py", command, *([city] if city else [])])
+        w = _import_script("weather", "weather")
+        dates = [f"2026-12-{day:02d}" for day in range(6, 13)]
         data = {
-            "main": {"temp": 12.3, "feels_like": 8.1, "humidity": 70,
-                     "pressure": 1013},
-            "weather": [{"description": "light rain"}],
-            "wind": {"speed": 5.2, "deg": 90},
-            "visibility": 8000,
-            "sys": {"sunrise": 1700000000, "sunset": 1700040000},
-            "timezone": 0,
+            "latitude": 1.875, "longitude": -157.375,
+            "timezone": "Pacific/Kiritimati", "utc_offset_seconds": 50400,
+            "current": {
+                "time": "2026-12-06T11:00", "interval": 900,
+                "temperature_2m": 27.3, "apparent_temperature": 30.1,
+                "relative_humidity_2m": 74, "wind_speed_10m": 5.2,
+                "wind_gusts_10m": 9.4, "weather_code": 3,
+            },
+            "hourly": {
+                "time": [f"{day}T{hour:02d}:00" for day in dates for hour in range(24)],
+                "temperature_2m": [round(20 + i / 10, 1) for i in range(168)],
+                "apparent_temperature": [round(22 + i / 10, 1) for i in range(168)],
+                "precipitation_probability": [i % 24 for i in range(168)],
+                "wind_gusts_10m": [round(3 + i / 10, 1) for i in range(168)],
+                "uv_index": [i % 12 / 10 for i in range(168)],
+                "weather_code": [0, 61] * 84,
+            },
+            "daily": {
+                "time": dates,
+                "temperature_2m_min": [19, 18, 17, 16, 15, 14, 13],
+                "temperature_2m_max": [31, 32, 33, 34, 35, 36, 37],
+                "apparent_temperature_min": [21, 20, 19, 18, 17, 16, 15],
+                "apparent_temperature_max": [35, 36, 37, 38, 39, 40, 41],
+                "precipitation_probability_max": [95, 85, 75, 65, 55, 45, 35],
+                "precipitation_sum": [12.4, 8.3, 4.2, 2.1, 1.2, 0.3, 0],
+                "wind_gusts_10m_max": [15.6, 16.7, 17.8, 18.9, 19.1, 20.2, 21.3],
+                "uv_index_max": [8.7, 7.6, 6.5, 5.4, 4.3, 3.2, 2.1],
+                "weather_code": [95, 3, 0, 45, 63, 71, 2],
+            },
         }
-        out = w.format_current(data, "Testville")
-        assert "12.3C (feels like 8.1C)" in out
-        assert "light rain" in out
-        assert "5.2 m/s E" in out
-        assert "8.0 km" in out
-        assert "OpenWeatherMap" in out
+        data.update(meteo or {})
+        geocoding = {"results": [{
+            "name": "Kiritimati", "country": "Kiribati", "latitude": 1.8721,
+            "longitude": -157.4278, "timezone": "Pacific/Kiritimati",
+        }]}
+        queries = []
 
-    def test_forecast_day_grouping(self, monkeypatch, tmp_path):
-        """Forecasts group and sort by local day, retaining each day's extremes."""
-        w = self._import(monkeypatch, tmp_path)
+        def geocode_reply(query):
+            assert query["name"] == ["kiritimati"]
+            assert query["count"] == ["1"]
+            return geocoding
+
+        def forecast_reply(query):
+            assert query["latitude"] == ["1.8721"]
+            assert query["longitude"] == ["-157.4278"]
+            assert query["timezone"] == ["auto"]
+            assert query["wind_speed_unit"] == ["ms"]
+            queries.append(query)
+            return data
+
+        def cross_check_reply(query):
+            for field, value in {
+                "lat": ["1.8721"], "lon": ["-157.4278"],
+                "units": ["metric"], "appid": ["test-key"],
+            }.items():
+                assert query[field] == value
+            if requests is not None:
+                requests.append(query)
+            return openweathermap
+
+        endpoints = {
+            ("geocoding-api.open-meteo.com", "/v1/search"): geocode_reply,
+            ("api.open-meteo.com", "/v1/forecast"): forecast_reply,
+            ("api.openweathermap.org", "/data/2.5/forecast"): cross_check_reply,
+            ("api.openweathermap.org", "/data/2.5/weather"): lambda query: current,
+        }
+
+        def reply(request, **kwargs):
+            url = urlsplit(request.full_url)
+            if url.netloc in (failures or {}):
+                raise failures[url.netloc]
+            body = endpoints[(url.netloc, url.path)](parse_qs(url.query))
+            return BytesIO(json.dumps(body).encode())
+
+        with (
+            patch("urllib.request.urlopen", side_effect=reply),
+            patch("time.time", return_value=instant.timestamp()),
+        ):
+            try:
+                status = w.main()
+            except SystemExit as error:
+                status = error.code
+        return status, capsys.readouterr(), data, queries
+
+    def _answer(
+        self, monkeypatch, tmp_path, capsys, command, blocks,
+        *, meteo=None, openweathermap=None, requests=None, failures=None,
+    ):
+        status, captured, data, queries = self._command(
+            monkeypatch, tmp_path, capsys, command, meteo=meteo,
+            openweathermap=openweathermap, requests=requests, failures=failures,
+        )
+        assert status == 0, captured.err
+        assert queries
+        for block in blocks:
+            requested = {
+                field for query in queries for value in query.get(block, [])
+                for field in value.split(",")
+            }
+            assert data[block].keys() - {"time", "interval"} <= requested
+        assert captured.err == ""
+        out = captured.out.strip()
+        assert "Kiritimati, Kiribati" in out
+        assert out.endswith("Weather data by Open-Meteo.com")
+        return out.lower(), data
+
+    def _comparison_data(self):
+        dates = [f"2026-12-{day:02d}" for day in range(6, 13)]
+        meteo = {
+            "hourly": {
+                "time": [f"{day}T{hour:02d}:00" for day in dates for hour in range(24)],
+                **{field: [value] * 168 for field, value in {
+                    "temperature_2m": 22, "apparent_temperature": 24,
+                    "precipitation_probability": 0, "wind_gusts_10m": 5,
+                    "uv_index": 1, "weather_code": 0,
+                }.items()},
+            },
+            "daily": {
+                "time": dates,
+                **{field: [value] * 7 for field, value in {
+                    "temperature_2m_min": 20, "temperature_2m_max": 25,
+                    "apparent_temperature_min": 22, "apparent_temperature_max": 27,
+                    "precipitation_probability_max": 0, "precipitation_sum": 0,
+                    "wind_gusts_10m_max": 5, "uv_index_max": 1, "weather_code": 0,
+                }.items()},
+            },
+        }
+        meteo["hourly"]["temperature_2m"] = ([20, 25] + [22] * 22) * 7
+        local = datetime(2026, 12, 6, 14, tzinfo=timezone(timedelta(hours=14)))
         entries = [{
-            "dt": datetime(2026, 11, 22, hour, minute, tzinfo=timezone.utc).timestamp(),
-            "main": {"temp": temp}, "weather": [{"description": description}], "pop": pop,
-        } for hour, minute, temp, description, pop in [
-            (23, 0, 21, "clear sky", 0.2), (21, 59, 20, "clouds", 0.4),
-            (22, 0, 11, "rain", 0.6), (21, 0, 10, "clear sky", 0.1),
-        ]]
-        assert w.group_forecast({"city": {"timezone": 7200}, "list": entries}) == [
-            ("2026-11-22 (Sunday)", {
-                "high": 20, "low": 10, "conditions": {"clouds": 1, "clear sky": 1}, "rain_prob": 0.4,
-                "precipitation": "rain",
-            }),
-            ("2026-11-23 (Monday)", {
-                "high": 21, "low": 11, "conditions": {"clear sky": 1, "rain": 1}, "rain_prob": 0.6,
-                "precipitation": "rain",
-            }),
+            "dt": int((local + timedelta(hours=3 * i)).timestamp()),
+            "main": {"temp": [22, 22, 22, 22, 20, 25, 22, 22][i % 8], "feels_like": 24},
+            "pop": 0, "wind": {"gust": 5},
+            "weather": [{"id": 800, "description": "clear sky"}],
+        } for i in range(40)]
+        return meteo, {"city": {"timezone": 50400}, "list": entries}
+
+    def _assert_disagreements(self, out, expected):
+        notes = [line for line in out.splitlines()
+                 if "open-meteo" in line and "openweathermap" in line]
+        assert len(notes) == len(expected), out
+        remaining = notes.copy()
+        for period, hazard, meteo, owm in expected:
+            matching = [line for line in remaining
+                        if re.search(period, line) and re.search(hazard, line)]
+            assert len(matching) == 1, out
+            line = matching[0]
+            remaining.remove(line)
+            assert re.search(rf"open-meteo(?:\.com)?(?:(?!openweathermap).)*(?:{meteo})", line), line
+            assert re.search(rf"openweathermap(?:(?!open-meteo).)*(?:{owm})", line), line
+        credits = [line for line in out.splitlines()
+                   if "openweathermap" in line and line not in notes]
+        assert len(credits) == 1, out
+
+    def _assert_daily(self, out, data, indexes):
+        lines = [line for line in out.splitlines()
+                 if re.search(r"\d{4}-\d{2}-\d{2}", line) and not re.search(r"\d{2}:\d{2}", line)]
+        assert [re.search(r"\d{4}-\d{2}-\d{2}", line)[0] for line in lines] == [
+            data["daily"]["time"][i] for i in indexes
         ]
+        conditions = ["thunderstorm", "overcast", "clear sky", "fog", "moderate rain",
+                      "slight snow", "partly cloudy"]
+        fields = ["temperature_2m_min", "temperature_2m_max", "apparent_temperature_min",
+                  "apparent_temperature_max", "precipitation_probability_max", "precipitation_sum",
+                  "wind_gusts_10m_max", "uv_index_max"]
+        for line, i in zip(lines, indexes, strict=True):
+            body = line.split(data["daily"]["time"][i], 1)[1]
+            assert [float(n) for n in re.findall(r"\d+(?:\.\d+)?", body)] == [
+                data["daily"][field][i] for field in fields
+            ]
+            assert conditions[i] in body
+            assert "feels" in body and "rain" in body and "gust" in body and "uv" in body
+            assert "%" in body and "mm" in body and "m/s" in body
+
+    @pytest.mark.parametrize("command, blocks, days", [
+        ("now", ["current"], []), ("advice", ["current", "daily"], [0, 1]),
+    ])
+    def test_current_commands_answer_without_a_key(
+        self, monkeypatch, tmp_path, capsys, command, blocks, days,
+    ):
+        """Current answers name the returned grid point and local observation time."""
+        out, data = self._answer(monkeypatch, tmp_path, capsys, command, blocks)
+        assert re.search(r"27\.3\s*°?c", out)
+        assert re.search(r"feels[^\n]*30\.1\s*°?c", out)
+        assert re.search(r"humidity[^\n]*\b74\s*%", out)
+        assert re.search(r"wind[^\n]*\b5\.2\s*m/s", out)
+        assert re.search(r"gust[^\n]*\b9\.4\s*m/s", out)
+        assert "overcast" in out
+        assert "1.875" in out and "-157.375" in out
+        assert "11:00" in out and "local" in out
+        self._assert_daily(out, data, days)
+
+    @pytest.mark.parametrize("command, day, hours", [
+        ("today", 0, range(11, 24)), ("tomorrow", 1, range(24)),
+    ])
+    def test_local_hours_and_whole_day(self, monkeypatch, tmp_path, capsys, command, day, hours):
+        """Hourly views cover the requested local hours and retain independent daily totals."""
+        out, data = self._answer(monkeypatch, tmp_path, capsys, command, ["hourly", "daily"])
+        lines = [line for line in out.splitlines() if re.search(r"\d{2}:\d{2}", line)]
+        assert [re.search(r"\d{2}:\d{2}", line)[0] for line in lines] == [
+            f"{hour:02d}:00" for hour in hours
+        ]
+        fields = ["temperature_2m", "apparent_temperature", "precipitation_probability",
+                  "wind_gusts_10m", "uv_index"]
+        for line, hour in zip(lines, hours, strict=True):
+            body = re.split(r"\d{2}:\d{2}", line, maxsplit=1)[1]
+            i = day * 24 + hour
+            assert [float(n) for n in re.findall(r"\d+(?:\.\d+)?", body)] == [
+                data["hourly"][field][i] for field in fields
+            ]
+            assert ["clear sky", "slight rain"][hour % 2] in body
+            assert "feels" in body and "gust" in body and "uv" in body
+            assert "%" in body and "m/s" in body
+        self._assert_daily(out, data, [day])
+
+    def test_forecast_has_seven_whole_local_days(self, monkeypatch, tmp_path, capsys):
+        """The week starts today locally and uses daily figures for all seven days."""
+        out, data = self._answer(monkeypatch, tmp_path, capsys, "forecast", ["daily"])
+        assert not re.search(r"\d{2}:\d{2}", out)
+        self._assert_daily(out, data, range(7))
+
+    @pytest.mark.parametrize(
+        "command, day, hazard, safe, dangerous, slots, daily, yes, no",
+        [
+            ("today", 0, r"rain|snow|precipitation",
+             {"precipitation_probability": 49}, {"precipitation_probability": [50, 50]},
+             [{"pop": 0.49, "weather": [{"id": 500, "description": "light rain"}]},
+              {"pop": 0.5, "weather": [{"id": 600, "description": "light snow"}]},
+              {"pop": 0.8, "weather": [{"id": 501, "description": "moderate rain"}]}],
+             {"precipitation_probability_max": 50}, r"50\s*%", r"49\s*%"),
+            ("tomorrow", 1, "thunderstorm",
+             {"weather_code": 3}, {"weather_code": [95, 99]},
+             [{"weather": [{"id": 300, "description": "light drizzle"}]},
+              {"weather": [{"id": 200, "description": "thunderstorm with light rain"}]},
+              {"weather": [{"id": 232, "description": "thunderstorm with heavy drizzle"}]}],
+             {"weather_code": 99}, "thunderstorm", r"overcast|drizzle|no thunderstorm"),
+            ("today", 0, r"wind|gust",
+             {"wind_gusts_10m": 16.9}, {"wind_gusts_10m": [17, 17]},
+             [{"wind": {"gust": 16.9}}, {"wind": {"gust": 17}}, {"wind": {"gust": 20}}],
+             {"wind_gusts_10m_max": 17}, r"\b17(?:\.0)?\s*m/s", r"16\.9\s*m/s"),
+            ("tomorrow", 1, r"heat|feels",
+             {"apparent_temperature": 39.9}, {"apparent_temperature": [40, 40]},
+             [{"main": {"temp": 22, "feels_like": 39.9}},
+              {"main": {"temp": 22, "feels_like": 40}},
+              {"main": {"temp": 22, "feels_like": 42}}],
+             {"apparent_temperature_max": 40}, r"\b40(?:\.0)?\s*°?c", r"39\.9\s*°?c"),
+            ("tomorrow", 1, r"cold|ice|freez",
+             {"temperature_2m": 0.1}, {"temperature_2m": [0, 0]},
+             [{"main": {"temp": 0.1, "feels_like": 2}},
+              {"main": {"temp": 0, "feels_like": 2}},
+              {"main": {"temp": -1, "feels_like": 2}}],
+             {"temperature_2m_min": 0}, r"(?<![\d.])0(?:\.0)?\s*°?c", r"0\.1\s*°?c"),
+        ],
+        ids=["rain-and-snow", "thunderstorm", "wind", "heat", "cold"],
+    )
+    def test_hourly_cross_check_reports_only_hazard_disagreements(
+        self, monkeypatch, tmp_path, capsys, command, day, hazard,
+        safe, dangerous, slots, daily, yes, no,
+    ):
+        """Either source can flag a hazard; each preceding three-hour period is compared once."""
+        meteo, owm = self._comparison_data()
+        for field, value in safe.items():
+            meteo["hourly"][field][day * 24 + 11:(day + 1) * 24] = [value] * 13
+        for field, values in dangerous.items():
+            for hour, value in zip([12, 18], values, strict=True):
+                start = day * 24 + hour
+                meteo["hourly"][field][start:start + 2] = [value] * 2
+        for field, value in daily.items():
+            meteo["daily"][field][day] = value
+        first = day * 8
+        for index, values in zip(range(first, first + 4),
+                                 [slots[0], slots[1], slots[2], slots[0]], strict=True):
+            owm["list"][index].update(values)
+        requests = []
+        out, _ = self._answer(
+            monkeypatch, tmp_path, capsys, command, ["hourly", "daily"],
+            meteo=meteo, openweathermap=owm, requests=requests,
+        )
+        date = meteo["daily"]["time"][day]
+        self._assert_disagreements(out, [
+            (rf"{date}.*11:00.*14:00", hazard, yes, no),
+            (rf"{date}.*14:00.*17:00", hazard, no, yes),
+        ])
+        assert requests
+
+    @pytest.mark.parametrize(
+        "key, threshold, field, value, slot, hazard, meteo_text, owm_text",
+        [
+            ("precipitation_probability", 70, "precipitation_probability", 60,
+             {"pop": 0.8}, r"rain|snow|precipitation", r"60\s*%", r"80\s*%"),
+            ("gust_ms", 20, "wind_gusts_10m", 19,
+             {"wind": {"gust": 21}}, r"wind|gust", r"19\s*m/s", r"21\s*m/s"),
+            ("heat_feels_like_c", 45, "apparent_temperature", 42,
+             {"main": {"temp": 22, "feels_like": 46}}, r"heat|feels",
+             r"42\s*°?c", r"46\s*°?c"),
+            ("cold_c", 5, "temperature_2m", 4,
+             {"main": {"temp": 6, "feels_like": 24}}, r"cold|ice|freez",
+             r"\b4\s*°?c", r"\b6\s*°?c"),
+        ],
+        ids=["precipitation_probability", "gust_ms", "heat_feels_like_c", "cold_c"],
+    )
+    def test_cross_check_uses_configured_hazard_threshold(
+        self, monkeypatch, tmp_path, capsys,
+        key, threshold, field, value, slot, hazard, meteo_text, owm_text,
+    ):
+        """Configured thresholds govern hourly and day notes; precipitation is a percent."""
+        skill_data = tmp_path / "skills-data" / "weather"
+        skill_data.mkdir(parents=True)
+        (skill_data / "config.json").write_text(json.dumps({key: threshold}))
+        monkeypatch.setenv("SKILL_DATA", str(skill_data))
+        meteo, owm = self._comparison_data()
+        meteo["hourly"][field][14] = value
+        owm["list"][0].update(slot)
+        out, _ = self._answer(
+            monkeypatch, tmp_path, capsys, "today", ["hourly", "daily"],
+            meteo=meteo, openweathermap=owm,
+        )
+        day = re.escape("2026-12-06 (covered 2026-12-06 11:00 to 2026-12-06 23:00)")
+        self._assert_disagreements(out, [
+            (r"2026-12-06.*11:00.*14:00", hazard, meteo_text, owm_text),
+            (rf"{day},", hazard, meteo_text, owm_text),
+        ])
+
+    def test_slot_cross_check_includes_end_hour_only_in_the_ending_slot(
+        self, monkeypatch, tmp_path, capsys,
+    ):
+        """Rain, gusts and weather codes at a boundary belong only to the slot ending there."""
+        meteo, owm = self._comparison_data()
+        meteo["hourly"]["precipitation_probability"][24 + 11] = 50
+        meteo["hourly"]["wind_gusts_10m"][24 + 14] = 17
+        meteo["hourly"]["weather_code"][24 + 17] = 95
+        meteo["daily"]["precipitation_probability_max"][1] = 50
+        meteo["daily"]["wind_gusts_10m_max"][1] = 17
+        meteo["daily"]["weather_code"][1] = 95
+        requests = []
+        out, _ = self._answer(
+            monkeypatch, tmp_path, capsys, "tomorrow", ["hourly", "daily"],
+            meteo=meteo, openweathermap=owm, requests=requests,
+        )
+        day = re.escape("2026-12-07 (covered 2026-12-06 23:00 to 2026-12-07 23:00)")
+        self._assert_disagreements(out, [
+            (r"2026-12-07.*08:00.*11:00", r"rain|snow|precipitation", r"50\s*%", r"\b0\s*%"),
+            (r"2026-12-07.*11:00.*14:00", r"wind|gust", r"17\s*m/s", r"5\s*m/s"),
+            (r"2026-12-07.*14:00.*17:00", "thunderstorm", "thunderstorm", "no thunderstorm"),
+            (rf"{day},", r"rain|snow|precipitation", r"50\s*%", r"\b0\s*%"),
+            (rf"{day},", r"wind|gust", r"17\s*m/s", r"5\s*m/s"),
+            (rf"{day},", "thunderstorm", "thunderstorm", "no thunderstorm"),
+        ])
+        assert requests
+
+    @pytest.mark.parametrize("command, day, inside, outside, covered", [
+        ("today", 0, 14, 11, "2026-12-06 11:00 to 2026-12-06 23:00"),
+        ("forecast", 5, 11, 12, "2026-12-10 23:00 to 2026-12-11 11:00"),
+    ])
+    def test_partial_day_cross_check_uses_only_hours_covered_by_slots(
+        self, monkeypatch, tmp_path, capsys, command, day, inside, outside, covered,
+    ):
+        """A partial day's rain note follows covered hours, even when its daily maximum is fixed."""
+        meteo, owm = self._comparison_data()
+        meteo["daily"]["precipitation_probability_max"][day] = 50
+        date = meteo["daily"]["time"][day]
+        period = re.escape(f"{date} (covered {covered})")
+        for hour, expected in [
+            (inside, [(rf"{period},", r"rain|snow|precipitation", r"50\s*%", r"\b0\s*%")]),
+            (outside, []),
+        ]:
+            meteo["hourly"]["precipitation_probability"][day * 24 + inside] = 0
+            meteo["hourly"]["precipitation_probability"][day * 24 + hour] = 50
+            requests = []
+            out, _ = self._answer(
+                monkeypatch, tmp_path, capsys, command, ["daily"],
+                meteo=meteo, openweathermap=owm, requests=requests,
+            )
+            day_output = "\n".join(
+                line for line in out.splitlines()
+                if "(covered " in line or not re.search(r"\d{2}:\d{2}", line)
+            )
+            self._assert_disagreements(day_output, expected)
+            assert requests
+
+    def test_freezing_precipitation_is_a_hazard_above_zero(self, monkeypatch, tmp_path, capsys):
+        """Freezing drizzle and rain disagree with clear conditions even above zero Celsius."""
+        meteo, owm = self._comparison_data()
+        for hour, code in [(0, 56), (3, 57), (6, 66), (9, 67), (15, 56)]:
+            meteo["hourly"]["weather_code"][24 + hour] = code
+        meteo["daily"]["weather_code"][1] = 56
+        freezing = [{"id": 511, "description": "freezing rain"}]
+        owm["list"][8]["weather"] = freezing
+        owm["list"][9]["weather"] = freezing
+        requests = []
+        out, _ = self._answer(
+            monkeypatch, tmp_path, capsys, "tomorrow", ["hourly", "daily"],
+            meteo=meteo, openweathermap=owm, requests=requests,
+        )
+        self._assert_disagreements(out, [
+            (r"(?:2026-12-06.*23:00.*2026-12-07|2026-12-07.*23:00).*02:00",
+             r"cold|ice|freez", "freezing", r"clear|no|none"),
+            (r"2026-12-07.*02:00.*05:00", r"cold|ice|freez", "freezing", r"clear|no|none"),
+            (r"2026-12-07.*05:00.*08:00", r"cold|ice|freez", "freezing", r"clear|no|none"),
+            (r"2026-12-07.*08:00.*11:00", r"cold|ice|freez", "freezing", r"clear|no|none"),
+            (r"2026-12-07.*11:00.*14:00", r"cold|ice|freez", r"clear|no|none", "freezing"),
+        ])
+        assert requests
+
+    def test_day_cross_check_uses_covered_hours_and_complete_day_extremes(
+        self, monkeypatch, tmp_path, capsys,
+    ):
+        """Day notes use covered hours; only eight-slot days apply the 3C extremes rule."""
+        meteo, owm = self._comparison_data()
+        meteo.update({"utc_offset_seconds": 25200, "timezone": "Asia/Ho_Chi_Minh"})
+        owm["city"]["timezone"] = 25200
+        # UTC+7 selects the previous day's 23:00 through this day's 22:00.
+        hourly = meteo["hourly"]
+        hourly["temperature_2m"][24:48] = [22] * 23 + [35]
+        hourly["temperature_2m"][23] = 19
+        hourly["temperature_2m"][25] = 26
+        hourly["wind_gusts_10m"][23] = 17
+        hourly["precipitation_probability"][47] = 50
+        daily = meteo["daily"]
+        daily["temperature_2m_min"][:2] = [19, 22]
+        daily["temperature_2m_max"][1] = 35
+        daily["wind_gusts_10m_max"][0] = 17
+        daily["precipitation_probability_max"][1] = 50
+        for index, temp in [(0, 10), (1, 35), (6, 16), (7, 29),
+                            (20, 17.1), (21, 27.9), (38, 10), (39, 35)]:
+            owm["list"][index]["main"]["temp"] = temp
+        requests = []
+        out, _ = self._answer(
+            monkeypatch, tmp_path, capsys, "forecast", ["hourly", "daily"],
+            meteo=meteo, openweathermap=owm, requests=requests,
+        )
+        day = re.escape("2026-12-07 (covered 2026-12-06 22:00 to 2026-12-07 22:00)")
+        next_day = re.escape("2026-12-08 (covered 2026-12-07 22:00 to 2026-12-08 22:00)")
+        self._assert_disagreements(out, [
+            (rf"{day},", r"wind|gust", r"17\s*m/s", r"5\s*m/s"),
+            (rf"{day},", r"high|maximum", r"\b26\s*°?c", r"\b29\s*°?c"),
+            (rf"{day},", r"low|minimum", r"\b19\s*°?c", r"\b16\s*°?c"),
+            (rf"{next_day},", r"rain|snow|precipitation", r"50\s*%", r"\b0\s*%"),
+            (rf"{next_day},", r"high|maximum", r"\b35\s*°?c", r"27\.9\s*°?c"),
+        ])
+        assert requests
+
+    @pytest.mark.parametrize("command", ["forecast", "advice"])
+    def test_cross_checked_agreement_adds_only_credit(self, monkeypatch, tmp_path, capsys, command):
+        """Day summaries request hours for partial-day agreement and add only a source credit."""
+        meteo, owm = self._comparison_data()
+        meteo["daily"]["precipitation_probability_max"][0] = 50
+        meteo["hourly"]["precipitation_probability"][14] = 50
+        owm["list"][0]["pop"] = 0.8
+        owm["list"][4]["main"]["temp"] = 17.1
+        owm["list"][5]["main"]["temp"] = 27.9
+        owm["list"][6]["wind"]["gust"] = 16.9
+        owm["list"][7]["main"]["feels_like"] = 39.9
+        requests = []
+        out, _ = self._answer(
+            monkeypatch, tmp_path, capsys, command, ["hourly", "daily"],
+            meteo=meteo, openweathermap=owm, requests=requests,
+        )
+        self._assert_disagreements(out, [])
+        assert requests
+        assert not re.search(r"disagree|not cross[- ]checked", out)
+        current_requests = []
+        current, _ = self._answer(
+            monkeypatch, tmp_path, capsys, "now", ["current"],
+            openweathermap=owm, requests=current_requests,
+        )
+        assert current_requests == []
+        assert "openweathermap" not in current
+
+    @pytest.mark.parametrize("command", ["today", "tomorrow", "forecast", "advice"])
+    def test_missing_key_names_the_missing_cross_check_once(
+        self, monkeypatch, tmp_path, capsys, command,
+    ):
+        """An answer without a second source says so once, without a time of day."""
+        out, _ = self._answer(monkeypatch, tmp_path, capsys, command, [])
+        notices = [line for line in out.splitlines() if re.search(r"not cross[- ]checked", line)]
+        assert len(notices) == 1, out
+        assert not re.search(r"\d{1,2}:\d{2}|\b(?:am|pm)\b", notices[0])
+
+    @pytest.mark.parametrize("command, slots, local_time, expected, absent", [
+        ("now", 4, "11:00", [r"29\.6\s*°?c", r"feels[^\n]*34\.2\s*°?c", "scattered clouds"], r"\buv\b"),
+        ("today", 4, "11:00", [r"2026-12-06[^\n]*11:00[^\n]*23:00", r"22\s*°?c"],
+         r"\buv\b|whole[- ]day|whole day"),
+        ("today", 5, "23:30", [
+            r"2026-12-06 \(covered 2026-12-06 23:00 to 2026-12-07 02:00\)",
+            r"2026-12-06 23:00 to 2026-12-07 02:00: 20 to 20c",
+        ], r"\buv\b|whole[- ]day|whole day"),
+        ("tomorrow", 12, "11:00", ["2026-12-07", r"20[^\n]*25\s*°?c"], r"\buv\b"),
+        ("forecast", 40, "11:00", ["2026-12-06", "2026-12-11", r"20[^\n]*25\s*°?c"], r"\buv\b"),
+        ("advice", 12, "11:00", ["2026-12-06", "2026-12-07", r"22\s*°?c"], r"\buv\b"),
+    ], ids=["now", "today", "today-after-last-slot", "tomorrow", "forecast", "advice"])
+    def test_open_meteo_down_answers_from_openweathermap(
+        self, monkeypatch, tmp_path, capsys, command, slots, local_time, expected, absent,
+    ):
+        """Every command can use OpenWeatherMap alone, including today's slot ending tomorrow."""
+        config = tmp_path / "config"
+        config.mkdir()
+        (config / "location.json").write_text(json.dumps({
+            "current": {"city": "Kiritimati", "lat": 1.8721, "lng": -157.4278},
+        }))
+        _, owm = self._comparison_data()
+        owm["list"] = owm["list"][:slots]
+        current = {
+            "dt": int(datetime(2026, 12, 5, 21, tzinfo=timezone.utc).timestamp()),
+            "timezone": 50400, "coord": {"lat": 1.8721, "lon": -157.4278},
+            "name": "Kiritimati", "main": {"temp": 29.6, "feels_like": 34.2, "humidity": 81},
+            "weather": [{"id": 802, "description": "scattered clouds"}],
+            "wind": {"speed": 3.7, "gust": 7.4},
+        }
+        status, captured, _, _ = self._command(
+            monkeypatch, tmp_path, capsys, command, city=None, current=current,
+            instant=datetime.fromisoformat(f"2026-12-06T{local_time}+14:00"),
+            openweathermap=owm, failures={
+                "api.open-meteo.com": HTTPError("", 503, "unavailable", None, None),
+                "geocoding-api.open-meteo.com": HTTPError("", 503, "unavailable", None, None),
+            },
+        )
+
+        assert status == 0, captured.err
+        out = captured.out.lower()
+        assert "kiritimati" in out
+        for pattern in expected:
+            assert re.search(pattern, out), out
+        notices = [line for line in out.splitlines() if re.search(r"not cross[- ]checked", line)]
+        assert len(notices) == 1, out
+        assert "open-meteo" in notices[0] and "unavailable" in notices[0]
+        assert re.search(r"(?:data by|provided by|source:)\s*openweathermap", out), out
+        assert not re.search(r"(?:data by|provided by|source:)\s*open-meteo", out)
+        assert not re.search(absent, out)
+
+    def test_openweathermap_down_keeps_the_open_meteo_answer(self, monkeypatch, tmp_path, capsys):
+        """A failed cross-check changes only the single availability notice."""
+        baseline, _ = self._answer(monkeypatch, tmp_path, capsys, "forecast", [])
+        out, _ = self._answer(
+            monkeypatch, tmp_path, capsys, "forecast", [], openweathermap={},
+            failures={"api.openweathermap.org": URLError("offline")},
+        )
+        notices = [line for line in out.splitlines() if re.search(r"not cross[- ]checked", line)]
+        assert len(notices) == 1, out
+        assert "openweathermap" in notices[0] and "unavailable" in notices[0]
+        assert [line for line in out.splitlines() if line not in notices] == [
+            line for line in baseline.splitlines() if not re.search(r"not cross[- ]checked", line)
+        ]
+
+    def test_malformed_openweathermap_is_not_blamed_on_open_meteo(
+        self, monkeypatch, tmp_path, capsys,
+    ):
+        """An object missing forecast fields disables only the source that returned it."""
+        status, captured, _, _ = self._command(
+            monkeypatch, tmp_path, capsys, "forecast", openweathermap={},
+        )
+        assert "invalid response from Open-Meteo" not in captured.err
+        assert status == 0, captured.err
+        out = captured.out.lower()
+        assert "2026-12-12" in out
+        notices = [line for line in out.splitlines() if re.search(r"not cross[- ]checked", line)]
+        assert len(notices) == 1, out
+        assert "openweathermap" in notices[0] and "unavailable" in notices[0]
+        assert out.strip().endswith("weather data by open-meteo.com")
+
+    def test_unknown_place_reports_no_location_without_requesting_weather(
+        self, monkeypatch, tmp_path, capsys,
+    ):
+        """A geocoder reply without results reports an unknown place and requests no weather."""
+        monkeypatch.setenv("WORKSPACE", str(tmp_path))
+        monkeypatch.setenv("OPENWEATHERMAP_API_KEY", "test-key")
+        monkeypatch.setattr(sys, "argv", ["weather.py", "forecast", "faffunknownplace"])
+        w = _import_script("weather", "weather")
+        with patch("urllib.request.urlopen", return_value=BytesIO(b'{"generationtime_ms": 0.12}')) as urlopen:
+            status = w.main()
+
+        captured = capsys.readouterr()
+        assert status == 1
+        assert captured.out == ""
+        urlopen.assert_called_once()
+        assert re.search(r"no location found.*faffunknownplace", captured.err.lower()), captured.err
+
+    def test_missing_open_meteo_hourly_fields_falls_back_to_openweathermap(
+        self, monkeypatch, tmp_path, capsys,
+    ):
+        """Missing cross-check hours make Open-Meteo unavailable even with usable daily data."""
+        _, owm = self._comparison_data()
+        status, captured, _, _ = self._command(
+            monkeypatch, tmp_path, capsys, "forecast", meteo={"hourly": {}}, openweathermap=owm,
+        )
+        assert status == 0, captured.err
+        out = captured.out.lower()
+        notices = [line for line in out.splitlines() if re.search(r"not cross[- ]checked", line)]
+        assert len(notices) == 1, out
+        assert "open-meteo" in notices[0] and "unavailable" in notices[0]
+        assert out.strip().endswith("weather data by openweathermap")
+
+    @pytest.mark.parametrize("owm, failures, sources", [
+        ({}, {
+            "api.open-meteo.com": HTTPError("", 503, "unavailable", None, None),
+            "api.openweathermap.org": HTTPError("", 503, "unavailable", None, None),
+        }, ["Open-Meteo", "OpenWeatherMap"]),
+        (None, {"api.open-meteo.com": URLError("offline")}, ["Open-Meteo"]),
+        ({}, {
+            "geocoding-api.open-meteo.com": URLError("offline"),
+        }, ["Open-Meteo"]),
+    ], ids=["both-down", "no-key", "geocoder-down"])
+    def test_no_weather_answer_names_the_failed_sources(
+        self, monkeypatch, tmp_path, capsys, owm, failures, sources,
+    ):
+        """No usable weather or unresolved coordinates produce only source-specific errors."""
+        status, captured, _, _ = self._command(
+            monkeypatch, tmp_path, capsys, "today",
+            openweathermap=owm, failures=failures,
+        )
+        assert status == 1
+        assert captured.out == ""
+        for source in sources:
+            assert source in captured.err, captured.err
 
     @pytest.mark.parametrize("script, args", [("weather.py", ["now"]), ("run.py", [])])
     def test_named_place_without_coordinates_explains_what_is_missing(
@@ -1904,12 +2465,6 @@ class TestWeather:
 
         assert result.returncode == 1
         assert result.stderr.strip() == "Error: no city given and no config/location.json configured"
-
-    def test_current_output_names_the_point_owm_used(self, monkeypatch, tmp_path):
-        w = self._import(monkeypatch, tmp_path)
-        lines = w.format_current(_NULL_ISLAND, "Hanoi").splitlines()
-        assert lines[0] == "Current weather — Hanoi"
-        assert lines[1] == "  Observed: 10:05 local at unnamed point (0, 0)"
 
 
 class TestReminders:
@@ -4139,49 +4694,375 @@ class TestAqiSensor:
 
 
 class TestWeatherSensor:
-    """Rain is a transition, not a level: warn on dry-to-wet, re-arm on
-    wet-to-dry, so a showery day is one warning per shower."""
+    """Hourly hazards alert independently, once per onset, using local forecast times."""
 
-    def _sensor(self, monkeypatch, tmp_path):
+    def _sensor(self, monkeypatch, tmp_path, *, api_key=False):
+        _write_location(tmp_path, 21.028, 105.854)
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
         skill_data = tmp_path / "skills-data" / "weather"
         skill_data.mkdir(parents=True)
         monkeypatch.setenv("SKILL_DATA", str(skill_data))
+        monkeypatch.delenv("OPENWEATHERMAP_API_KEY", raising=False)
+        if api_key:
+            monkeypatch.setenv("OPENWEATHERMAP_API_KEY", "test-key")
         monkeypatch.setenv("TZ", "UTC")
+        _import_script("weather", "weather")
         return _load_sensor("weather", "weather_sensor")
 
-    def _run(self, sensor, pop):
-        forecast = {"city": {"timezone": 0}, "list": [
-            {"dt": int(time.time()) + 3600, "pop": pop, "weather": [{"description": "light rain"}]},
-        ]}
-        current = {
-            "main": {"temp": 35, "feels_like": 39, "humidity": 78},
-            "weather": [{"description": "broken clouds"}], "wind": {"speed": 3},
+    def _forecast(self):
+        return {
+            "latitude": 21.028, "longitude": 105.854,
+            "timezone": "Asia/Ho_Chi_Minh", "utc_offset_seconds": 25200,
+            "current": {
+                "time": "2026-12-06T15:30", "interval": 900,
+                "temperature_2m": 23.4, "apparent_temperature": 28.1,
+                "relative_humidity_2m": 72, "wind_speed_10m": 4.5,
+                "wind_gusts_10m": 8, "weather_code": 3,
+            },
+            "hourly": {
+                "time": [f"2026-12-06T{hour:02d}:00" for hour in range(14, 21)],
+                **{field: [value] * 7 for field, value in {
+                    "temperature_2m": 22, "apparent_temperature": 24,
+                    "precipitation_probability": 0, "wind_gusts_10m": 5,
+                    "weather_code": 0, "uv_index": 1,
+                }.items()},
+            },
         }
+
+    def _openweathermap(self):
+        local = datetime(2026, 12, 6, 12, tzinfo=timezone(timedelta(hours=7)))
+        forecast = {
+            "city": {"timezone": 25200},
+            "list": [{
+                "dt": int((local + timedelta(hours=3 * index)).timestamp()),
+                "main": {"temp": 22, "feels_like": 24},
+                "pop": 0, "wind": {"speed": 4, "gust": 5},
+                "weather": [{"id": 800, "main": "Clear", "description": "clear sky"}],
+            } for index in range(5)],
+        }
+        current = {
+            "dt": int(local.replace(hour=15, minute=30).timestamp()),
+            "timezone": 25200, "coord": {"lat": 21.028, "lon": 105.854},
+            "name": "Hanoi", "main": {"temp": 29.6, "feels_like": 34.2, "humidity": 81},
+            "weather": [{"id": 802, "main": "Clouds", "description": "scattered clouds"}],
+            "wind": {"speed": 3.7, "gust": 7.4},
+        }
+        return forecast, current
+
+    def _run(
+        self, sensor, data, *, minute=35, error=None,
+        openweathermap=None, current=None, owm_error=None,
+    ):
+        instant = datetime(2026, 12, 6, 8, minute, tzinfo=timezone.utc)
+        requests = []
+
+        def reply(request, **kwargs):
+            url = urlsplit(request.full_url)
+            endpoint = (url.netloc, url.path)
+            requests.append(endpoint)
+            query = parse_qs(url.query)
+            if endpoint == ("api.open-meteo.com", "/v1/forecast"):
+                assert query["latitude"] == ["21.028"]
+                assert query["longitude"] == ["105.854"]
+                assert query["timezone"] == ["auto"]
+                assert query["wind_speed_unit"] == ["ms"]
+                if error is not None:
+                    raise error
+                return BytesIO(json.dumps(data).encode())
+            assert url.netloc == "api.openweathermap.org"
+            assert url.path in ("/data/2.5/forecast", "/data/2.5/weather")
+            for field, value in {
+                "lat": ["21.028"], "lon": ["105.854"],
+                "units": ["metric"], "appid": ["test-key"],
+            }.items():
+                assert query[field] == value
+            if owm_error is not None:
+                raise owm_error
+            payload = {
+                "/data/2.5/forecast": openweathermap, "/data/2.5/weather": current,
+            }[url.path]
+            assert payload is not None, f"Unexpected OpenWeatherMap request: {url.path}"
+            return BytesIO(json.dumps(payload).encode())
+
         with (
-            patch.object(sensor.weather, "resolve_target", return_value=(1.0, 2.0, "Testville")),
-            patch.object(sensor.weather, "get_current", return_value=current),
-            patch.object(sensor.weather, "get_forecast", return_value=forecast),
+            patch("urllib.request.urlopen", side_effect=reply),
+            patch("time.time", return_value=instant.timestamp()),
+            patch.object(sensor, "datetime", wraps=datetime) as clock,
         ):
-            return sensor.main()
+            clock.now.return_value = instant
+            try:
+                status = sensor.main()
+            except SystemExit as failure:
+                status = failure.code
+        return status, requests
 
-    def _trigger(self, tmp_path):
-        return tmp_path / "triggers" / "weather-rain.json"
+    def test_cross_check_notes_only_disagreement_within_covered_lookahead(
+        self, monkeypatch, tmp_path,
+    ):
+        """Open-Meteo decides alerts; only a missing matching hazard gets the other figure."""
+        sensor = self._sensor(monkeypatch, tmp_path, api_key=True)
+        (tmp_path / "skills-data" / "weather" / "config.json").write_text(json.dumps({
+            "precipitation_probability": 70, "gust_ms": 20,
+        }))
+        data = self._forecast()
+        data["hourly"]["precipitation_probability"][2] = 70
+        data["hourly"]["wind_gusts_10m"][4] = 20
+        owm, current = self._openweathermap()
+        for slot in owm["list"]:
+            slot["dt"] += 3600
+            slot["pop"] = 1
+        # Slots ending at 16:00 and 19:00 cover hours in the 15:00 to 18:00 window.
+        owm["list"][1]["pop"] = 0.6
+        owm["list"][2].update({
+            "pop": 0.65, "wind": {"gust": 20}, "main": {"temp": 30, "feels_like": 45},
+        })
 
-    def test_reading_records_the_point_owm_used(self, monkeypatch, tmp_path):
-        """Weather readings retain the API's observed location and time alongside
-        the configured target."""
+        assert self._run(sensor, data, openweathermap=owm, current=current)[0] == 0
+        texts = [json.loads(path.read_text())["text"].lower()
+                 for path in (tmp_path / "triggers").glob("*.json")]
+        assert len(texts) == 2, texts
+        rain = [text for text in texts if re.search(r"rain|snow", text)]
+        wind = [text for text in texts if re.search(r"wind|gust", text)]
+        assert len(rain) == len(wind) == 1, texts
+        assert not re.search(r"disagree|not cross[- ]checked|openweathermap.*\d", wind[0]), wind[0]
+        assert re.search(r"openweathermap.*65\s*%", rain[0]), rain[0]
+
+    @pytest.mark.parametrize("api_key, owm, error, reason", [
+        (False, None, None, r"openweathermap_api_key.*not set"),
+        (True, None, URLError("offline"), r"openweathermap.*unavailable"),
+        (True, {"city": {"timezone": 25200}}, None, r"openweathermap.*unavailable"),
+    ], ids=["no-key", "openweathermap-fails", "openweathermap-missing-forecast-fields"])
+    def test_alert_names_why_it_was_not_cross_checked(
+        self, monkeypatch, tmp_path, api_key, owm, error, reason,
+    ):
+        """Every unchecked alert names the absent key or unusable OpenWeatherMap source."""
+        sensor = self._sensor(monkeypatch, tmp_path, api_key=api_key)
+        data = self._forecast()
+        data["hourly"]["precipitation_probability"][2] = 70
+        _, current = self._openweathermap()
+
+        assert self._run(
+            sensor, data, openweathermap=owm, current=current, owm_error=error,
+        )[0] == 0
+        triggers = list((tmp_path / "triggers").glob("*.json"))
+        assert len(triggers) == 1
+        text = json.loads(triggers[0].read_text())["text"].lower()
+        assert re.search(rf"not cross[- ]checked.*{reason}", text), text
+
+    @pytest.mark.parametrize("override, error, field, values, slots, hazard, first, peak", [
+        ({}, URLError("offline"), "precipitation_probability", [69, 70, 80],
+         [{"pop": 0.69}, {"pop": 0.7}, {"pop": 0.8}],
+         "rain|snow", r"70\s*%", r"80\s*%.*18:00.*21:00"),
+        ({"current": {}}, None, "wind_gusts_10m", [19.9, 20, 22],
+         [{"wind": {"gust": 19.9}}, {"wind": {"gust": 20}}, {"wind": {"gust": 22}}],
+         "wind|gust", r"20(?:\.0)?\s*m/s", r"22(?:\.0)?\s*m/s.*18:00.*21:00"),
+    ], ids=["rain-meteo-down", "wind-meteo-missing-current"])
+    def test_openweathermap_fallback_names_slots_and_shares_onset_state(
+        self, monkeypatch, tmp_path, override, error, field, values, slots, hazard, first, peak,
+    ):
+        """A fallback alert names its slots' local periods and rearms independently of source."""
+        sensor = self._sensor(monkeypatch, tmp_path, api_key=True)
+        (tmp_path / "skills-data" / "weather" / "config.json").write_text(json.dumps({
+            "lookahead_hours": 4, "precipitation_probability": 70, "gust_ms": 20,
+        }))
+        data = self._forecast()
+        data["hourly"][field][1:4] = values
+        unavailable = {**data, **override}
+        owm, current = self._openweathermap()
+        for slot, changes in zip(owm["list"][1:4], slots, strict=True):
+            slot.update(changes)
+        reading_path = tmp_path / "readings" / "weather.jsonl"
+        reading_path.parent.mkdir()
+        earlier = {"at": "2026-12-06T08:30:00+00:00", "summary": "earlier", "data": {}}
+        reading_path.write_text(json.dumps(earlier) + "\n")
+
+        assert self._run(
+            sensor, unavailable, error=error, openweathermap=owm, current=current,
+        )[0] == 0
+        readings = [json.loads(line) for line in reading_path.read_text().splitlines()]
+        assert len(readings) == 2 and readings[0] == earlier
+        reading = readings[1]
+        assert "scattered clouds" in reading["summary"].lower()
+        assert re.search(r"29\.6\s*°?c", reading["summary"].lower()), reading
+        assert 29.6 in reading["data"].values(), reading
+        triggers = list((tmp_path / "triggers").glob("*.json"))
+        assert len(triggers) == 1
+        text = json.loads(triggers[0].read_text())["text"].lower()
+        assert re.search(hazard, text), text
+        assert re.search(r"open-meteo.*unavailable", text), text
+        assert re.search(rf"15:00.*18:00.*{first}", text), text
+        assert re.search(rf"(?:peak|maximum|minimum|lowest).*{peak}", text), text
+        state = tmp_path / "skills-data" / "weather" / "watch.json"
+        active_hazards = json.loads(state.read_text())["hazards"]
+        assert len(active_hazards) == 1
+        triggers[0].unlink()
+
+        assert self._run(sensor, data, minute=40, openweathermap=owm, current=current)[0] == 0
+        assert list((tmp_path / "triggers").glob("*.json")) == []
+        assert json.loads(state.read_text())["hazards"] == active_hazards
+        assert self._run(
+            sensor, unavailable, minute=42, error=error, openweathermap=owm, current=current,
+        )[0] == 0
+        assert list((tmp_path / "triggers").glob("*.json")) == []
+        quiet_owm, _ = self._openweathermap()
+        assert self._run(
+            sensor, self._forecast(), minute=45, openweathermap=quiet_owm, current=current,
+        )[0] == 0
+        assert list((tmp_path / "triggers").glob("*.json")) == []
+        assert self._run(
+            sensor, unavailable, minute=50, error=error, openweathermap=owm, current=current,
+        )[0] == 0
+        rearmed = list((tmp_path / "triggers").glob("*.json"))
+        assert len(rearmed) == 1
+        assert re.search(hazard, json.loads(rearmed[0].read_text())["text"].lower())
+        assert len(reading_path.read_text().splitlines()) == 6
+
+    @pytest.mark.parametrize("field, values, codes, hazard, named, first, peak", [
+        ("precipitation_probability", [49, 50, 60, 80], [0, 61, 61, 71],
+         "rain", r"^(?!.*\bsnow\b).*\brain\b", r"50\s*%", r"(?:peak|maximum).*80\s*%.*18:00"),
+        ("precipitation_probability", [49, 50, 60, 80], [0, 71, 71, 61],
+         "snow", r"^(?!.*\brain\b).*\bsnow\b", r"50\s*%", r"(?:peak|maximum).*80\s*%.*18:00"),
+        ("weather_code", [94, 95, 96, 99], [94, 95, 96, 99],
+         "thunderstorm", "thunderstorm", "", ""),
+        ("wind_gusts_10m", [16.9, 17, 19, 22], [0, 0, 0, 0],
+         "wind", "wind", r"17(?:\.0)?\s*m/s", r"(?:peak|maximum).*22(?:\.0)?\s*m/s.*18:00"),
+        ("apparent_temperature", [39.9, 40, 42, 44], [0, 0, 0, 0],
+         "heat", "heat", r"40(?:\.0)?\s*°?c", r"(?:peak|maximum).*44(?:\.0)?\s*°?c.*18:00"),
+        ("temperature_2m", [0.1, 0, -2, -4], [0, 0, 0, 0],
+         r"cold|ice", r"cold|ice", r"(?<![\d.])0(?:\.0)?\s*°?c",
+         r"(?:peak|minimum|lowest).*-4(?:\.0)?\s*°?c.*18:00"),
+        ("temperature_2m", [3, 5, 4, 6], [0, 56, 57, 67],
+         r"cold|ice|freez", r"cold|ice|freez", r"5(?:\.0)?\s*°?c",
+         r"(?:peak|minimum|lowest).*4(?:\.0)?\s*°?c.*17:00"),
+    ], ids=["rain", "snow-at-first-hour", "thunderstorm", "wind", "heat", "cold",
+            "freezing-precipitation-above-zero"])
+    def test_hazard_onset_names_first_hour_and_peak_and_rearms(
+        self, monkeypatch, tmp_path, field, values, codes, hazard, named, first, peak,
+    ):
+        """Each hazard names its local onset and peak, stays quiet, then rearms after absence."""
         sensor = self._sensor(monkeypatch, tmp_path)
-        with (
-            patch.object(sensor.weather, "resolve_target", return_value=(21.028, 105.854, "Hanoi")),
-            patch.object(sensor.weather, "get_current", return_value=_NULL_ISLAND),
-            patch.object(sensor.weather, "get_forecast", return_value={"city": {"timezone": 0}, "list": []}),
-        ):
-            assert sensor.main() == 0
-        reading = json.loads((tmp_path / "readings" / "weather.jsonl").read_text().strip())
-        assert reading["data"]["place"] == "unnamed point (0, 0)"
-        assert reading["data"]["observed"] == "10:05"
-        assert "at Hanoi (observed 10:05 at unnamed point (0, 0))" in reading["summary"]
+        data = self._forecast()
+        data["hourly"][field][1:5] = values
+        data["hourly"]["weather_code"][1:5] = codes
+
+        status, _ = self._run(sensor, data)
+        assert status == 0
+        triggers = list((tmp_path / "triggers").glob("*.json"))
+        assert len(triggers) == 1
+        trigger = json.loads(triggers[0].read_text())
+        assert trigger["source"] == "weather" and trigger["kind"] == "alert"
+        text = trigger["text"].lower()
+        assert re.search(named, text), text
+        assert re.search(rf"16:00.*{first}.*{peak}", text), text
+        reading_path = tmp_path / "readings" / "weather.jsonl"
+        reading = json.loads(reading_path.read_text())
+        assert set(reading) == {"at", "summary", "data"}
+        assert datetime.fromisoformat(reading["at"]) == datetime(
+            2026, 12, 6, 8, 35, tzinfo=timezone.utc,
+        )
+        assert reading["data"]
+        assert "overcast" in reading["summary"].lower()
+        assert re.search(r"23\.4\s*°?c", reading["summary"].lower())
+        assert re.search(hazard, reading["summary"].lower())
+        triggers[0].unlink()
+
+        assert self._run(sensor, data, minute=40)[0] == 0
+        assert list((tmp_path / "triggers").glob("*.json")) == []
+        assert self._run(sensor, self._forecast(), minute=45)[0] == 0
+        assert list((tmp_path / "triggers").glob("*.json")) == []
+        assert self._run(sensor, data, minute=50)[0] == 0
+        rearmed = list((tmp_path / "triggers").glob("*.json"))
+        assert len(rearmed) == 1
+        assert re.search(hazard, json.loads(rearmed[0].read_text())["text"].lower())
+        assert len(reading_path.read_text().splitlines()) == 4
+
+    def test_new_hazard_preserves_unread_alert(self, monkeypatch, tmp_path):
+        """An active hazard cannot suppress another hazard or overwrite its unread trigger."""
+        sensor = self._sensor(monkeypatch, tmp_path)
+        data = self._forecast()
+        data["hourly"]["precipitation_probability"][2] = 60
+        tray = tmp_path / "triggers"
+
+        assert self._run(sensor, data)[0] == 0
+        first = {path.name: path.read_bytes() for path in tray.glob("*.json")}
+        assert len(first) == 1
+
+        data["hourly"]["wind_gusts_10m"][3] = 20
+        assert self._run(sensor, data, minute=40)[0] == 0
+        alerts = {path.name: path.read_bytes() for path in tray.glob("*.json")}
+        assert len(alerts) == 2
+        assert {name: alerts[name] for name in first} == first
+        added = alerts.keys() - first.keys()
+        wind = json.loads(alerts[added.pop()])
+        assert re.search(r"wind|gust", wind["text"].lower())
+
+    def test_lookahead_includes_current_hour_and_horizon_only(self, monkeypatch, tmp_path):
+        """The default three-hour window includes its endpoints and excludes adjacent hours."""
+        sensor = self._sensor(monkeypatch, tmp_path)
+        data = self._forecast()
+        data["hourly"]["apparent_temperature"][0] = 45
+        data["hourly"]["precipitation_probability"][1] = 50
+        data["hourly"]["wind_gusts_10m"][4] = 17
+        data["hourly"]["weather_code"][5] = 99
+
+        assert self._run(sensor, data)[0] == 0
+        texts = [json.loads(path.read_text())["text"].lower()
+                 for path in (tmp_path / "triggers").glob("*.json")]
+        assert len(texts) == 2
+        assert len([text for text in texts if "rain" in text and "15:00" in text]) == 1
+        assert len([text for text in texts if re.search(r"wind|gust", text) and "18:00" in text]) == 1
+        summary = json.loads((tmp_path / "readings" / "weather.jsonl").read_text())["summary"].lower()
+        assert "heat" not in summary and "thunderstorm" not in summary
+
+    def test_sensor_reads_configured_lookahead_and_threshold(self, monkeypatch, tmp_path):
+        """One config extends the horizon, changes the rain threshold, and ignores old keys."""
+        sensor = self._sensor(monkeypatch, tmp_path)
+        config = tmp_path / "skills-data" / "weather" / "config.json"
+        config.write_text(json.dumps({
+            "lookahead_hours": 4, "precipitation_probability": 70,
+            "rain_lookahead_hours": 0, "rain_probability": 0,
+        }))
+        data = self._forecast()
+        data["hourly"]["precipitation_probability"][2] = 60
+        assert self._run(sensor, data)[0] == 0
+        assert list((tmp_path / "triggers").glob("*.json")) == []
+
+        data["hourly"]["precipitation_probability"][5] = 70
+        data["hourly"]["precipitation_probability"][6] = 90
+        assert self._run(sensor, data, minute=40)[0] == 0
+        triggers = list((tmp_path / "triggers").glob("*.json"))
+        assert len(triggers) == 1
+        text = json.loads(triggers[0].read_text())["text"].lower()
+        assert "rain" in text and "19:00" in text
+        assert re.search(r"70\s*%", text), text
+        assert "16:00" not in text and "20:00" not in text and "90%" not in text
+
+    @pytest.mark.parametrize("override, error, api_key, sources", [
+        ({}, URLError("offline"), False, {"api.open-meteo.com"}),
+        ({"hourly": {}}, None, False, {"api.open-meteo.com"}),
+        ({}, URLError("offline"), True, {"api.open-meteo.com", "api.openweathermap.org"}),
+    ], ids=["open-meteo-fails", "open-meteo-missing-hourly-fields", "both-down"])
+    def test_no_answer_preserves_readings_state_and_triggers(
+        self, monkeypatch, tmp_path, override, error, api_key, sources,
+    ):
+        """A failed or incomplete source cannot append readings, rearm hazards, or drop alerts."""
+        sensor = self._sensor(monkeypatch, tmp_path, api_key=api_key)
+        paths = {
+            tmp_path / "readings" / "weather.jsonl": b'{"at":"2026-12-06T08:30:00+00:00","summary":"earlier","data":{}}\n',
+            tmp_path / "skills-data" / "weather" / "watch.json": b'{"last_state":"wet"}\n',
+            tmp_path / "triggers" / "weather-unread.json": b'{"source":"weather","kind":"alert","text":"unread"}\n',
+        }
+        for path, content in paths.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        data = self._forecast()
+        data.update(override)
+
+        status, requests = self._run(sensor, data, error=error, owm_error=URLError("offline"))
+        assert status != 0
+        assert {path: path.read_bytes() for path in paths} == paths
+        assert set((tmp_path / "triggers").glob("*.json")) == {tmp_path / "triggers" / "weather-unread.json"}
+        assert {host for host, _ in requests} == sources
 
     def test_read_error_preserves_readings(self, monkeypatch, tmp_path, capsys):
         """Unreadable readings stop the sensor before it changes watch state or alerts."""
@@ -4189,13 +5070,15 @@ class TestWeatherSensor:
         readings_path = tmp_path / "readings" / "weather.jsonl"
         readings_path.parent.mkdir(parents=True)
         original = (json.dumps({
-            "at": datetime.now(timezone.utc).isoformat(), "summary": "earlier weather reading",
+            "at": "2026-12-06T08:30:00+00:00", "summary": "earlier weather reading",
         }) + "\n").encode("utf-8")
         readings_path.write_bytes(original)
         original_mode = readings_path.stat().st_mode
         readings_path.chmod(0o200)
+        data = self._forecast()
+        data["hourly"]["precipitation_probability"][2] = 70
         try:
-            result = self._run(sensor, 0.7)
+            result, _ = self._run(sensor, data)
         finally:
             readings_path.chmod(original_mode)
 
@@ -4207,71 +5090,4 @@ class TestWeatherSensor:
         assert output.out == ""
         assert readings_path.read_bytes() == original
         assert not (tmp_path / "skills-data" / "weather" / "watch.json").exists()
-        assert not self._trigger(tmp_path).exists()
-
-    def test_rain_ahead_triggers_once_per_transition(self, monkeypatch, tmp_path):
-        sensor = self._sensor(monkeypatch, tmp_path)
-        state = tmp_path / "skills-data" / "weather" / "watch.json"
-
-        assert self._run(sensor, 0.7) == 0
-        reading = json.loads((tmp_path / "readings" / "weather.jsonl").read_text())
-        assert "broken clouds" in reading["summary"] and "35C" in reading["summary"]
-        assert "70% chance of rain" in reading["summary"]
-        assert reading["data"]["rain_likely"] is True
-        assert json.loads(self._trigger(tmp_path).read_text())["source"] == "weather"
-        assert json.loads(state.read_text())["last_state"] == "wet"
-        self._trigger(tmp_path).unlink()
-
-        assert self._run(sensor, 0.7) == 0
-        assert not self._trigger(tmp_path).exists()
-
-        assert self._run(sensor, 0.1) == 0
-        assert json.loads(state.read_text())["last_state"] == "dry"
-        assert not self._trigger(tmp_path).exists()
-
-        assert self._run(sensor, 0.8) == 0
-        assert self._trigger(tmp_path).exists()
-        item = json.loads(self._trigger(tmp_path).read_text())
-        assert item["kind"] == "alert" and "80%" in item["text"]
-
-    def test_snow_slot_labels_the_alert_reading_and_forecast(self, monkeypatch, tmp_path):
-        """A snow slot labels its precipitation chance as snow in every output."""
-        sensor = self._sensor(monkeypatch, tmp_path)
-        now = datetime(2026, 11, 22, 12, tzinfo=timezone.utc)
-        forecast = {"city": {"timezone": 0}, "list": [{
-            "dt": int((now + timedelta(hours=3)).timestamp()), "pop": 0.8,
-            "main": {"temp": -2},
-            "weather": [{"main": "Snow", "description": "light snow"}],
-        }]}
-        with (
-            patch.object(sensor, "datetime", wraps=datetime) as clock,
-            patch.object(sensor.weather, "resolve_target", return_value=(1.0, 2.0, "Testville")),
-            patch.object(sensor.weather, "get_current", return_value=_NULL_ISLAND),
-            patch.object(sensor.weather, "get_forecast", return_value=forecast),
-        ):
-            clock.now.return_value = now
-            assert sensor.main() == 0
-
-        trigger = json.loads(self._trigger(tmp_path).read_text())
-        assert trigger["text"] == (
-            "Snow likely within 3h: 80% chance of snow around 15:00 (light snow)"
-        )
-        reading = json.loads((tmp_path / "readings" / "weather.jsonl").read_text())
-        assert reading["data"]["rain_outlook"] == "80% chance of snow around 15:00 (light snow)"
-        assert sensor.weather.format_forecast(forecast, "Testville").splitlines()[1] == (
-            "  2026-11-22 (Sunday): -2--2C, light snow, snow 80%"
-        )
-
-    @pytest.mark.parametrize("offset,wet", [
-        (-10801, False), (-10800, True), (10800, True), (10801, False),
-    ], ids=["past-slot-expired", "past-slot-boundary", "horizon-boundary", "beyond-horizon"])
-    def test_slots_beyond_the_lookahead_do_not_count(self, monkeypatch, tmp_path, offset, wet):
-        """Rain slots include both window boundaries and exclude the adjacent seconds."""
-        sensor = self._sensor(monkeypatch, tmp_path)
-        now = datetime(2026, 11, 22, 12, tzinfo=timezone.utc).timestamp()
-        forecast = {"city": {"timezone": 0}, "list": [
-            {"dt": int(now) + offset, "pop": 0.9, "weather": [{"description": "rain"}]},
-        ]}
-        actual, phrase, _ = sensor.rain_outlook(forecast, now, 3, 0.5)
-        assert actual is wet
-        assert ("90% chance of rain" in phrase) is wet
+        assert list((tmp_path / "triggers").glob("*.json")) == []
