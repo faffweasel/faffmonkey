@@ -16,6 +16,7 @@ config/location.json (current.timezone), else the TZ env var, else UTC.
 """
 from __future__ import annotations
 
+import calendar
 import json
 import os
 import re
@@ -84,11 +85,10 @@ def _parse_clock(text: str) -> tuple[int, int] | None:
     return hour, minute
 
 
-def parse_when(text: str, now: datetime) -> tuple[datetime, str | None]:
-    """Parse a natural-language time. Returns (fire_at, recurring_cron).
+def parse_when(text: str, now: datetime) -> tuple[datetime, str | dict[str, int | bool] | None]:
+    """Return (fire_at, recurring), where recurring is None, a cron string or a rule dict.
 
-    recurring_cron is a cron expression for "every ..." phrases, else None.
-    Raises ValueError on unparseable or past times.
+    Invalid phrases and past one-shot times raise ValueError.
     """
     s = " ".join(text.strip().lower().split())
 
@@ -103,7 +103,54 @@ def parse_when(text: str, now: datetime) -> tuple[datetime, str | None]:
             return now + duration, None
         return (now.astimezone(timezone.utc) + duration).astimezone(now.tzinfo), None
 
-    # every day / every <weekday> [time]
+    m = re.fullmatch(
+        r"every\s+(\d+)\s+(days|weeks\s+(\w+))"
+        r"(?:\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?))?"
+        r"(?:\s+from\s+(\d{4}-\d{2}-\d{2}))?", s,
+    )
+    if m:
+        interval = int(m.group(1))
+        weekday = m.group(3)
+        if interval < 1 or (weekday is not None and weekday not in _WEEKDAYS):
+            raise ValueError(f"invalid recurrence: {text!r}")
+        clock_text = m.group(4) or "9am"
+        clock = _parse_clock(clock_text)
+        if clock is None:
+            raise ValueError(f"can't parse time: {clock_text!r}")
+        hour, minute = clock
+        rule = {"days": interval * (7 if weekday is not None else 1)}
+        if m.group(5):
+            fire = datetime.strptime(m.group(5), "%Y-%m-%d").replace(
+                hour=hour, minute=minute, tzinfo=now.tzinfo,
+            )
+            if weekday is not None:
+                fire += timedelta(days=(_WEEKDAYS[weekday] - fire.weekday()) % 7)
+        elif weekday is not None:
+            fire = _next_weekday(now, _WEEKDAYS[weekday], hour, minute)
+        else:
+            fire = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if fire <= now:
+                fire += timedelta(days=1)
+        return _advance_rule(fire, rule, now), rule
+
+    m = re.fullmatch(r"every\s+month\s+on\s+the\s+(\d+)(?:st|nd|rd|th)(?:\s+(.*))?", s)
+    if m:
+        month_day = int(m.group(1))
+        if not 1 <= month_day <= 31:
+            raise ValueError("monthly day must be between 1 and 31")
+        clock_text = m.group(2) or "9am"
+        clock = _parse_clock(clock_text)
+        if clock is None:
+            raise ValueError(f"can't parse time: {clock_text!r}")
+        hour, minute = clock
+        fire = now.replace(
+            day=min(month_day, calendar.monthrange(now.year, now.month)[1]),
+            hour=hour, minute=minute, second=0, microsecond=0,
+        )
+        rule = {"month_day": month_day}
+        return _advance_rule(fire, rule, now), rule
+
+    # every day / every weekday / every <weekday> [time]
     m = re.fullmatch(r"every\s+(\w+)(?:\s+(.*))?", s)
     if m:
         target, clock_text = m.group(1), m.group(2) or "9am"
@@ -117,6 +164,13 @@ def parse_when(text: str, now: datetime) -> tuple[datetime, str | None]:
             if fire <= now:
                 fire += timedelta(days=1)
             return fire, cron
+        if target == "weekday":
+            fire = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if fire <= now:
+                fire += timedelta(days=1)
+            while fire.weekday() >= 5:
+                fire += timedelta(days=1)
+            return fire, {"weekdays": True}
         if target in _WEEKDAYS:
             weekday = _WEEKDAYS[target]
             cron = f"{minute} {hour} * * {(weekday + 1) % 7}"
@@ -184,6 +238,23 @@ def _next_weekday(now: datetime, weekday: int, hour: int, minute: int) -> dateti
     fire += timedelta(days=days_ahead)
     if fire <= now:
         fire += timedelta(days=7)
+    return fire
+
+
+def _advance_rule(fire: datetime, rule: dict[str, int | bool], after: datetime) -> datetime:
+    """Step a calendar cycle from its saved start until it is after the cutoff."""
+    while fire <= after:
+        if "days" in rule:
+            fire += timedelta(days=rule["days"])
+        elif rule.get("weekdays"):
+            fire += timedelta(days=1)
+            while fire.weekday() >= 5:
+                fire += timedelta(days=1)
+        else:
+            fire = fire.replace(day=28) + timedelta(days=4)
+            fire = fire.replace(
+                day=min(rule["month_day"], calendar.monthrange(fire.year, fire.month)[1]),
+            )
     return fire
 
 
@@ -338,9 +409,12 @@ def cmd_check() -> int:
         _drop_heartbeat_trigger(r)
         fired += 1
         if r.get("recurring"):
-            r["fire_at"] = next_occurrence(r["recurring"], now).isoformat(
-                timespec="seconds",
-            )
+            recurring = r["recurring"]
+            if isinstance(recurring, dict):
+                fire_at = _advance_rule(fire_at.astimezone(now.tzinfo), recurring, now)
+            else:
+                fire_at = next_occurrence(recurring, now)
+            r["fire_at"] = fire_at.isoformat(timespec="seconds")
             keep.append(r)
         # one-shot fired reminders are dropped
 

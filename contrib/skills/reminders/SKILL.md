@@ -31,13 +31,12 @@ remind check                fire due reminders (cron calls this, not you)
 - Weekdays: `friday 3pm`, `next friday 3pm` (next occurrence, skips today if the time has passed)
 - Absolute: `2026-05-20 14:00`, `2026-05-20` (09:00 default)
 - Bare times: `9am`, `14:30` (today, or tomorrow if already passed)
-- Recurring: `every day 9am`, `every monday 10am`
+- Recurring: `every day 9am`, `every monday 10am`, `every weekday 8am`, `every 2 weeks friday 7am`, `every 3 days 10am`, `every month on the 31st 9am` (the last day in shorter months). Add `from YYYY-MM-DD` to an every-N repeat to set its cycle, e.g. `every 2 weeks friday 7am from 2026-12-04` when the user says which week.
 
 All times resolve in the user's timezone. Past one-shot times are rejected; relay the error and ask for a corrected time.
 
 ## Behaviour
 
 - After adding, confirm back the resolved time the script printed, so mistakes surface immediately ("Set: call mum, Thursday 9:00").
-- When the reminder-check cron output contains `REMINDER:` lines, deliver each to the user verbatim as its own message, with nothing added except natural phrasing.
 - One-shot reminders disappear after firing; recurring ones advance to the next occurrence automatically.
-- Each due reminder also drops a heartbeat trigger, so the next heartbeat wake sees "Reminder due: go for a run" beside the latest readings and can add advice if they argue with it. Delivery never waits for that; the reminder itself always goes out on time.
+- Each due reminder also drops a heartbeat trigger, so the next heartbeat wake sees "Reminder due: go for a run" beside the latest readings and can add advice if they argue with it. Delivery never waits for that.

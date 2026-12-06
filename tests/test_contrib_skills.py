@@ -1812,6 +1812,11 @@ class TestReminders:
         monkeypatch.setenv("TZ", "UTC")
         assert r.cmd_add("call mum", "in 2 hours") == 0
         assert r.cmd_add("standup", "every monday 10am") == 0
+        for phrase in (
+            "every 0 weeks friday", "every 0 days",
+            "every month on the 0th", "every month on the 32nd",
+        ):
+            assert r.cmd_add("invalid", phrase) == 1
 
         data = r.load_reminders()
         assert [x["id"] for x in data["reminders"]] == ["rem_001", "rem_002"]
@@ -1825,6 +1830,69 @@ class TestReminders:
         assert r.cmd_remove("rem_001") == 0
         assert r.cmd_remove("rem_999") == 1
         assert r.load_reminders()["reminders"] == [data["reminders"][1]]
+
+    @pytest.mark.parametrize(("phrase", "now", "first_fire", "checks"), [
+        pytest.param(
+            "every weekday", "2026-08-05T14:00:00+01:00", "2026-08-06T09:00:00+01:00",
+            [
+                ("2026-08-06T09:00:00+01:00", "REMINDER: x\n", "2026-08-07T09:00:00+01:00"),
+                ("2026-08-07T09:00:00+01:00", "REMINDER: x\n", "2026-08-10T09:00:00+01:00"),
+                ("2026-08-10T09:00:00+01:00", "REMINDER: x\n", "2026-08-11T09:00:00+01:00"),
+            ],
+            id="weekday-skips-weekend",
+        ),
+        pytest.param(
+            "every 2 weeks friday 10:15", "2026-03-20T11:00:00+00:00", "2026-03-27T10:15:00+00:00",
+            [
+                ("2026-03-27T10:15:00+00:00", "REMINDER: x\n", "2026-04-10T10:15:00+01:00"),
+                ("2026-05-12T12:00:00+01:00", "REMINDER: x\n", "2026-05-22T10:15:00+01:00"),
+            ],
+            id="weeks-next-weekday-clock-change-late-check",
+        ),
+        pytest.param(
+            "every 2 weeks friday from 2026-02-04", "2026-02-26T14:00:00+00:00", "2026-03-06T09:00:00+00:00",
+            [("2026-03-06T09:00:00+00:00", "REMINDER: x\n", "2026-03-20T09:00:00+00:00")],
+            id="weeks-past-anchor-starts-on-matching-weekday",
+        ),
+        pytest.param(
+            "every 3 days 10:15", "2026-03-27T11:00:00+00:00", "2026-03-28T10:15:00+00:00",
+            [
+                ("2026-03-28T10:15:00+00:00", "REMINDER: x\n", "2026-03-31T10:15:00+01:00"),
+                ("2026-04-09T12:00:00+01:00", "REMINDER: x\n", "2026-04-12T10:15:00+01:00"),
+            ],
+            id="days-next-clock-time-clock-change-late-check",
+        ),
+        pytest.param(
+            "every 3 days from 2026-03-01", "2026-03-26T14:00:00+00:00", "2026-03-28T09:00:00+00:00",
+            [("2026-03-28T09:00:00+00:00", "REMINDER: x\n", "2026-03-31T09:00:00+01:00")],
+            id="days-past-anchor-default-time",
+        ),
+        pytest.param(
+            "every month on the 31st", "2026-01-31T10:00:00+00:00", "2026-02-28T09:00:00+00:00",
+            [
+                ("2026-02-28T09:00:00+00:00", "REMINDER: x\n", "2026-03-31T09:00:00+01:00"),
+                ("2026-03-31T09:00:00+01:00", "REMINDER: x\n", "2026-04-30T09:00:00+01:00"),
+            ],
+            id="monthly-clamps-and-restores-requested-day",
+        ),
+    ])
+    def test_repeat_add_and_check(self, monkeypatch, tmp_path, capsys, phrase, now, first_fire, checks):
+        """Repeats fire once when due and retain their local clock time and calendar cycle."""
+        r = self._import(monkeypatch, tmp_path)
+        monkeypatch.setenv("TZ", "Europe/London")
+        with patch.object(r, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime.fromisoformat(now).astimezone(self._LONDON)
+            monkeypatch.setattr(sys, "argv", ["remind.py", "add", "x", phrase])
+            assert r.main() == 0
+            assert [entry["fire_at"] for entry in r.load_reminders()["reminders"]] == [first_fire]
+            capsys.readouterr()
+
+            monkeypatch.setattr(sys, "argv", ["remind.py", "check"])
+            for at, output, next_fire in checks:
+                clock.now.return_value = datetime.fromisoformat(at).astimezone(self._LONDON)
+                assert r.main() == 0
+                assert capsys.readouterr().out == output
+                assert [entry["fire_at"] for entry in r.load_reminders()["reminders"]] == [next_fire]
 
     def test_check_fires_and_advances(self, monkeypatch, tmp_path, capsys):
         """Due reminders fire once, recurring ones advance exactly and future ones stay pending."""

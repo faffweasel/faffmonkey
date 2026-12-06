@@ -33,8 +33,11 @@ the cron system.
 
    Every 5 minutes the check runs with zero LLM cost; due reminders are
    sent straight to your channel, and quiet runs deliver nothing (the
-   script prints `NO_REPLY`, which cron suppresses). Reminder precision is
-   the cron interval: with `*/5`, a 9:00 reminder arrives by 9:05.
+   script prints `NO_REPLY`, which cron suppresses). With `*/5`, a 9:00
+   reminder normally arrives by 9:05. It is later while another job runs,
+   and one that comes due while the agent is down goes out at the first
+   check after it restarts. A failed send is retried as for any job
+   (`docs/operating.md`, Cron); a restart before it succeeds loses it.
 
 3. Timezone comes from `workspace/config/location.json`
    (`current.timezone`, IANA name), falling back to the agent's TZ.
@@ -46,6 +49,6 @@ the cron system.
 - Fired one-shot reminders are removed; recurring reminders advance.
 - Each fired reminder also drops an `occasion` trigger in `triggers/`,
   so the heartbeat's next wake can comment on it with the current
-  readings in front of it ("skip the run, 35C and rain by four"). The
-  reminder is delivered by this job regardless. Delete or edit
+  readings in front of it ("skip the run, 35C and rain by four").
+  Delivery does not wait for the heartbeat. Delete or edit
   `skills-data/reminders/reminders.json` by hand if things get tangled.
