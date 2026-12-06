@@ -25,5 +25,3 @@ The script accepts only three-letter currency codes, case-insensitively. Turn cu
 ## Interpreting output
 
 Conversions show the rate in both directions and the record's date. Each line from `rates` shows its own record's date. Quote these dates, which may differ from the requested date. Missing rates mean no data for that date, not an unknown currency. Quote the converted amount plainly, and include the rate when the user asked about rates rather than an amount.
-
-Accuracy caveat to pass on when it matters: [Frankfurter](https://frankfurter.dev/methodology/) blends reference rates from central banks and other official sources. Rates update throughout the day, latest rates roll over at midnight UTC, and major currencies usually settle within 1 to 2 business days. These are reference rates rather than live trading quotes.
