@@ -3527,26 +3527,37 @@ class TestWeeklyStateOfMe:
     @pytest.mark.parametrize(("issues", "part_5"), [
         (None, "No issues recorded."),
         ("- tool-timeout | failure | open | 3 | 2026-10-01 | 2026-11-06 | Tool timed out\n",
-         "[To be written: read memory/issues.md."),
+         "[To be written]"),
     ])
     def test_scaffold_created_with_stats(self, tmp_path, issues, part_5):
-        """Weekly scaffolds count the shared daily logs and dreams and cover issues when present."""
+        """Scaffolds cover the seven completed days and leave issues for the agent to write."""
         memory = tmp_path / "memory"
         (memory / "dreams").mkdir(parents=True)
         (memory / "daily").mkdir(parents=True)
         today = datetime.now(timezone.utc)
-        for i in range(3):
-            (memory / "daily" / f"{(today - timedelta(days=i)):%Y-%m-%d}.md").write_text("day log")
-        (memory / "dreams" / f"{today:%Y-%m-%d}.md").write_text("dream")
+        dates = [(today - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(9)]
+        for date in dates:
+            (memory / "daily" / f"{date}.md").write_text("day log")
+            (memory / "dreams" / f"{date}.md").write_text("dream")
+        # Two dreams on the oldest day of the week, so its inclusion changes the count.
+        (memory / "dreams" / f"{dates[7]}-second.md").write_text("another dream")
         if issues:
             (memory / "issues.md").write_text(issues)
 
         result = self._run_generate(tmp_path)
         assert result.returncode == 0, result.stderr
         content = (memory / "state-of-me" / f"state-of-me-{today:%Y-%m-%d}.md").read_text()
-        assert "Days with conversations: 3/7" in content
-        assert "Dreams generated: 1" in content
-        assert content.split("## Part 5: Issues\n\n", 1)[1].startswith(part_5)
+        assert {
+            "counts": re.findall(
+                r"^- (?:Days with conversations|Dreams generated): .+$", content, re.M,
+            ),
+            "daily_logs": re.findall(r"^- (\d{4}-\d{2}-\d{2}\.md)$", content, re.M),
+            "part_5": content.split("## Part 5: Issues\n\n", 1)[1].split("\n\n## Part 6:", 1)[0],
+        } == {
+            "counts": ["- Days with conversations: 7/7", "- Dreams generated: 8"],
+            "daily_logs": [f"{date}.md" for date in sorted(dates[1:8])],
+            "part_5": part_5,
+        }
 
     def test_idempotent(self, tmp_path: Path) -> None:
         """Existing reflections are preserved without a generated footer."""

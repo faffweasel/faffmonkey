@@ -13,7 +13,7 @@ Only when the weekly cron job fires, or when the user explicitly asks for a stat
 
 1. Invoke `generate`. It writes the scaffold to `memory/state-of-me/state-of-me-YYYY-MM-DD.md` with this week's stats (conversation days, dreams, proposal velocity). If it prints `ALREADY_EXISTS`, open the file: continue filling any unfinished parts, or stop if complete.
 
-2. Read the week properly before writing anything: every memory file listed in the scaffold, dream files from the past 7 days if present, the previous reflection, and memory/issues.md if present. The quality of the reflection depends on the quality of the reading.
+2. Read the week properly before writing anything: every daily log listed in the scaffold (in `memory/daily/`), the dream files in `memory/dreams/` from the same days if present, the previous reflection (in `memory/state-of-me/`), and memory/issues.md if present. The quality of the reflection depends on the quality of the reading.
 
 3. Fill Part 1, Current Self-Assessment: 2-4 paragraphs. Who am I right now, what disposition, what themes dominated, how do I feel about the week. Be honest, not impressive; a quiet week is a quiet week.
 
@@ -29,7 +29,7 @@ Only when the weekly cron job fires, or when the user explicitly asks for a stat
    - If nothing meaningful changed, write "No proposal this week."
    - NEVER edit SOUL.md directly, and never auto-apply. The user reviews and applies proposals.
 
-7. Fill Part 5, Issues, from `memory/issues.md`: the issues new this week, the ones that recurred with their count, the ones closed this week and how (fixed, accepted, rule), and the ones still open from before. If the file does not exist, write "No issues recorded."
+7. Fill Part 5, Issues, from `memory/issues.md`: the issues new this week, the ones that recurred with their count, the ones closed this week and how (fixed, accepted, rule), and the ones still open from before.
 
 8. Part 6, Visual Journal: distill the week's emotional arc into one abstract image prompt (colours, textures, movement, weather; never illustrative scenes of people). Invoke the `image` action with `--prompt` and that prompt. It checks the operator's image settings and writes to `memory/state-of-me/images/YYYY-MM-DD.png`. A skip line means write "Visual journal skipped." A failure means write "Visual journal failed." and the reason.
 

@@ -16,7 +16,7 @@ updates individual lines and lists each change in the reflection.
   schedule is Sundays at 08:00 in the agent's configured timezone.
 - Ask your agent: "Schedule weekly-state-of-me for Sundays at 08:00 using
   a capable model slot; use cron-manager and reuse an existing job if present."
-- Or add the job yourself using the setup instructions in HUMAN.md.
+- Or add the job yourself using the Setup section of HUMAN.md.
 - Optional visual journal: off by default. Set `"journalImages": true` in
   `workspace/skills-data/weekly-state-of-me/state-of-me-config.json` and
   configure IMAGE_GEN_CMD in `state/commands.json`.
@@ -73,23 +73,9 @@ CORE.md or `memory/core-archive.md`. The agent quotes each candidate in its
 reply and asks which to add; it does not add them itself. "None this week."
 is a valid result and does not trigger delivery.
 
-With WORLD.md, Part 8 checks the setting against the week's daily logs,
-including lasting shared jokes, nicknames and phrases, and contradictions.
-It changes individual lines in place with `file_edit`, never rewrites the
-whole file, and records each old line followed by its new line in the
-reflection. If nothing changed, it writes
-"No changes this week."
-
-With NOW.md at the workspace root, Part 9 checks it against the week's
-daily logs and the reflection's Part 3, Relationship. It looks for lines
-the week contradicts or no longer supports, and what started to matter
-this week and is missing. Each label stays as written, brackets included.
-A line about how things stand between you and the agent changes only
-when Part 3 found that something changed between you, not with a passing
-mood. The agent changes, adds or removes individual lines with `file_edit`,
-never rewrites the whole file, and records each old line followed by its
-new line in the reflection. If nothing changed, it writes
-"No changes this week."
+With WORLD.md or NOW.md at the workspace root, Parts 8 and 9 change
+individual lines with `file_edit`, never rewriting the whole file, and
+record each old line followed by its new line in the reflection.
 
 ## Optional integrations
 

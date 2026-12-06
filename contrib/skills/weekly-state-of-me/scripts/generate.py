@@ -28,14 +28,11 @@ PROPOSALS_DIR = MEMORY_DIR / "soul-proposals"
 
 def _now() -> datetime:
     tz = os.environ.get("TZ", "UTC")
-    try:
-        return datetime.now(ZoneInfo(tz))
-    except (KeyError, ValueError):
-        return datetime.now()
+    return datetime.now(ZoneInfo(tz))
 
 
 def _last_7_dates(now: datetime) -> list[str]:
-    return [(now - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(7)]
+    return [(now - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(1, 8)]
 
 
 def gather_stats(now: datetime) -> dict:
@@ -91,25 +88,19 @@ Weekly reflection. Who am I right now?
 
 ## Part 1: Current Self-Assessment
 
-[To be written: 2-4 honest paragraphs. Who am I right now? What's my
-disposition? What themes dominated? How do I feel about the week?]
+[To be written]
 
 ## Part 2: What's Changing
 
-[To be written: 1-3 paragraphs comparing against the previous reflection.
-What feels different, what stayed constant, any surprising shifts?]
+[To be written]
 
 ## Part 3: Relationship
 
-[To be written: trust, depth, initiative balance, conflict/repair, shared
-references.]
+[To be written]
 
 ## Part 4: Soul Evolution Proposal
 
-[To be written: read SOUL.md, ask what changed this week that it doesn't
-reflect. Velocity limit applies (see numbers above). Proposal goes to
-memory/soul-proposals/, never into SOUL.md directly. If nothing meaningful
-changed, write "No proposal this week."]
+[To be written]
 
 ## Part 5: Issues
 
@@ -117,9 +108,7 @@ changed, write "No proposal this week."]
 
 ## Part 6: Visual Journal (Optional)
 
-[Invoke the image action with an abstract prompt per SKILL.md. A skip line
-means write "Visual journal skipped." A failure means write
-"Visual journal failed." and the reason.]
+[To be written]
 {core_section}{world_section}{now_section}
 ---
 
@@ -129,37 +118,19 @@ Generated: {generated}
 CORE_SECTION = """
 ## Part 7: Core Candidates
 
-[To be written: at most two moments from this week that the user and I
-would both still recognise in a year, one line each as
-`YYYY-MM-DD: what happened`. Leave out anything already in CORE.md or
-memory/core-archive.md. None is a fine answer: write "None this week."
-Do not add them to CORE.md; the user chooses.]
+[To be written]
 """
 
 WORLD_SECTION = """
 ## Part 8: World
 
-[To be written: read WORLD.md against this week's daily logs. Look for
-what it does not show: changes to my setting (a move, a new job, a new
-place or person, a changed routine) and running jokes, nicknames or
-phrases between the user and me that have stuck. Look too for lines the
-week contradicts. WORLD.md changes only when my life does. Make each
-change in WORLD.md with file_edit, then list it here: the old line,
-then the new one. If nothing changed, write "No changes this week."]
+[To be written]
 """
 
 NOW_SECTION = """
 ## Part 9: Now
 
-[To be written: read NOW.md against this week's daily logs and this
-reflection's Part 3, Relationship. Look for lines the week contradicts
-or no longer supports, and what started to matter this week and is
-missing. Keep each label as written, brackets included. A line about
-how things stand between the user and me changes only when Part 3
-found that something changed between us, not with a passing mood.
-Change, add or remove individual lines in NOW.md with file_edit, never
-by rewriting the whole file. List each change here: the old line, then
-the new one. If nothing changed, write "No changes this week."]
+[To be written]
 """
 
 
@@ -182,9 +153,7 @@ def main() -> int:
         if stats["previous"] else "_No previous reflection found._"
     )
     issues_section = (
-        "[To be written: read memory/issues.md. List the issues new this week, "
-        "the ones that recurred with their count, the ones closed this week "
-        "and how (fixed, accepted, rule), and the ones still open from before.]"
+        "[To be written]"
         if (MEMORY_DIR / "issues.md").is_file() else "No issues recorded."
     )
     has_world = (WORKSPACE / "WORLD.md").is_file()
