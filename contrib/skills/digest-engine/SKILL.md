@@ -1,6 +1,6 @@
 ---
 name: digest-engine
-description: Configurable multi-topic digest system with a dedicated RSS/Atom parser and duplicate tracking across runs. Cron fires per digest; the agent fetches new items, filters ruthlessly, composes a digest file, and delivers it via the configured channel.
+description: Tells the user what happened in topics they follow, from RSS/Atom feeds and web searches, cut down to what is worth their time. Use when a digest cron job fires, when the user asks what's new in a digest's topic, asks to set up a digest or be kept posted on a topic, or to add a feed to a digest.
 metadata: '{"faffmonkey":{"requires":{"bins":["python3"]}}}'
 actions: feed_fetch
 ---
@@ -12,11 +12,11 @@ actions: feed_fetch
 - "Add a feed to my [name] digest" → edit `skills-data/digest-engine/digests.json` (yours to write; only `config/jobs.json` is restricted), then confirm with `feed_fetch --list`
 - "Set up a daily/weekly digest on [topic]", "keep me posted on [topic]" → follow "Create a new digest" below. Do not answer with a one-off summary; the user asked for something that recurs.
 
-Always use `feed_fetch` for RSS/Atom feeds instead of web_fetch; it parses feed XML properly and tracks what has already been surfaced. Run it with skill_invoke (name `digest-engine`, input the command line below), never through shell_exec.
+Always use `feed_fetch` for RSS/Atom feeds instead of web_fetch; it parses feed XML properly and tracks what has already been surfaced.
 
 ## Create a new digest
 
-A digest is a topic, its sources and a schedule. Sources are RSS/Atom feeds and web searches; either list may be empty, so a digest built purely on web research is valid.
+A digest is a topic and its sources. Sources are RSS/Atom feeds and web searches; either list may be empty, so a digest built purely on web research is valid.
 
 1. Add an entry to `skills-data/digest-engine/digests.json` (create the file if absent):
 
@@ -25,7 +25,6 @@ A digest is a topic, its sources and a schedule. Sources are RSS/Atom feeds and 
      "digests": [
        {
          "name": "agents",
-         "schedule": "0 8 * * *",
          "sources": {
            "rss": ["https://github.com/example/openclaw/releases.atom"],
            "web_search": ["openclaw agent release", "hermes agent framework news"]
@@ -38,8 +37,8 @@ A digest is a topic, its sources and a schedule. Sources are RSS/Atom feeds and 
    }
    ```
 
-   The `filter` is what you will judge items against when the digest runs; write it the way the user briefed you. `days` is the freshness window: 2 for a daily digest, 8 for a weekly one, 7 if left out. `schedule` records the intent; the cron job below is what actually runs it.
-2. `feed_fetch --list` to confirm the entry parses and the feeds respond.
+   The `filter` is what you will judge items against when the digest runs; write it the way the user briefed you. `days` is the freshness window: 2 for a daily digest, 8 for a weekly one, 7 if left out. `max_items` is the most items one run sends; no limit if left out.
+2. `feed_fetch --digest NAME` to confirm the entry parses and every feed responds; a feed that fails is reported. It records nothing.
 3. Add the cron job with the cron-manager skill, for example:
 
    ```
@@ -71,8 +70,9 @@ Put anything a feed cannot cover into `web_search` instead: product names, "<pro
 ```
 feed_fetch                          fetch all digests (dedup on)
 feed_fetch --digest NAME            one digest
-feed_fetch --digest NAME --json     structured output with seen_filtered count
-feed_fetch --digest NAME --check-urls URL ...  return unseen search URLs and remember all given URLs
+feed_fetch --digest NAME --json     structured output: new items, failed feeds, max_items
+feed_fetch --digest NAME --check-urls URL ...  return unseen search URLs; records nothing
+feed_fetch --told NAME              record the latest fetch and every URL checked since as told
 feed_fetch --url <feed_url>         single feed, no dedup
 feed_fetch --days 7                 override the digest's freshness window for this run
 feed_fetch --include-seen           bypass dedup
@@ -85,16 +85,15 @@ feed_fetch --reset NAME             clear seen history (after config changes)
 
 When a digest cron job fires:
 
-1. `feed_fetch --digest NAME --json`, returns only NEW items within the digest's `days` window (dedup is automatic; previously seen items are filtered and counted in `seen_filtered`). The output's `days` field is the window in force.
-2. Run each query in the digest's `web_search` list with the web_search tool. Pass every result URL to `feed_fetch --digest NAME --check-urls URL ...`, quoting each URL. Keep only the URLs it returns, then apply the same `days` window yourself and drop anything older. The check returns unseen URLs in input order, or `No unseen URLs.` when there are none. Every supplied URL is remembered, including results you later drop for age or relevance.
-3. Combine, then filter against the digest's `filter` text. Be ruthless: the filter describes what makes the cut, everything else is dropped.
+1. `feed_fetch --digest NAME --json` returns the items no earlier run has judged, within the digest's `days` window; the rest are counted in `seen_filtered`. Items with no date (`date` null) pass the window; include one only if the item itself shows it is recent. `failed` lists each feed that could not be fetched or parsed, with its error. `max_items` is this digest's limit, or null for none. The output's `days` field is the window in force.
+2. Run each query in the digest's `web_search` list with the web_search tool. Pass every result URL to `feed_fetch --digest NAME --check-urls URL ...`, quoting each URL. Keep only the URLs it returns, then apply the same `days` window yourself and drop anything older. The check returns unseen URLs in input order, or `No unseen URLs.` when there are none. A query whose search fails counts as a failed source.
+3. Combine, then filter against the digest's `filter` text. Be ruthless: the filter describes what makes the cut, everything else is dropped. If more than `max_items` remain, keep the ones most worth the reader's time.
 4. Write the digest to `shared/digests/NAME-YYYY-MM-DD.md`: a heading, then one short entry per item that made the cut, with link and a one-line reason it matters.
-5. Send the digest as the message: the heading and the entries, nothing else. No item counts, no mention of filtering, nothing about what was dropped or why, no note that the file was written. The reader wants the news, not the process.
+5. `feed_fetch --told NAME`, every run, even when nothing made the cut. It records everything this run fetched and checked, kept or dropped, so none of it comes back.
+6. Send the digest as the message: the heading and the entries, then one line per failed source: `<feed URL or search query>: failed (<error>)`. Nothing else. No item counts, no mention of filtering, nothing about what was dropped or why, no note that the file was written. The reader wants the news, not the process.
 
-If nothing made the cut, the whole message is one line naming this digest's topic: "Nothing in <topic> today.", where <topic> is the subject of the digest being processed (its name, or what its filter is about), not any example text. Do not list what was checked, do not write a digest file, and do not answer NO_REPLY: a sentence says the run happened and found nothing, silence looks like it never ran.
+If nothing made the cut, do not write a digest file. If a source failed, the whole message is the failure lines; otherwise reply `NO_REPLY`.
 
 ## Dedup behaviour
 
-Feed items are filtered when either their id (GUID, or title+link hash when absent) or their URL has been seen. Feed items and web search results share URL records within each digest. Page identity ignores the scheme, host case, a leading `www.`, fragments, trailing slashes and `utm_*` query parameters. Other query parameters distinguish pages. A changed title, date or feed GUID cannot resurface a remembered URL. Every fetched feed item records both its id and its URL; items without a usable link keep the id check alone. `--check-urls` refuses an unconfigured digest name without recording any URLs.
-
-Seen entries live in `skills-data/digest-engine/seen/`, separately for each digest, and expire 90 days after their last appearance. All fetched feed items and all URLs passed to `--check-urls` are remembered, even when later dropped from the digest. `--include-seen` bypasses feed dedup; `--reset NAME` clears both item and URL history.
+Feed items are matched by id (GUID, or title+link hash when absent) or by URL; feed items and web search results share URL records within each digest. Page identity ignores the scheme, host case, a leading `www.`, fragments, trailing slashes and `utm_*` query parameters; other query parameters distinguish pages. A changed title, date or feed GUID cannot resurface a remembered URL. Nothing is recorded until `feed_fetch --told NAME`, which records every item the digest's latest fetch saw and every URL checked since, kept or dropped. Records live in `skills-data/digest-engine/seen/`, separately for each digest, and expire 90 days after their last appearance. `--include-seen` bypasses feed dedup; `--reset NAME` clears a digest's history.

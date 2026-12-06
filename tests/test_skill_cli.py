@@ -447,7 +447,7 @@ class TestInstallSetupChecklist:
 
     @pytest.mark.parametrize(("name", "expected"), [
         ("reminders", ["one shared `reminder-check`", "does not create a delivery job"]),
-        ("digest-engine", ["separate cron job for each digest", "alone does not run anything"]),
+        ("digest-engine", ["separate cron job for each digest"]),
         ("github-deps", ["public repositories", "On-demand checks do not need a job"]),
         ("weekly-state-of-me", ["Sundays at 08:00", "capable model slot", "journalImages"]),
         ("dreaming", ["after the nightly rollover", "Optional dream images"]),

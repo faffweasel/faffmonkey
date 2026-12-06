@@ -825,9 +825,10 @@ class TestDigestEngine:
         "http://WWW.Example.COM/live/?topic=ai&utm_content=updated#today",
     ])
     def test_search_page_is_returned_only_once(self, digest_env, variant: str) -> None:
-        """Cosmetic URL variants cannot resurface a page on a later search check."""
+        """Cosmetic URL variants cannot resurface a page recorded as told."""
         url = "https://example.com/live?topic=ai"
         assert self._check(digest_env, url) == [url]
+        self._told(digest_env)
         assert self._check(digest_env, variant) == ["No unseen URLs."]
 
     @staticmethod
@@ -836,17 +837,78 @@ class TestDigestEngine:
         assert result.returncode == 0, result.stderr
         return result.stdout.splitlines()
 
-    def test_search_check_preserves_order_and_remembers_every_result(self, digest_env) -> None:
-        """All supplied results are remembered before the agent chooses what makes the cut."""
+    @staticmethod
+    def _told(env, digest="News"):
+        result = _run("digest-engine", "feed_fetch.py", ["--told", digest], env)
+        assert result.returncode == 0, result.stderr
+
+    def test_fetch_and_search_record_only_when_told(self, tmp_path, digest_env) -> None:
+        """Fetching and checking preserve candidates until told records the feed and all URL batches."""
+        feed_url = "https://example.com/feed-item"
+        feed = tmp_path / "feed.xml"
+        feed.write_text(
+            f"<rss><channel><item><title>Feed item</title><link>{feed_url}</link>"
+            "<guid>feed-item</guid></item></channel></rss>"
+        )
+        (Path(digest_env["SKILL_DATA"]) / "digests.json").write_text(json.dumps({
+            "digests": [{"name": "News", "sources": {"rss": [feed.as_uri()]}}],
+        }))
+        result = _run("digest-engine", "feed_fetch.py", ["--digest", "News"], digest_env)
+        assert result.returncode == 0, result.stderr
+        assert feed_url in result.stdout
+        result = _run("digest-engine", "feed_fetch.py", ["--digest", "News", "--json"], digest_env)
+        assert result.returncode == 0, result.stderr
+        fetched = json.loads(result.stdout)
+        assert [item["link"] for item in fetched["rss_items"]] == [feed_url]
+        assert fetched["seen_filtered"] == 0
+
         urls = ["https://example.com/z", "https://example.com/a", "https://example.com/m"]
-        assert self._check(digest_env, *urls) == urls
-        assert self._check(digest_env, *urls[1:]) == ["No unseen URLs."]
+        assert self._check(digest_env, *urls[:2]) == urls[:2]
+        assert self._check(digest_env, *urls[:2]) == urls[:2]
+        assert self._check(digest_env, urls[2]) == urls[2:]
+        self._told(digest_env)
+
+        result = _run("digest-engine", "feed_fetch.py", ["--digest", "News", "--json"], digest_env)
+        assert result.returncode == 0, result.stderr
+        told = json.loads(result.stdout)
+        assert told["rss_items"] == []
+        assert told["seen_filtered"] == 1
+        assert self._check(digest_env, *urls) == ["No unseen URLs."]
+
+    def test_digest_json_reports_failed_feeds_and_keeps_working_items(
+        self, tmp_path: Path, digest_env,
+    ) -> None:
+        """Digest JSON names fetch and parse failures while retaining successful items."""
+        working = tmp_path / "working.xml"
+        working.write_text(
+            "<rss><channel><item><title>Working item</title>"
+            "<link>https://example.com/item</link></item></channel></rss>"
+        )
+        missing = tmp_path / "missing.xml"
+        invalid = tmp_path / "invalid.xml"
+        invalid.write_text("This is not XML.")
+        (Path(digest_env["SKILL_DATA"]) / "digests.json").write_text(json.dumps({
+            "digests": [{"name": "News", "sources": {
+                "rss": [working.as_uri(), missing.as_uri(), invalid.as_uri()],
+            }}],
+        }))
+
+        result = _run("digest-engine", "feed_fetch.py", ["--digest", "News", "--json"], digest_env)
+
+        assert result.returncode == 0, result.stderr
+        output = json.loads(result.stdout)
+        assert [item["link"] for item in output["rss_items"]] == ["https://example.com/item"]
+        failed = output["failed"]
+        assert sorted(entry["url"] for entry in failed) == sorted([missing.as_uri(), invalid.as_uri()])
+        for entry in failed:
+            assert entry["error"].strip()
 
     @pytest.mark.parametrize("query", ["?page=2", "?preview="])
     def test_non_tracking_query_distinguishes_pages(self, digest_env, query: str) -> None:
         """Non-tracking query parameters identify a different page."""
         url = "https://example.com/live"
         self._check(digest_env, url)
+        self._told(digest_env)
         assert self._check(digest_env, url + query) == [url + query]
 
     def test_updated_feed_item_cannot_resurface_its_page(
@@ -887,6 +949,7 @@ class TestDigestEngine:
         if feed_first:
             ff.save_seen("News", ff.mark_seen({}, items))
         assert self._check(digest_env, url) == (["No unseen URLs."] if feed_first else [url])
+        self._told(digest_env)
         assert ff.filter_unseen(items, ff.load_seen("News")) == ([], 1)
 
     def test_digests_do_not_share_url_records(self, digest_env) -> None:
@@ -894,6 +957,7 @@ class TestDigestEngine:
         url = "https://example.com/live"
         for digest, expected in (("NEWS", url), ("Other", url), ("news", "No unseen URLs.")):
             assert self._check(digest_env, url, digest=digest) == [expected]
+            self._told(digest_env, digest=digest)
 
     @pytest.mark.parametrize("with_guid", [False, True])
     def test_item_hash_seen_file_still_filters_its_items(
@@ -951,6 +1015,7 @@ class TestDigestEngine:
         ff.save_seen("News", ff.mark_seen({}, [item]))
         url = "https://example.com/live"
         self._check(digest_env, url)
+        self._told(digest_env)
         result = _run("digest-engine", "feed_fetch.py", ["--reset", "News"], digest_env)
         assert result.returncode == 0, result.stderr
         assert ff.load_seen("News") == {}
@@ -993,7 +1058,7 @@ class TestDigestEngine:
     def test_digest_days_bounds_the_fetch(self, monkeypatch, tmp_path):
         """A digest's window and its override change which dated items are fetched."""
         ff =self._import(monkeypatch, tmp_path)
-        monkeypatch.setattr(ff, "fetch_feed", lambda url: _RSS_SAMPLE)
+        monkeypatch.setattr(ff, "fetch_feed", lambda url, failed=None: _RSS_SAMPLE)
         digest = {"name": "d", "sources": {"rss": ["https://ex.com/feed"]}}
         with patch.object(ff, "datetime", wraps=datetime) as clock:
             clock.now.return_value = datetime(2026, 8, 6, 10, tzinfo=timezone.utc)

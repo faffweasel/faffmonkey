@@ -1,15 +1,22 @@
 #!/usr/bin/env python3
 """
-RSS/Atom feed fetcher for the digest engine — with dedup tracking.
+RSS/Atom feed fetcher for the digest engine with told-item tracking.
 
 Fetches and parses RSS and Atom feeds using the stdlib XML parser.
 Returns structured items for the agent to filter and compose into digests.
-Tracks seen items to avoid surfacing the same content across runs.
+Digest JSON includes a failed list of feed URLs and fetch or XML parse errors,
+empty when every feed succeeds. Items from successful feeds remain available.
+Text output reports errors on stderr.
+Fetching and checking URLs leave told history unchanged. The latest fetch
+replaces pending feed items; subsequent URL checks append pending candidates.
+A scheduled run calls --told NAME as its last step after judging the items,
+recording every pending candidate, including items it leaves out of the digest.
 
 Usage:
   feed_fetch.py                          — fetch all digests (dedup on)
   feed_fetch.py --digest Boxing          — fetch feeds for one digest
-  feed_fetch.py --digest Boxing --check-urls URL ... — filter and remember search URLs
+  feed_fetch.py --digest Boxing --check-urls URL ... — filter search URLs without marking told
+  feed_fetch.py --told Boxing            — record pending feed items and URLs as told
   feed_fetch.py --url <feed_url>         — fetch a single feed URL (no dedup)
   feed_fetch.py --list                   — list configured digests and feeds
   feed_fetch.py --days 7                 — override the freshness window for this run
@@ -20,6 +27,7 @@ Usage:
 
 Config: workspace/skills-data/digest-engine/digests.json
 Seen data: skills-data/digest-engine/seen/DIGEST_NAME.json
+Pending data: skills-data/digest-engine/pending/DIGEST_NAME.json
 
 This script handles the RSS/Atom parsing that web_fetch does poorly. The
 agent calls it for feed items, then handles web_search terms and filtering.
@@ -57,9 +65,7 @@ USER_AGENT = "faffmonkey"
 
 SEEN_MAX_AGE_DAYS = 90
 
-# Freshness window for a digest that does not set its own "days". The
-# window belongs in digests.json beside the schedule it depends on, not
-# in the cron job's prompt.
+# Freshness window for a digest that does not set its own "days".
 DEFAULT_DAYS = 7
 
 
@@ -91,8 +97,8 @@ def _prune_seen(seen: dict) -> dict:
     return {k: v for k, v in seen.items() if v.get("last_seen", "") >= cutoff}
 
 
-def save_seen(digest_name, seen):
-    """Save seen items for a digest. Auto-prunes old entries."""
+def save_seen(digest_name, seen) -> bool:
+    """Save told history, pruning old entries. Return whether it was saved."""
     SEEN_DIR.mkdir(parents=True, exist_ok=True)
     path = _seen_path(digest_name)
 
@@ -101,9 +107,41 @@ def save_seen(digest_name, seen):
             json.dump(_prune_seen(seen), f, indent=2)
     except OSError as e:
         print(f"Warning: Could not write {path}: {e}", file=sys.stderr)
+        return False
+    return True
+
+
+def _pending_path(digest_name: str) -> Path:
+    return SKILL_DATA / "pending" / _seen_path(digest_name).name
+
+
+def _load_pending(digest_name: str) -> list[dict[str, str]]:
+    """Read candidates without treating them as told."""
+    path = _pending_path(digest_name)
+    try:
+        items = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (json.JSONDecodeError, OSError) as e:
+        sys.exit(f"Cannot read {path}: {e}")
+    return items
+
+
+def _save_pending(digest_name: str, items: list[dict]) -> None:
+    """Keep only identity fields needed when --told commits the candidates."""
+    path = _pending_path(digest_name)
+    candidates = [{key: item.get(key) or "" for key in ("title", "link", "guid")} for item in items]
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(candidates), encoding="utf-8")
+        temporary.replace(path)
+    except OSError as e:
+        sys.exit(f"Cannot write {path}: {e}")
 
 
 def reset_seen(digest_name):
+    _pending_path(digest_name).unlink(missing_ok=True)
     path = _seen_path(digest_name)
     if path.is_file():
         path.unlink()
@@ -139,7 +177,7 @@ def _url_hash(url: str) -> str | None:
 
 
 def mark_seen(seen, items):
-    """Mark items as seen. Returns the updated seen dict."""
+    """Record items as told using today's date. Return the updated history."""
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     for item in items:
         url_key = _url_hash(item.get("link") or "")
@@ -194,8 +232,8 @@ def load_digests():
     return digests if isinstance(digests, list) else []
 
 
-def fetch_feed(url):
-    """Fetch feed XML from URL. Returns bytes or None."""
+def fetch_feed(url: str, failed: list[dict[str, str]] | None = None) -> bytes | None:
+    """Return feed bytes or None, reporting errors to stderr and optionally failed."""
     headers = {
         "User-Agent": USER_AGENT,
         "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*",
@@ -205,11 +243,13 @@ def fetch_feed(url):
         with urllib.request.urlopen(req, timeout=20) as resp:
             return resp.read()
     except urllib.error.HTTPError as e:
-        print(f"  HTTP {e.code} fetching {url}", file=sys.stderr)
-        return None
+        error = f"HTTP {e.code} fetching {url}"
     except Exception as e:
-        print(f"  Error fetching {url}: {e}", file=sys.stderr)
-        return None
+        error = f"Error fetching {url}: {e}"
+    print(f"  {error}", file=sys.stderr)
+    if failed is not None:
+        failed.append({"url": url, "error": error})
+    return None
 
 
 def _get_text(element, tag, ns=""):
@@ -264,15 +304,23 @@ def _clean_html(text):
     return clean
 
 
-def parse_feed(xml_bytes, source_url=""):
-    """Parse RSS or Atom feed XML. Auto-detects format."""
+def parse_feed(
+    xml_bytes: bytes | None, source_url: str = "", failed: list[dict[str, str]] | None = None,
+) -> list[dict]:
+    """Auto-detect RSS or Atom, reporting XML errors to stderr and optionally failed.
+
+    Missing bytes return no items without adding a second failure for a fetch error.
+    """
     if xml_bytes is None:
         return []
 
     try:
         root = ET.fromstring(xml_bytes)
     except ET.ParseError as e:
-        print(f"  XML parse error for {source_url}: {e}", file=sys.stderr)
+        error = f"XML parse error for {source_url}: {e}"
+        print(f"  {error}", file=sys.stderr)
+        if failed is not None:
+            failed.append({"url": source_url, "error": error})
         return []
 
     tag = root.tag.lower()
@@ -380,9 +428,13 @@ def digest_days(digest, override=None):
     return DEFAULT_DAYS
 
 
-def fetch_digest_feeds(digest, days=None):
+def fetch_digest_feeds(
+    digest: dict, days: int | None = None, failed: list[dict[str, str]] | None = None,
+) -> list[dict]:
     """Fetch all RSS feeds for a digest, within its freshness window.
-    Returns list of items."""
+
+    Return successful items and append each fetch or XML error to failed when supplied.
+    """
     rss_urls = digest.get("sources", {}).get("rss", [])
     all_items = []
 
@@ -390,8 +442,8 @@ def fetch_digest_feeds(digest, days=None):
 
     for url in rss_urls:
         print(f"  Fetching: {url}", file=sys.stderr)
-        xml_bytes = fetch_feed(url)
-        items = parse_feed(xml_bytes, source_url=url)
+        xml_bytes = fetch_feed(url, failed=failed)
+        items = parse_feed(xml_bytes, source_url=url, failed=failed)
 
         for item in items:
             if item["date"] and item["date"] < cutoff:
@@ -429,8 +481,9 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(description="Digest feed fetcher with dedup")
-    parser.add_argument("--digest", type=str, help="Fetch feeds for a specific digest by name")
-    parser.add_argument("--check-urls", nargs="*", metavar="URL", help="Filter and remember web search URLs for --digest")
+    parser.add_argument("--digest", type=str, help="Fetch digest feeds without marking items told")
+    parser.add_argument("--check-urls", nargs="*", metavar="URL", help="Return unseen URLs in input order for --digest, without marking told")
+    parser.add_argument("--told", type=str, metavar="NAME", help="Record the latest fetch and all URLs checked since it as told, as the scheduled run's last step")
     parser.add_argument("--url", type=str, help="Fetch a single feed URL (no dedup)")
     parser.add_argument("--days", type=int, help="Override the digest's freshness window (days)")
     parser.add_argument("--list", action="store_true", help="List configured digests")
@@ -444,6 +497,16 @@ if __name__ == "__main__":
 
     if args.reset:
         reset_seen(args.reset)
+        sys.exit(0)
+
+    if args.told:
+        if not any(d["name"].lower() == args.told.lower() for d in load_digests()):
+            print(f"No digest named: {args.told}")
+            sys.exit(1)
+        pending = _load_pending(args.told)
+        if pending and not save_seen(args.told, mark_seen(load_seen(args.told), pending)):
+            sys.exit(1)
+        _pending_path(args.told).unlink(missing_ok=True)
         sys.exit(0)
 
     if args.check_urls is not None and not args.digest:
@@ -492,8 +555,7 @@ if __name__ == "__main__":
                 web = d.get("sources", {}).get("web_search", [])
                 seen = load_seen(d["name"])
                 print(
-                    f"\n{d['name']} (cron: {d.get('schedule', 'none')}, "
-                    f"window: {digest_days(d)} days, {len(seen)} seen)"
+                    f"\n{d['name']} (window: {digest_days(d)} days, {len(seen)} seen)"
                 )
                 if rss:
                     print(f"  RSS feeds ({len(rss)}):")
@@ -520,7 +582,7 @@ if __name__ == "__main__":
         candidates = [{"link": url} for url in args.check_urls]
         seen = load_seen(digest_name)
         unseen, _ = filter_unseen(candidates, seen)
-        save_seen(digest_name, mark_seen(seen, candidates))
+        _save_pending(digest_name, _load_pending(digest_name) + candidates)
         print("\n".join(item["link"] for item in unseen) if unseen else "No unseen URLs.")
         sys.exit(0)
 
@@ -534,7 +596,8 @@ if __name__ == "__main__":
         print(f"{'='*60}", file=sys.stderr)
 
         days = digest_days(digest, args.days)
-        all_items = fetch_digest_feeds(digest, days=days)
+        failed = []
+        all_items = fetch_digest_feeds(digest, days=days, failed=failed)
 
         seen = load_seen(digest["name"])
         if args.include_seen:
@@ -543,9 +606,8 @@ if __name__ == "__main__":
         else:
             items, seen_count = filter_unseen(all_items, seen)
 
-        # Mark all fetched items as seen (including ones we filtered out)
-        seen = mark_seen(seen, all_items)
-        save_seen(digest["name"], seen)
+        # Keep the complete latest fetch for --told, including filtered items.
+        _save_pending(digest["name"], all_items)
 
         if seen_count > 0:
             print(f"  Filtered {seen_count} previously seen item(s)", file=sys.stderr)
@@ -557,8 +619,10 @@ if __name__ == "__main__":
                 "digest": digest["name"],
                 "filter": digest.get("filter", ""),
                 "days": days,
+                "max_items": digest.get("max_items"),
                 "web_searches": digest.get("sources", {}).get("web_search", []),
                 "rss_items": serialisable,
+                "failed": failed,
                 "rss_item_count": len(serialisable),
                 "seen_filtered": seen_count,
                 "total_fetched": len(all_items),
@@ -573,4 +637,4 @@ if __name__ == "__main__":
             if digest.get("sources", {}).get("web_search"):
                 searches = digest["sources"]["web_search"]
                 print(f"  (also needs {len(searches)} web search(es) — run those separately)")
-            format_items(items, max_items=digest.get("max_items", args.max))
+            format_items(items, max_items=args.max)
