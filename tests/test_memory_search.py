@@ -23,7 +23,7 @@ from index import (
     chunk_markdown, clear_all, collect_files, doc_date_for, ensure_config,
     index_file, init_db, load_skill_config, main as index_main, run_index,
 )
-from providers import EmbeddingError, blob_to_vec, cosine_similarity, embed, load_config, vec_to_blob
+from providers import EmbeddingError, blob_to_vec, cosine_similarity, embed, vec_to_blob
 from search import (
     detect_mode, fts_search, load_half_life,
     main as search_main, recency_weight, rrf_merge, snippet,
@@ -32,38 +32,26 @@ from search import (
 
 
 class TestChunkMarkdown:
-    def test_single_heading(self):
-        text = "# Title\nSome content here."
-        chunks = chunk_markdown(text)
-        assert len(chunks) == 1
-        assert chunks[0]["heading"] == "Title"
-        assert "Some content here." in chunks[0]["content"]
-        assert chunks[0]["start_line"] == 1
-        assert chunks[0]["end_line"] == 2
-
-    def test_no_heading_uses_top(self):
-        text = "Just some text without headings.\nMore text."
-        chunks = chunk_markdown(text)
-        assert len(chunks) == 1
-        assert chunks[0]["heading"] == "(top)"
-
     @pytest.mark.parametrize("text", ["", "   \n\n  \n"], ids=["empty", "whitespace"])
     def test_empty_file(self, text):
         assert chunk_markdown(text) == []
 
-    def test_heading_only(self):
-        text = "# Just a heading"
-        chunks = chunk_markdown(text)
-        assert len(chunks) == 1
-        assert chunks[0]["heading"] == "Just a heading"
-
     def test_nested_headings(self):
-        text = "# H1\ncontent\n## H2\ncontent\n### H3\ncontent"
+        """Ordinary sections preserve preamble, nested headings and heading-only content."""
+        text = (
+            "Just some text without headings.\nMore text.\n"
+            "# H1\ncontent\n## H2\ncontent\n### H3\ncontent\n# Just a heading"
+        )
         chunks = chunk_markdown(text)
         assert chunks == [
-            {"heading": "H1", "content": "# H1\ncontent", "start_line": 1, "end_line": 2},
-            {"heading": "H2", "content": "## H2\ncontent", "start_line": 3, "end_line": 4},
-            {"heading": "H3", "content": "### H3\ncontent", "start_line": 5, "end_line": 6},
+            {
+                "heading": "(top)", "content": "Just some text without headings.\nMore text.",
+                "start_line": 1, "end_line": 2,
+            },
+            {"heading": "H1", "content": "# H1\ncontent", "start_line": 3, "end_line": 4},
+            {"heading": "H2", "content": "## H2\ncontent", "start_line": 5, "end_line": 6},
+            {"heading": "H3", "content": "### H3\ncontent", "start_line": 7, "end_line": 8},
+            {"heading": "Just a heading", "content": "# Just a heading", "start_line": 9, "end_line": 9},
         ]
 
     def test_long_bullet_list_keeps_lines(self):
@@ -151,36 +139,16 @@ class TestFTS5:
         results = fts_search(db, "migration", 10, today=date(2026, 8, 6), half_life_days=0)
         assert [r["source_file"] for r in results] == ["memory/2024-01-01.md"]
 
-    def test_search_no_results(self, db, workspace):
-        f = workspace / "memory" / "2024-01-01.md"
-        f.write_text("# Test\nNothing relevant here.")
-        index_file(db, workspace, f, 1600, force=False)
-        results = fts_search(db, "xyznonexistent", 10, today=date(2026, 8, 6), half_life_days=0)
-        assert results == []
-
-    def test_hyphenated_compound_matches_adjacent_words(self, db, workspace):
-        """A compound requires both words next to each other, in order."""
-        contents = [
-            "alpha-beta", "alpha beta", "alpha", "beta",
-            "alpha unrelated beta", "beta alpha",
-        ]
-        for i, content in enumerate(contents):
-            path = workspace / "memory" / f"{i}.md"
-            path.write_text(content)
-            index_file(db, workspace, path, 1600, force=False)
-
-        results = fts_search(db, "alpha-beta", 10, today=date(2026, 8, 6), half_life_days=0)
-
-        assert {r["content"] for r in results} == {"alpha-beta", "alpha beta"}
-
     @pytest.mark.parametrize(("query", "expected"), [
+        ("alpha-beta", {"alpha-beta", "alpha beta"}),
+        ("xyznonexistent", set()),
         ("alpha-beta audit", {"alpha-beta", "alpha beta", "audit"}),
         ("AND", {"AND"}),
         ("OR", {"OR"}),
         ("NOT", {"NOT"}),
         ("audit AND beta", {
             "audit", "AND", "alpha-beta", "alpha beta", "beta",
-            "alpha unrelated beta",
+            "alpha unrelated beta", "beta alpha",
         }),
         ("audit OR", {"audit", "OR"}),
         ("-alpha-beta", {"alpha-beta", "alpha beta"}),
@@ -197,7 +165,7 @@ class TestFTS5:
         """Terms are OR alternatives; punctuation cannot introduce FTS syntax."""
         contents = [
             "alpha-beta", "alpha beta", "alpha", "beta",
-            "alpha unrelated beta", "audit", "AND", "OR", "NOT",
+            "alpha unrelated beta", "beta alpha", "audit", "AND", "OR", "NOT",
         ]
         for i, content in enumerate(contents):
             path = workspace / "memory" / f"{i}.md"
@@ -268,52 +236,23 @@ class TestRecencyWeighting:
 
 
 class TestIncrementalIndexing:
-    @pytest.fixture()
-    def setup(self, tmp_path, ws):
+    def test_unchanged_forced_and_changed_file(self, tmp_path, ws):
+        """Unchanged bytes are skipped unless forced, and changed bytes replace old chunks."""
         (ws / "memory").mkdir()
-        skill_data = tmp_path / "skill-data"
-        skill_data.mkdir()
-        db_path = skill_data / "index.sqlite"
-        conn = init_db(db_path)
-        return ws, conn
-
-    def test_unchanged_file_skipped(self, setup):
-        ws, conn = setup
         f = ws / "memory" / "test.md"
-        f.write_text("# Test\nSome content.")
+        with init_db(tmp_path / "index.sqlite") as conn:
+            f.write_text("# Test\nOriginal content.")
+            assert index_file(conn, ws, f, 1600, force=False) == 1
+            assert index_file(conn, ws, f, 1600, force=False) == 0
+            assert index_file(conn, ws, f, 1600, force=True) == 1
 
-        count1 = index_file(conn, ws, f, 1600, force=False)
-        assert count1 == 1
-
-        count2 = index_file(conn, ws, f, 1600, force=False)
-        assert count2 == 0
-
-    def test_changed_file_reindexed(self, setup):
-        ws, conn = setup
-        f = ws / "memory" / "test.md"
-        f.write_text("# Test\nOriginal content.")
-
-        count1 = index_file(conn, ws, f, 1600, force=False)
-        assert count1 == 1
-
-        f.write_text("# Test\nUpdated content with more words.")
-
-        count2 = index_file(conn, ws, f, 1600, force=False)
-        assert count2 == 1
-
-        chunks = conn.execute("SELECT content FROM chunks WHERE source_file = ?",
-                              (str(f.relative_to(ws)),)).fetchall()
-        assert len(chunks) == 1
-        assert "Updated" in chunks[0][0]
-
-    def test_force_reindexes_unchanged(self, setup):
-        ws, conn = setup
-        f = ws / "memory" / "test.md"
-        f.write_text("# Test\nContent.")
-
-        index_file(conn, ws, f, 1600, force=False)
-        count = index_file(conn, ws, f, 1600, force=True)
-        assert count == 1
+            f.write_text("# Test\nUpdated content with more words.")
+            assert index_file(conn, ws, f, 1600, force=False) == 1
+            chunks = conn.execute(
+                "SELECT content FROM chunks WHERE source_file = ?",
+                (str(f.relative_to(ws)),),
+            ).fetchall()
+            assert chunks == [("# Test\nUpdated content with more words.",)]
 
 
 
@@ -378,19 +317,6 @@ class TestCosineSimilarity:
 
 
 class TestConfigLoading:
-    def test_load_config_with_embedding(self, ws):
-        """Embedding settings come from the workspace's sibling state directory."""
-        embedding = {
-            "endpoint": "http://localhost:11434/api/embed",
-            "model": "test",
-            "format": "ollama",
-            "api_key_env": "EMBEDDING_API_KEY",
-        }
-        state = ws.parent / "state"
-        state.mkdir()
-        (state / "memory-search.json").write_text(json.dumps(embedding))
-        assert load_config(ws) == embedding
-
     def test_core_embedding_settings_leave_keyword_search_only(
         self, install, embedding_server, monkeypatch, capsys,
     ) -> None:
@@ -432,7 +358,8 @@ class TestConfigLoading:
         assert len(lengths) == 2
         assert all(length <= 1600 for (length,) in lengths)
 
-    def test_ensure_config_creates_default(self, tmp_path):
+    def test_ensure_config_creates_defaults_and_preserves_custom_settings(self, tmp_path):
+        """Initial defaults are complete, and subsequent calls preserve custom settings."""
         skill_data = tmp_path / "skill-data"
         skill_data.mkdir()
         ensure_config(skill_data)
@@ -445,9 +372,6 @@ class TestConfigLoading:
         assert cfg["max_snippet_chars"] == 700
         assert "embedding" not in cfg
 
-    def test_ensure_config_does_not_overwrite(self, tmp_path):
-        skill_data = tmp_path / "skill-data"
-        skill_data.mkdir()
         existing = {
             "index_paths": ["custom/"],
             "max_chunk_chars": 800,
@@ -458,9 +382,9 @@ class TestConfigLoading:
                 },
             },
         }
-        (skill_data / "config.json").write_text(json.dumps(existing))
+        config_path.write_text(json.dumps(existing))
         ensure_config(skill_data)
-        cfg = json.loads((skill_data / "config.json").read_text())
+        cfg = json.loads(config_path.read_text())
         assert cfg == existing
 
 
@@ -498,39 +422,23 @@ class TestSnippet:
 
 
 class TestDetectMode:
-    @pytest.fixture()
-    def db_no_embeddings(self, tmp_path):
-        db_path = tmp_path / "test.sqlite"
-        conn = init_db(db_path)
-        return conn
-
-    @pytest.fixture()
-    def db_with_embeddings(self, tmp_path):
-        db_path = tmp_path / "test.sqlite"
-        conn = init_db(db_path)
-        conn.execute(
-            "INSERT INTO chunks (source_file, start_line, end_line, heading, content) VALUES (?, ?, ?, ?, ?)",
-            ("test.md", 1, 1, "test", "test"),
-        )
-        chunk_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
-        conn.execute(
-            "INSERT INTO embeddings (chunk_id, embedding) VALUES (?, ?)",
-            (chunk_id, vec_to_blob([0.1, 0.2])),
-        )
-        conn.commit()
-        return conn
-
-    def test_fts_when_no_embeddings(self, db_no_embeddings):
-        assert detect_mode(db_no_embeddings, "") == "fts"
-
-    def test_hybrid_when_embeddings_exist(self, db_with_embeddings):
-        assert detect_mode(db_with_embeddings, "") == "hybrid"
-
-    def test_explicit_fts(self, db_with_embeddings):
-        assert detect_mode(db_with_embeddings, "fts") == "fts"
-
-    def test_explicit_vector(self, db_no_embeddings):
-        assert detect_mode(db_no_embeddings, "vector") == "vector"
+    def test_mode_follows_available_vectors_unless_explicit(self, tmp_path):
+        """Auto mode follows the cache while explicit FTS/vector choices take precedence."""
+        with init_db(tmp_path / "test.sqlite") as conn:
+            assert detect_mode(conn, "") == "fts"
+            assert detect_mode(conn, "vector") == "vector"
+            conn.execute(
+                "INSERT INTO chunks (source_file, start_line, end_line, heading, content) VALUES (?, ?, ?, ?, ?)",
+                ("test.md", 1, 1, "test", "test"),
+            )
+            chunk_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+            conn.execute(
+                "INSERT INTO embeddings (chunk_id, embedding) VALUES (?, ?)",
+                (chunk_id, vec_to_blob([0.1, 0.2])),
+            )
+            conn.commit()
+            assert detect_mode(conn, "") == "hybrid"
+            assert detect_mode(conn, "fts") == "fts"
 
 
 class TestSearchConfiguration:

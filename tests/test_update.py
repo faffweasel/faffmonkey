@@ -14,7 +14,6 @@ from faffmonkey.cli.update import (
     _check_contrib_staleness,
     _check_skill_staleness,
     _run_migrations,
-    _snapshot,
     _sync_templates,
     run_update,
     run_update_extension,
@@ -43,6 +42,13 @@ class TestSnapshot:
             "19990101T000000Z.tar.gz",
             "20000101T000000Z.tar.gz",
             "operator-notes.txt",
+            "update-20260101T000000Z.tar.gz",
+            "update-20260101T000000.00000Z.tar.gz",
+            "pre-restore-20260101T000000.0000000Z.tar.gz",
+            "update-20260101T000000x000000Z.tar.gz",
+            "other-update-20260101T000000.000000Z.tar.gz",
+            "pre-restore-20260101T000000.000000Z.tar.gz.extra",
+            "update-20260101T000000.000000Z.tar.gz\n",
         ]
         contents = {name: f"original: {name}".encode() for name in updates + safety + preserved}
         for name, content in contents.items():
@@ -59,31 +65,6 @@ class TestSnapshot:
         assert {p.name for p in backups_dir.iterdir()} == set(retained + preserved)
         for name in retained_existing + preserved:
             assert (backups_dir / name).read_bytes() == contents[name]
-
-    def test_non_snapshot_names_are_never_pruned(self, tmp_path):
-        """Only complete managed snapshot names are eligible for pruning."""
-        (tmp_path / "state").mkdir()
-        backups_dir = tmp_path / "backups"
-        backups_dir.mkdir()
-        names = [
-            "update-20260101T000000Z.tar.gz",
-            "update-20260101T000000.00000Z.tar.gz",
-            "pre-restore-20260101T000000.0000000Z.tar.gz",
-            "update-20260101T000000x000000Z.tar.gz",
-            "other-update-20260101T000000.000000Z.tar.gz",
-            "pre-restore-20260101T000000.000000Z.tar.gz.extra",
-            "update-20260101T000000.000000Z.tar.gz\n",
-        ]
-        for name in names:
-            (backups_dir / name).write_text("keep")
-        for i in range(6):
-            (backups_dir / f"update-20260514T120000.{i:06d}Z.tar.gz").write_text("managed")
-
-        _snapshot(tmp_path, backups_dir)
-
-        for name in names:
-            assert (backups_dir / name).read_text() == "keep"
-        assert len(list(backups_dir.iterdir())) == len(names) + MAX_SNAPSHOTS
 
 
 class TestMigrations:
@@ -229,27 +210,6 @@ class TestMigrations:
         finally:
             conn.close()
 
-    def test_current_sessions_are_unchanged(self, tmp_path, capsys):
-        """A current database needs no session migration or change messages."""
-        db_path = tmp_path / "state" / "sessions.db"
-        store = SessionStore(db_path)
-        try:
-            main = store.get_or_create_main_session(MAIN_SESSION_KEY)
-            store.append_message(main.id, "user", "keep this history")
-        finally:
-            store.close()
-        conn = sqlite3.connect(db_path)
-        try:
-            before = list(conn.iterdump())
-            _run_migrations(db_path.parent)
-            assert list(conn.iterdump()) == before
-        finally:
-            conn.close()
-        output = capsys.readouterr().out
-        assert "up to date" in output
-        assert "dropped sessions.type" not in output
-        assert "old faff chat session(s)" not in output
-
     @pytest.mark.parametrize(("failure_sql", "error"), [
         ("CREATE VIEW session_types AS SELECT type FROM sessions", "error in view session_types"),
         ("CREATE TRIGGER prevent_retirement BEFORE UPDATE OF active ON sessions "
@@ -369,6 +329,8 @@ class TestSyncBuiltinSkills:
         assert entry["source"] == "templates/workspace/skills/sk"
         assert entry["source_hash"] == _dir_hash(skill_dir)
         assert "installed skill: sk" in capsys.readouterr().out
+        _check_skill_staleness(tmp_path, workspace)
+        assert capsys.readouterr().out == ""
 
     def test_deleted_builtin_stays_deleted_across_syncs(self, tmp_path, monkeypatch):
         """A recorded built-in stays deleted across template changes and repeated syncs."""
@@ -412,6 +374,11 @@ class TestSyncBuiltinSkills:
 
         installed = workspace / "skills" / "sk" / "SKILL.md"
         installed.write_text("---\nname: sk\n---\ncustomised\n")
+        capsys.readouterr()
+        _sync_templates(workspace)
+        assert installed.read_bytes() == b"---\nname: sk\n---\ncustomised\n"
+        assert "!!" not in capsys.readouterr().out
+
         (skill_dir / "SKILL.md").write_text("---\nname: sk\n---\nv2\n")
         _sync_templates(workspace)
 
@@ -419,15 +386,6 @@ class TestSyncBuiltinSkills:
         out = capsys.readouterr().out
         assert "modified locally" in out
         assert "(faff skill install sk --force resets it)" in out
-
-    def test_modified_copy_silent_when_template_unchanged(self, tmp_path, capsys, monkeypatch):
-        workspace, _skill_dir = self._setup(tmp_path, monkeypatch)
-        _sync_templates(workspace)
-        installed = workspace / "skills" / "sk" / "SKILL.md"
-        installed.write_text("---\nname: sk\n---\ncustomised\n")
-        _sync_templates(workspace)
-        assert installed.read_bytes() == b"---\nname: sk\n---\ncustomised\n"
-        assert "!!" not in capsys.readouterr().out
 
     def test_preprovenance_identical_copy_adopted(self, tmp_path, capsys, monkeypatch):
         workspace, skill_dir = self._setup(tmp_path, monkeypatch)
@@ -468,21 +426,6 @@ class TestSyncBuiltinSkills:
         assert (dst / "SKILL.md").read_text() == "contrib version"
         assert self._origin(workspace)["sk"]["source"] == "contrib/skills/sk"
 
-    def test_builtin_entries_skipped_by_contrib_staleness(self, tmp_path, capsys):
-        skills = tmp_path / "workspace" / "skills"
-        skills.mkdir(parents=True)
-        (skills / "sk").mkdir()
-        (skills / ".origin.json").write_text(json.dumps({
-            "sk": {
-                "source": "templates/workspace/skills/sk",
-                "copied_at": "2026-01-01T00:00:00Z",
-                "source_hash": "abc123def456",
-            }
-        }))
-        _check_skill_staleness(tmp_path, tmp_path / "workspace")
-        out = capsys.readouterr().out
-        assert out == ""
-
 
 class TestContribStaleness:
     @pytest.fixture(autouse=True)
@@ -493,52 +436,42 @@ class TestContribStaleness:
             "faffmonkey.cli.update._find_project_root", lambda: tmp_path
         )
 
-    def test_detects_stale(self, tmp_path, capsys):
+    @pytest.mark.parametrize("filename,deployed,upstream,provenance,messages", [
+        ("channel_telegram.py", b"# original version", b"# updated", {
+            "source": "contrib/channel_telegram.py",
+            "contrib_source_hash": hashlib.sha256(b"# original version").hexdigest()[:12],
+        }, ("stale", "update-extension")),
+        ("channel_telegram.py", b"# tampered by attacker", b"# original", {
+            "source": "contrib/channel_telegram.py",
+            "contrib_source_hash": hashlib.sha256(b"# original").hexdigest()[:12],
+        }, ("modified since install",)),
+        ("custom_plugin.py", b"# custom extension", b"# custom extension", {
+            "contrib_source_hash": hashlib.sha256(b"# custom extension").hexdigest()[:12],
+        }, ("unverifiable",)),
+        ("channel_telegram.py", b"# telegram channel", b"# telegram channel", {
+            "source": "contrib/channel_telegram.py",
+            "contrib_hash": hashlib.sha256(b"# telegram channel").hexdigest()[:12],
+        }, ("unverifiable",)),
+    ], ids=["stale", "tampered", "missing-source", "legacy-hash"])
+    def test_reports_extension_provenance(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], filename: str,
+        deployed: bytes, upstream: bytes, provenance: dict[str, str], messages: tuple[str, ...],
+    ) -> None:
+        """Reports distinguish upstream changes, local changes and unverifiable installs."""
         ext_dir = tmp_path / "extensions"
         ext_dir.mkdir()
         contrib_dir = tmp_path / "contrib"
         contrib_dir.mkdir()
-
-        original = b"# original version"
-        install_hash = hashlib.sha256(original).hexdigest()[:12]
-        (ext_dir / "channel_telegram.py").write_bytes(original)
-        (contrib_dir / "channel_telegram.py").write_text("# updated")
+        (ext_dir / filename).write_bytes(deployed)
+        (contrib_dir / filename).write_bytes(upstream)
         (ext_dir / ".origin.json").write_text(json.dumps({
-            "channel_telegram.py": {
-                "source": "contrib/channel_telegram.py",
-                "copied_at": "2026-01-01T00:00:00Z",
-                "contrib_source_hash": install_hash,
-            }
+            filename: {"copied_at": "2026-01-01T00:00:00Z", **provenance},
         }))
 
         _check_contrib_staleness(tmp_path)
         out = capsys.readouterr().out
-        assert "stale" in out
-        assert "update-extension" in out
-
-    def test_detects_tampered(self, tmp_path, capsys):
-        ext_dir = tmp_path / "extensions"
-        ext_dir.mkdir()
-        contrib_dir = tmp_path / "contrib"
-        contrib_dir.mkdir()
-
-        original = b"# original"
-        tampered = b"# tampered by attacker"
-        install_hash = hashlib.sha256(original).hexdigest()[:12]
-
-        (contrib_dir / "channel_telegram.py").write_bytes(original)
-        (ext_dir / "channel_telegram.py").write_bytes(tampered)
-        (ext_dir / ".origin.json").write_text(json.dumps({
-            "channel_telegram.py": {
-                "source": "contrib/channel_telegram.py",
-                "copied_at": "2026-01-01T00:00:00Z",
-                "contrib_source_hash": install_hash,
-            }
-        }))
-
-        _check_contrib_staleness(tmp_path)
-        out = capsys.readouterr().out
-        assert "modified since install" in out
+        for message in messages:
+            assert message in out
 
     @pytest.mark.parametrize("source", ["../outside.py", "contrib-sibling/evil.py"])
     def test_rejects_source_traversal(self, tmp_path, capsys, monkeypatch, source):
@@ -562,23 +495,6 @@ class TestContribStaleness:
         _check_contrib_staleness(tmp_path)
         out = capsys.readouterr().out
         assert "escapes contrib/" in out
-
-    def test_unverifiable_no_source(self, tmp_path, capsys):
-        ext_dir = tmp_path / "extensions"
-        ext_dir.mkdir()
-
-        content = b"# custom extension"
-        (ext_dir / "custom_plugin.py").write_bytes(content)
-        (ext_dir / ".origin.json").write_text(json.dumps({
-            "custom_plugin.py": {
-                "copied_at": "2026-01-01T00:00:00Z",
-                "contrib_source_hash": hashlib.sha256(content).hexdigest()[:12],
-            }
-        }))
-
-        _check_contrib_staleness(tmp_path)
-        out = capsys.readouterr().out
-        assert "unverifiable" in out
 
     def test_absolute_source_unverifiable_by_filename(self, tmp_path, capsys):
         """An installed extension with absolute provenance is named as unverifiable."""
@@ -619,28 +535,6 @@ class TestContribStaleness:
 
         _check_contrib_staleness(tmp_path)
         assert capsys.readouterr().out == ""
-
-    def test_old_contrib_hash_entry_unverifiable(self, tmp_path, capsys):
-        ext_dir = tmp_path / "extensions"
-        ext_dir.mkdir()
-        contrib_dir = tmp_path / "contrib"
-        contrib_dir.mkdir()
-
-        content = b"# telegram channel"
-        (contrib_dir / "channel_telegram.py").write_bytes(content)
-        (ext_dir / "channel_telegram.py").write_bytes(content)
-        h = hashlib.sha256(content).hexdigest()[:12]
-        (ext_dir / ".origin.json").write_text(json.dumps({
-            "channel_telegram.py": {
-                "source": "contrib/channel_telegram.py",
-                "copied_at": "2026-01-01T00:00:00Z",
-                "contrib_hash": h,
-            }
-        }))
-
-        _check_contrib_staleness(tmp_path)
-        out = capsys.readouterr().out
-        assert "unverifiable" in out
 
 
 class TestRunUpdate:
@@ -686,6 +580,10 @@ class TestRunUpdate:
         assert {p: p.read_bytes() for p in before} == before
         assert (state / "memory-rules.md").read_bytes() == b"Memory rules\n"
         assert (state / "summary-rules.md").read_bytes() == b"Summary rules\n"
+        output = capsys.readouterr().out
+        assert output.count(f"database: schema v{SCHEMA_VERSION} (up to date)") == 2
+        assert "dropped sessions.type" not in output
+        assert "old faff chat session(s)" not in output
 
     def test_no_state_dir(self, tmp_path, capsys):
         result = run_update(tmp_path)
@@ -727,7 +625,7 @@ class TestUpdateExtension:
         assert "docker compose restart" in out
         assert {p.name: p.read_bytes() for p in ext_dir.iterdir()} == before
 
-    def test_updates_stale_extension(self, tmp_path):
+    def test_updates_stale_extension(self, tmp_path, capsys):
         ext_dir = tmp_path / "extensions"
         ext_dir.mkdir()
         contrib_dir = tmp_path / "contrib"
@@ -765,6 +663,9 @@ class TestUpdateExtension:
         assert (ext_dir / "channel_telegram.py").read_bytes() == b"# third version"
         updated = json.loads((ext_dir / ".origin.json").read_text())
         assert updated["channel_telegram.py"]["contrib_source_hash"] == hashlib.sha256(b"# third version").hexdigest()[:12]
+        capsys.readouterr()
+        assert run_update_extension(tmp_path, "telegram") == 0
+        assert "Already up to date" in capsys.readouterr().out
 
     def _voice_pair(self, tmp_path):
         ext_dir = tmp_path / "extensions"
@@ -812,29 +713,6 @@ class TestUpdateExtension:
         assert result == 0
         assert (ext_dir / "transcriber_openai.py").read_bytes() == b"# new transcriber_openai.py"
         assert (ext_dir / "synthesiser_openai.py").read_bytes() == b"# old synthesiser_openai.py"
-
-    def test_already_up_to_date(self, tmp_path, capsys):
-        ext_dir = tmp_path / "extensions"
-        ext_dir.mkdir()
-        contrib_dir = tmp_path / "contrib"
-        contrib_dir.mkdir()
-
-        content = b"# same version"
-        h = hashlib.sha256(content).hexdigest()[:12]
-
-        (ext_dir / "channel_telegram.py").write_bytes(content)
-        (contrib_dir / "channel_telegram.py").write_bytes(content)
-        (ext_dir / ".origin.json").write_text(json.dumps({
-            "channel_telegram.py": {
-                "source": "contrib/channel_telegram.py",
-                "copied_at": "2026-01-01T00:00:00Z",
-                "contrib_source_hash": h,
-            }
-        }))
-
-        result = run_update_extension(tmp_path, "telegram")
-        assert result == 0
-        assert "Already up to date" in capsys.readouterr().out
 
     @pytest.mark.parametrize("source", ["../outside.py", "contrib-sibling/evil.py"])
     def test_rejects_source_traversal(self, tmp_path, capsys, monkeypatch, source):
@@ -961,8 +839,9 @@ class TestRemoveRotateSessionJobs:
         return path
 
     def test_removes_only_rotating_jobs_and_explains_replacement(self, jobs_path, capsys):
-        """Removal preserves other jobs in order and reports each removed job."""
+        """Removal preserves valid jobs in order, reports replacements and is idempotent."""
         from faffmonkey.cli.update import _remove_rotate_session_jobs
+        from faffmonkey.runtime.scheduler import load_jobs
 
         original = json.loads(jobs_path.read_text())
         _remove_rotate_session_jobs(jobs_path.parent.parent)
@@ -981,14 +860,7 @@ class TestRemoveRotateSessionJobs:
         assert "new session" in out
         assert "not moved" in out
 
-    def test_remaining_jobs_load_without_rejections(self, jobs_path):
-        """Migrated jobs remain valid scheduler input."""
-        from faffmonkey.cli.update import _remove_rotate_session_jobs
-        from faffmonkey.runtime.scheduler import load_jobs
-
         workspace = jobs_path.parent.parent
-        _remove_rotate_session_jobs(workspace)
-
         rejections = []
         jobs = load_jobs(workspace, rejections)
         assert rejections == []
@@ -996,12 +868,6 @@ class TestRemoveRotateSessionJobs:
             "heartbeat", "morning", "nightly", "keep-evening",
         ]
 
-    def test_second_run_preserves_bytes_and_reports_none(self, jobs_path, capsys):
-        """Repeating the migration does not rewrite an already migrated file."""
-        from faffmonkey.cli.update import _remove_rotate_session_jobs
-
-        workspace = jobs_path.parent.parent
-        _remove_rotate_session_jobs(workspace)
         first = jobs_path.read_bytes()
         capsys.readouterr()
 

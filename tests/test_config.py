@@ -84,37 +84,11 @@ def _write_config(tmp_path, **extra):
 
 
 @pytest.fixture
-def valid_config_data():
-    return {
-        "models": {
-            "main": {
-                "provider": "ollama-local", "model": "llama3",
-                "base_url": "http://localhost:11434/v1",
-            },
-            "cheap": {
-                "provider": "ollama-local", "model": "llama3",
-                "base_url": "http://localhost:11434/v1",
-            },
-            "vision": {
-                "provider": "ollama-local", "model": "llava",
-                "base_url": "http://localhost:11434/v1",
-            },
-        },
-        "routing": {
-            "conversation": "main",
-            "compaction": "cheap",
-            "cron_default": "main",
-            "image_understanding": "vision",
-        },
-        "timezone": "UTC",
-    }
-
-
-@pytest.fixture
-def config_file(tmp_path, valid_config_data):
-    path = tmp_path / "config.json"
-    path.write_text(json.dumps(valid_config_data))
-    return path
+def config_file(tmp_path):
+    return _write_config(tmp_path, models={
+        "main": MAIN_MODEL,
+        "vision": {**MAIN_MODEL, "model": "llava"},
+    })
 
 
 def test_load_valid_config(config_file):
@@ -242,13 +216,7 @@ def test_missing_models(tmp_path):
 
 
 def test_missing_main_model(tmp_path):
-    path = _write_config(
-        tmp_path,
-        models={"cheap": {
-            "provider": "ollama-local", "model": "llama3",
-            "base_url": "http://localhost:11434/v1",
-        }},
-    )
+    path = _write_config(tmp_path, models={"cheap": MAIN_MODEL})
     with pytest.raises(ConfigError, match="missing 'main' model slot"):
         load_config(path)
 
@@ -261,35 +229,29 @@ def test_missing_model_field(tmp_path, field):
         load_config(_write_config(tmp_path, models={"main": model}))
 
 
-def test_api_key_from_env(tmp_path, monkeypatch):
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test-key-123")
-    path = _write_config(
-        tmp_path,
-        models={
-            "main": {
-                "provider": "openrouter", "model": "google/gemini-2.5-flash",
-                "base_url": "https://openrouter.ai/api/v1",
-                "api_key_env": "OPENROUTER_API_KEY",
-            },
-        },
-    )
+@pytest.mark.parametrize("env_name,value,base_url", [
+    ("OPENROUTER_API_KEY", "sk-test-key-123", "https://openrouter.ai/api/v1"),
+    ("ANTHROPIC_TOKEN", "ant-test", "https://api.example.com/v1"),
+    ("OPENAI_SECRET", "s3cret", "https://api.example.com/v1"),
+], ids=["api-key", "token", "secret"])
+def test_model_api_key_env_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, env_name: str, value: str, base_url: str,
+) -> None:
+    monkeypatch.setenv(env_name, value)
+    path = _write_config(tmp_path, models={"main": {
+        **MAIN_MODEL, "base_url": base_url, "api_key_env": env_name,
+    }})
     config = load_config(path)
-    assert config.models["main"].api_key == "sk-test-key-123"
-    assert config.models["main"].base_url == "https://openrouter.ai/api/v1"
+    assert config.models["main"].api_key == value
+    assert config.models["main"].base_url == base_url
 
 
 def test_api_key_env_not_set(tmp_path, monkeypatch):
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    path = _write_config(
-        tmp_path,
-        models={
-            "main": {
-                "provider": "openrouter", "model": "google/gemini-2.5-flash",
-                "base_url": "https://openrouter.ai/api/v1",
-                "api_key_env": "OPENROUTER_API_KEY",
-            },
-        },
-    )
+    path = _write_config(tmp_path, models={"main": {
+        **MAIN_MODEL, "base_url": "https://openrouter.ai/api/v1",
+        "api_key_env": "OPENROUTER_API_KEY",
+    }})
     with pytest.raises(ConfigError, match="env var.*not set"):
         load_config(path)
 
@@ -418,31 +380,32 @@ def test_default_routing_applied(tmp_path):
     assert config.resolve_model("memory") is config.models["main"]
 
 
-def test_memory_routing_override(tmp_path, valid_config_data):
+def test_memory_routing_override(tmp_path):
     """A configured memory route overrides the default main slot."""
-    valid_config_data["routing"]["memory"] = "vision"
-    path = _write_config(tmp_path, **valid_config_data)
+    path = _write_config(tmp_path, models={
+        "main": MAIN_MODEL, "vision": {**MAIN_MODEL, "model": "llava"},
+    }, routing={"memory": "vision"})
     config = load_config(path)
     assert config.routing["memory"] == "vision"
     assert config.resolve_model("memory") is config.models["vision"]
 
 
-def test_custom_base_url(tmp_path):
-    path = _write_config(
-        tmp_path,
-        models={
-            "main": {
-                "provider": "custom",
-                "model": "my-model",
-                "base_url": "http://my-server:8080/v1",
-                "allow_insecure": True,
-            },
-        },
-    )
+@pytest.mark.parametrize("base_url,settings,expected_insecure", [
+    ("http://localhost:11434/v1", {}, False),
+    ("http://127.0.0.1:11434/v1", {}, False),
+    ("http://host.docker.internal:11434/v1", {}, False),
+    ("http://my-server:8080/v1", {"allow_insecure": True}, True),
+], ids=["localhost", "loopback", "docker-host", "remote-opt-in"])
+def test_model_base_url_accepted(
+    tmp_path: Path, base_url: str, settings: dict, expected_insecure: bool,
+) -> None:
+    path = _write_config(tmp_path, models={"main": {
+        **MAIN_MODEL, "base_url": base_url, **settings,
+    }})
     config = load_config(path)
-    assert config.models["main"].base_url == "http://my-server:8080/v1"
+    assert config.models["main"].base_url == base_url
     assert config.models["main"].api_key == ""
-    assert config.models["main"].allow_insecure is True
+    assert config.models["main"].allow_insecure is expected_insecure
 
 
 def test_shell_preapproved_from_tools_block(tmp_path):
@@ -458,145 +421,27 @@ def test_shell_preapproved_from_tools_block(tmp_path):
     assert "shell_preapproved" not in config.tool_permissions
 
 
-def test_http_remote_base_url_rejected(tmp_path):
-    path = _write_config(
-        tmp_path,
-        models={
-            "main": {
-                "provider": "openai",
-                "model": "gpt-4",
-                "base_url": "http://api.openai.com/v1",
-            },
-        },
-    )
-    with pytest.raises(ConfigError, match="http://.*only allowed for localhost"):
+@pytest.mark.parametrize("base_url,error", [
+    ("http://api.openai.com/v1", "http://.*only allowed for localhost"),
+    ("ftp://files.example.com/v1", "must use https:// or http://"),
+], ids=["remote-http", "ftp"])
+def test_model_base_url_rejected(tmp_path: Path, base_url: str, error: str) -> None:
+    path = _write_config(tmp_path, models={"main": {**MAIN_MODEL, "base_url": base_url}})
+    with pytest.raises(ConfigError, match=error):
         load_config(path)
 
 
-def test_http_localhost_base_url_accepted(tmp_path):
-    path = _write_config(
-        tmp_path,
-        models={
-            "main": {
-                "provider": "ollama-local",
-                "model": "llama3",
-                "base_url": "http://localhost:11434/v1",
-            },
-        },
-    )
-    config = load_config(path)
-    assert config.models["main"].base_url == "http://localhost:11434/v1"
-
-
-def test_http_127_base_url_accepted(tmp_path):
-    path = _write_config(
-        tmp_path,
-        models={
-            "main": {
-                "provider": "ollama-local",
-                "model": "llama3",
-                "base_url": "http://127.0.0.1:11434/v1",
-            },
-        },
-    )
-    config = load_config(path)
-    assert config.models["main"].base_url == "http://127.0.0.1:11434/v1"
-
-
-def test_http_docker_internal_accepted(tmp_path):
-    path = _write_config(
-        tmp_path,
-        models={
-            "main": {
-                "provider": "ollama",
-                "model": "llama3",
-                "base_url": "http://host.docker.internal:11434/v1",
-            },
-        },
-    )
-    config = load_config(path)
-    assert config.models["main"].base_url == "http://host.docker.internal:11434/v1"
-
-
-def test_ftp_base_url_rejected(tmp_path):
-    path = _write_config(
-        tmp_path,
-        models={
-            "main": {
-                "provider": "custom",
-                "model": "my-model",
-                "base_url": "ftp://files.example.com/v1",
-            },
-        },
-    )
-    with pytest.raises(ConfigError, match="must use https:// or http://"):
-        load_config(path)
-
-
-def test_api_key_env_ld_preload_rejected(tmp_path, monkeypatch):
-    monkeypatch.setenv("LD_PRELOAD", "/tmp/evil.so")
-    path = _write_config(
-        tmp_path,
-        models={
-            "main": {
-                "provider": "custom",
-                "model": "my-model",
-                "base_url": "http://localhost:1234/v1",
-                "api_key_env": "LD_PRELOAD",
-            },
-        },
-    )
-    with pytest.raises(ConfigError, match="api_key_env.*must match"):
-        load_config(path)
-
-
-def test_api_key_env_token_suffix_accepted(tmp_path, monkeypatch):
-    monkeypatch.setenv("ANTHROPIC_TOKEN", "ant-test")
-    path = _write_config(
-        tmp_path,
-        models={
-            "main": {
-                "provider": "custom",
-                "model": "model",
-                "base_url": "https://api.example.com/v1",
-                "api_key_env": "ANTHROPIC_TOKEN",
-            },
-        },
-    )
-    config = load_config(path)
-    assert config.models["main"].api_key == "ant-test"
-
-
-def test_api_key_env_secret_suffix_accepted(tmp_path, monkeypatch):
-    monkeypatch.setenv("OPENAI_SECRET", "s3cret")
-    path = _write_config(
-        tmp_path,
-        models={
-            "main": {
-                "provider": "custom",
-                "model": "model",
-                "base_url": "https://api.example.com/v1",
-                "api_key_env": "OPENAI_SECRET",
-            },
-        },
-    )
-    config = load_config(path)
-    assert config.models["main"].api_key == "s3cret"
-
-
-def test_api_key_env_path_rejected(tmp_path, monkeypatch):
-    monkeypatch.setenv("PATH", "/usr/bin")
-    path = _write_config(
-        tmp_path,
-        models={
-            "main": {
-                "provider": "custom",
-                "model": "my-model",
-                "base_url": "http://localhost:1234/v1",
-                "api_key_env": "PATH",
-            },
-        },
-    )
+@pytest.mark.parametrize("env_name,value", [
+    ("LD_PRELOAD", "/tmp/evil.so"),
+    ("PATH", "/usr/bin"),
+    ("AWS_CREDENTIALS", "aws-key"),
+    ("my_api_key", "k"),
+], ids=["loader-variable", "path-variable", "no-suffix", "lowercase"])
+def test_model_api_key_env_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, env_name: str, value: str,
+) -> None:
+    monkeypatch.setenv(env_name, value)
+    path = _write_config(tmp_path, models={"main": {**MAIN_MODEL, "api_key_env": env_name}})
     with pytest.raises(ConfigError, match="api_key_env.*must match"):
         load_config(path)
 
@@ -617,13 +462,7 @@ def test_default_timeout_retries_fit_inside_inactivity_window(tmp_path):
     """With default settings a provider that hangs exhausts its retries inside
     one inactivity window, so the turn fails over or reports the failure
     instead of holding every queued message for half an hour."""
-    path = _write_config(
-        tmp_path,
-        models={"main": {
-            "provider": "ollama-local", "model": "llama3",
-            "base_url": "http://localhost:11434/v1",
-        }},
-    )
+    path = _write_config(tmp_path)
     model = load_config(path).models["main"]
     assert model.timeout * (1 + model.retries) < INACTIVITY_TIMEOUT
 
@@ -692,38 +531,25 @@ class TestChannelValidation:
             load_config(path)
 
     def test_non_list_allowed_users_rejected(self, tmp_path):
-        path = _write_config(
-            tmp_path,
-            channels={"telegram": {
-                "enabled": True,
-                "allowed_users": "123",
-            }},
-        )
+        path = _write_config(tmp_path, channels={"telegram": {
+            "enabled": True, "allowed_users": "123",
+        }})
         with pytest.raises(ConfigError, match="allowed_users must be a list"):
             load_config(path)
 
 
 class TestSearchApiKeyEnvValidation:
-    def test_search_api_key_env_arbitrary_env_rejected(self, tmp_path):
-        path = _write_config(
-            tmp_path,
-            search={
-                "provider": "brave",
-                "api_key_env": "LD_PRELOAD",
-            },
-        )
+    @pytest.mark.parametrize("env_name", ["LD_PRELOAD", "PATH"])
+    def test_invalid_name_rejected(self, tmp_path: Path, env_name: str) -> None:
+        path = _write_config(tmp_path, search={"provider": "brave", "api_key_env": env_name})
         with pytest.raises(ConfigError, match="search: api_key_env.*must match"):
             load_config(path)
 
     def test_search_api_key_env_valid_accepted(self, tmp_path, monkeypatch):
         monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "bsk-test")
-        path = _write_config(
-            tmp_path,
-            search={
-                "provider": "brave",
-                "api_key_env": "BRAVE_SEARCH_API_KEY",
-            },
-        )
+        path = _write_config(tmp_path, search={
+            "provider": "brave", "api_key_env": "BRAVE_SEARCH_API_KEY",
+        })
         config = load_config(path)
         assert config.search.api_key_env == "BRAVE_SEARCH_API_KEY"
 
@@ -731,17 +557,6 @@ class TestSearchApiKeyEnvValidation:
         path = _write_config(tmp_path, search={"provider": "brave"})
         config = load_config(path)
         assert config.search.api_key_env == ""
-
-    def test_search_api_key_env_path_rejected(self, tmp_path):
-        path = _write_config(
-            tmp_path,
-            search={
-                "provider": "brave",
-                "api_key_env": "PATH",
-            },
-        )
-        with pytest.raises(ConfigError, match="search: api_key_env.*must match"):
-            load_config(path)
 
 
 class TestNonStringTimezone:
@@ -770,37 +585,19 @@ def test_non_object_config_sections_rejected(tmp_path: Path, settings: dict[str,
 
 
 class TestAllowedUsersTypeCheck:
-    def test_int_element_rejected(self, tmp_path):
-        path = _write_config(
-            tmp_path,
-            channels={"telegram": {
-                "enabled": True,
-                "allowed_users": [123, 456],
-            }},
-        )
-        with pytest.raises(ConfigError, match="allowed_users elements must be strings"):
-            load_config(path)
-
-    def test_mixed_types_rejected(self, tmp_path):
-        path = _write_config(
-            tmp_path,
-            channels={"telegram": {
-                "enabled": True,
-                "allowed_users": ["123", 456],
-            }},
-        )
+    @pytest.mark.parametrize("users", [[123, 456], ["123", 456]], ids=["integers", "mixed"])
+    def test_non_string_element_rejected(self, tmp_path: Path, users: list[object]) -> None:
+        path = _write_config(tmp_path, channels={"telegram": {
+            "enabled": True, "allowed_users": users,
+        }})
         with pytest.raises(ConfigError, match="allowed_users elements must be strings"):
             load_config(path)
 
 
 class TestSecuritySensitiveUnknownKeys:
-    def test_tool_permissions_key_raises(self, tmp_path):
-        path = _write_config(tmp_path, tool_permissions={"shell_exec": "always"})
-        with pytest.raises(ConfigError, match="security-relevant"):
-            load_config(path)
-
-    def test_permissions_key_raises(self, tmp_path):
-        path = _write_config(tmp_path, permissions={"shell_exec": "always"})
+    @pytest.mark.parametrize("key", ["tool_permissions", "permissions"])
+    def test_security_key_raises(self, tmp_path: Path, key: str) -> None:
+        path = _write_config(tmp_path, **{key: {"shell_exec": "always"}})
         with pytest.raises(ConfigError, match="security-relevant"):
             load_config(path)
 
@@ -839,13 +636,9 @@ class TestToolPermissionValidation:
 
 
 class TestShellPreapprovedValidation:
-    def test_string_instead_of_list_rejected(self, tmp_path):
-        path = _write_config(tmp_path, tools={"shell_preapproved": "ls *"})
-        with pytest.raises(ConfigError, match="shell_preapproved must be a list of strings"):
-            load_config(path)
-
-    def test_list_with_non_string_elements_rejected(self, tmp_path):
-        path = _write_config(tmp_path, tools={"shell_preapproved": ["ls *", 42]})
+    @pytest.mark.parametrize("value", ["ls *", ["ls *", 42]], ids=["string", "mixed-list"])
+    def test_invalid_value_rejected(self, tmp_path: Path, value: object) -> None:
+        path = _write_config(tmp_path, tools={"shell_preapproved": value})
         with pytest.raises(ConfigError, match="shell_preapproved must be a list of strings"):
             load_config(path)
 
@@ -857,34 +650,6 @@ class TestBaseUrlEmbeddedCredentials:
             **MAIN_MODEL, "base_url": f"https://{userinfo}@api.example.com/v1",
         }})
         with pytest.raises(ConfigError, match="embedded credentials"):
-            load_config(path)
-
-
-class TestApiKeyEnvSuffixValidation:
-    def test_no_suffix_rejected(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("AWS_CREDENTIALS", "aws-key")
-        path = _write_config(
-            tmp_path,
-            models={"main": {
-                "provider": "custom", "model": "m",
-                "base_url": "https://api.example.com/v1",
-                "api_key_env": "AWS_CREDENTIALS",
-            }},
-        )
-        with pytest.raises(ConfigError, match="must match"):
-            load_config(path)
-
-    def test_lowercase_rejected(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("my_api_key", "k")
-        path = _write_config(
-            tmp_path,
-            models={"main": {
-                "provider": "custom", "model": "m",
-                "base_url": "https://api.example.com/v1",
-                "api_key_env": "my_api_key",
-            }},
-        )
-        with pytest.raises(ConfigError, match="must match"):
             load_config(path)
 
 
@@ -917,8 +682,8 @@ class TestVoiceConfig:
         assert config.voice.base_url == "https://api.openai.com/v1"
         assert config.voice.allow_insecure is False
 
-    def test_parses_voice_section(self, tmp_path, valid_config_data):
-        valid_config_data["voice"] = {
+    def test_parses_voice_section(self, tmp_path):
+        path = _write_config(tmp_path, voice={
             "transcriber": "openai",
             "transcriber_module": "extensions.transcriber_openai.OpenAITranscriber",
             "transcriber_model": "gpt-4o-transcribe",
@@ -927,9 +692,7 @@ class TestVoiceConfig:
             "synthesiser_voice": "nova",
             "api_key_env": "OPENAI_API_KEY",
             "base_url": "https://api.example.com/v1",
-        }
-        path = tmp_path / "config.json"
-        path.write_text(json.dumps(valid_config_data))
+        })
         config = load_config(path)
         assert config.voice.transcriber == "openai"
         assert config.voice.transcriber_module == (
@@ -942,24 +705,18 @@ class TestVoiceConfig:
         assert config.voice.api_key_env == "OPENAI_API_KEY"
         assert config.voice.base_url == "https://api.example.com/v1"
 
-    def test_voice_not_object_rejected(self, tmp_path, valid_config_data):
-        valid_config_data["voice"] = "openai"
-        path = tmp_path / "config.json"
-        path.write_text(json.dumps(valid_config_data))
+    def test_voice_not_object_rejected(self, tmp_path):
+        path = _write_config(tmp_path, voice="openai")
         with pytest.raises(ConfigError, match="'voice' must be a JSON object"):
             load_config(path)
 
-    def test_invalid_api_key_env_rejected(self, tmp_path, valid_config_data):
-        valid_config_data["voice"] = {"api_key_env": "lowercase_key"}
-        path = tmp_path / "config.json"
-        path.write_text(json.dumps(valid_config_data))
+    def test_invalid_api_key_env_rejected(self, tmp_path):
+        path = _write_config(tmp_path, voice={"api_key_env": "lowercase_key"})
         with pytest.raises(ConfigError, match="api_key_env"):
             load_config(path)
 
-    def test_non_string_field_rejected(self, tmp_path, valid_config_data):
-        valid_config_data["voice"] = {"transcriber": 42}
-        path = tmp_path / "config.json"
-        path.write_text(json.dumps(valid_config_data))
+    def test_non_string_field_rejected(self, tmp_path):
+        path = _write_config(tmp_path, voice={"transcriber": 42})
         with pytest.raises(ConfigError, match="transcriber must be a string"):
             load_config(path)
 
@@ -967,20 +724,16 @@ class TestVoiceConfig:
         "http://speaches:8000/v1", "http://192.168.1.10:8000/v1",
     ])
     @pytest.mark.parametrize("opt_in", [{}, {"allow_insecure": False}])
-    def test_insecure_base_url_rejected(self, tmp_path, valid_config_data, base_url, opt_in):
-        valid_config_data["voice"] = {"base_url": base_url, **opt_in}
-        path = tmp_path / "config.json"
-        path.write_text(json.dumps(valid_config_data))
+    def test_insecure_base_url_rejected(self, tmp_path, base_url, opt_in):
+        path = _write_config(tmp_path, voice={"base_url": base_url, **opt_in})
         with pytest.raises(ConfigError, match="voice: http://.*only allowed for localhost"):
             load_config(path)
 
     @pytest.mark.parametrize("base_url", [
         "http://speaches:8000/v1", "http://192.168.1.10:8000/v1",
     ])
-    def test_insecure_base_url_allowed_with_opt_in(self, tmp_path, valid_config_data, base_url):
-        valid_config_data["voice"] = {"base_url": base_url, "allow_insecure": True}
-        path = tmp_path / "config.json"
-        path.write_text(json.dumps(valid_config_data))
+    def test_insecure_base_url_allowed_with_opt_in(self, tmp_path, base_url):
+        path = _write_config(tmp_path, voice={"base_url": base_url, "allow_insecure": True})
 
         config = load_config(path)
 
@@ -988,10 +741,8 @@ class TestVoiceConfig:
         assert config.voice.allow_insecure is True
 
     @pytest.mark.parametrize("value", ["true", "false", ""])
-    def test_string_allow_insecure_rejected(self, tmp_path, valid_config_data, value):
-        valid_config_data["voice"] = {"allow_insecure": value}
-        path = tmp_path / "config.json"
-        path.write_text(json.dumps(valid_config_data))
+    def test_string_allow_insecure_rejected(self, tmp_path, value):
+        path = _write_config(tmp_path, voice={"allow_insecure": value})
         with pytest.raises(
             ConfigError, match="voice: allow_insecure must be true or false, not a string",
         ):

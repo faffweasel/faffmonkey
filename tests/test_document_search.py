@@ -225,6 +225,7 @@ def _write_pdf_objects(
 
 class TestIndexAndSearch:
     def test_indexes_and_finds_markdown(self, workspace):
+        (workspace / "documents" / "binary.bin").write_bytes(b"\x00\x01")
         (workspace / "documents" / "notes.md").write_text(
             "# Q3 review\n\nChurn rate fell to 2.1% after the pricing change.\n"
         )
@@ -247,18 +248,6 @@ class TestIndexAndSearch:
         assert result.stdout == (
             "[documents/spend.csv (rows 2-3)]\n"
             "  item, cost laser cutter, 1200 espresso machine, 650\n"
-        )
-
-    def test_xlsx_indexed_via_shared_strings(self, workspace):
-        _write_xlsx(workspace / "documents" / "budget.xlsx")
-        result = _run_script(workspace, "index")
-        assert result.returncode == 0, result.stderr
-
-        result = _run_script(workspace, "search", ["projector"])
-        assert result.returncode == 0, result.stderr
-        assert result.stdout == (
-            "[documents/budget.xlsx (Budget rows 1-2)]\n"
-            "  total cost, 4200 projector, 899\n"
         )
 
     def test_xlsx_results_use_workbook_order_and_sheet_row_numbers(self, workspace: Path) -> None:
@@ -297,12 +286,6 @@ class TestIndexAndSearch:
             "End of documents/accounts.xlsx.\n"
         )
 
-    def test_unsupported_extension_ignored(self, workspace):
-        (workspace / "documents" / "binary.bin").write_bytes(b"\x00\x01")
-        result = _run_script(workspace, "index")
-        assert result.returncode == 0
-        assert "indexed 0 file(s)" in result.stdout
-
     def test_fts_syntax_in_query_is_inert(self, workspace):
         """Quoted syntax matches literal words rather than broadening the query."""
         (workspace / "documents/a.txt").write_text("plain OR hidden")
@@ -330,12 +313,22 @@ class TestPdfPageCounts:
             assert result.stderr == ""
 
     def test_all_pages_without_text_are_reported_with_a_separate_cap(self, workspace):
-        """Textless PDFs follow read failures in path order, with their own 50-file cap."""
+        """Search counts failures only; index lists failures and textless PDFs with separate caps."""
+        (workspace / "documents/good.txt").write_text("searchable content")
         for i in reversed(range(52)):
             _write_pdf_pages(workspace / f"documents/scan{i:02}.pdf", [b"", b"", b""])
             _write_pdf_objects(workspace / f"documents/zbad{i:02}.pdf", [
                 (1, _pdf_stream(b"BT (unattached) Tj ET")),
             ])
+        count = "52 file(s) could not be read in full; run index to list them.\n"
+        for term, answer in (
+            ("searchable", "[documents/good.txt]\n  searchable content\n"),
+            ("missing", "No matches.\n"),
+        ):
+            result = _run_script(workspace, "search", [term])
+            assert result.returncode == 0, result.stderr
+            assert result.stdout == answer + count
+            assert result.stderr == ""
         result = _run_script(workspace, "index")
         assert result.returncode == 0, result.stderr
         assert result.stdout.splitlines()[1:] == [
@@ -393,8 +386,8 @@ class TestPdfPageCounts:
 
 class TestRead:
     def test_long_paragraph_after_short_text_keeps_document_order(self, workspace: Path) -> None:
-        """Read output retains document order and stored chunks stay within the limit."""
-        paragraph = "word " * 349 + "final"
+        """Chunking preserves document order, whole keywords and the per-chunk limit."""
+        paragraph = "a " * 748 + "narwhal end"
         text = f"FIRST\n\n{paragraph}"
         (workspace / "documents/order.txt").write_text(text, encoding="utf-8")
 
@@ -410,14 +403,9 @@ class TestRead:
         assert len(chunks) > 1
         assert all(len(chunk) <= 1500 for (chunk,) in chunks)
 
-    def test_word_across_chunk_boundary_remains_searchable(self, workspace: Path) -> None:
-        """A keyword crossing the chunk limit remains searchable."""
-        text = "a " * 748 + "narwhal end"
-        (workspace / "documents/words.txt").write_text(text, encoding="utf-8")
-
         result = _run_script(workspace, "search", ["narwhal"])
         assert result.returncode == 0, result.stderr
-        assert "[documents/words.txt (" in result.stdout
+        assert "[documents/order.txt (" in result.stdout
 
     def test_pdf_parts_return_each_whole_passage_once_in_order(self, workspace):
         """Following quoted continuations reads every PDF passage once in document order."""
@@ -427,34 +415,27 @@ class TestRead:
             f"BT /F1 12 Tf ({text}) Tj ET".encode() for text in texts
         ])
         _write_settings(workspace, read_chars=1000)
-        expected = [
-            ("[page 1 part 1]", "a" * 1500), ("[page 1 part 2]", "a" * 300),
-            ("[page 2]", "secondpage"), ("[page 3]", "c" * 900), ("[page 4]", "lastpage"),
+        outputs = [
+            "[page 1 part 1]\n" + "a" * 1500 + "\n"
+            f"Next: read {shlex.quote(path)} --from 'page 1 part 2'\n",
+            "[page 1 part 2]\n" + "a" * 300 + "\n[page 2]\nsecondpage\n"
+            f"Next: read {shlex.quote(path)} --from 'page 3'\n",
+            "[page 3]\n" + "c" * 900 + f"\n[page 4]\nlastpage\nEnd of {path}.\n",
         ]
         command = ["read", path]
-        observed = []
-        for part in range(len(expected)):
+        for expected in outputs[:-1]:
             result = _run_script(workspace, command[0], command[1:])
             assert result.returncode == 0, result.stderr
             assert result.stderr == ""
-            lines = result.stdout.splitlines()
-            assert len(lines[:-1]) % 2 == 0
-            observed.extend(zip(lines[:-1:2], lines[1:-1:2]))
-            if part == 0:
-                first = result.stdout
-                assert lines[:2] == ["[page 1 part 1]", "a" * 1500]
-            if lines[-1] == f"End of {path}.":
-                break
-            assert lines[-1].startswith("Next: read ")
-            command = shlex.split(lines[-1].removeprefix("Next: "))
-            assert command[:3] == ["read", path, "--from"]
-            assert len(command) == 4
-        else:
-            pytest.fail("Reading did not reach the end of the document")
-        assert observed == expected
+            assert result.stdout == expected
+            command = shlex.split(result.stdout.splitlines()[-1].removeprefix("Next: "))
+        result = _run_script(workspace, command[0], command[1:])
+        assert result.returncode == 0, result.stderr
+        assert result.stderr == ""
+        assert result.stdout == outputs[-1]
         result = _run_script(workspace, "read", [path, "--from", "page 1"])
         assert result.returncode == 0, result.stderr
-        assert result.stdout == first
+        assert result.stdout == outputs[0]
 
     def test_from_page_one_does_not_match_page_ten(self, workspace):
         """An exact page location starts at that page, without matching a numeric prefix."""
@@ -491,14 +472,6 @@ class TestRead:
         assert result.returncode == 1
         assert result.stdout == ""
         assert result.stderr == "documents/missing.pdf is not in the index.\n"
-
-    def test_new_documents_can_be_read_without_searching(self, workspace):
-        """Read updates the index before reading a new document that has never been searched."""
-        (workspace / "documents/new.txt").write_text("a new document\n")
-        result = _run_script(workspace, "read", ["documents/new.txt"])
-        assert result.returncode == 0, result.stderr
-        assert result.stdout == "a new document\nEnd of documents/new.txt.\n"
-        assert result.stderr == ""
 
     def test_part_stops_before_runtime_line_cap(self, workspace):
         """Whole passages and the continuation fit below 2,000 lines despite a large text budget."""
@@ -601,28 +574,25 @@ class TestPdfUnicode:
         for source, destination in [(b"\x3a\x51", b"\xd8\x40\xdc\x3e"),
                                     (b"\x01\x00", "xy".encode("utf-16-be"))]:
             cmap += _pdf_string(source, literal) + b" " + _pdf_string(destination, literal) + b"\n"
-        cmap += b"endbfchar\n2 beginbfrange\n"
+        cmap += b"endbfchar\n4 beginbfrange\n"
         cmap += b" ".join(_pdf_string(raw, literal) for raw in [b"\0\0", b"\0\x5e", b"\0 "])
         cmap += b"\n" + _pdf_string(b"\0\x5f", literal) + b" " + _pdf_string(b"\0\x61", literal)
         cmap += b" [" + b" ".join(_pdf_string(word.encode("utf-16-be"), literal)
-                                  for word in ("ff", "fi", "ffl")) + b"]\nendbfrange\nendcmap end end"
+                                  for word in ("ff", "fi", "ffl")) + b"]"
+        for values in ((b"\x01\x01", b"\x01\x03", b"\x00f\x00f"),
+                       (b"\x01\x04", b"\x01\x05", b"\xd8\x40\xdc\x3e")):
+            cmap += b"\n" + b" ".join(_pdf_string(raw, literal) for raw in values)
+        cmap += b"\nendbfrange\nendcmap end end"
         font = (b"/Font << /F1 << /Type /Font /Subtype /Type0 /Encoding /Identity-H "
                 b"/ToUnicode 5 0 R >> >>")
-        codes = b"\0\x21\0\x22\0\x5e\0\x5f\0\x60\0\x61\x01\0\x3a\x51\x7f\x7f"
+        codes = (b"\0\x21\0\x22\0\x5e\0\x5f\0\x60\0\x61\x01\0\x3a\x51"
+                 b"\x01\x01\x01\x02\x01\x03\x01\x04\x01\x05\x7f\x7f")
         _write_pdf(path, font=font, cmap=cmap,
                    content=b"BT /F1 12 Tf " + _pdf_string(codes, literal) + b" Tj ET")
 
-        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "AB~fffifflxy\U0002003e\x7f\x7f")]
-
-    def test_simple_to_unicode_precedes_encoding_per_code(self, workspace, document_index):
-        """An uncovered ToUnicode code uses Differences or the named base encoding."""
-        path = workspace / "documents/priority.pdf"
-        font = (b"/Font << /F1 << /Type /Font /Subtype /Type1 /ToUnicode 5 0 R "
-                b"/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [129 /Omega] >> >> >>")
-        _write_pdf(path, font=font, cmap=b"1 beginbfchar <80> <005a> endbfchar",
-                   content=b"BT /F1 12 Tf <80818283> Tj ET")
-
-        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "Z\u2126‚ƒ")]
+        assert document_index.extract_text(path, max_file_mb=20) == [
+            ("page 1", "AB~fffifflxy\U0002003efffgfh\U0002003e\U0002003f\x7f\x7f"),
+        ]
 
     def test_malformed_to_unicode_preserves_font_fallback_and_other_fonts(
         self, workspace, document_index,
@@ -651,72 +621,43 @@ class TestPdfUnicode:
         assert result.returncode == 0, result.stderr
         assert result.stdout.startswith("[documents/broken-map.pdf (page 1)]\n")
 
-    def test_malformed_differences_discards_every_override(
-        self, workspace, document_index,
-    ):
-        """A broken Differences array keeps no overrides and preserves its base encoding or Latin-1."""
-        path = workspace / "documents/broken-differences.pdf"
-        fonts = (b"/Font << /F1 << /Subtype /Type1 /Encoding << /BaseEncoding /WinAnsiEncoding"
-                 b" /Differences [128 /A /B null] >> >> >>")
-        _write_pdf_objects(path, [
-            (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
-            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << " + fonts + b" >> >>"),
-            (3, b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"),
-            (4, _pdf_stream(b"BT /F1 12 Tf <80818d> Tj ET")),
-        ])
-
-        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "€••")]
-
-    def test_win_ansi_annex_d(self, workspace, document_index):
-        """WinAnsi includes the Annex D bullets, punctuation and duplicate space and hyphen."""
-        path = workspace / "documents/winansi.pdf"
-        font = b"/Font << /F1 << /Subtype /Type1 /Encoding /WinAnsiEncoding >> >>"
-        _write_pdf(path, font=font, content=b"BT /F1 12 Tf <"
-                   + (bytes(range(0x80, 0xA0)) + b"\xa0\xad\x7f").hex().encode() + b"> Tj ET")
-
-        assert document_index.extract_text(path, max_file_mb=20) == [
-            ("page 1", "€•‚ƒ„…†‡ˆ‰Š‹Œ•Ž••‘’“”•–—˜™š›œ•žŸ -•"),
-        ]
-
-    def test_mac_roman_annex_d(self, workspace, document_index):
-        """PDF MacRoman omits the Mac OS additions and retains currency rather than Euro."""
-        path = workspace / "documents/macroman.pdf"
-        omitted = bytes([173, 176, 178, 179, 182, 183, 184, 185, 186, 189, 195, 197, 198, 215, 240])
-        font = b"/Font << /F1 << /Subtype /TrueType /Encoding /MacRomanEncoding >> >>"
-        _write_pdf(path, font=font, content=b"BT /F1 12 Tf <"
-                   + (omitted + b"\xdb\xca\xde\xdf").hex().encode() + b"> Tj ET")
-
-        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", omitted.decode("latin-1") + "¤ fifl")]
-
-    def test_mac_expert_annex_d(self, workspace, document_index):
-        """MacExpert maps expert glyphs to their AGL values, including private-use small capitals."""
-        path = workspace / "documents/macexpert.pdf"
-        font = b"/Font << /F1 << /Subtype /Type1 /Encoding /MacExpertEncoding >> >>"
-        _write_pdf(path, font=font, content=b"BT /F1 12 Tf <565758595a616b> Tj ET")
-
-        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "fffiflffiffl\uf761\uf76b")]
-
-    @pytest.mark.parametrize("base, expected", [
-        (b"/BaseEncoding /WinAnsiEncoding ", "Á\x81\x82\x83∆‡"),
-        (b"", "Á\x81\x82\x83∆\x87"),
-    ], ids=["named-base", "no-base"])
-    def test_differences_and_unknown_names(self, workspace, document_index, base, expected):
-        """Differences override the base; names outside D.2, D.4, D.5 fall back to raw bytes."""
-        path = workspace / "documents/differences.pdf"
-        font = (b"/Font << /F1 << /Subtype /Type1 /Encoding << " + base
-                + b"/Differences [128 /Aacute /notInAGL /Abrevehookabove /uni0041 132 /Delta] >> >> >>")
-        _write_pdf(path, font=font, content=b"BT /F1 12 Tf <808182838487> Tj ET")
+    @pytest.mark.parametrize("font, cmap, codes, expected", [
+        (b"/Type /Font /Subtype /Type1 /ToUnicode 5 0 R /Encoding << "
+         b"/BaseEncoding /WinAnsiEncoding /Differences [129 /Omega] >>",
+         b"1 beginbfchar <80> <005a> endbfchar", b"\x80\x81\x82\x83", "Z\u2126‚ƒ"),
+        (b"/Subtype /Type1 /Encoding << /BaseEncoding /WinAnsiEncoding "
+         b"/Differences [128 /A /B null] >>", None, b"\x80\x81\x8d", "€••"),
+        (b"/Subtype /Type1 /Encoding /WinAnsiEncoding", None,
+         bytes(range(0x80, 0xA0)) + b"\xa0\xad\x7f",
+         "€•‚ƒ„…†‡ˆ‰Š‹Œ•Ž••‘’“”•–—˜™š›œ•žŸ -•"),
+        (b"/Subtype /TrueType /Encoding /MacRomanEncoding", None,
+         bytes([173, 176, 178, 179, 182, 183, 184, 185, 186, 189, 195, 197, 198, 215, 240])
+         + b"\xdb\xca\xde\xdf", "\xad\xb0\xb2\xb3\xb6\xb7\xb8\xb9\xba\xbd\xc3\xc5\xc6\xd7\xf0¤ fifl"),
+        (b"/Subtype /Type1 /Encoding /MacExpertEncoding", None,
+         b"VWXYZak", "fffiflffiffl\uf761\uf76b"),
+        (b"/Subtype /Type1 /Encoding << /BaseEncoding /WinAnsiEncoding "
+         b"/Differences [128 /Aacute /notInAGL /Abrevehookabove /uni0041 132 /Delta] >>",
+         None, b"\x80\x81\x82\x83\x84\x87", "Á\x81\x82\x83∆‡"),
+        (b"/Subtype /Type1 /Encoding << "
+         b"/Differences [128 /Aacute /notInAGL /Abrevehookabove /uni0041 132 /Delta] >>",
+         None, b"\x80\x81\x82\x83\x84\x87", "Á\x81\x82\x83∆\x87"),
+        (b"/Subtype /Type1", None, b"\x80\x81\x93\x97\xe9", "\x80\x81\x93\x97é"),
+        (b"/Subtype /Type1 /Encoding /UnknownEncoding", None,
+         b"\x80\x81\x93\x97\xe9", "\x80\x81\x93\x97é"),
+        (b"/Subtype /Type1 /ToUnicode 5 0 R", b"1 beginbfrange <00> <06> <fb00> endbfrange",
+         bytes(range(7)), "fffiflffifflstst"),
+    ], ids=[
+        "unicode-before-encoding", "malformed-differences", "win-ansi", "mac-roman",
+        "mac-expert", "differences-named-base", "differences-no-base", "missing-encoding",
+        "unknown-encoding", "ligature-presentations",
+    ])
+    def test_font_decoding(self, workspace, document_index, font, cmap, codes, expected):
+        """Font maps preserve exact text, with encoding fallback for unmapped or malformed entries."""
+        path = workspace / "documents/font.pdf"
+        _write_pdf(path, font=b"/Font << /F1 << " + font + b" >> >>", cmap=cmap,
+                   content=b"BT /F1 12 Tf <" + codes.hex().encode() + b"> Tj ET")
 
         assert document_index.extract_text(path, max_file_mb=20) == [("page 1", expected)]
-
-    @pytest.mark.parametrize("encoding", [b"", b"/Encoding /UnknownEncoding"])
-    def test_missing_or_unknown_encoding_keeps_latin_1(self, workspace, document_index, encoding):
-        """A font without a usable named encoding keeps every byte, including controls."""
-        path = workspace / "documents/latin1.pdf"
-        font = b"/Font << /F1 << /Subtype /Type1 " + encoding + b" >> >>"
-        _write_pdf(path, font=font, content=b"BT /F1 12 Tf <80819397e9> Tj ET")
-
-        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "\x80\x81\x93\x97é")]
 
     @pytest.mark.parametrize("mapped", [False, True], ids=["glyph-list", "to-unicode"])
     def test_ligature_word_is_searchable(self, workspace, document_index, mapped):
@@ -732,24 +673,6 @@ class TestPdfUnicode:
         result = _run_script(workspace, "search", ["filled"])
         assert result.returncode == 0, result.stderr
         assert result.stdout == "[documents/ligature.pdf (page 1)]\n  filled\n"
-
-    def test_all_ligature_presentations_expand(self, workspace, document_index):
-        """The seven Latin ligature presentation forms expand without normalising other characters."""
-        path = workspace / "documents/ligatures.pdf"
-        cmap = b"1 beginbfrange <00> <06> <fb00> endbfrange"
-        font = b"/Font << /F1 << /Subtype /Type1 /ToUnicode 5 0 R >> >>"
-        _write_pdf(path, font=font, cmap=cmap, content=b"BT /F1 12 Tf <00010203040506> Tj ET")
-
-        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "fffiflffifflstst")]
-
-    def test_range_increments_only_last_destination_byte(self, pdf_reader):
-        """Sequential range destinations retain every UTF-16BE prefix code unit."""
-        cmap = pdf_reader._read_cmap(
-            b"2 beginbfrange <10> <12> <00660066> <20> <21> <d840dc3e> endbfrange"
-        )
-
-        assert [cmap.decode(bytes([code])) for code in (0x10, 0x11, 0x12)] == ["ff", "fg", "fh"]
-        assert [cmap.decode(bytes([code])) for code in (0x20, 0x21)] == ["\U0002003e", "\U0002003f"]
 
     @pytest.mark.parametrize("encoding, cmap, shows", [
         (b"/Encoding << /Differences [128 /space] >>", None,
@@ -895,14 +818,7 @@ class TestPdfLimits:
         """Pages share one allowance, and an over-limit PDF returns no partial text."""
         path = workspace / "documents/pages.pdf"
         raw = b"BT /F1 12 Tf (bounded) Tj ET"
-        _write_pdf_objects(path, [
-            (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
-            (2, b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 /Resources << " + _PDF_FONT + b" >> >>"),
-            (3, b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"),
-            (4, _pdf_stream(raw)),
-            (5, b"<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>"),
-            (6, _pdf_stream(raw)),
-        ])
+        _write_pdf_pages(path, [raw, raw])
         assert pdf_reader.read_pdf(path, max_unpacked_bytes=2 * len(raw)) == [
             ("page 1", "bounded"), ("page 2", "bounded"),
         ]
@@ -1027,17 +943,6 @@ class TestPdfPages:
         with pytest.raises(ValueError, match="^cyclic PDF form XObject$"):
             pdf_reader.read_pdf(path, max_unpacked_bytes=64 * 1024 * 1024)
 
-    @pytest.mark.parametrize("content", [
-        b"BT /F1 12 Tf (one) Tj 1 0 Tm 0 -14 Td (two) Tj ET",
-        b"BT /F1 12 Tf (one) Tj ET Q BT /F1 12 Tf 0 -14 Td (two) Tj ET",
-    ], ids=["malformed-operator", "unmatched-restore"])
-    def test_invalid_content_operators_are_skipped(self, workspace, document_index, content):
-        """An invalid operator leaves state intact and preserves subsequent text."""
-        path = workspace / "documents/invalid-operators.pdf"
-        _write_pdf(path, content=content)
-
-        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "one\ntwo")]
-
     @pytest.mark.parametrize("tagged, expected", [
         (False, "one twothreefour"), (True, "onetwothreefour"),
     ], ids=["untagged", "tagged"])
@@ -1050,106 +955,67 @@ class TestPdfPages:
 
         assert document_index.extract_text(path, max_file_mb=20) == [("page 1", expected)]
 
-    def test_unknown_width_td_separates_words(self, workspace: Path, document_index: ModuleType) -> None:
-        """A same-line Td separates words when the previous character has no known width."""
-        path = workspace / "documents/unknown-width-move.pdf"
-        _write_pdf(path, content=b"BT /F1 12 Tf (one) Tj 72 0 Td (two) Tj ET")
-
-        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "one two")]
-
-    def test_unknown_width_text_objects_separate_words(
-        self, workspace: Path, document_index: ModuleType,
-    ) -> None:
-        """A new text object separates same-line words when the previous width is unknown."""
-        path = workspace / "documents/unknown-width-objects.pdf"
-        _write_pdf(path, content=(
-            b"BT /F1 12 Tf (one) Tj ET 1 0 0 1 72 0 cm BT /F1 12 Tf (two) Tj ET"
-        ))
-
-        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "one two")]
-
-    def test_tagged_unknown_width_move_keeps_only_explicit_spaces(
-        self, workspace: Path, document_index: ModuleType,
-    ) -> None:
-        """A tagged PDF keeps only its own spaces across moves with unknown character widths."""
-        path = workspace / "documents/tagged-unknown-width.pdf"
-        _write_pdf(path, tagged=True, content=(
-            b"BT /F1 12 Tf (one) Tj 1 0 0 1 72 0 Tm (two) Tj ET"
-        ))
-
-        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "onetwo")]
-
-    @pytest.mark.parametrize("font, offset, expected", [
-        (_PDF_WIDTH_FONT, b"21.6", "one two"),
-        (_PDF_WIDTH_FONT, b"19.2", "onetwo"),
-        (_PDF_FONT, b"21.6", "one two"),
-    ], ids=["word-gap", "kerning-gap", "unknown-width"])
-    def test_moves_between_shows(self, workspace, document_index, font, offset, expected):
-        """Moves separate unknown-width text; known widths use the measured gap."""
+    @pytest.mark.parametrize("font, tagged, content, expected", [
+        (_PDF_WIDTH_FONT, False,
+         b"BT /F1 12 Tf (one) Tj 1 0 0 1 21.6 0 Tm (two) Tj ET", "one two"),
+        (_PDF_WIDTH_FONT, False,
+         b"BT /F1 12 Tf (one) Tj 1 0 0 1 19.2 0 Tm (two) Tj ET", "onetwo"),
+        (_PDF_FONT, False,
+         b"BT /F1 12 Tf (one) Tj 1 0 0 1 21.6 0 Tm (two) Tj ET", "one two"),
+        (_PDF_FONT, False, b"BT /F1 12 Tf (one) Tj 72 0 Td (two) Tj ET", "one two"),
+        (_PDF_FONT, False,
+         b"BT /F1 12 Tf (one) Tj ET 1 0 0 1 72 0 cm BT /F1 12 Tf (two) Tj ET", "one two"),
+        (_PDF_FONT, True,
+         b"BT /F1 12 Tf (one) Tj 1 0 0 1 72 0 Tm (two) Tj ET", "onetwo"),
+    ], ids=["word-gap", "kerning-gap", "unknown-width", "unknown-width-td",
+            "unknown-width-text-objects", "tagged-unknown-width"])
+    def test_moves_between_shows(self, workspace, document_index, font, tagged, content, expected):
+        """Moves respect character widths and infer spaces only when the document allows it."""
         path = workspace / "documents/moves.pdf"
-        _write_pdf(path, font=font, content=(
-            b"BT /F1 12 Tf (one) Tj 1 0 0 1 " + offset + b" 0 Tm (two) Tj ET"
-        ))
+        _write_pdf(path, font=font, tagged=tagged, content=content)
 
         assert document_index.extract_text(path, max_file_mb=20) == [("page 1", expected)]
 
-    @pytest.mark.parametrize("content, expected", [
-        (b"(one) Tj 4.8 Ts (two) Tj", "onetwo"),
-        (b"(one) Tj 0 4.8 Td (two) Tj", "onetwo"),
-        (b"(one) Tj 0 6.1 Td (two) Tj", "one\ntwo"),
-        (b"(one) Tj 4.8 Ts /F1 6 Tf (two) Tj", "onetwo"),
-        (b"/F1 6 Tf (one) Tj 4.8 Ts /F1 12 Tf (two) Tj", "onetwo"),
-        (b"(o) Tj 1 0 0 1 6 0 Tm (n) Tj 6 0 Td (e) Tj", "one"),
-        (b"(one) Tj ET BT /F1 12 Tf 1 0 0 1 18 0 Tm (two) Tj", "onetwo"),
-        (b"[(one ) -200 (two)] TJ", "one two"),
-        (b"[(one) -200 ( two)] TJ", "one two"),
-        (b"2 Tc (one) Tj 1 0 0 1 24 0 Tm (two) Tj", "onetwo"),
-        (b"3 Tw (one ) Tj 1 0 0 1 27 0 Tm (two) Tj", "one two"),
-        (b"50 Tz (one) Tj 1 0 0 1 10.8 0 Tm (two) Tj", "one two"),
-        (b"2 0 0 2 0 0 Tm (one) Tj 1 0 0 1 0 10 Tm (two) Tj", "onetwo"),
+    @pytest.mark.parametrize("font, content, expected", [
+        (_PDF_WIDTH_FONT, b"BT /F1 12 Tf (one) Tj 4.8 Ts (two) Tj ET", "onetwo"),
+        (_PDF_WIDTH_FONT, b"BT /F1 12 Tf (one) Tj 0 4.8 Td (two) Tj ET", "onetwo"),
+        (_PDF_WIDTH_FONT, b"BT /F1 12 Tf (one) Tj 0 6.1 Td (two) Tj ET", "one\ntwo"),
+        (_PDF_WIDTH_FONT, b"BT /F1 12 Tf (one) Tj 4.8 Ts /F1 6 Tf (two) Tj ET", "onetwo"),
+        (_PDF_WIDTH_FONT, b"BT /F1 12 Tf /F1 6 Tf (one) Tj 4.8 Ts /F1 12 Tf (two) Tj ET", "onetwo"),
+        (_PDF_WIDTH_FONT, b"BT /F1 12 Tf (o) Tj 1 0 0 1 6 0 Tm (n) Tj 6 0 Td (e) Tj ET", "one"),
+        (_PDF_WIDTH_FONT,
+         b"BT /F1 12 Tf (one) Tj ET BT /F1 12 Tf 1 0 0 1 18 0 Tm (two) Tj ET", "onetwo"),
+        (_PDF_WIDTH_FONT, b"BT /F1 12 Tf [(one ) -200 (two)] TJ ET", "one two"),
+        (_PDF_WIDTH_FONT, b"BT /F1 12 Tf [(one) -200 ( two)] TJ ET", "one two"),
+        (_PDF_WIDTH_FONT, b"BT /F1 12 Tf 2 Tc (one) Tj 1 0 0 1 24 0 Tm (two) Tj ET", "onetwo"),
+        (_PDF_WIDTH_FONT, b"BT /F1 12 Tf 3 Tw (one ) Tj 1 0 0 1 27 0 Tm (two) Tj ET", "one two"),
+        (_PDF_WIDTH_FONT, b"BT /F1 12 Tf 50 Tz (one) Tj 1 0 0 1 10.8 0 Tm (two) Tj ET", "one two"),
+        (_PDF_WIDTH_FONT,
+         b"BT /F1 12 Tf 2 0 0 2 0 0 Tm (one) Tj 1 0 0 1 0 10 Tm (two) Tj ET", "onetwo"),
+        (_PDF_FONT, b"BT /F1 12 Tf (one) Tj 1 0 Tm 0 -14 Td (two) Tj ET", "one\ntwo"),
+        (_PDF_FONT, b"BT /F1 12 Tf (one) Tj ET Q BT /F1 12 Tf 0 -14 Td (two) Tj ET", "one\ntwo"),
+        (_PDF_FONT, b"BT /F1 12 Tf 14 TL (one) Tj T* (two) Tj ET", "one\ntwo"),
+        (_PDF_FONT, b"BT /F1 12 Tf 14 TL (one) Tj (two) ' ET", "one\ntwo"),
+        (_PDF_FONT, b'BT /F1 12 Tf 14 TL (one) Tj 0 0 (two) " ET', "one\ntwo"),
+        (_PDF_FONT, b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (one) Tj ET "
+         b"1 0 0 1 0 20 cm BT /F1 12 Tf 1 0 0 1 0 0 Tm (two) Tj ET", "one\ntwo"),
+        (_PDF_WIDTH_FONT, b"/F1 12 Tf 12 TL BT (anchor ) Tj ET q 1 0 0 1 0 20 cm "
+         b"Q BT (a b) Tj 1 0 0 1 21.6 0 Tm (c) Tj T* (d) Tj ET", "anchor a b c\nd"),
+        (_PDF_WIDTH_FONT, b"/F1 12 Tf 12 TL BT (anchor ) Tj ET q /F1 48 Tf "
+         b"Q BT (a b) Tj 1 0 0 1 21.6 0 Tm (c) Tj T* (d) Tj ET", "anchor a b c\nd"),
     ], ids=[
         "text-rise", "raised-show", "new-line", "smaller-superscript", "larger-font",
-        "individual-glyph-moves", "same-height-text-objects",
-        "trailing-space", "leading-space", "character-spacing", "word-spacing",
-        "horizontal-scale", "scaled-font-height",
+        "individual-glyph-moves", "same-height-text-objects", "trailing-space", "leading-space",
+        "character-spacing", "word-spacing", "horizontal-scale", "scaled-font-height",
+        "malformed-operator", "unmatched-restore", "leading-t-star", "leading-single-quote",
+        "leading-double-quote", "ctm-translation", "restore-ctm", "restore-font-size",
     ])
-    def test_glyph_positions(self, workspace, document_index, content, expected):
-        """Glyph origins, heights and advances determine text boundaries."""
+    def test_glyph_positions(self, workspace, document_index, font, content, expected):
+        """Glyph origins, advances and restored graphics state determine text boundaries."""
         path = workspace / "documents/positions.pdf"
-        _write_pdf(path, font=_PDF_WIDTH_FONT, content=b"BT /F1 12 Tf " + content + b" ET")
+        _write_pdf(path, font=font, content=content)
 
         assert document_index.extract_text(path, max_file_mb=20) == [("page 1", expected)]
-
-    @pytest.mark.parametrize("operator", [b"T* (two) Tj", b"(two) '", b'0 0 (two) "'])
-    def test_leading_moves_to_next_line(self, workspace, document_index, operator):
-        """All next-line operators use the leading in text state."""
-        path = workspace / "documents/leading.pdf"
-        _write_pdf(path, content=b"BT /F1 12 Tf 14 TL (one) Tj " + operator + b" ET")
-
-        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "one\ntwo")]
-
-    def test_ctm_places_text_objects(self, workspace, document_index):
-        """CTM translations separate otherwise identical text objects vertically."""
-        path = workspace / "documents/ctm.pdf"
-        _write_pdf(path, content=(
-            b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (one) Tj ET "
-            b"1 0 0 1 0 20 cm BT /F1 12 Tf 1 0 0 1 0 0 Tm (two) Tj ET"
-        ))
-
-        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "one\ntwo")]
-
-    @pytest.mark.parametrize("change", [
-        b"1 0 0 1 0 20 cm", b"/F1 48 Tf",
-    ], ids=["ctm", "font-size"])
-    def test_graphics_restore(self, workspace, document_index, change):
-        """Q restores the CTM and text state saved by q."""
-        path = workspace / "documents/restore.pdf"
-        _write_pdf(path, font=_PDF_WIDTH_FONT, content=(
-            b"/F1 12 Tf 12 TL BT (anchor ) Tj ET q " + change + b" Q BT (a b) Tj "
-            b"1 0 0 1 21.6 0 Tm (c) Tj T* (d) Tj ET"
-        ))
-
-        assert document_index.extract_text(path, max_file_mb=20) == [("page 1", "anchor a b c\nd")]
 
     @pytest.mark.parametrize("matrix, content", [
         (b"1 0 0 1 0 20", b""),
@@ -1305,16 +1171,10 @@ class TestPdfPages:
     def test_text_positioning_keeps_lines_separate(self, workspace, document_index):
         """Positioning and text-object boundaries prevent adjacent words from merging."""
         path = workspace / "documents/lines.pdf"
-        _write_pdf_objects(path, [
-            (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
-            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] "
-                b"/Resources << " + _PDF_FONT + b" >> >>"),
-            (3, b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"),
-            (4, _pdf_stream(
-                b"BT /F1 12 Tf (first) Tj 0 -12 Td (second) Tj 0 -12 TD (third) Tj "
-                b"1 0 0 1 0 0 Tm (fourth) Tj T* (fifth) Tj ET BT /F1 12 Tf (sixth) Tj ET",
-            )),
-        ])
+        _write_pdf(path, content=(
+            b"BT /F1 12 Tf (first) Tj 0 -12 Td (second) Tj 0 -12 TD (third) Tj "
+            b"1 0 0 1 0 0 Tm (fourth) Tj T* (fifth) Tj ET BT /F1 12 Tf (sixth) Tj ET"
+        ))
 
         assert document_index.extract_text(path, max_file_mb=20) == [
             ("page 1", "first\nsecond\nthird\nfourth\nfifth\nsixth"),
@@ -1384,36 +1244,19 @@ class TestPdfPages:
 
 
 class TestSearchRefresh:
-    def test_upload_found_without_index_action(self, workspace):
-        inbox = workspace / "shared" / "inbox"
-        inbox.mkdir(parents=True)
-        (inbox / "report.txt").write_text("quarterly revenue increased")
-
-        result = _run_script(workspace, "search", ["revenue"])
-
-        assert result.returncode == 0, result.stderr
-        assert result.stdout == "[shared/inbox/report.txt]\n  quarterly revenue increased\n"
-        assert result.stderr == ""
-
-    def test_same_filename_has_distinct_workspace_paths(self, workspace):
-        (workspace / "shared").mkdir()
-        for directory in ("documents", "shared"):
-            (workspace / directory / "report.txt").write_text("quarterly revenue")
-
-        result = _run_script(workspace, "search", ["revenue"])
-
-        assert result.returncode == 0, result.stderr
-        assert result.stdout.count("[documents/report.txt]") == 1
-        assert result.stdout.count("[shared/report.txt]") == 1
-        assert result.stdout.count("  quarterly revenue\n") == 2
-
     def test_search_reflects_changed_and_deleted_files(self, workspace):
+        """Refresh keeps same-named paths distinct while replacing and pruning only changed files."""
         doc = workspace / "shared" / "inbox" / "report.txt"
         doc.parent.mkdir(parents=True, exist_ok=True)
-        doc.write_text("revenue increased")
+        for path in (workspace / "documents/report.txt", doc):
+            path.write_text("quarterly revenue increased")
         result = _run_script(workspace, "search", ["increased"])
         assert result.returncode == 0, result.stderr
-        assert "[shared/inbox/report.txt]" in result.stdout
+        assert result.stdout == (
+            "[documents/report.txt]\n  quarterly revenue increased\n"
+            "[shared/inbox/report.txt]\n  quarterly revenue increased\n"
+        )
+        assert result.stderr == ""
 
         doc.write_text("revenue declined")
         result = _run_script(workspace, "search", ["declined"])
@@ -1421,12 +1264,15 @@ class TestSearchRefresh:
         assert result.stdout == "[shared/inbox/report.txt]\n  revenue declined\n"
         result = _run_script(workspace, "search", ["increased"])
         assert result.returncode == 0, result.stderr
-        assert result.stdout == "No matches.\n"
+        assert result.stdout == "[documents/report.txt]\n  quarterly revenue increased\n"
 
         doc.unlink()
         result = _run_script(workspace, "search", ["declined"])
         assert result.returncode == 0, result.stderr
         assert result.stdout == "No matches.\n"
+        result = _run_script(workspace, "search", ["increased"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "[documents/report.txt]\n  quarterly revenue increased\n"
 
     def test_missing_folders_are_not_errors(self, workspace):
         (workspace / "documents").rmdir()
@@ -1583,8 +1429,10 @@ class TestIncompleteReads:
         _write_xlsx(doc)
         result = _run_script(workspace, "search", ["projector"])
         assert result.returncode == 0, result.stderr
-        assert "[documents/budget.xlsx (Budget rows" in result.stdout
-        assert "could not be read" not in result.stdout
+        assert result.stdout == (
+            "[documents/budget.xlsx (Budget rows 1-2)]\n"
+            "  total cost, 4200 projector, 899\n"
+        )
         assert result.stderr == ""
 
     def test_size_refusal_recovers_after_replacement_or_limit_increase(
@@ -1692,27 +1540,4 @@ class TestIncompleteReads:
         assert result.returncode == 0, result.stderr
         assert "[documents/long.csv (rows 52-101)]" in result.stdout
         assert "could not be read" not in result.stdout
-        assert result.stderr == ""
-
-    def test_search_counts_incomplete_files_and_index_lists_reasons(self, workspace):
-        """Search reports one count after its answer; index lists at most 50 reasons."""
-        (workspace / "documents/good.txt").write_text("searchable content")
-        for i in range(52):
-            (workspace / f"documents/bad{i:02}.xlsx").write_bytes(b"not a zip archive")
-
-        result = _run_script(workspace, "search", ["searchable"])
-        assert result.returncode == 0, result.stderr
-        count_line = "52 file(s) could not be read in full; run index to list them.\n"
-        assert result.stdout == "[documents/good.txt]\n  searchable content\n" + count_line
-        assert result.stderr == ""
-        result = _run_script(workspace, "search", ["missing"])
-        assert result.returncode == 0, result.stderr
-        assert result.stdout == "No matches.\n" + count_line
-        assert result.stderr == ""
-
-        result = _run_script(workspace, "index")
-        assert result.returncode == 0, result.stderr
-        assert result.stdout.splitlines()[1:] == [
-            f"documents/bad{i:02}.xlsx: BadZipFile: File is not a zip file" for i in range(50)
-        ] + ["and 2 more"]
         assert result.stderr == ""
