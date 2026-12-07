@@ -14,6 +14,15 @@ user. Keep, in short lines:
 - Where things were left: unfinished threads, unanswered questions,
   promises.
 - Facts, plans, decisions and corrections.
+- When notes on one topic are merged, the entry goes where its last
+  part happened.
+
+Leave out:
+- What is saved elsewhere: the contents of config files, jobs and
+  skills. Say what was set up, not its settings.
+- One-off lookups and their answers (conversions, times, rates),
+  unless the user acted on one.
+- Greetings and small talk with nothing in them.
 
 ## Issues
 
