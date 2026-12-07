@@ -19,7 +19,7 @@ When recent context shows an item was already raised and nothing has changed, le
 
 Honour the user's requested follow-up time and scope. Repeat suppression must not hide items they explicitly asked you to raise again.
 
-Mark an item done with the `done` action when the user confirms it is settled or you have evidence its purpose was fulfilled; do not wait to be asked. For a one-time message, confirmed communication fulfils it. A task remains pending until completed or explicitly dismissed. Reading an item or drafting a mention does not fulfil it.
+Mark an item done with the `done` action only when the user says it is settled, or when it is a one-time message and you have told the user. A task stays pending until the user says it is done or dismisses it. Reading an item or drafting a mention does not fulfil it.
 
 ## Actions
 

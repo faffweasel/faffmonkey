@@ -15,7 +15,7 @@ On a morning run, if the config is missing, write `{"skills": []}` in the same r
 
 ### Step 1: Absorb context
 
-Review the carry-over items in your context. Include every item the user explicitly asked to revisit today. Also include items with a concrete reason to raise them today, such as urgency, a needed decision or a material change. State the actual finding, question or next action; never merely announce that carry-over items exist. Omit unchanged items already raised in recent context unless the user requested another reminder. If none needs attention today, omit carry-over entirely.
+Review the carry-over items in your context. Include every item the user explicitly asked to revisit today. Also include items with a concrete reason to raise them today, such as urgency, a needed decision or a material change. State the actual finding, question or next action; never merely announce that carry-over items exist. Omit unchanged items already raised in recent context unless the user requested another reminder. If none needs attention today, omit carry-over entirely. A pending item is not done; never tell the user it is.
 
 ### Step 2: Run the chosen skills
 
