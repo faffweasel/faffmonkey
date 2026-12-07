@@ -12,7 +12,7 @@ Skills can be used in three ways:
 - **You run it directly** with `/skill <name> [action] [args]` in Telegram, Discord or `faff chat`, without a model call. The reply carries any files the script attaches.
 - **Cron** runs a skill's `run.py` on a schedule with `session: "none"`, no model call. See [Scheduling a script](#scheduling-a-script).
 
-A call without an action returns the skill's instructions: `skill_invoke` gives the agent `SKILL.md` without its frontmatter, and `/skill <name>` shows you the whole file. A call with an action runs the matching script in `scripts/` and returns its output, then its stderr, then `[exit code: N]` if it failed.
+A call without an action returns the skill's instructions: `skill_invoke` gives the agent `SKILL.md` without its frontmatter, and `/skill <name>` shows you the whole file. A call with an action runs only if that skill's `SKILL.md`, loaded by `skill_invoke`, is in the messages sent to the model; otherwise it returns `SKILL.md` and says the command did not run. `/skill` and `session: "none"` jobs are not gated. A command that runs returns the matching script's output, then its stderr, then `[exit code: N]` if it failed.
 
 ## Built-in skills
 

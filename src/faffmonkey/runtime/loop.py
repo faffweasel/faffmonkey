@@ -677,13 +677,16 @@ class AgentLoop:
     def _dispatch_with_timeout(
         self, tc: ToolCall, timeout: float = 120.0,
         *, approved_file_hashes: dict[str, str] | None = None,
+        skill_instructions_loaded: bool = True,
     ) -> ToolResult:
+        dispatch_options = {}
+        if not skill_instructions_loaded:
+            dispatch_options["skill_instructions_loaded"] = False
+        if approved_file_hashes is not None:
+            dispatch_options["approved_file_hashes"] = approved_file_hashes
         try:
             result = run_with_timeout(
-                lambda: (
-                    self._tools.dispatch(tc) if approved_file_hashes is None
-                    else self._tools.dispatch(tc, approved_file_hashes=approved_file_hashes)
-                ), timeout, "tool dispatch"
+                lambda: self._tools.dispatch(tc, **dispatch_options), timeout, "tool dispatch"
             )
             self.usage_total = self.usage_total + result.usage
             return result
@@ -890,7 +893,9 @@ class AgentLoop:
             return self.config.resolve_model(task, override=self._conversation_slot)
         return self.config.resolve_model(task)
 
-    def _complete_once(self, model_config: ModelConfig, *, retry_empty: bool = False) -> CompletionResponse:
+    def _complete_once(
+        self, model_config: ModelConfig, messages: list[Message], *, retry_empty: bool = False,
+    ) -> CompletionResponse:
         last_request = None
         if self._store is not None and self._session_id is not None:
             stored = self._store.get_history(self._session_id)
@@ -903,7 +908,7 @@ class AgentLoop:
                     - len(stored)
                 ),
             )
-        messages = self._build_messages()
+        messages = list(messages)
         if retry_empty:
             messages.extend([
                 Message(role="assistant", content=""),
@@ -1012,7 +1017,10 @@ class AgentLoop:
                 return (prefix or "") + "\n[Turn ended: too many LLM round-trips]"
 
             try:
-                response = self._complete_once(model_config, retry_empty=empty_response_retries > 0)
+                messages = self._build_messages()
+                response = self._complete_once(
+                    model_config, messages, retry_empty=empty_response_retries > 0,
+                )
                 self._mark_activity()
             except ContextLengthError:
                 if compacted_this_turn:
@@ -1051,6 +1059,20 @@ class AgentLoop:
                 return error_text
 
             empty_response_retries = 0
+            loaded_skills: set[str] = set()
+            skill_calls: dict[str, str] = {}
+            for message in messages:
+                if message.role == "assistant":
+                    skill_calls = {
+                        call.id: call.arguments["name"]
+                        for call in message.tool_calls or []
+                        if call.name == "skill_invoke" and isinstance(call.arguments, dict)
+                        and isinstance(call.arguments.get("name"), str)
+                    }
+                elif message.role == "tool":
+                    name = skill_calls.get(message.tool_call_id)
+                    if name and (message.content or "").startswith(f"[SKILL.md for {name}]\n\n"):
+                        loaded_skills.add(name)
             response_text = response.text
             history_text, scan_hit = flag_response(response_text, "<provider>", "provider response")
             if scan_hit is not None:
@@ -1117,7 +1139,15 @@ class AgentLoop:
                         dispatch_ceiling = self._tools.dispatch_timeout(tc)
                     except Exception:
                         dispatch_ceiling = 120.0
-                    result = self._dispatch_with_timeout(tc, dispatch_ceiling)
+                    result = self._dispatch_with_timeout(
+                        tc, dispatch_ceiling,
+                        skill_instructions_loaded=(
+                            tc.name != "skill_invoke"
+                            or not isinstance(tc.arguments, dict)
+                            or not isinstance(tc.arguments.get("name"), str)
+                            or tc.arguments.get("name") in loaded_skills
+                        ),
+                    )
                     if self._abandoned_threads >= self._MAX_ABANDONED_THREADS:
                         with _lock:
                             for remaining in tool_calls[idx:]:

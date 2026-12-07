@@ -311,9 +311,7 @@ def invoke(
         if allowed and action not in allowed:
             return (
                 f"unknown action {action!r} for {skill_name}; "
-                f"available: {', '.join(sorted(allowed))}. "
-                f'Its SKILL.md gives the commands: call skill_invoke with name="{skill_name}" '
-                "and no input."
+                f"available: {', '.join(sorted(allowed))}."
             ), [], True
 
     script = script_dir / action

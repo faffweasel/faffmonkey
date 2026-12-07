@@ -537,8 +537,11 @@ configuration, maintenance. It is never loaded into context.
 
 **Progressive disclosure.** Every full system prompt lists each skill's
 name and description, one line each. A skill_invoke call without an
-action returns the SKILL.md body; a call with an action runs the script
-without it. Scripts and references are read only on demand. A skill
+action returns the SKILL.md body. A call with an action runs only if
+that skill's SKILL.md, loaded by skill_invoke, is in the messages sent
+to the model; otherwise it returns SKILL.md and says the command did not
+run. `/skill` and `session: "none"` jobs are not gated.
+Scripts and references are read only on demand. A skill
 whose frontmatter `requires` names an env var or binary the host lacks
 is left out of the catalog rather than offered and then failing; a
 required variable counts as present when the process environment or

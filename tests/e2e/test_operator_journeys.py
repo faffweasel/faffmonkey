@@ -157,6 +157,7 @@ class TestToolsActuallyRun:
     def test_a_skill_runs_as_a_real_subprocess(self, install_factory):
         """A skill installed by init can be invoked, and its result reaches the history."""
         with install_factory([
+            tool_call("skill_invoke", {"name": "carry-over"}),
             tool_call("skill_invoke", {
                 "name": "carry-over", "args": ["add", "renew passport"],
             }),
@@ -167,8 +168,8 @@ class TestToolsActuallyRun:
 
             history = install.history()
             tool_results = [m for m in history if m.role == "tool"]
-            assert len(tool_results) == 1
-            assert "Queued carry-over item" in tool_results[0].content
+            assert len(tool_results) == 2
+            assert "Queued carry-over item" in tool_results[1].content
             queue = json.loads((install.workspace / "skills-data" / "carry-over" / "queue.json").read_text())
             assert [(item["message"], item["status"]) for item in queue] == [("renew passport", "pending")]
             assert any(

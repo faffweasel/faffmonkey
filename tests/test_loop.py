@@ -1611,7 +1611,7 @@ def test_compacted_summary_in_first_system_message(tmp_path: Path, case: str) ->
         if prompt:
             expected = f"{prompt}\n\n{expected}"
         for _ in range(2):
-            loop._complete_once(config.models["main"])
+            loop._complete_once(config.models["main"], loop._build_messages())
             messages = provider.complete.call_args.args[0].messages
             assert messages[0] == Message(role="system", content=expected)
             assert sum(m.role == "system" for m in messages) == 1
@@ -2940,6 +2940,9 @@ class TestMediaAttachmentsReachTheChannel:
         """Slash replies carry no files from the preceding tool-using turn."""
         provider = FauxProvider([
             faux_response(tool_calls=[{
+                "name": "skill_invoke", "arguments": {"name": "image"},
+            }]),
+            faux_response(tool_calls=[{
                 "name": "skill_invoke",
                 "arguments": {"name": "image", "input": "run turn.png"},
             }]),
@@ -2975,6 +2978,9 @@ class TestMediaAttachmentsReachTheChannel:
         responses = []
         if makes_file:
             responses.append(faux_response(tool_calls=[{
+                "name": "skill_invoke", "arguments": {"name": "image"},
+            }]))
+            responses.append(faux_response(tool_calls=[{
                 "name": "skill_invoke",
                 "arguments": {"name": "image", "input": "run turn.png"},
             }]))
@@ -3001,6 +3007,132 @@ class TestMediaAttachmentsReachTheChannel:
         assert channel.sent[0].attachments == [tmp_path / "slash.png"]
         assert channel.sent[1].attachments == ([tmp_path / "turn.png"] if makes_file else [])
         provider.assert_exhausted()
+
+    def test_skill_command_runs_only_after_its_own_instructions_are_loaded(
+        self, tmp_path: Path, media_skill: None,
+    ) -> None:
+        """A command runs once its own skill's instructions reached the model; another skill's do not count."""
+        guide = tmp_path / "skills" / "guide"
+        guide.mkdir()
+        (guide / "SKILL.md").write_text("# Guide\nFollow this guide.\n")
+        provider = FauxProvider([
+            faux_response(tool_calls=[{
+                "id": "load-guide", "name": "skill_invoke", "arguments": {"name": "guide"},
+            }]),
+            faux_response("Guide received."),
+            faux_response(tool_calls=[{
+                "id": "first", "name": "skill_invoke",
+                "arguments": {"name": "image", "input": "run turn.png"},
+            }]),
+            faux_response("Instructions received."),
+            faux_response(tool_calls=[{
+                "id": "retry", "name": "skill_invoke",
+                "arguments": {"name": "image", "input": "run turn.png"},
+            }]),
+            faux_response("Here you go."),
+        ])
+        registry = ToolRegistry(tmp_path, {"skill_invoke": "always"}, [])
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider, config=_make_config(),
+            channel=FakeChannel(), workspace=tmp_path, tool_registry=registry,
+            db_path=tmp_path / "sessions.db", session_key=MAIN_SESSION_KEY,
+        )
+
+        loop.handle_message("Read the guide skill.")
+        loop.handle_message("Draw a picture.")
+
+        assert not (tmp_path / "turn.png").exists()
+        plain_load = "[SKILL.md for image]\n\n\nPrint MEDIA: lines to send files.\nMEDIA: example.png\n"
+        instructions = next(
+            m.content for m in provider.calls[3].messages if m.tool_call_id == "first"
+        )
+        assert "Print MEDIA: lines to send files.\nMEDIA: example.png\n" in instructions
+        assert instructions.strip() != plain_load.strip()
+
+        loop.handle_message("Run that command again.")
+
+        assert (tmp_path / "turn.png").read_bytes() == b"image"
+        provider.assert_exhausted()
+        loop._store.close()
+
+    def test_unread_skill_command_returns_instructions_without_requesting_approval(
+        self, tmp_path: Path, media_skill: None,
+    ) -> None:
+        """Returning an unread skill's instructions needs no command approval."""
+        provider = FauxProvider([
+            faux_response(tool_calls=[{
+                "id": "unread", "name": "skill_invoke",
+                "arguments": {"name": "image", "input": "run turn.png"},
+            }]),
+            faux_response("Instructions received."),
+        ])
+        registry = ToolRegistry(
+            tmp_path, {"skill_invoke": "ask"}, [], can_request_approval=True,
+        )
+        channel = FakeChannel(allow_all=True, inbound_queue=[
+            InboundMessage(sender_id="u1", text="Draw a picture.", channel_id="t", timestamp=None),
+        ])
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider, config=_make_config(),
+            channel=channel, workspace=tmp_path, tool_registry=registry,
+            db_path=tmp_path / "sessions.db", session_key=MAIN_SESSION_KEY,
+        )
+
+        loop.run()
+
+        assert [m.text for m in channel.sent] == ["Instructions received."]
+        result = next(
+            m.content for m in provider.calls[1].messages if m.tool_call_id == "unread"
+        )
+        assert "Print MEDIA: lines to send files.\nMEDIA: example.png\n" in result
+        provider.assert_exhausted()
+
+    @pytest.mark.parametrize(("transition", "maintenance_reply"), [
+        pytest.param("/new", "NOTHING_TO_SAVE", id="new-session"),
+        pytest.param("/compact", "## Goal\nDraw a picture.", id="compacted-instructions"),
+    ])
+    def test_skill_commands_require_instructions_still_in_the_model_context(
+        self, tmp_path: Path, media_skill: None, transition: str, maintenance_reply: str,
+    ) -> None:
+        """A load removed from the model's context no longer permits commands."""
+        provider = FauxProvider([
+            faux_response(tool_calls=[{
+                "id": "load", "name": "skill_invoke", "arguments": {"name": "image"},
+            }]),
+            faux_response("Instructions received."),
+            faux_response(maintenance_reply),
+            faux_response(tool_calls=[{
+                "id": "after-transition", "name": "skill_invoke",
+                "arguments": {"name": "image", "input": "run turn.png"},
+            }]),
+            faux_response("Instructions received again."),
+        ])
+        registry = ToolRegistry(tmp_path, {"skill_invoke": "always"}, [])
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider,
+            config=_make_config(
+                compaction=CompactionConfig(protect_last_n=1),
+                routing={"conversation": "main", "compaction": "main"},
+            ),
+            channel=FakeChannel(), workspace=tmp_path, tool_registry=registry,
+            db_path=tmp_path / "sessions.db", session_key=MAIN_SESSION_KEY,
+        )
+
+        loop.handle_message("Read the image skill.")
+        assert "Print MEDIA: lines to send files.\nMEDIA: example.png\n" in next(
+            m.content for m in provider.calls[1].messages if m.tool_call_id == "load"
+        )
+        loop.handle_message(transition)
+        loop.handle_message("Draw a picture.")
+
+        assert [m for m in provider.calls[3].messages if m.tool_call_id == "load"] == []
+        assert not (tmp_path / "turn.png").exists()
+        result = next(
+            m.content for m in provider.calls[4].messages if m.tool_call_id == "after-transition"
+        )
+        assert "Print MEDIA: lines to send files.\nMEDIA: example.png\n" in result
+        provider.assert_exhausted()
+        loop._store.close()
 
 
 class TestInboundAttachmentsReachTheAgent:

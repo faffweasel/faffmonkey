@@ -557,8 +557,8 @@ TOOL_SCHEMAS: list[dict] = [
             "description": (
                 "Run a command from a skill's SKILL.md. Call skill_invoke with "
                 "only the skill's name to load its SKILL.md before running any "
-                "of its commands, unless that SKILL.md is already in this "
-                "conversation. This is the only way "
+                "of its commands, unless that SKILL.md is already in your "
+                "current context as a skill_invoke result. This is the only way "
                 "to run a skill's scripts; never run them through shell_exec. "
                 "Example: name=\"carry-over\", "
                 "input=\"done 1 3\". When an argument "
@@ -866,6 +866,7 @@ class ToolRegistry:
 
     def dispatch(
         self, call: ToolCall, *, approved_file_hashes: dict[str, str] | None = None,
+        skill_instructions_loaded: bool = True,
     ) -> ToolResult:
         handler = self._handlers.get(call.name)
         if handler is None:
@@ -902,6 +903,14 @@ class ToolRegistry:
         if perm not in ("never", "ask", "always"):
             logger.warning("unknown permission %r for tool %r, treating as 'never'", perm, call.name)
             return ToolResult(id=call.id, content=f"tool {call.name!r} is disabled", is_error=True)
+
+        if call.name == "skill_invoke" and not skill_instructions_loaded:
+            name = call.arguments.get("name")
+            if isinstance(name, str) and name and skill_load_full(self._workspace, name) is not None:
+                result = self._handle_skill_invoke({"name": name, "_call_id": call.id})
+                if call.arguments.get("input") or call.arguments.get("args"):
+                    result.content += "\nCommand did not run: read these instructions before retrying.\n"
+                return result
 
         if approved_file_hashes is not None and call.name == "shell_exec":
             current = _extract_workspace_file_hashes(command, self._workspace, snapshot=True) or {}

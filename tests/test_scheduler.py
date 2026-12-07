@@ -2357,6 +2357,9 @@ class TestDeliveryFailureIsContained:
         if session == "agent":
             provider.complete.side_effect = [
                 CompletionResponse(text="", model="test", tool_calls=[
+                    ToolCall("load-reminders", "skill_invoke", {"name": "reminders"}),
+                ]),
+                CompletionResponse(text="", model="test", tool_calls=[
                     ToolCall("picture", "skill_invoke", {"name": "reminders", "input": "run"}),
                 ]),
                 CompletionResponse(text="hello", model="test"),
@@ -2399,6 +2402,9 @@ class TestDeliveryFailureIsContained:
             else:
                 provider.complete.side_effect = [
                     CompletionResponse(text="", model="test", tool_calls=[
+                        ToolCall("load-reminders-again", "skill_invoke", {"name": "reminders"}),
+                    ]),
+                    CompletionResponse(text="", model="test", tool_calls=[
                         ToolCall("picture-again", "skill_invoke", {"name": "reminders", "input": "run"}),
                     ]),
                     CompletionResponse(text=answer, model="test"),
@@ -2440,7 +2446,7 @@ class TestDeliveryFailureIsContained:
             preflight.return_value = False
             clock.return_value += 31
             assert [r.status for r in scheduler.tick(DAYTIME)] == ["success"]
-            assert provider.complete.call_count == calls == (2 if session == "agent" else 0)
+            assert provider.complete.call_count == calls == (3 if session == "agent" else 0)
             assert script.call_count == script_calls == 1
             preflight.assert_not_called()
 

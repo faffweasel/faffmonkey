@@ -291,6 +291,9 @@ class TestHeartbeatTick:
 
         provider = FauxProvider([
             CompletionResponse(text="", model="test", tool_calls=[
+                ToolCall("load-picture", "skill_invoke", {"name": "picture"}),
+            ]),
+            CompletionResponse(text="", model="test", tool_calls=[
                 ToolCall("picture", "skill_invoke", {"name": "picture", "input": "run"}),
             ]),
             faux_response(text=answer),
