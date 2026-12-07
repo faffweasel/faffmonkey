@@ -52,7 +52,7 @@ from faffmonkey.runtime.skills import (
     skill_timeout,
     validate_attachment,
 )
-from faffmonkey.seams.search_provider import SearchProvider
+from faffmonkey.seams.search_provider import NoopSearchProvider, SearchProvider
 from faffmonkey.seams.provider import Provider
 from faffmonkey.types import (
     DEFAULT_MAX_IMAGE_MIB,
@@ -959,6 +959,10 @@ class ToolRegistry:
         tools: dict[str, str] = {}
         for schema in TOOL_SCHEMAS:
             name = schema["function"]["name"]
+            if name == "web_search" and (
+                self._search_provider is None or isinstance(self._search_provider, NoopSearchProvider)
+            ):
+                continue
             perm = self._permissions.get(name, "never")
             if perm == "always":
                 tools[name] = "always"

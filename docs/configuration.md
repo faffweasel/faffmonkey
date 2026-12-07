@@ -437,8 +437,7 @@ list of what the agent can reach is the
 ### search
 
 `provider` (`brave`), `api_key_env`, optional `module`. Written by
-`faff setup search`. Absent, the `web_search` tool reports "not
-configured".
+`faff setup search`. Absent, the agent is not offered `web_search`.
 
 ### voice
 

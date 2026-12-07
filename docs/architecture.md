@@ -975,7 +975,7 @@ the agent runs.
 | file_send | sends an existing workspace file with the reply in chat, cron agent jobs and the heartbeat, under file_read's path checks and the [attachment checks](#skills); files are sent as they are |
 | image_view | answers a question about a workspace image through `routing.image_understanding`, with no tools in that request; only the answer text, wrapped as untrusted, reaches the conversation model, and its tokens count in the run's usage; images over [`max_image_mib`](configuration.md#max_image_mib) are refused |
 | archive_extract | zip and tar (gz, bz2, xz); the destination must not exist; links and special files skipped; every member checked for traversal, duplicates and protected paths before anything is written; 5,000 entries and 100 MB; files 0644 |
-| web_search | through the SearchProvider seam; fails if unconfigured; refuses a query containing a secret |
+| web_search | through the SearchProvider seam; offered only when configured; refuses a query containing a secret |
 | web_fetch | refuses a URL containing a secret; up to 50 KB of text inline; save_to writes the raw response (100 MB cap) under file_write's checks; 30-second socket timeout, within a 120-second limit on the call; SSRF-checked, up to five redirects |
 | shell_exec | 600-second timeout, runs in the workspace, blocklist first; see [Approval](#approval) |
 | skill_invoke | returns SKILL.md, or runs an action script with the full environment; see [Approval](#approval) |

@@ -39,6 +39,7 @@ class TestWebSearchWithProvider:
         result = registry.dispatch(ToolCall(id="tc1", name="web_search", arguments={"query": "test"}))
         assert result.is_error
         assert "No search provider is configured" in result.content
+        assert "web_search" not in registry.offered()
 
     def test_noop_provider_reports_it_is_not_configured(self, ws):
         """An unconfigured provider must not imply a search ran and found nothing."""
@@ -46,6 +47,7 @@ class TestWebSearchWithProvider:
         result = registry.dispatch(ToolCall(id="tc1", name="web_search", arguments={"query": "test"}))
         assert result.is_error
         assert "not configured" in result.content
+        assert "web_search" not in registry.offered()
 
     def test_provider_returns_formatted_results(self, ws):
         provider = FakeSearchProvider(results=[
@@ -60,6 +62,7 @@ class TestWebSearchWithProvider:
             "**Python Docs**\nhttps://docs.python.org\nOfficial docs",
             "**PyPI**\nhttps://pypi.org\nPackage index",
         ]
+        assert registry.offered()["web_search"] == "always"
 
     @pytest.mark.parametrize("arguments,expected_count", [
         ({"query": "faffmonkey agent", "max_results": 3}, 3),
