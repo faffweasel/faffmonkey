@@ -382,9 +382,9 @@ model can read MEMORY.md and memory/, edit existing MEMORY.md,
 an old person or project file, and replace the chunk's daily log. The
 rules ask it to merge and correct the log under `memory.daily_log_kb` KB,
 read a file before changing it, and keep `## Current` true while adding
-dated changes to `## History`. A changed person or project file that
-MEMORY.md does not list gets a line in its `## Active projects` or
-`## Key people`. A write matching an injection pattern is stored with
+dated changes to `## History`. The prompt asks it to add a line to
+`## Active projects` or `## Key people` for a changed person or project
+file that MEMORY.md does not list. A write matching an injection pattern is stored with
 the match redacted and a `[WARNING: rollover write flagged: <reason>]`
 line. The model ends with `ROLLOVER_DONE`, within 25 model calls per
 chunk. Each finished chunk is saved at once, so a retry starts after the
