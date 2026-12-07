@@ -540,7 +540,7 @@ TOOL_SCHEMAS: list[dict] = [
         "type": "function",
         "function": {
             "name": "shell_exec",
-            "description": "Execute a shell command in the workspace root (600s timeout). Paths are relative to the workspace root (no workspace/ prefix).",
+            "description": "Execute a shell command in the workspace root (600s timeout). Paths are relative to the workspace root (no workspace/ prefix). Use only when no other tool can do the job; run a skill's scripts with skill_invoke.",
             "parameters": {
                 "type": "object",
                 "properties": {

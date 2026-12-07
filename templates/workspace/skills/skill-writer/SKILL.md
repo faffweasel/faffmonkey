@@ -90,6 +90,8 @@ Only `text` is required. `kind` is `alert` (a line was crossed), `occasion` (som
 
 ## Process
 
+Run these actions, and each action of the new skill, with skill_invoke, never shell_exec.
+
 ### 1. init_skill.py: scaffold
 
 Creates the directory structure, SKILL.md and HUMAN.md templates, and the skills-data directory.
