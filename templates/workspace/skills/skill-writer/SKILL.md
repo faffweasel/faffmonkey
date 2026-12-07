@@ -110,7 +110,7 @@ After init, fill in all TODO sections in both SKILL.md and HUMAN.md, update the 
 
 ### 2. quick_validate.py: check
 
-Checks the frontmatter only; an untouched scaffold passes. Run each action before telling the user the skill works.
+Checks the frontmatter only; an untouched scaffold passes. Run each action before telling the user the skill works, and check its output does what the skill is for, not only that it runs.
 
 ```
 quick_validate my-new-skill
