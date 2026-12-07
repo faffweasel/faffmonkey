@@ -56,7 +56,7 @@ Most places worth following expose a feed; build a digest from the projects, dis
 |---|---|
 | GitHub releases | `https://github.com/<org>/<repo>/releases.atom` |
 | GitHub commits | `https://github.com/<org>/<repo>/commits/<branch>.atom` |
-| Hacker News, keyword | `https://hnrss.org/newest?q=<term>` (add `&points=20` to skip noise) |
+| Hacker News, keyword | `https://hnrss.org/newest?q=<term>` |
 | Reddit subreddit | `https://www.reddit.com/r/<sub>/.rss` |
 | Reddit search | `https://www.reddit.com/search.rss?q=<term>&sort=new` |
 | lobste.rs tag | `https://lobste.rs/t/<tag>.rss` |
