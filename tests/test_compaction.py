@@ -546,6 +546,43 @@ def test_oversized_note_input_is_cut_only_in_the_request(capture, tmp_path, cont
     assert store.daily_note_at(session) == original[-1].timestamp
 
 
+def test_capture_sends_only_the_name_from_user_file(capture, tmp_path):
+    """Capture names the user from USER.md without sending its other facts."""
+    workspace, store, session, config = capture
+    (workspace / "USER.md").write_text("# USER.md\n\nName: Thảo\n\nWork: physio in Leeds\n")
+    store.append_message(session, "user", "Deadline moved.", timestamp="2026-08-24T17:20:00+00:00")
+    provider = FauxProvider([_note("Deadline moved.")])
+
+    assert daily_note(store, session, workspace, tmp_path / "state", lambda _: provider, config)
+    provider.assert_exhausted()
+    request, = provider.calls
+    sent = "\n".join(message.content or "" for message in request.messages)
+    assert "Thảo" in sent
+    assert "physio in Leeds" not in sent
+
+
+@pytest.mark.parametrize("files", [
+    {},
+    {"USER.md": "# USER.md\n\nWork: physio in Leeds\n"},
+    {"USER.md": (Path(__file__).resolve().parents[1] / "templates/workspace/USER.md").read_text()},
+], ids=["missing", "no-name-line", "shipped"])
+def test_capture_without_a_name_still_saves_and_sends_no_user_file_text(capture, tmp_path, files):
+    """Without a name, capture still saves its note and sends nothing from USER.md."""
+    workspace, store, session, config = capture
+    for relative, content in files.items():
+        (workspace / relative).write_text(content)
+    store.append_message(session, "user", "Deadline moved.", timestamp="2026-08-24T17:20:00+00:00")
+    provider = FauxProvider([_note("Deadline moved.")])
+
+    assert daily_note(store, session, workspace, tmp_path / "state", lambda _: provider, config)
+    provider.assert_exhausted()
+    request, = provider.calls
+    sent = "\n".join(message.content or "" for message in request.messages)
+    assert (workspace / "memory/daily/2026-08-25.md").read_text() == "# 2026-08-25\n\n- 00:20 Deadline moved.\n"
+    assert "Your name" not in sent
+    assert "physio in Leeds" not in sent
+
+
 def test_capture_redacts_secrets_without_changing_storage(capture, tmp_path, monkeypatch):
     workspace, store, session, config = capture
     key = "fake-capture-secret-value"

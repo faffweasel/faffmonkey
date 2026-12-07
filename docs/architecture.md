@@ -240,9 +240,10 @@ they have no tools and must answer in plain text.
 Every file the prompt loads has its complete HTML comments
 (`<!-- ... -->`) removed outside fenced code blocks first, so an
 operator note in a template never reaches the model; a note addressed to
-the agent inside a comment is dropped too. Five places do this: the
+the agent inside a comment is dropped too. Six places do this: the
 files bootstrap loads, HEARTBEAT.md in the heartbeat's wake prompt,
-USER.md in rollover's prompt, `state/memory-rules.md` for capture and
+USER.md before capture extracts its `Name:` value, USER.md in rollover's
+prompt, `state/memory-rules.md` for capture and
 rollover, and `state/summary-rules.md` for compaction. Files on disk are
 unchanged, and `file_read` keeps comments so exact-match edits can use
 the text on disk. Comments go before the injection scan, so a comment
@@ -330,8 +331,11 @@ The model answers through one tool, `daily_note(content)`, or with
 captures once before starting a new
 session, whether or not capture succeeds.
 
-The request carries a fixed prompt and the operator's rules from
-`state/memory-rules.md` (the shipped default when absent), and stays
+The request carries a fixed prompt, the user's name from USER.md's
+`Name:` line after HTML comment removal, and the operator's rules from
+`state/memory-rules.md` (the shipped default when absent). Only the name
+is sent from USER.md; without one, the model is told to call the user
+"the user" and capture still runs. The request stays
 within 40% of the model's context window: the oldest messages wait for
 rollover, and a single message still too big is cut in the middle.
 Entries are appended to `memory/daily/<date>.md` with the local time of

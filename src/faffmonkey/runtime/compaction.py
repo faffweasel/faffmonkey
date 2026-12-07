@@ -164,10 +164,23 @@ def _save_attempt(
 MAX_DAILY_NOTE_CHARS = 2000
 
 
-def _daily_note_prompt(date: str) -> str:
+def _daily_note_prompt(date: str, workspace: Path) -> str:
+    user_path = workspace / "USER.md"
+    name = ""
+    if user_path.exists():
+        content = strip_html_comments(user_path.read_text(encoding="utf-8"))
+        name = next(
+            (line.removeprefix("Name:").strip() for line in content.splitlines()
+             if line.startswith("Name:")),
+            "",
+        )
+    name_instruction = (
+        f"The user's name is {redact(name)}. "
+        if name else 'Call the user "the user". '
+    )
     return (
         "Below are the latest messages between the user and the agent, "
-        f"from {date}. Call daily_note with what is worth "
+        f"from {date}. {name_instruction}Call daily_note with what is worth "
         "keeping from them, following the memory rules below; the runtime "
         f"adds it to memory/daily/{date}.md. If nothing is worth keeping, reply with "
         f"exactly {_NOTHING_TO_SAVE}."
@@ -286,7 +299,8 @@ def daily_note(
     date = now.date().isoformat()
     system = Message(
         role="system",
-        content=_daily_note_prompt(date) + "\n\nMemory rules:\n" + load_rules(state_dir, "memory-rules.md"),
+        content=_daily_note_prompt(date, workspace)
+        + "\n\nMemory rules:\n" + load_rules(state_dir, "memory-rules.md"),
     )
     conversation = [Message(role=m.role, content=redact(m.content)) for m in pending]
     tool_schema = {
