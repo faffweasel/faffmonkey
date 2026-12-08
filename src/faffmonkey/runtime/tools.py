@@ -1135,6 +1135,8 @@ class ToolRegistry:
             return ToolResult(id=call_id, content=f"path rejected: {self._wrap_output(path_str)}", is_error=True)
         if (self._workspace / path_str).is_symlink():
             return ToolResult(id=call_id, content=f"path rejected: {self._wrap_output(path_str)} is a symlink", is_error=True)
+        if not resolved.exists():
+            return ToolResult(id=call_id, content=f"not found: {self._wrap_output(path_str)}", is_error=True)
         if not resolved.is_dir():
             return ToolResult(id=call_id, content=f"not a directory: {self._wrap_output(path_str)}", is_error=True)
         entries: list[tuple[Path, os.stat_result | None]] = []
@@ -1823,6 +1825,8 @@ class ToolRegistry:
             return ToolResult(id=call_id, content=f"path rejected: {self._wrap_output(path_str)}", is_error=True)
         if (self._workspace / path_str).is_symlink():
             return ToolResult(id=call_id, content=f"path rejected: {self._wrap_output(path_str)} is a symlink", is_error=True)
+        if not resolved.exists():
+            return ToolResult(id=call_id, content=f"not found: {self._wrap_output(path_str)}", is_error=True)
         if not resolved.is_dir():
             return ToolResult(id=call_id, content=f"not a directory: {self._wrap_output(path_str)}", is_error=True)
 

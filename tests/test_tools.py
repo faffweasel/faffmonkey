@@ -2686,7 +2686,15 @@ class TestFileList:
         (ws / "a.txt").write_text("a")
         result = self._list(ws, "a.txt")
         assert result.is_error
-        assert "not a directory" in result.content
+        assert result.content == "not a directory: a.txt"
+
+    def test_missing_directory_is_not_found(self, ws):
+        """A missing directory reports not found with the requested path."""
+        (ws / "skills-data").mkdir()
+        registry = _registry(ws, {"file_list": "always"}, wrap=False)
+        result = _call(registry, "file_list", path="skills-data/visa-watch")
+        assert result.is_error
+        assert result.content == "not found: skills-data/visa-watch"
 
     def test_empty_directory_says_so(self, ws):
         (ws / "tmp").mkdir()
@@ -4091,10 +4099,25 @@ class TestFileSearch:
         assert not r.is_error
         assert r.content == "no matches (0 files searched, 0 skipped: binary, too large or unreadable)"
 
-    def test_traversal_and_missing_directory_rejected(self, ws):
+    def test_traversal_rejected(self, ws):
         registry = _registry(ws, _FILE_TOOLS)
         assert _call(registry, "file_search", pattern="x", path="../").is_error
-        assert _call(registry, "file_search", pattern="x", path="nope").is_error
+
+    def test_missing_directory_is_not_found(self, ws):
+        """A missing directory reports not found with the requested path."""
+        (ws / "skills-data").mkdir()
+        registry = _registry(ws, _FILE_TOOLS, wrap=False)
+        result = _call(registry, "file_search", pattern="x", path="skills-data/visa-watch")
+        assert result.is_error
+        assert result.content == "not found: skills-data/visa-watch"
+
+    def test_a_file_path_is_refused(self, ws):
+        """A regular file reports not a directory with the requested path."""
+        (ws / "a.txt").write_text("a")
+        registry = _registry(ws, _FILE_TOOLS, wrap=False)
+        result = _call(registry, "file_search", pattern="x", path="a.txt")
+        assert result.is_error
+        assert result.content == "not a directory: a.txt"
 
 
 class TestFileCopy:
