@@ -385,7 +385,7 @@ class TestSyncBuiltinSkills:
         assert installed.read_bytes() == b"---\nname: sk\n---\ncustomised\n"
         out = capsys.readouterr().out
         assert "modified locally" in out
-        assert "(faff skill install sk --force resets it)" in out
+        assert "(./bin/faff skill install sk --force resets it)" in out
 
     def test_preprovenance_identical_copy_adopted(self, tmp_path, capsys, monkeypatch):
         workspace, skill_dir = self._setup(tmp_path, monkeypatch)
