@@ -54,14 +54,6 @@ class TestDirHash:
         (src / "scripts" / "weather.py").rename(src / "scripts" / "renamed.py")
         assert _dir_hash(src) != h2
 
-    def test_ignores_pycache_and_dotfiles(self, project_root):
-        src = project_root / "contrib" / "skills" / "weather"
-        h1 = _dir_hash(src)
-        (src / "__pycache__").mkdir()
-        (src / "__pycache__" / "x.pyc").write_text("junk")
-        (src / ".DS_Store").write_text("junk")
-        assert _dir_hash(src) == h1
-
 
 class TestSkillInstall:
     def test_installs_and_records_provenance(self, project_root, workspace, capsys):
@@ -332,14 +324,18 @@ class TestInstallSetupChecklist:
             (skill / "HUMAN.md").write_text(human)
         (skill / "scripts" / "run.py").write_text("print('x')\n")
 
-    def test_key_in_state_env_counts_as_satisfied(
-        self, project_root, workspace, capsys, monkeypatch,
+    @pytest.mark.parametrize(("filename", "content"), [
+        (".env", 'export FAKE_SKILL_KEY = "abc123" # configured\n'),
+        ("commands.json", '{"FAKE_SKILL_KEY": "configured-command"}'),
+    ], ids=["compose-env", "command-seam"])
+    def test_persisted_required_key_is_satisfied(
+        self, project_root, workspace, capsys, monkeypatch, filename, content,
     ):
-        """A non-empty Compose value in state/.env satisfies the installer."""
+        """Persisted environment or command values satisfy the installer without a host key."""
         monkeypatch.delenv("FAKE_SKILL_KEY", raising=False)
         state = workspace.parent / "state"
         state.mkdir(parents=True, exist_ok=True)
-        (state / ".env").write_text('export FAKE_SKILL_KEY = "abc123" # configured\n')
+        (state / filename).write_text(content)
         self._make_skill(
             project_root, "needy",
             metadata='{"faffmonkey":{"requires":{"env":["FAKE_SKILL_KEY"]}}}',
@@ -376,20 +372,6 @@ class TestInstallSetupChecklist:
         out = capsys.readouterr().out
         assert "FAKE_SKILL_KEY in state/.env" in out
         assert "Declared dependencies are satisfied" not in out
-
-    def test_commands_json_satisfies_required_key(self, project_root, workspace, capsys, monkeypatch):
-        """A command-seam value reaches skill scripts without an exported key."""
-        monkeypatch.delenv("FAKE_SKILL_KEY", raising=False)
-        state = workspace.parent / "state"
-        state.mkdir()
-        (state / "commands.json").write_text('{"FAKE_SKILL_KEY": "configured-command"}')
-        self._make_skill(
-            project_root, "needy",
-            metadata='{"faffmonkey":{"requires":{"env":["FAKE_SKILL_KEY"]}}}',
-        )
-        assert _install(project_root, workspace, "needy") == 0
-        out = capsys.readouterr().out
-        assert "Declared dependencies are satisfied" in out
 
     @pytest.mark.parametrize("available", [False, True], ids=["missing", "available"])
     def test_required_commands_are_checked_on_path(

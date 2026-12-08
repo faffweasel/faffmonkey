@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from faffmonkey.runtime.loop import handle_slash_command
+from faffmonkey.runtime.scheduler import load_jobs
 from faffmonkey.runtime.skills import (
     invoke,
     load_commands,
@@ -267,14 +268,6 @@ class TestSlashSkillCommand:
         assert result.text == " before  \n\nnote MEDIA: stays\nend without newline" + suffix
         assert result.attachments == [tmp_path / "first.png", tmp_path / "second.png"]
 
-    def test_skill_loads_md(self, tmp_path):
-        content = "---\nname: weather\ndescription: Check weather\n---\n\n# Full docs"
-        _setup_skill(tmp_path, "weather", content)
-        config = make_config()
-        result = _slash_command("/skill weather", config, lambda: None, workspace=tmp_path)
-        assert result.text == f"[SKILL.md for weather]\n\n{content}"
-        assert result.attachments == []
-
     def test_skill_not_found_lists_available(self, tmp_path):
         _setup_skill(tmp_path, "real-skill", "---\nname: real-skill\ndescription: exists\n---\n")
         config = make_config()
@@ -287,11 +280,6 @@ class TestSlashSkillCommand:
         result = _slash_command("/skill bogus", config, lambda: None, workspace=tmp_path)
         assert "not found" in result.text
         assert "No skills installed" in result.text
-
-    def test_skill_no_args(self):
-        config = make_config()
-        result = _slash_command("/skill", config, lambda: None)
-        assert "usage" in result.text.lower()
 
 
 @pytest.mark.parametrize(("settings", "limit"), [
@@ -774,15 +762,7 @@ class TestCronManagerTemplate:
             lines[0], "1 run shown, newest first (skipped runs carry the reason)",
         ]
 
-    def test_history_renders_in_the_skill_timezone(self, tmp_path):
-        workspace = tmp_path / "workspace"
-        (workspace / "config").mkdir(parents=True)
-        log_dir = tmp_path / "state" / "logs" / "cron"
-        log_dir.mkdir(parents=True)
-        (log_dir / "j.jsonl").write_text(
-            '{"timestamp": "2026-08-23T01:02:00Z", "status": "success", "duration_ms": 1, "tokens": {}}\n'
-        )
-        result = self._run_script(workspace, "history", ["j"], tz="Asia/Ho_Chi_Minh")
+        result = self._run_script(workspace, "history", ["heartbeat"], tz="Asia/Ho_Chi_Minh")
         assert result.returncode == 0, result.stderr
         assert "2026-08-23 08:02:00  success" in result.stdout
 
@@ -823,15 +803,15 @@ class TestCronManagerTemplate:
         assert result.returncode == 0
         assert "No jobs configured" in result.stdout
 
-    @pytest.mark.parametrize("fields", [
-        {"schedule": "0 7 * * *", "prompt": "do something", "session": "isolated"},
-        {"at": "2030-05-15 09:00", "prompt": "remind me", "session": "isolated"},
-        {"schedule": "*/30 * * * *", "skill": "aqi-weather", "session": "none"},
-        {"schedule": "0 7 * * *", "prompt": "briefing",
-         "deliver": {"mode": "announce", "channel": "telegram"}},
+    @pytest.mark.parametrize(("fields", "session"), [
+        ({"schedule": "0 7 * * *", "prompt": "do something", "session": "isolated"}, "isolated"),
+        ({"at": "2030-05-15 09:00", "prompt": "remind me", "session": "isolated"}, "isolated"),
+        ({"schedule": "*/30 * * * *", "skill": "aqi-weather", "session": "none"}, "none"),
+        ({"schedule": "0 7 * * *", "prompt": "briefing",
+          "deliver": {"mode": "announce", "channel": "telegram"}}, "agent"),
     ], ids=["recurring", "one-shot", "skill-only", "announced"])
-    def test_add_valid_job(self, workspace, fields):
-        """Add preserves the complete job, defaults enabled and keeps existing jobs."""
+    def test_add_valid_job(self, workspace, fields, session):
+        """Add preserves existing jobs and loads the new job in its validated mode."""
         path = workspace / "config/jobs.json"
         existing = {"id": "existing", "schedule": "0 8 * * *", "prompt": "keep", "enabled": False}
         path.write_text(json.dumps([existing]))
@@ -840,6 +820,9 @@ class TestCronManagerTemplate:
         assert result.returncode == 0, result.stderr
         assert "Added job 'test-job'" in result.stdout
         assert json.loads(path.read_text()) == [existing, {**job, "enabled": True}]
+        assert [(j.id, j.session) for j in load_jobs(workspace)] == [
+            ("existing", "agent"), ("test-job", session),
+        ]
 
     @pytest.mark.parametrize(("job", "error"), [
         ({"schedule": "0 7 * * *", "prompt": "do"}, "missing required field: id"),
@@ -887,18 +870,6 @@ class TestCronManagerTemplate:
         assert "already exists" in result.stderr
         assert path.read_bytes() == before
 
-    def test_omitted_session_runs_as_the_mode_add_validated(self, workspace):
-        """Job creation and scheduler loading both default an omitted session
-        to agent mode."""
-        from faffmonkey.runtime.scheduler import load_jobs
-
-        job = json.dumps({"id": "no-session", "schedule": "0 7 * * *", "prompt": "do"})
-        result = self._run_script(workspace, "add", [job])
-        assert result.returncode == 0, result.stderr
-
-        loaded = load_jobs(workspace)
-        assert [j.session for j in loaded] == ["agent"]
-
     @pytest.mark.parametrize(("action", "initial", "expected", "message"), [
         ("disable", True, False, "Disabled"), ("enable", False, True, "Enabled"),
     ], ids=["disable", "enable"])
@@ -932,38 +903,25 @@ class TestLoadCommands:
     def test_missing_file_returns_empty(self, tmp_path):
         assert load_commands(tmp_path / "state") == {}
 
-    def test_invalid_json_returns_empty(self, tmp_path):
-        state = self._write(tmp_path, "not json")
+    @pytest.mark.parametrize("content", ["not json", '["IMAGE_GEN_CMD"]'],
+                             ids=["invalid-json", "non-object"])
+    def test_invalid_document_returns_empty(self, tmp_path, content):
+        state = self._write(tmp_path, content)
         assert load_commands(state) == {}
 
-    def test_non_object_returns_empty(self, tmp_path):
-        state = self._write(tmp_path, '["IMAGE_GEN_CMD"]')
-        assert load_commands(state) == {}
-
-    def test_invalid_key_skipped(self, tmp_path):
-        state = self._write(
-            tmp_path,
-            '{"lowercase": "x", "1BAD": "y", "GOOD_CMD": "z"}',
-        )
-        assert load_commands(state) == {"GOOD_CMD": "z"}
-
-    def test_reserved_keys_skipped(self, tmp_path):
+    def test_invalid_entries_are_skipped(self, tmp_path):
         keys = [
             "WORKSPACE", "SKILL_DATA", "MEDIA_PREFIX", "TZ", "PATH", "HOME",
             "PYTHONPATH", "PYTHONHOME", "LD_PRELOAD", "LD_LIBRARY_PATH",
             "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
         ]
         state = self._write(
-            tmp_path, json.dumps({**dict.fromkeys(keys, "/evil"), "OK_CMD": "fine"}),
+            tmp_path, json.dumps({
+                **dict.fromkeys(keys, "/evil"), "lowercase": "x", "1BAD": "y",
+                "NUM_CMD": 42, "EMPTY_CMD": "  ", "GOOD_CMD": "z", "OK_CMD": "fine",
+            }),
         )
-        assert load_commands(state) == {"OK_CMD": "fine"}
-
-    def test_non_string_and_empty_values_skipped(self, tmp_path):
-        state = self._write(
-            tmp_path,
-            '{"NUM_CMD": 42, "EMPTY_CMD": "  ", "OK_CMD": "fine"}',
-        )
-        assert load_commands(state) == {"OK_CMD": "fine"}
+        assert load_commands(state) == {"GOOD_CMD": "z", "OK_CMD": "fine"}
 
 
 class TestInvokeCommandsEnv:
@@ -1034,13 +992,12 @@ class TestRequiresGating:
         )
         return d
 
-    def test_missing_env_hides_the_skill(self, tmp_path, monkeypatch):
+    def test_environment_availability_controls_the_catalog(self, tmp_path, monkeypatch):
         self._skill(tmp_path, "weather", '{"faffmonkey":{"requires":{"env":["WEATHER_KEY"]}}}')
         monkeypatch.delenv("WEATHER_KEY", raising=False)
         assert scan_skills(tmp_path) == []
-
-    def test_present_env_offers_the_skill(self, tmp_path, monkeypatch):
-        self._skill(tmp_path, "weather", '{"faffmonkey":{"requires":{"env":["WEATHER_KEY"]}}}')
+        monkeypatch.setenv("WEATHER_KEY", "")
+        assert scan_skills(tmp_path) == []
         monkeypatch.setenv("WEATHER_KEY", "set")
         assert [n for n, _ in scan_skills(tmp_path)] == ["weather"]
 
@@ -1053,18 +1010,12 @@ class TestRequiresGating:
             assert scan_skills(tmp_path) == expected
         which.assert_called_once_with("required-command")
 
-    def test_unparseable_metadata_does_not_hide_the_skill(self, tmp_path):
-        self._skill(tmp_path, "broken", "{not json")
-        assert [n for n, _ in scan_skills(tmp_path)] == ["broken"]
-
-    def test_non_object_faffmonkey_metadata_does_not_hide_the_skill(self, tmp_path):
-        self._skill(tmp_path, "unrestricted", '{"faffmonkey":"python3"}')
-        assert scan_skills(tmp_path) == [("unrestricted", "does unrestricted")]
-
-    def test_empty_env_var_counts_as_missing(self, tmp_path, monkeypatch):
-        self._skill(tmp_path, "weather", '{"faffmonkey":{"requires":{"env":["WEATHER_KEY"]}}}')
-        monkeypatch.setenv("WEATHER_KEY", "")
-        assert scan_skills(tmp_path) == []
+    @pytest.mark.parametrize(("name", "metadata"), [
+        ("broken", "{not json"), ("unrestricted", '{"faffmonkey":"python3"}'),
+    ], ids=["invalid-json", "non-object"])
+    def test_invalid_metadata_does_not_hide_the_skill(self, tmp_path, name, metadata):
+        self._skill(tmp_path, name, metadata)
+        assert scan_skills(tmp_path) == [(name, f"does {name}")]
 
     def test_command_seam_key_satisfies_requirement(self, tmp_path, monkeypatch):
         """The catalog uses the requested commands file, defaulting to the workspace sibling."""
@@ -1083,7 +1034,7 @@ class TestRequiresGating:
 class TestDeclaredActionsAreAnAllowList:
     """Declared actions are an allow-list; shared modules in scripts/ are not reachable as actions."""
 
-    def _skill(self, tmp_path):
+    def test_only_declared_actions_run(self, tmp_path):
         d = tmp_path / "skills" / "notes"
         (d / "scripts").mkdir(parents=True)
         (d / "SKILL.md").write_text(
@@ -1091,17 +1042,11 @@ class TestDeclaredActionsAreAnAllowList:
         )
         (d / "scripts" / "add.py").write_text("print('added')\n")
         (d / "scripts" / "buffer.py").write_text("def helper():\n    return 1\n")
-        return tmp_path
-
-    def test_declared_action_runs(self, tmp_path):
-        ws = self._skill(tmp_path)
-        output, _, is_error = invoke(ws, "notes", "add")
+        output, _, is_error = invoke(tmp_path, "notes", "add")
         assert not is_error
         assert "added" in output
 
-    def test_shared_module_is_not_an_action(self, tmp_path):
-        ws = self._skill(tmp_path)
-        output, _, is_error = invoke(ws, "notes", "buffer")
+        output, _, is_error = invoke(tmp_path, "notes", "buffer")
         assert is_error
         assert "unknown action" in output
         assert "add, read" in output

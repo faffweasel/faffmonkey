@@ -1,4 +1,5 @@
 import fcntl
+import hashlib
 import json
 import sqlite3
 from functools import partial
@@ -44,31 +45,18 @@ class TestSafeUrl:
 
 
 class TestCheckDirs:
-    def test_both_exist(self, tmp_path, capsys):
-        (tmp_path / "workspace").mkdir()
-        (tmp_path / "state").mkdir()
+    @pytest.mark.parametrize("directories,status,detail", [
+        (("workspace", "state"), "ok", "ok  workspace/ and state/ exist"),
+        (("state",), "!!", "Missing: workspace/"),
+        (("workspace",), "!!", "Missing: state/"),
+        ((), "!!", "Missing: workspace/, state/"),
+    ], ids=["both-present", "missing-workspace", "missing-state", "both-missing"])
+    def test_directory_states(self, tmp_path, capsys, directories, status, detail):
+        for name in directories:
+            (tmp_path / name).mkdir()
         result = _check_dirs(tmp_path)
-        assert result == "ok"
-        assert "ok" in capsys.readouterr().out
-
-    def test_missing_workspace(self, tmp_path, capsys):
-        (tmp_path / "state").mkdir()
-        result = _check_dirs(tmp_path)
-        assert result == "!!"
-        assert "workspace/" in capsys.readouterr().out
-
-    def test_missing_state(self, tmp_path, capsys):
-        (tmp_path / "workspace").mkdir()
-        result = _check_dirs(tmp_path)
-        assert result == "!!"
-        assert "state/" in capsys.readouterr().out
-
-    def test_both_missing(self, tmp_path, capsys):
-        result = _check_dirs(tmp_path)
-        assert result == "!!"
-        out = capsys.readouterr().out
-        assert "workspace/" in out
-        assert "state/" in out
+        assert result == status
+        assert detail in capsys.readouterr().out
 
 
 class TestCheckRouting:
@@ -318,50 +306,39 @@ class TestCheckExtensions:
 
         assert _check_extensions(tmp_path) == YELLOW
 
-    def test_stale_extension(self, tmp_path, capsys):
-        import hashlib
+    @pytest.mark.parametrize("installed,source,deployed,hash_key,status,message", [
+        (b"# original version", b"# updated version", b"# original version",
+         "contrib_source_hash", YELLOW, "contrib version updated"),
+        (b"# telegram channel", b"# telegram channel", b"# telegram channel",
+         "contrib_source_hash", GREEN, "All extensions up to date"),
+        (b"# original", b"# original", b"# tampered by attacker",
+         "contrib_source_hash", "!!", "modified since install"),
+        (b"# telegram channel", b"# telegram channel", b"# telegram channel",
+         "contrib_hash", YELLOW, "unverifiable"),
+    ], ids=["stale", "current", "tampered", "legacy-hash"])
+    def test_provenance_reports_deployed_and_source_state(
+        self, tmp_path, capsys, installed, source, deployed, hash_key, status, message,
+    ):
+        """Provenance distinguishes source updates, deployed changes and legacy hashes."""
         ext_dir = tmp_path / "extensions"
         ext_dir.mkdir()
         contrib_dir = tmp_path / "contrib"
         contrib_dir.mkdir()
 
-        original = b"# original version"
-        install_hash = hashlib.sha256(original).hexdigest()[:12]
-        (ext_dir / "channel_telegram.py").write_bytes(original)
-        (contrib_dir / "channel_telegram.py").write_text("# updated version")
+        install_hash = hashlib.sha256(installed).hexdigest()[:12]
+        (ext_dir / "channel_telegram.py").write_bytes(deployed)
+        (contrib_dir / "channel_telegram.py").write_bytes(source)
         (ext_dir / ".origin.json").write_text(json.dumps({
             "channel_telegram.py": {
                 "source": "contrib/channel_telegram.py",
                 "copied_at": "2026-01-01T00:00:00Z",
-                "contrib_source_hash": install_hash,
+                hash_key: install_hash,
             }
         }))
 
         result = _check_extensions(tmp_path)
-        assert result == "--"
-        assert "contrib version updated" in capsys.readouterr().out
-
-    def test_up_to_date_extension(self, tmp_path, capsys):
-        import hashlib
-        ext_dir = tmp_path / "extensions"
-        ext_dir.mkdir()
-        contrib_dir = tmp_path / "contrib"
-        contrib_dir.mkdir()
-
-        content = b"# telegram channel"
-        (contrib_dir / "channel_telegram.py").write_bytes(content)
-        (ext_dir / "channel_telegram.py").write_bytes(content)
-        h = hashlib.sha256(content).hexdigest()[:12]
-        (ext_dir / ".origin.json").write_text(json.dumps({
-            "channel_telegram.py": {
-                "source": "contrib/channel_telegram.py",
-                "copied_at": "2026-01-01T00:00:00Z",
-                "contrib_source_hash": h,
-            }
-        }))
-
-        result = _check_extensions(tmp_path)
-        assert result == "ok"
+        assert result == status
+        assert message in capsys.readouterr().out
 
     def test_source_traversal_rejected(self, tmp_path, capsys, monkeypatch):
         checkout = tmp_path / "checkout"
@@ -384,34 +361,7 @@ class TestCheckExtensions:
         out = capsys.readouterr().out
         assert "escapes contrib/" in out
 
-    def test_tampered_extension(self, tmp_path, capsys):
-        import hashlib
-        ext_dir = tmp_path / "extensions"
-        ext_dir.mkdir()
-        contrib_dir = tmp_path / "contrib"
-        contrib_dir.mkdir()
-
-        original = b"# original"
-        tampered = b"# tampered by attacker"
-        install_hash = hashlib.sha256(original).hexdigest()[:12]
-
-        (contrib_dir / "channel_telegram.py").write_bytes(original)
-        (ext_dir / "channel_telegram.py").write_bytes(tampered)
-        (ext_dir / ".origin.json").write_text(json.dumps({
-            "channel_telegram.py": {
-                "source": "contrib/channel_telegram.py",
-                "copied_at": "2026-01-01T00:00:00Z",
-                "contrib_source_hash": install_hash,
-            }
-        }))
-
-        result = _check_extensions(tmp_path)
-        assert result == "!!"
-        out = capsys.readouterr().out
-        assert "modified since install" in out
-
     def test_unverifiable_no_source(self, tmp_path, capsys):
-        import hashlib
         ext_dir = tmp_path / "extensions"
         ext_dir.mkdir()
 
@@ -474,30 +424,6 @@ class TestCheckExtensions:
         assert "Extension integrity" not in out
         assert "unverifiable" not in out
 
-    def test_old_contrib_hash_entry_unverifiable(self, tmp_path, capsys):
-        import hashlib
-        ext_dir = tmp_path / "extensions"
-        ext_dir.mkdir()
-        contrib_dir = tmp_path / "contrib"
-        contrib_dir.mkdir()
-
-        content = b"# telegram channel"
-        (contrib_dir / "channel_telegram.py").write_bytes(content)
-        (ext_dir / "channel_telegram.py").write_bytes(content)
-        h = hashlib.sha256(content).hexdigest()[:12]
-        (ext_dir / ".origin.json").write_text(json.dumps({
-            "channel_telegram.py": {
-                "source": "contrib/channel_telegram.py",
-                "copied_at": "2026-01-01T00:00:00Z",
-                "contrib_hash": h,
-            }
-        }))
-
-        result = _check_extensions(tmp_path)
-        assert result == "--"
-        out = capsys.readouterr().out
-        assert "unverifiable" in out
-
 
 class TestCheckBootstrapFiles:
     def test_all_present(self, tmp_path, capsys):
@@ -540,30 +466,22 @@ class TestCheckDatabase:
         result = _check_database(state_dir)
         assert result == "--"
 
-    def test_valid_database(self, tmp_path, capsys):
+    @pytest.mark.parametrize("version,status,message", [
+        (SCHEMA_VERSION, "ok", f"schema v{SCHEMA_VERSION}"),
+        (0, "--", "expected"),
+    ], ids=["current", "outdated"])
+    def test_reports_database_schema_version(self, tmp_path, capsys, version, status, message):
         state_dir = tmp_path / "state"
         state_dir.mkdir()
         db_path = state_dir / "sessions.db"
         conn = sqlite3.connect(str(db_path))
         conn.execute("CREATE TABLE schema_version (version INTEGER NOT NULL)")
-        conn.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
+        conn.execute("INSERT INTO schema_version (version) VALUES (?)", (version,))
         conn.commit()
         conn.close()
         result = _check_database(state_dir)
-        assert result == "ok"
-
-    def test_outdated_schema(self, tmp_path, capsys):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        db_path = state_dir / "sessions.db"
-        conn = sqlite3.connect(str(db_path))
-        conn.execute("CREATE TABLE schema_version (version INTEGER NOT NULL)")
-        conn.execute("INSERT INTO schema_version (version) VALUES (?)", (0,))
-        conn.commit()
-        conn.close()
-        result = _check_database(state_dir)
-        assert result == "--"
-        assert "expected" in capsys.readouterr().out
+        assert result == status
+        assert message in capsys.readouterr().out
 
 
 class TestCheckHeartbeat:
@@ -743,7 +661,11 @@ class TestRunDoctor:
         assert "Ready to run" in out
         assert exit_code == 0
 
-    def test_rejects_bad_base_url_scheme(self, tmp_path, capsys):
+    @pytest.mark.parametrize("url,message", [
+        ("http://evil.example.com/v1", "only allowed for localhost"),
+        ("ftp://evil.example.com/v1", "https"),
+    ], ids=["remote-http", "ftp"])
+    def test_rejects_unsafe_base_url(self, tmp_path, capsys, url, message):
         state_dir = tmp_path / "state"
         state_dir.mkdir()
         workspace = tmp_path / "workspace"
@@ -754,7 +676,7 @@ class TestRunDoctor:
             "models": {
                 "main": {
                     "provider": "test", "model": "test-model",
-                    "base_url": "http://evil.example.com/v1",
+                    "base_url": url,
                 }
             },
         }
@@ -763,7 +685,7 @@ class TestRunDoctor:
         exit_code = run_doctor(tmp_path)
 
         out = capsys.readouterr().out
-        assert "only allowed for localhost" in out
+        assert message in out
         assert exit_code == 1
 
     def test_origin_json_nonexistent_source_rejected(self, tmp_path, capsys):
@@ -806,29 +728,6 @@ class TestRunDoctor:
             exit_code = run_doctor(tmp_path)
         out = capsys.readouterr().out
         assert "does not exist" in out
-        assert exit_code == 1
-
-    def test_rejects_ftp_base_url(self, tmp_path, capsys):
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-
-        config = {
-            "timezone": "UTC",
-            "models": {
-                "main": {
-                    "provider": "test", "model": "test-model",
-                    "base_url": "ftp://evil.example.com/v1",
-                }
-            },
-        }
-        (state_dir / "config.json").write_text(json.dumps(config))
-
-        exit_code = run_doctor(tmp_path)
-
-        out = capsys.readouterr().out
-        assert "https" in out
         assert exit_code == 1
 
 
