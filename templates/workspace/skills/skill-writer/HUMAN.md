@@ -26,7 +26,6 @@ its own setup.
 The agent gives you any required edits to operator-owned `state/`
 files rather than making them itself.
 
-Creating a skill does not add a schedule or a morning-routine entry
-unless requested. Scheduled procedures using model judgement or agent
+Scheduled procedures using model judgement or agent
 tools need an `agent` session. A `none` session runs only the skill's
 `run` script, with no model interpreting its instructions.

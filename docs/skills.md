@@ -102,7 +102,7 @@ rm -rf ~/.faffmonkey/workspace/skills-data/my-skill    # optional: its data
 
 ### Using skill-writer
 
-Ask the agent to write one. skill-writer tells it how.
+Ask the agent to write one. It sends you a spec first and writes nothing until you agree. Review the files it writes before relying on the skill.
 
 ### Manually
 
@@ -118,10 +118,12 @@ workspace/skills/my-skill/
 name: my-skill
 description: What it does. Use when the user asks for ...
 actions: my-action
+metadata: '{"faffmonkey":{"requires":{"bins":["python3"]}}}'
 ---
 ```
 
 An instruction-only skill needs no scripts and omits `actions`.
+A skill with scripts declares `metadata: '{"faffmonkey":{"requires":{"bins":["python3"]}}}'`.
 
 The body of `SKILL.md` tells the agent when to use the skill, what each
 action does, its arguments and flags, examples and limitations. Write
@@ -187,7 +189,7 @@ If a chat upload fails after these checks, a short
 If the workflow needs agent tools or model judgement, use a cron
 `session: "agent"` job whose prompt tells the agent to load and follow
 the skill. A `none` job executes only a script; it does not follow the
-procedure in SKILL.md. Use cron-manager to create or change jobs.
+procedure in SKILL.md.
 
 `run.py` is a skill's unattended entry point: it takes no arguments,
 keeps its settings and state in `SKILL_DATA`, and prints `NO_REPLY` or
