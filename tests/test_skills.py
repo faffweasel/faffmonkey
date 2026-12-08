@@ -144,6 +144,24 @@ class TestInvoke:
         assert (tmp_path / "skills-data/env-test/saved.txt").read_text() == "saved"
         assert (tmp_path / "cwd-marker.txt").read_text() == "workspace"
 
+    def test_script_gets_no_stdin(self, tmp_path):
+        """Scripts get EOF on stdin even when the caller's stdin contains data."""
+        _setup_skill(
+            tmp_path, "stdin-test", "---\nname: stdin-test\n---\n",
+            "read.py", "import sys; print(repr(sys.stdin.read()))\n",
+        )
+        stdin_path = tmp_path / "stdin.txt"
+        stdin_path.write_text("caller input\n")
+        with stdin_path.open() as caller_stdin:
+            original_stdin = os.dup(0)
+            try:
+                os.dup2(caller_stdin.fileno(), 0)
+                result = invoke(tmp_path, "stdin-test", "read")
+            finally:
+                os.dup2(original_stdin, 0)
+                os.close(original_stdin)
+        assert result == ("''\n", [], False)
+
     def test_passes_args_to_script(self, tmp_path):
         script = "import json, sys; print(json.dumps(sys.argv[1:]))"
         _setup_skill(tmp_path, "args-test", "---\nname: args-test\n---\n", "run.py", script)
@@ -169,17 +187,26 @@ class TestInvoke:
         assert is_error
         assert "timed out (1s)" in output
 
-    def test_finds_script_without_extension(self, tmp_path):
-        skill_dir = tmp_path / "skills" / "bare-script"
-        skill_dir.mkdir(parents=True)
-        (skill_dir / "SKILL.md").write_text("---\nname: bare-script\n---\n")
-        scripts_dir = skill_dir / "scripts"
-        scripts_dir.mkdir()
-        script = scripts_dir / "run"
-        script.write_text("print('bare')")
-        output, _, is_error = invoke(tmp_path, "bare-script", "run")
-        assert output == "bare\n"
-        assert not is_error
+    def test_runs_py_script_when_extensionless_file_exists(self, tmp_path):
+        """An action runs its .py script without executing an extensionless sibling."""
+        _setup_skill(
+            tmp_path, "py-script", "---\nname: py-script\nactions: run\n---\n",
+            "run.py", "print('documented script')\n",
+        )
+        (tmp_path / "skills/py-script/scripts/run").write_text(
+            "print('extensionless script')\n"
+        )
+        assert invoke(tmp_path, "py-script", "run") == ("documented script\n", [], False)
+
+    def test_script_not_found_with_only_extensionless_file(self, tmp_path):
+        """An extensionless file cannot supply a missing action script."""
+        _setup_skill(
+            tmp_path, "bare-script", "---\nname: bare-script\nactions: run\n---\n",
+            "run", "print('extensionless script')\n",
+        )
+        assert invoke(tmp_path, "bare-script", "run") == (
+            "script not found: bare-script/scripts/run", [], True,
+        )
 
 
 class TestToolRegistrySkillInvoke:

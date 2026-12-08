@@ -1904,12 +1904,65 @@ class TestTOCTOU:
         assert "File modified between approval and execution" in result.content
         assert "Re-approve to proceed" in result.content
 
-    def test_unchanged_file_passes(self, ws):
-        (ws / "deploy.sh").write_text("echo safe")
+    @pytest.mark.parametrize("command,script_path", [
+        ("cd tmp && bash deploy.sh", "tmp/deploy.sh"),
+        ("cd tmp; bash deploy.sh", "tmp/deploy.sh"),
+        ("(cd tmp && true); bash deploy.sh", "deploy.sh"),
+        ("cd tmp & bash deploy.sh", "deploy.sh"),
+    ])
+    def test_changed_cached_file_after_cd_refused(self, ws, command, script_path):
+        """A cached approval cannot run a changed script in any possible directory."""
+        (ws / "tmp").mkdir()
+        script = ws / script_path
+        script.write_text("echo safe")
         registry = _registry(ws, {"shell_exec": "ask"}, can_request_approval=True)
-        call = ToolCall(id="tc1", name="shell_exec", arguments={"command": "bash deploy.sh"})
-        assert not _approve(registry, call).is_error
-        assert not registry.dispatch(call).is_error
+        call = ToolCall(id="tc1", name="shell_exec", arguments={"command": command})
+        approved = _approve(registry, call)
+        assert not approved.is_error
+        assert "safe" in approved.content
+        script.write_text("echo compromised")
+        result = registry.dispatch(call)
+        assert result.is_error, result.content
+        assert f"File modified between approval and execution: {script_path}" in result.content
+
+    @pytest.mark.parametrize("command,script_path", [
+        ("cd tmp && bash deploy.sh", "tmp/deploy.sh"),
+        ("cd tmp; bash deploy.sh", "tmp/deploy.sh"),
+        ("(cd tmp && true); bash deploy.sh", "deploy.sh"),
+        ("cd tmp & bash deploy.sh", "deploy.sh"),
+    ])
+    def test_file_changed_after_cd_approval_request_refused(self, ws, command, script_path):
+        """Approval refuses scripts changed since the request in any possible directory."""
+        (ws / "tmp").mkdir()
+        script = ws / script_path
+        script.write_text("echo safe")
+        registry = _registry(ws, {"shell_exec": "ask"}, can_request_approval=True)
+        call = ToolCall(id="tc1", name="shell_exec", arguments={"command": command})
+        with pytest.raises(ApprovalRequired) as request:
+            registry.dispatch(call)
+        script.write_text("echo compromised")
+        result = registry.dispatch(call, approved_file_hashes=request.value.file_hashes)
+        assert result.is_error, result.content
+        assert f"File changed since approval request: {script_path}" in result.content
+
+    @pytest.mark.parametrize("command,script_path", [
+        ("bash deploy.sh", "deploy.sh"),
+        ("cd tmp && bash deploy.sh", "tmp/deploy.sh"),
+        ("cd tmp; bash deploy.sh", "tmp/deploy.sh"),
+    ])
+    def test_unchanged_file_passes(self, ws, command, script_path):
+        """An unchanged script runs again from the approval cache in its directory."""
+        script = ws / script_path
+        script.parent.mkdir(exist_ok=True)
+        script.write_text("echo safe")
+        registry = _registry(ws, {"shell_exec": "ask"}, can_request_approval=True)
+        call = ToolCall(id="tc1", name="shell_exec", arguments={"command": command})
+        approved = _approve(registry, call)
+        assert not approved.is_error
+        assert "safe" in approved.content
+        result = registry.dispatch(call)
+        assert not result.is_error
+        assert "safe" in result.content
 
     def test_preapproved_skips_toctou(self, ws):
         script = ws / "deploy.sh"
@@ -2887,6 +2940,24 @@ class TestGlobRejection:
         _approve(registry, call)
         with pytest.raises(ApprovalRequired):
             registry.dispatch(call)
+
+    @pytest.mark.parametrize("command", [
+        "cd $DIR && bash deploy.sh",
+        'cd "$(cat dir.txt)" && bash deploy.sh',
+        "cd && bash deploy.sh",
+        "cd ~ && bash deploy.sh",
+        "cd - && bash deploy.sh",
+    ])
+    def test_unresolved_cd_command_not_cached(self, ws, command):
+        """A cd target that is not a literal path cannot grant reusable approval."""
+        registry = _registry(ws, {"shell_exec": "ask"}, can_request_approval=True)
+        call = ToolCall(id="tc1", name="shell_exec", arguments={"command": command})
+        handler = MagicMock(return_value=ToolResult(id="tc1", content="safe"))
+        with patch.dict(registry._handlers, {"shell_exec": handler}):
+            _approve(registry, call)
+            handler.assert_called_once()
+            with pytest.raises(ApprovalRequired):
+                registry.dispatch(call)
 
 
 class TestApprovalExpiry:

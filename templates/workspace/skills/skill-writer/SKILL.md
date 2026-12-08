@@ -1,139 +1,136 @@
 ---
 name: skill-writer
-description: Create a new skill when the user asks for one or approves a proposed skill. When you identify a repeated task worth automating, propose it with a one-line description before creating anything. Also use when the user says 'save this as a skill' or 'make a skill for this'. Creates the full directory structure and a SKILL.md template. Always tell the user to review the generated files.
-metadata: '{"faffmonkey":{"requires":{"bins":["python3"]}}}'
-actions: init_skill, quick_validate
+description: Write, change or fix a faffmonkey skill so it works the first time it is called. Use when the user asks for a skill, says to save a workflow as a skill, or reports that an existing skill does not work.
 ---
 
-## Core principles
+## Establish the outcome
 
-Include only task-specific instructions the agent needs to perform the skill.
+Read the request, relevant conversation, existing skills and any files you will change. Reuse a suitable existing capability.
 
-Use prose where judgement is needed. Use scripts where fragile operations need consistent execution.
+Identify the inputs, the result the user expects and an observable way to check that result. Use information already available and ask only for missing decisions that affect the work. When saving a successful workflow, capture the steps and evidence that made it work, rather than copying the conversation.
 
-Every skill gets SKILL.md for runtime instructions and HUMAN.md for setup, API key configuration, architecture and maintenance. HUMAN.md is never loaded into context. Do not add auxiliary documentation such as README.md, INSTALLATION_GUIDE.md or CHANGELOG.md.
+Create or change a skill when requested or approved. A recurring problem can justify proposing one. Add schedules or morning-routine entries only when requested; a request to create a skill alone does not choose its schedule.
 
-## Anatomy of a skill
+## Choose how the work runs
 
+Instructions guide the agent's decisions and use of tools. Python scripts perform calculations, fetching, parsing and state changes that need consistent execution. Use either or both as the task requires; an instruction-only skill is valid. Several calls can form one workflow, provided every step and handoff is specified.
+
+Choose the execution route before implementing it. A cron job with `session: "agent"` runs an agent that follows the job's prompt with tools: use it when the work needs a tool or model judgement. A job with `session: "none"` runs only the skill's `run` script, with no model: that script must do the whole scheduled task itself.
+
+Name who performs every step: obtaining input, processing it, saving state and producing the result. A script action does not execute surrounding Markdown instructions. Printing saved status does not perform a fresh check.
+
+For scheduling, load cron-manager and use its actions; never edit `config/jobs.json` directly. A `none` job needs `scripts/run.py` and `run` in its declared actions. An announcing script prints `NO_REPLY` when there is nothing to send; empty output becomes `(no output)` and is delivered.
+
+If the user wants the skill in their morning message, add a `## Morning briefing` section saying what to look up and report; morning-routine follows it.
+
+### Sensors
+
+A sensor measures something for the heartbeat. Its `run` script runs on a `none` job with delivery mode `none`. Each run appends one JSON line to `readings/<source>.jsonl`:
+
+```json
+{"at": "2026-08-29T15:00:00+00:00", "summary": "AQI 192 at Central Station, PM2.5", "data": {"aqi": 192}}
 ```
-skill-name/
-  SKILL.md          <- required: frontmatter + Markdown body, agent-facing
-  HUMAN.md          <- human-facing: setup, configuration, maintenance
-  scripts/          <- optional: executable code (Python)
-  references/       <- optional: docs loaded on demand via file_read
-  assets/           <- optional: templates, data files used in output
+
+`at` is ISO 8601 with an offset, `summary` is one line the agent reads as written, `data` holds a few fields worth comparing. Only the last line is read; the script trims its own file.
+
+When its rule fires, the script writes `triggers/<source>-<key>.json` and the heartbeat wakes the agent with it:
+
+```json
+{"at": "2026-08-29T15:00:00+00:00", "source": "aqi", "kind": "alert", "text": "AQI 192, above your 180 threshold"}
 ```
 
-Companion data directory (the user's settings, indexes, caches, queues): `workspace/skills-data/<name>/`. What the user chose to track goes there, not in a script.
+`text` is required. `kind` is `alert` (a line was crossed), `occasion` (something is due) or `new` (something appeared). Rewrite the same key rather than adding files. Keep the rule deterministic: crossed a number, not seen before, now due. Keep its state (threshold, last alerted) in `SKILL_DATA`, and save it before writing the trigger so a failed wake cannot alert again every run.
+
+## Write the skill interface
+
+File-tool paths are relative to the workspace root, with no `workspace/` prefix:
+
+```text
+skills/<name>/SKILL.md         instructions and frontmatter
+skills/<name>/scripts/        Python actions, if needed
+skills/<name>/HUMAN.md         operator setup and maintenance, if needed
+skills-data/<name>/           settings and persistent state
+```
 
 ### Frontmatter
 
-Use one `key: value` per line, not YAML. Keep `description` and `metadata` each on one line.
+Start SKILL.md with `---`, one unindented `key: value` per line, then a closing `---`. The parser is not YAML: values cannot span lines, and outer quotes are stripped.
 
-| Field | Required | Notes |
-|---|---|---|
-| `name` | Yes | Lowercase kebab-case, max 64 chars. Must match directory name. |
-| `description` | Yes | 1-1024 chars. Appears in every system prompt (Tier 1). Must be good enough for the agent to decide whether to invoke. Keep it short. |
-| `actions` | No | Comma-separated list of available script actions. Each must match a script filename in scripts/ exactly (`decay` runs `decay.py`; hyphens are not translated to underscores). |
-| `metadata` | No | JSON. Use `metadata: {"faffmonkey": {"requires": {"env": ["KEY"], "bins": ["ffmpeg"]}}}` for load-time gating. |
-| `timeout` | No | Seconds the harness allows an action to run (default 600, capped at 600). Set a lower timeout when appropriate, leaving headroom above any subprocess timeout inside the script. |
+| Field | How to write it |
+|---|---|
+| `name` | Use a lowercase, hyphenated name matching the directory, which is what invocation addresses. |
+| `description` | Briefly state the capability and when to use it. This is what the agent sees in its skill catalog before loading the body. |
+| `actions` | For scripted skills, list every entry script by action name, separated by commas, and nothing else. Each maps to its own script filename, with no hyphen-to-underscore translation. Omit for instruction-only skills. |
+| `timeout` | Optional positive integer seconds for each script call. Default and maximum 600. |
+| `metadata` | Optional single-line JSON declaring required environment variables and executables. |
 
-### Body conventions
+Supply name and description for every skill you write. With a non-empty actions list, only listed actions can run. Without it, helper modules in `scripts/` are also reachable as actions, so declare the actual public actions.
 
-Cover **When to use**, **What it does**, **Arguments and flags**, **Examples**, and **Limitations**. Combine sections where useful, but cover all five topics. Keep SKILL.md under ~500 lines; put detailed material in `references/`.
+A skill with scripts declares `"bins":["python3"]`. A skill that also needs an API key declares:
 
-A skill may add an optional `## Morning briefing` section saying what to run and when to stay quiet; morning-routine follows it for each skill the user lists.
-
-### Script naming rules
-
-- A skill meant to run from a `session: "none"` cron job MUST name its entry script `run.py` (or `run`); that is the only script a none-session job executes. If `actions` lists actions, it must include `run` or the job's call is refused. `run` gets no arguments; read its settings from `SKILL_DATA`. In an announce job, print `NO_REPLY` when there is nothing to say: empty output becomes `(no output)` and is delivered to the user. A sensor's job uses `"deliver": {"mode": "none"}` instead.
-- Never name a script after a Python stdlib module (`calendar.py`, `email.py`): the script directory is sys.path[0] in its own subprocess, so the script shadows the stdlib module for itself.
-
-### Script environment
-
-`WORKSPACE` and `SKILL_DATA` are set to the workspace and the skill's data directory. The working directory is the workspace. `TZ` is the configured timezone. stdout goes back to the model; a nonzero exit is an error.
-
-To attach a file, use `print(f"{os.environ['MEDIA_PREFIX']} {path}")`. The file must exist inside the workspace and fit the configured `max_attachment_mib` size cap.
-
-### When to use scripts/ vs references/ vs assets/
-
-**scripts/** when determinism matters: the same code keeps getting rewritten, operations are fragile, or you need guaranteed output format. Scripts run via subprocess; they can be executed without loading into context.
-
-**references/** for on-demand documentation: API schemas, domain knowledge, detailed guides. The agent loads these via file_read only when it decides it needs them. If a reference exceeds ~10K words, include grep patterns in SKILL.md so the agent can search it.
-
-**assets/** for output templates and data files not loaded into context: slide templates, font files, boilerplate project directories, sample data. The agent copies or uses these in its output.
-
-Not every skill needs all three. Most need only scripts/.
-
-## Structural patterns
-
-Organise independent operations by action and sequential work as ordered steps. Organise reference guidance by topic and group tightly related capabilities together. Combine these layouts when needed.
-
-## Sensor skills
-
-A sensor watches something for the heartbeat: its `run.py` runs on a `session: "none"` cron job (cron-manager has a sensor example). Each run:
-
-1. Appends one JSON line to `readings/<source>.jsonl` under `WORKSPACE`, latest last, trimmed to about seven days:
-   `{"at": "2026-08-29T15:00:00+00:00", "summary": "AQI 192 at Central Station, PM2.5", "data": {"aqi": 192}}`
-2. When its rule fires, saves its own state in `SKILL_DATA` first, then writes `triggers/<source>-<key>.json` under `WORKSPACE`; the heartbeat wakes you with it:
-   `{"at": "2026-08-29T15:00:00+00:00", "source": "aqi", "kind": "alert", "text": "AQI 192, above your 180 threshold"}`
-
-Only `text` is required. `kind` is `alert` (a line was crossed), `occasion` (something is due) or `new` (something appeared). Write the same key again rather than adding files. The heartbeat deletes a trigger once its wake has handled it.
-
-## Description-writing checklist
-
-1. **Front-load capability keywords.** "Schedule, list, and manage recurring tasks" not "A tool for managing tasks."
-2. **Include both what and when.** "Use when the user says 'every morning', 'remind me', 'check daily'."
-3. **Trigger-based, not implementation-based.** Describe what the user says, not how the code works.
-4. **Respect creation approval.** A repeated task can justify proposing a skill. Create it only when the user requests it or approves the proposal.
-5. **Negative boundaries.** "Do NOT use for running jobs manually. Use `faff cron run` for that."
-
-## Process
-
-Run these actions, and each action of the new skill, with skill_invoke, never shell_exec.
-
-Add a job or a morning-routine entry for the new skill only when the user asks; once the skill works, offer them.
-
-### 1. init_skill.py: scaffold
-
-Creates the directory structure, SKILL.md and HUMAN.md templates, and the skills-data directory.
-
-```
-init_skill my-new-skill
-init_skill my-api-helper --resources scripts,references
-init_skill my-tool --resources scripts --examples
+```text
+metadata: '{"faffmonkey":{"requires":{"env":["SERVICE_API_KEY"],"bins":["python3"]}}}'
 ```
 
-Default output: `workspace/skills/<name>/`. Name is normalized to kebab-case.
+Missing requirements hide the skill from the catalog; they do not prevent a direct invocation. Scripts must still handle missing setup clearly.
 
-After init, fill in all TODO sections in both SKILL.md and HUMAN.md, update the description, and set the actions field.
+### Calls and arguments
 
-### 2. quick_validate.py: check
+An action `check` runs `scripts/check.py` as `python3 scripts/check.py [arguments...]`. Do not name a script after a Python stdlib module, since its directory is first on the import path.
 
-Checks the frontmatter only; an untouched scaffold passes. Run each action before telling the user the skill works, and check its output does what the skill is for, not only that it runs.
+Load a skill's instructions before calling an action:
 
+```json
+{"name": "my-skill"}
 ```
-quick_validate my-new-skill
+
+If its `check.py` accepts `--config`, call it through `skill_invoke` like this:
+
+```json
+{"name": "my-skill", "args": ["check", "--config", "tmp/check-config.json"]}
 ```
 
-Checks: name is kebab-case without consecutive hyphens (max 64 chars), description under 1024 chars with no angle brackets, no unexpected frontmatter keys, indented frontmatter lines are refused, and warns if description lacks trigger language ("Use when..." or "Use for...").
+`check` selects the script; `sys.argv[1:]` is `["--config", "tmp/check-config.json"]`. The actions list does not restrict flags. Alternatively, `input: "check --config tmp/check-config.json"` is split using shell quoting rules. Use `args` for quotes, apostrophes or JSON; send either `args` or `input`.
 
-## Skill extraction from issues
+Use `skill_invoke` for every script call, including verification. It has no stdin payload field and does not interpret shell pipes or redirection. Pass input as arguments or write a workspace file and pass its path. Do not switch to shell_exec, change directories or reconstruct the runtime environment to make a skill work.
 
-When an issue in `memory/issues.md` has been seen 3 or more times and is a workflow worth automating, check existing skills before proposing a new one with a one-line description and its expected benefit. Extraction criteria:
+### Script environment and results
 
-- **Recurring:** the issue's count is 3 or more for the same task or workflow.
-- **Verified:** the approach has been successfully used, with observed results confirming that it works.
-- **Non-obvious:** the pattern requires domain knowledge the agent wouldn't have.
-- **Broadly applicable:** the pattern applies across conversations, not just one context.
+Scripts run with the workspace as their working directory. The runtime supplies:
 
-Create the skill only when the user requests it or approves the proposal. An explicit request such as "save this as a skill" already authorises creation.
+| Variable | Meaning |
+|---|---|
+| `WORKSPACE` | Absolute workspace path. |
+| `SKILL_DATA` | Absolute `skills-data/<name>/` path, created on invocation. |
+| `TZ` | Configured timezone. |
+| `MEDIA_PREFIX` | Attachment marker unique to this run. |
 
-When extracting: the issue and the conversations it came from become the seed content for the SKILL.md body. The recurring corrections become the "Limitations" or "When to use" contrast blocks.
+Scripts inherit the process environment and named commands from `state/commands.json`. Read the supplied paths rather than guessing a data root from the script's location or working directory. Keep all generated paths inside the workspace.
 
-## Cross-skill references
+stdout is the result; stderr follows it. Exit zero on success and non-zero on failure; failures include an exit-code notice. No output becomes `(no output)`. Define the output's fields and how the agent should interpret them, including partial results and errors.
 
-When two skills have overlapping triggers (e.g. cron-manager and a reminders skill), add disambiguation blocks in both:
+To attach a file, print the run's `MEDIA_PREFIX`, a space and the file path. The file must exist, be a regular file inside the workspace and fit the configured attachment limit. Attachments are sent without secret redaction; keep secrets out of generated files as well as output.
 
-- In descriptions: "Use reminders for simple one-shot or recurring reminders, including requests with specific times. Use cron-manager for scheduled agent tasks involving prompts, tools, model selection or delivery configuration."
-- In "When to use" sections: explicit contrast blocks explaining when to choose one over the other.
+## Implement the complete workflow
+
+Write the procedure, its exact calls, output interpretation and relevant limitations in SKILL.md. Include examples of the user's request and the steps that fulfil it. Explain which operations change state. Keep the instructions and scripts consistent as you edit either one.
+
+Put user choices entirely in `skills-data/<name>/`, including what to track, sources, thresholds and preferences. Write the choices the user supplied during creation; do not leave them as hardcoded fallback settings or tell the user to create a file you can write. Preserve existing choices when modifying a skill. Document the configuration format and validate it before acting; missing or invalid configuration must produce a clear setup error.
+
+HUMAN.md should explain setup, configuration and maintenance that the operator needs. `skill_invoke` does not load it, so runtime instructions must remain in SKILL.md. If installation needs follow-up, put those steps under `## After installation`; `faff skill install` prints that section.
+
+## Changing a skill
+
+Read its SKILL.md, scripts and `skills-data/<name>/` before editing. For a fix, reproduce the failure through `skill_invoke` and trace it to its cause first. Change only what the request or the fault needs; keep unrelated instructions, settings and state. A new or renamed action needs its script, its entry in `actions` and its call in SKILL.md. Then verify as below.
+
+## Verify and finish
+
+Read every generated file. Load the skill through `skill_invoke`, then follow its documented procedure on a representative request. Exercise every documented action and meaningful mode through that same tool, with arguments exactly as documented. Check the resulting answer, files and state against the requested outcome; a successful exit or valid frontmatter is insufficient.
+
+Use disposable workspace test files and authorised effects, preserving existing user data. Check relevant invalid input and failure behaviour. Use controlled inputs where possible; do not depend on a live source happening to change.
+
+For each supported route, trace how the request reaches the work and the result. Follow the morning procedure if provided. For a `none` job, invoke `run` with no arguments and verify that it actually does the scheduled work. For an agent job, perform the documented procedure with tools available to that job. Do not add a schedule just to test it, and do not claim scheduled execution or delivery was verified unless observed.
+
+If verification fails, use the actual error to diagnose it. Do not invent a framework limitation or bypass the failing route. Repair the affected instructions or implementation within scope and repeat the affected checks. If setup, permissions or an external service block verification, report the blocker and what remains unverified.
+
+Finish with what was created or changed, where its configuration lives, how to use it, what results you observed and any remaining setup or verification gaps. Tell the user to review the generated files. Do not call a skill working while its required workflow remains unverified.

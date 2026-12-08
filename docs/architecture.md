@@ -548,9 +548,13 @@ required variable counts as present when the process environment or
 `state/commands.json` supplies it. Skills are live on creation: no
 enable or disable, delete the directory to remove one.
 
-**Invocation.** An action is a script name: `index` runs `scripts/index`
-or `scripts/index.py`, with no name translation. If SKILL.md lists
-`actions`, only those run. Scripts run under `python3` in the workspace,
+**Invocation.** An action is a script name: `index` runs `scripts/index.py`,
+with no name translation. If SKILL.md lists
+non-empty `actions`, only those run. The first part of skill_invoke's
+input selects the action; the remaining arguments, including flags, are
+passed to its script. Callers can supply an already split `args` list
+instead. The tool has no stdin payload field and does not interpret
+shell operators. Scripts run under `python3` in the workspace,
 with the parent environment plus the variables
 [Environment](skills.md#environment) lists. A
 script must not share a name with a Python stdlib module, since its
@@ -918,7 +922,10 @@ and `/retry` is refused while it waits. `/approve` rechecks the
 blocklist, the current permission and the workspace files the command
 names, and refuses if any changed. An approved command is cached by its
 exact text for 300 seconds, unless it has a relative filename glob such
-as `*.txt`.
+as `*.txt` or a `cd` whose target is not a literal, existing directory.
+The files checked are those the command names, in the workspace and in
+every directory it `cd`s to; files reached through `bash -c` or a script
+are not checked.
 
 Cron agent jobs and the heartbeat cannot ask. There `ask` tools are not
 offered, except shell_exec when `tools.shell_preapproved` has patterns,

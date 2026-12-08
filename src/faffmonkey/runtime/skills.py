@@ -314,9 +314,7 @@ def invoke(
                 f"available: {', '.join(sorted(allowed))}."
             ), [], True
 
-    script = script_dir / action
-    if not script.exists():
-        script = script_dir / f"{action}.py"
+    script = script_dir / f"{action}.py"
     if not script.exists():
         return f"script not found: {skill_name}/scripts/{action}", [], True
 
@@ -347,6 +345,7 @@ def invoke(
     try:
         proc = subprocess.Popen(
             cmd,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,

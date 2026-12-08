@@ -25,7 +25,7 @@ These ship in `templates/workspace/skills/` and are installed by `faff init`.
 | **cron-manager** | list, add, update, remove, disable, enable, history, status | Schedule, list and manage recurring tasks and one-shot reminders in `workspace/config/jobs.json`. `status` shows recent runs across all jobs, heartbeat activity and model slots. |
 | **memory-search** | index, search | Search `memory/`, including `memory/issues.md`, and `MEMORY.md`. FTS5 keyword search, plus search by meaning once embeddings are set up ([Embeddings](installation.md#embeddings-optional)). The index is refreshed before every search. |
 | **morning-routine** | none | Compose a morning message from carry-over and the skills you ask for, saved in `skills-data/morning-routine/config.json`. Loads each skill and follows its optional Morning briefing section or read-only lookups. Run by the `morning` job (07:05) that `faff init` creates; asks what to include on the first run without config. |
-| **skill-writer** | init_skill, quick_validate | Scaffolds and validates new skills ([Creating a skill](#creating-a-skill)). When an issue in `memory/issues.md` has come up three or more times, the agent may propose a skill for it; it creates one only when you ask or approve. |
+| **skill-writer** | none | Tells the agent how to write a skill. |
 
 ## Updating and resetting built-in skills
 
@@ -102,34 +102,14 @@ rm -rf ~/.faffmonkey/workspace/skills-data/my-skill    # optional: its data
 
 ### Using skill-writer
 
-Ask the agent to write one, or run the scaffolder yourself from any chat:
-
-```
-/skill skill-writer init_skill my-skill
-/skill skill-writer init_skill my-skill --resources scripts,references
-```
-
-This creates `workspace/skills/my-skill/` with templates for `SKILL.md`
-and `HUMAN.md`. After editing, check the frontmatter:
-
-```
-/skill skill-writer quick_validate my-skill
-```
-
-It checks the name (kebab-case, no consecutive hyphens, at most 64
-characters), the description (at most 1024 characters, no angle
-brackets), refuses unexpected keys and indented frontmatter lines, and
-warns when a description lacks trigger language. It does not check that
-the skill works: the untouched scaffold passes.
+Ask the agent to write one. skill-writer tells it how.
 
 ### Manually
 
 ```
 workspace/skills/my-skill/
   SKILL.md              Required.
-  scripts/my-action.py  One script per action.
-  references/           Optional. Docs the agent reads with file_read.
-  assets/               Optional. Templates and data files.
+  scripts/my-action.py  Optional. Python script for an action.
   HUMAN.md              Optional. Setup notes for the operator.
 ```
 
@@ -140,6 +120,8 @@ description: What it does. Use when the user asks for ...
 actions: my-action
 ---
 ```
+
+An instruction-only skill needs no scripts and omits `actions`.
 
 The body of `SKILL.md` tells the agent when to use the skill, what each
 action does, its arguments and flags, examples and limitations. Write
@@ -166,14 +148,14 @@ parts already split, for arguments holding quotes or JSON.
 ### Scripts
 
 Scripts are always run as `python3 <script> [args...]`, the image's
-Python 3.14, so a script must be Python. The runtime looks in `scripts/`
-for a file named after the action, first without extension, then with
-`.py`. A script may import a pip package once it is in the image
+Python 3.14, so a script must be Python. An action `x` runs
+`scripts/x.py`. A script may import a pip package once it is in the image
 ([Writing your own](extensions.md#writing-your-own), step 2).
 
 A script reads `WORKSPACE` and `SKILL_DATA` from its environment
 ([Environment](#environment)), keeps its state in `SKILL_DATA`, prints
-its result to stdout and exits 0 on success, non-zero on error.
+its result to stdout and exits 0 on success, non-zero on error. It gets
+no stdin.
 
 To test a script, run it with `/skill`, from `faff chat` or a channel:
 it runs without a model call and shows you the output.
@@ -201,6 +183,11 @@ If a chat upload fails after these checks, a short
 `Couldn't send: <names>` notice names the files left unsent.
 
 ### Scheduling a script
+
+If the workflow needs agent tools or model judgement, use a cron
+`session: "agent"` job whose prompt tells the agent to load and follow
+the skill. A `none` job executes only a script; it does not follow the
+procedure in SKILL.md. Use cron-manager to create or change jobs.
 
 `run.py` is a skill's unattended entry point: it takes no arguments,
 keeps its settings and state in `SKILL_DATA`, and prints `NO_REPLY` or
@@ -260,9 +247,9 @@ each value on its line.
 
 | Field | Required | Description |
 |-------|----------|-------------|
-| `name` | Yes | Lowercase kebab-case, max 64 characters. Must match directory name. |
-| `description` | Yes | 1-1024 characters. Appears in the system prompt. Front-load the capability and include trigger phrases such as "Use when..." so the agent can decide when to invoke. |
-| `actions` | No | Comma-separated list of actions. When present, only these can be run. |
+| `name` | Yes | Use lowercase kebab-case matching the directory name. |
+| `description` | Yes | Appears in the system prompt. State the capability and when to use it so the agent can decide when to invoke. |
+| `actions` | No | Comma-separated list of actions. A non-empty list restricts invocation to these actions. Declare public actions for scripted skills so helper modules are not callable. |
 | `timeout` | No | Script timeout in seconds. Default and maximum 600; higher values are clamped. |
 | `metadata` | No | Single-line JSON. Used for `requires` declarations ([Load-time gating](#load-time-gating)). |
 

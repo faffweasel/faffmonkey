@@ -571,7 +571,8 @@ TOOL_SCHEMAS: list[dict] = [
                     "input": {
                         "type": "string",
                         "description": (
-                            "The command line exactly as SKILL.md documents it. "
+                            "The command line exactly as SKILL.md documents it: "
+                            "the first word is the action, the rest go to its script. "
                             "Parsed with shell quoting rules, so an argument "
                             "containing a quote character needs 'args'."
                         ),
@@ -729,7 +730,8 @@ def _extract_workspace_file_hashes(
     command: str, workspace: Path, *, snapshot: bool = False,
 ) -> dict[str, str] | None:
     try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>")
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>\n")
+        lexer.whitespace = " \t\r"
         lexer.whitespace_split = True
         lexer.commenters = ""
         tokens = list(lexer)
@@ -738,41 +740,84 @@ def _extract_workspace_file_hashes(
     workspace_resolved = workspace.resolve()
     ws_prefix = str(workspace_resolved) + "/"
     hashes: dict[str, str] = {}
-    for token in tokens:
-        if not token or token.startswith("-"):
+    directories = [workspace]
+    file_tokens = []
+    command_start = True
+    token_iter = iter(tokens)
+    for token in token_iter:
+        if token and all(c in ";&|()\n" for c in token):
+            command_start = True
             continue
-        if any(c in token for c in _GLOB_CHARS):
-            if not snapshot and not token.startswith("/"):
-                return None
-            if snapshot:
-                pattern = Path(token)
-                if pattern.is_absolute():
-                    try:
-                        token = str(pattern.relative_to(workspace_resolved))
-                    except ValueError:
-                        continue
-                for matched in workspace.glob(token):
-                    if matched.is_file() and matched.resolve().is_relative_to(workspace_resolved):
-                        hashes[str(matched)] = _hash_workspace_path(matched)
+        if command_start and token == "cd":
+            target = next(token_iter, "")
+            # Shell expansions and implicit destinations cannot bind approval
+            # to a known directory. Snapshot only the preceding file tokens.
+            if (
+                not target or target.startswith(("~", "-"))
+                or "$" in target or "`" in target
+                or any(c in target for c in _GLOB_CHARS)
+                or all(c in ";&|()<>\n" for c in target)
+            ):
+                if not snapshot:
+                    return None
+                break
+            targets = []
+            for cwd in directories:
+                directory = cwd / target
+                try:
+                    if directory.is_dir():
+                        targets.append(directory)
+                except (ValueError, OSError):
+                    continue
+            if not targets:
+                if not snapshot:
+                    return None
+                break
+            directories.extend(directory for directory in targets if directory not in directories)
+            command_start = False
+            continue
+        command_start = False
+        file_tokens.append(token)
+    # Shell grouping and background jobs make each directory a possibility
+    # for every named file, including files named before a cd.
+    for cwd in directories:
+        for token in file_tokens:
+            if not token or token.startswith("-"):
                 continue
-        raw_path = workspace / token
-        try:
-            candidate = raw_path.resolve()
-        except (ValueError, OSError):
-            continue
-        if not str(candidate).startswith(ws_prefix):
-            continue
-        if candidate.is_file():
+            if any(c in token for c in _GLOB_CHARS):
+                if not snapshot and not token.startswith("/"):
+                    return None
+                if snapshot:
+                    pattern = Path(token)
+                    glob_directory = cwd
+                    if pattern.is_absolute():
+                        try:
+                            token = str(pattern.relative_to(workspace_resolved))
+                        except ValueError:
+                            continue
+                        glob_directory = workspace
+                    for matched in glob_directory.glob(token):
+                        if matched.is_file() and matched.resolve().is_relative_to(workspace_resolved):
+                            hashes[str(matched)] = _hash_workspace_path(matched)
+                    continue
+            raw_path = cwd / token
             try:
-                hashes[str(raw_path)] = _hash_workspace_path(raw_path)
-            except OSError:
+                candidate = raw_path.resolve()
+            except (ValueError, OSError):
                 continue
-        elif not candidate.exists() and (snapshot or "/" in token or "." in token):
-            # Record that it was absent so _verify_toctou can compare it.
-            # An approval is a promise about the filesystem the command
-            # will act on, and a path that did not exist is a stronger
-            # reason to re-approve, not a weaker one.
-            hashes[str(raw_path)] = _ABSENT
+            if not str(candidate).startswith(ws_prefix):
+                continue
+            if candidate.is_file():
+                try:
+                    hashes[str(raw_path)] = _hash_workspace_path(raw_path)
+                except OSError:
+                    continue
+            elif not candidate.exists() and (snapshot or "/" in token or "." in token):
+                # Record that it was absent so _verify_toctou can compare it.
+                # An approval is a promise about the filesystem the command
+                # will act on, and a path that did not exist is a stronger
+                # reason to re-approve, not a weaker one.
+                hashes[str(raw_path)] = _ABSENT
     return hashes
 
 
