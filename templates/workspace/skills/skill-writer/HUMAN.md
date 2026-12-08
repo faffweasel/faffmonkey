@@ -7,7 +7,8 @@ skills. It has no actions, scripts, dependencies or configuration.
 
 Ask the agent to create a skill, save a working procedure as a skill, or
 repair an existing one. Include the result you expect and any settings
-you already know. The writer guides the agent through choosing an
+you already know. The agent sends you a spec first and writes no files
+until you confirm it. The writer guides the agent through choosing an
 execution route, writing the files and checking the complete workflow.
 
 Skill files live in `workspace/skills/<name>/`. User choices and

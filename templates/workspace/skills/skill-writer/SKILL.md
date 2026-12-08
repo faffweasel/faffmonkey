@@ -3,17 +3,29 @@ name: skill-writer
 description: Write, change or fix a faffmonkey skill so it works the first time it is called. Use when the user asks for a skill, says to save a workflow as a skill, or reports that an existing skill does not work.
 ---
 
+## Rules
+
+1. Before writing any file, send the user the spec and wait for their yes.
+2. The user's choices go in `skills-data/<name>/config.json`, never in a script or a default. A missing or invalid config is a clear setup error.
+3. Add a schedule or a `## Morning briefing` only when the user asked for one.
+4. Record only what a tool returned in this run. Examples in SKILL.md use made-up placeholders, not facts.
+5. A state update changes only what the run covered; it never deletes entries the run did not check.
+6. Write every call in SKILL.md as the exact `skill_invoke` JSON.
+7. Test with copies in `tmp/`, never on the skill's real state. Run every action through `skill_invoke`, including a missing config, bad input and a missing file.
+8. `NO_REPLY` is only for scheduled runs. A reply to the user in chat always says something.
+9. Finish by listing what is unverified and telling the user to review the files.
+
 ## Establish the outcome
 
 Read the request, relevant conversation, existing skills and any files you will change. Reuse a suitable existing capability.
 
-Identify the inputs, the result the user expects and an observable way to check that result. Use information already available and ask only for missing decisions that affect the work. When saving a successful workflow, capture the steps and evidence that made it work, rather than copying the conversation.
+Identify the inputs, the result the user expects and an observable way to check that result. Use information already available. The spec lists each thing the skill checks or produces, per person where it differs; the settings file and its contents; each action and what it does; who performs each step; anything scheduled or added to the morning message. Write only what the user confirmed. When saving a successful workflow, capture the steps and evidence that made it work, rather than copying the conversation.
 
-Create or change a skill when requested or approved. A recurring problem can justify proposing one. Add schedules or morning-routine entries only when requested; a request to create a skill alone does not choose its schedule.
+Create or change a skill when requested or approved. A recurring problem can justify proposing one.
 
 ## Choose how the work runs
 
-Instructions guide the agent's decisions and use of tools. Python scripts perform calculations, fetching, parsing and state changes that need consistent execution. Use either or both as the task requires; an instruction-only skill is valid. Several calls can form one workflow, provided every step and handoff is specified.
+An instruction-only skill is valid.
 
 Choose the execution route before implementing it. A cron job with `session: "agent"` runs an agent that follows the job's prompt with tools: use it when the work needs a tool or model judgement. A job with `session: "none"` runs only the skill's `run` script, with no model: that script must do the whole scheduled task itself.
 
@@ -90,9 +102,9 @@ If its `check.py` accepts `--config`, call it through `skill_invoke` like this:
 {"name": "my-skill", "args": ["check", "--config", "tmp/check-config.json"]}
 ```
 
-`check` selects the script; `sys.argv[1:]` is `["--config", "tmp/check-config.json"]`. The actions list does not restrict flags. Alternatively, `input: "check --config tmp/check-config.json"` is split using shell quoting rules. Use `args` for quotes, apostrophes or JSON; send either `args` or `input`.
+`check` selects the script; `sys.argv[1:]` is `["--config", "tmp/check-config.json"]`. The actions list does not restrict flags. Always send `args`, not `input`.
 
-Use `skill_invoke` for every script call, including verification. It has no stdin payload field and does not interpret shell pipes or redirection. Pass input as arguments or write a workspace file and pass its path. Do not switch to shell_exec, change directories or reconstruct the runtime environment to make a skill work.
+Use `skill_invoke` for every script call. It has no stdin payload field and does not interpret shell pipes or redirection. Pass input as arguments or write a workspace file and pass its path. Do not switch to shell_exec, change directories or reconstruct the runtime environment to make a skill work.
 
 ### Script environment and results
 
@@ -105,7 +117,7 @@ Scripts run with the workspace as their working directory. The runtime supplies:
 | `TZ` | Configured timezone. |
 | `MEDIA_PREFIX` | Attachment marker unique to this run. |
 
-Scripts inherit the process environment and named commands from `state/commands.json`. Read the supplied paths rather than guessing a data root from the script's location or working directory. Keep all generated paths inside the workspace.
+Read the supplied paths rather than guessing a data root from the script's location or working directory. Keep all generated paths inside the workspace.
 
 stdout is the result; stderr follows it. Exit zero on success and non-zero on failure; failures include an exit-code notice. No output becomes `(no output)`. Define the output's fields and how the agent should interpret them, including partial results and errors.
 
@@ -115,7 +127,7 @@ To attach a file, print the run's `MEDIA_PREFIX`, a space and the file path. The
 
 Write the procedure, its exact calls, output interpretation and relevant limitations in SKILL.md. Include examples of the user's request and the steps that fulfil it. Explain which operations change state. Keep the instructions and scripts consistent as you edit either one.
 
-Put user choices entirely in `skills-data/<name>/`, including what to track, sources, thresholds and preferences. Write the choices the user supplied during creation; do not leave them as hardcoded fallback settings or tell the user to create a file you can write. Preserve existing choices when modifying a skill. Document the configuration format and validate it before acting; missing or invalid configuration must produce a clear setup error.
+Choices include what to track, sources, thresholds and preferences. Do not tell the user to create a file you can write. Document the configuration format.
 
 HUMAN.md should explain setup, configuration and maintenance that the operator needs. `skill_invoke` does not load it, so runtime instructions must remain in SKILL.md. If installation needs follow-up, put those steps under `## After installation`; `faff skill install` prints that section.
 
@@ -125,12 +137,12 @@ Read its SKILL.md, scripts and `skills-data/<name>/` before editing. For a fix, 
 
 ## Verify and finish
 
-Read every generated file. Load the skill through `skill_invoke`, then follow its documented procedure on a representative request. Exercise every documented action and meaningful mode through that same tool, with arguments exactly as documented. Check the resulting answer, files and state against the requested outcome; a successful exit or valid frontmatter is insufficient.
+Read every generated file. Load the skill through `skill_invoke`, then follow its documented procedure on a representative request, with arguments exactly as documented. Check the resulting answer, files and state against the requested outcome; a successful exit or valid frontmatter is insufficient.
 
-Use disposable workspace test files and authorised effects, preserving existing user data. Check relevant invalid input and failure behaviour. Use controlled inputs where possible; do not depend on a live source happening to change.
+Use controlled inputs where possible; do not depend on a live source happening to change.
 
-For each supported route, trace how the request reaches the work and the result. Follow the morning procedure if provided. For a `none` job, invoke `run` with no arguments and verify that it actually does the scheduled work. For an agent job, perform the documented procedure with tools available to that job. Do not add a schedule just to test it, and do not claim scheduled execution or delivery was verified unless observed.
+For each supported route, trace how the request reaches the work and the result. Follow the morning procedure if provided. For a `none` job, invoke `run` with no arguments and verify that it actually does the scheduled work. For an agent job, perform the documented procedure with tools available to that job. Do not claim scheduled execution or delivery was verified unless observed.
 
 If verification fails, use the actual error to diagnose it. Do not invent a framework limitation or bypass the failing route. Repair the affected instructions or implementation within scope and repeat the affected checks. If setup, permissions or an external service block verification, report the blocker and what remains unverified.
 
-Finish with what was created or changed, where its configuration lives, how to use it, what results you observed and any remaining setup or verification gaps. Tell the user to review the generated files. Do not call a skill working while its required workflow remains unverified.
+Finish with what was created or changed, where its configuration lives, how to use it and what results you observed. Do not call a skill working while its required workflow remains unverified.
