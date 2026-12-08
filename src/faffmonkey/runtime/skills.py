@@ -91,6 +91,11 @@ def parse_frontmatter(text: str) -> dict[str, str]:
     return result
 
 
+def declared_actions(skill_md_text: str) -> set[str]:
+    declared = parse_frontmatter(skill_md_text).get("actions", "")
+    return {a.strip() for a in declared.split(",") if a.strip()}
+
+
 @dataclass
 class SkillRequirements:
     env: list[str]
@@ -306,8 +311,7 @@ def invoke(
     # with no output, which reads to the model as a successful action.
     skill_md = skill_dir / "SKILL.md"
     if skill_md.is_file():
-        declared = parse_frontmatter(skill_md.read_text()).get("actions", "")
-        allowed = {a.strip() for a in declared.split(",") if a.strip()}
+        allowed = declared_actions(skill_md.read_text())
         if allowed and action not in allowed:
             return (
                 f"unknown action {action!r} for {skill_name}; "

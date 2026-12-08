@@ -1051,6 +1051,100 @@ class TestDeclaredActionsAreAnAllowList:
         assert "unknown action" in output
         assert "add, read" in output
 
+    @pytest.mark.parametrize(("name", "action", "arguments", "expected_args"), [
+        pytest.param(
+            "currency", "currency", {"input": "2500000 IDR GBP"},
+            ["2500000", "IDR", "GBP"], id="omitted-action-input",
+        ),
+        pytest.param(
+            "currency", "currency", {"args": ["2500000", "IDR", "GBP"]},
+            ["2500000", "IDR", "GBP"], id="omitted-action-args",
+        ),
+        pytest.param(
+            "digest", "feed_fetch", {"args": ["--digest", "boxing-cla"]},
+            ["--digest", "boxing-cla"], id="omitted-action-leading-flag",
+        ),
+        pytest.param(
+            "currency", "currency", {"input": "currency 2500000 IDR GBP"},
+            ["2500000", "IDR", "GBP"], id="explicit-action-input",
+        ),
+        pytest.param(
+            "currency", "currency", {"args": ["currency", "2500000", "IDR", "GBP"]},
+            ["2500000", "IDR", "GBP"], id="explicit-action-args",
+        ),
+    ])
+    def test_tool_runs_single_declared_action(self, tmp_path, name, action, arguments, expected_args):
+        """A sole declared action receives every argument, whether its name is supplied or omitted."""
+        _setup_skill(
+            tmp_path, name, f"---\nname: {name}\nactions: {action}\n---\n",
+            f"{action}.py", "import json, sys; print(json.dumps(sys.argv[1:]))\n",
+        )
+        registry = ToolRegistry(
+            workspace=tmp_path, permissions={"skill_invoke": "always"},
+            shell_preapproved=[],
+        )
+        with patch.object(registry, "_wrap_output", side_effect=lambda text: text):
+            result = registry.dispatch(ToolCall(
+                id="single-action", name="skill_invoke", arguments={"name": name, **arguments},
+            ))
+
+        assert not result.is_error, result.content
+        assert json.loads(result.content) == expected_args
+
+    @pytest.mark.parametrize(("declaration", "error"), [
+        pytest.param(
+            "actions: add, list\n", "unknown action '--all' for notes; available: add, list.",
+            id="multiple-actions",
+        ),
+        pytest.param("", "script not found: notes/scripts/--all", id="no-actions"),
+    ])
+    def test_tool_requires_action_without_single_declaration(self, tmp_path, declaration, error):
+        """The tool cannot infer an action from multiple declarations or from a lone script."""
+        _setup_skill(
+            tmp_path, "notes", f"---\nname: notes\n{declaration}---\n",
+            "add.py", "print('added')\n",
+        )
+        registry = ToolRegistry(
+            workspace=tmp_path, permissions={"skill_invoke": "always"},
+            shell_preapproved=[],
+        )
+        with patch.object(registry, "_wrap_output", side_effect=lambda text: text):
+            result = registry.dispatch(ToolCall(
+                id="missing-action", name="skill_invoke",
+                arguments={"name": "notes", "input": "--all"},
+            ))
+
+        assert result.is_error
+        assert result.content == error
+
+    def test_tool_name_only_returns_instructions_for_single_action(self, tmp_path):
+        """A name-only call loads instructions without running the sole action."""
+        _setup_skill(
+            tmp_path, "currency", "---\nname: currency\nactions: currency\n---\nCurrency help.\n",
+            "currency.py", "print('ran currency')\n",
+        )
+        registry = ToolRegistry(
+            workspace=tmp_path, permissions={"skill_invoke": "always"},
+            shell_preapproved=[],
+        )
+        result = registry.dispatch(ToolCall(
+            id="instructions", name="skill_invoke", arguments={"name": "currency"},
+        ))
+
+        assert not result.is_error
+        assert result.content == "[SKILL.md for currency]\n\n\nCurrency help.\n"
+
+    def test_invoke_rejects_run_for_single_action(self, tmp_path):
+        """Direct invocation refuses an undeclared run action even when only one action is declared."""
+        _setup_skill(
+            tmp_path, "currency", "---\nname: currency\nactions: currency\n---\n",
+            "currency.py", "import json, sys; print(json.dumps(sys.argv[1:]))\n",
+        )
+
+        assert invoke(tmp_path, "currency", "run") == (
+            "unknown action 'run' for currency; available: currency.", [], True,
+        )
+
 
 def test_tool_attachments_require_the_current_run_prefix(tmp_path):
     """Only a fresh per-run directive can attach a file, even alongside outside text."""

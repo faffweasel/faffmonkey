@@ -47,6 +47,7 @@ from faffmonkey.runtime.lint import lint_file
 from faffmonkey.runtime.skills import (
     FRONTMATTER_RE,
     SKILL_TIMEOUT,
+    declared_actions,
     invoke as skill_invoke,
     load_full as skill_load_full,
     skill_timeout,
@@ -2370,6 +2371,11 @@ class ToolRegistry:
                 id=call_id,
                 content=self._tail_truncate(f"[SKILL.md for {name}]\n\n{body}"),
             )
+
+        allowed = declared_actions(full_md)
+        if len(allowed) == 1 and action not in allowed:
+            action = next(iter(allowed))
+            action_args = parts
 
         output, attachments, is_error = skill_invoke(
             self._workspace, name, action, action_args, tz=self._tz,

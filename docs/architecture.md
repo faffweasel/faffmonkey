@@ -552,7 +552,9 @@ enable or disable, delete the directory to remove one.
 with no name translation. If SKILL.md lists
 non-empty `actions`, only those run. The first part of skill_invoke's
 input selects the action; the remaining arguments, including flags, are
-passed to its script. Callers can supply an already split `args` list
+passed to its script. When SKILL.md lists exactly one action and the
+first part is not it, skill_invoke runs that action with every part as
+an argument; `/skill` and cron jobs still need the action. Callers can supply an already split `args` list
 instead. The tool has no stdin payload field and does not interpret
 shell operators. Scripts run under `python3` in the workspace,
 with the parent environment plus the variables
