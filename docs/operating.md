@@ -546,9 +546,10 @@ it, since it is mounted read-write.
 covering the whole data root: a safe copy of the live `sessions.db`,
 the rest of `state/`, `workspace/`, `extensions/` and
 `requirements.extra.txt`. Rollover's memory backups in
-`state/backups/` are left out. Symlinks are skipped and listed in the
-output, except a symlinked `state/` or `state/sessions.db`, which is
-followed. faff never deletes a backup; `faff update` keeps the newest
+`state/backups/` are left out. Symlinks, sockets and named pipes are
+skipped and listed in the output, except a symlinked `state/` or
+`state/sessions.db`, which is followed. A snapshot that fails leaves
+nothing in `backups/`. faff never deletes a backup; `faff update` keeps the newest
 five `update-` and `pre-restore-` tarballs together and deletes older
 ones. A tarball keeps `sessions.db` as it was when taken, retired
 sessions included.

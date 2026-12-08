@@ -1,4 +1,5 @@
 import os
+import socket
 import sqlite3
 import stat
 import tarfile
@@ -167,6 +168,54 @@ def test_snapshot_skips_symlinks_and_restores(
     assert regular.read_text() == "inside the data root"
     assert not link.exists() and not link.is_symlink()
     assert secret.read_bytes() == marker
+
+
+def test_snapshot_skips_special_files(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Snapshots preserve regular files and report omitted sockets and named pipes."""
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "config.json").write_text("{}")
+    (tmp_path / "workspace").mkdir()
+    (tmp_path / "workspace" / "regular.txt").write_text("workspace content")
+    sockets = ("state/cli.sock", "state/logs/deep/cli.sock", "workspace/notes/deep/cli.sock")
+    pipes = ("state/pipe", "extensions/package/deep/pipe")
+
+    # Relative bind paths fit AF_UNIX limits even under a long pytest basetemp.
+    monkeypatch.chdir(tmp_path)
+    for name in sockets:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            listener.bind(name)
+    for name in pipes:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        os.mkfifo(tmp_path / name)
+
+    tar_path = snapshot_data(tmp_path, tmp_path / "backups")
+
+    with tarfile.open(tar_path, "r:gz") as tar:
+        assert tar.extractfile("state/config.json").read() == b"{}"
+        assert tar.extractfile("workspace/regular.txt").read() == b"workspace content"
+        assert set(tar.getnames()).isdisjoint(sockets + pipes)
+        assert all(member.isfile() or member.isdir() for member in tar.getmembers())
+    output = capsys.readouterr().out.splitlines()
+    for name in sockets + pipes:
+        assert f"  skipped special file: {name}" in output
+
+
+def test_failed_snapshot_removes_staging_directory(tmp_path: Path) -> None:
+    """An archive-write failure propagates and leaves nothing in backups/."""
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "config.json").write_text("{}")
+    backups_dir = tmp_path / "backups"
+    error = OSError("snapshot archive write failed")
+
+    with patch("faffmonkey.cli.backup.tarfile.open", side_effect=error):
+        with pytest.raises(OSError) as exc:
+            snapshot_data(tmp_path, backups_dir)
+
+    assert exc.value is error
+    assert list(backups_dir.iterdir()) == []
 
 
 @pytest.mark.parametrize(("directory", "included"), [

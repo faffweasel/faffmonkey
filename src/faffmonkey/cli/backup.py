@@ -38,7 +38,8 @@ def snapshot_data(root: Path, backups_dir: Path, prefix: str = "") -> Path:
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     snapshot_name = f"{prefix}{timestamp}"
     staging = backups_dir / snapshot_name
-    staging.mkdir(mode=0o700)
+    tar_path = backups_dir / f"{snapshot_name}.tar.gz"
+    tar_created = False
 
     def _ignore(directory: str, names: list[str]) -> set[str]:
         parent = Path(directory)
@@ -49,67 +50,80 @@ def snapshot_data(root: Path, backups_dir: Path, prefix: str = "") -> Path:
             if item.is_symlink():
                 print(f"  skipped symlink: {item.relative_to(root)}")
                 ignored.add(name)
+            elif not (item.is_file() or item.is_dir()):
+                print(f"  skipped special file: {item.relative_to(root)}")
+                ignored.add(name)
             elif skip_cache and name == "__pycache__":
                 ignored.add(name)
         return ignored
 
-    state_dir = root / "state"
-    (staging / "state").mkdir(mode=0o700)
-    db_path = state_dir / "sessions.db"
-    if db_path.exists():
-        src = sqlite3.connect(str(db_path))
-        dest = sqlite3.connect(str(staging / "state" / "sessions.db"))
-        try:
-            src.backup(dest)
-        finally:
-            dest.close()
-            src.close()
-        print("  backed up: state/sessions.db")
+    staging.mkdir(mode=0o700)
+    try:
+        state_dir = root / "state"
+        (staging / "state").mkdir(mode=0o700)
+        db_path = state_dir / "sessions.db"
+        if db_path.exists():
+            src = sqlite3.connect(str(db_path))
+            dest = sqlite3.connect(str(staging / "state" / "sessions.db"))
+            try:
+                src.backup(dest)
+            finally:
+                dest.close()
+                src.close()
+            print("  backed up: state/sessions.db")
 
-    # state/backups is skipped: it holds rollover's memory backups, which
-    # snapshots leave out. The root backups/ directory is outside the
-    # snapshotted paths. sessions.db is superseded by the safe copy above;
-    # its rollback journal is skipped so restore cannot roll its pages
-    # into the snapshot and corrupt it.
-    skip_names = {"backups", "sessions.db", "sessions.db-journal"}
-    for item in sorted(state_dir.iterdir()):
-        if item.is_symlink():
-            print(f"  skipped symlink: {item.relative_to(root)}")
-            continue
-        if item.name in skip_names:
-            continue
-        if item.is_dir():
-            shutil.copytree(item, staging / "state" / item.name, ignore=_ignore)
-        else:
-            shutil.copy2(item, staging / "state" / item.name)
-        print(f"  backed up: state/{item.name}")
+        # state/backups is skipped: it holds rollover's memory backups, which
+        # snapshots leave out. The root backups/ directory is outside the
+        # snapshotted paths. sessions.db is superseded by the safe copy above;
+        # its rollback journal is skipped so restore cannot roll its pages
+        # into the snapshot and corrupt it.
+        skip_names = {"backups", "sessions.db", "sessions.db-journal"}
+        for item in sorted(state_dir.iterdir()):
+            if item.is_symlink():
+                print(f"  skipped symlink: {item.relative_to(root)}")
+                continue
+            if not (item.is_file() or item.is_dir()):
+                print(f"  skipped special file: {item.relative_to(root)}")
+                continue
+            if item.name in skip_names:
+                continue
+            if item.is_dir():
+                shutil.copytree(item, staging / "state" / item.name, ignore=_ignore)
+            else:
+                shutil.copy2(item, staging / "state" / item.name)
+            print(f"  backed up: state/{item.name}")
 
-    for name in ("workspace", "extensions"):
-        src_dir = root / name
-        if src_dir.is_symlink():
-            print(f"  skipped symlink: {name}")
-        elif src_dir.is_dir():
-            shutil.copytree(
-                src_dir, staging / name,
-                ignore=_ignore,
-            )
-            print(f"  backed up: {name}/")
-    for name in _ROOT_FILES:
-        f = root / name
-        if f.is_symlink():
-            print(f"  skipped symlink: {name}")
-        elif f.is_file():
-            shutil.copy2(f, staging / name)
-            print(f"  backed up: {name}")
+        for name in ("workspace", "extensions"):
+            src_dir = root / name
+            if src_dir.is_symlink():
+                print(f"  skipped symlink: {name}")
+            elif src_dir.is_dir():
+                shutil.copytree(
+                    src_dir, staging / name,
+                    ignore=_ignore,
+                )
+                print(f"  backed up: {name}/")
+        for name in _ROOT_FILES:
+            f = root / name
+            if f.is_symlink():
+                print(f"  skipped symlink: {name}")
+            elif f.is_file():
+                shutil.copy2(f, staging / name)
+                print(f"  backed up: {name}")
 
-    tar_path = backups_dir / f"{snapshot_name}.tar.gz"
-    fd = os.open(str(tar_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    os.close(fd)
-    with tarfile.open(tar_path, "w:gz") as tar:
-        for item in sorted(staging.iterdir()):
-            tar.add(item, arcname=item.name)
+        fd = os.open(str(tar_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        tar_created = True
+        os.close(fd)
+        with tarfile.open(tar_path, "w:gz") as tar:
+            for item in sorted(staging.iterdir()):
+                tar.add(item, arcname=item.name)
 
-    shutil.rmtree(staging)
+        shutil.rmtree(staging)
+    except BaseException:
+        if tar_created:
+            tar_path.unlink(missing_ok=True)
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
     return tar_path
 
 
