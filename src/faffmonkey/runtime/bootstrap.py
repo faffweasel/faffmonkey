@@ -203,7 +203,7 @@ def _format_voice(config: Config) -> str:
 
 def _format_time(tz: ZoneInfo) -> str:
     now = datetime.now(tz)
-    return f"Current local time: {now.strftime('%Y-%m-%d %H:%M %Z')}"
+    return f"Current local time: {now.strftime('%A %Y-%m-%d %H:%M %Z')}"
 
 
 def _count_nonblank_lines(workspace: Path, filename: str) -> int:

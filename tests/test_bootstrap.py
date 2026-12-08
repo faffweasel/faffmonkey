@@ -416,10 +416,14 @@ class TestFormatSkills:
 
 
 class TestFormatTime:
-    def test_includes_timezone(self, now_time):
-        """The rendered date, time and zone use the requested timezone."""
-        assert _format_time(ZoneInfo("Asia/Dubai")) == "Current local time: 2026-11-02 04:15 +04"
-        assert _format_time(ZoneInfo("UTC")) == "Current local time: 2026-11-02 00:15 UTC"
+    @pytest.mark.parametrize(("zone", "expected"), [
+        ("America/Los_Angeles", "Current local time: Sunday 2026-11-01 16:15 PST"),
+        ("Asia/Dubai", "Current local time: Monday 2026-11-02 04:15 +04"),
+        ("UTC", "Current local time: Monday 2026-11-02 00:15 UTC"),
+    ])
+    def test_includes_local_weekday_and_timezone(self, now_time, zone, expected):
+        """The weekday, date, time and zone use the requested timezone."""
+        assert _format_time(ZoneInfo(zone)) == expected
 
 
 class TestReadLocation:
