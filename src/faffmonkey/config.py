@@ -311,6 +311,7 @@ class Config:
     channels: dict[str, ChannelConfig]
     tool_permissions: dict[str, str]
     shell_preapproved: list[str] = field(default_factory=list)
+    shell_commands: list[str] = field(default_factory=list)
     daily_note: DailyNoteConfig = field(default_factory=DailyNoteConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     search: SearchConfig = field(default_factory=SearchConfig)
@@ -681,7 +682,7 @@ def load_config(path: Path) -> Config:
         raise ConfigError("'tools' must be a JSON object")
     _VALID_TOOL_PERMISSIONS = {"always", "ask", "never"}
     for k, v in raw_tools.items():
-        if k == "shell_preapproved":
+        if k in ("shell_preapproved", "shell_commands"):
             continue
         if v not in _VALID_TOOL_PERMISSIONS:
             raise ConfigError(
@@ -694,6 +695,12 @@ def load_config(path: Path) -> Config:
         isinstance(s, str) for s in shell_preapproved
     ):
         raise ConfigError("tools.shell_preapproved must be a list of strings")
+
+    shell_commands = raw_tools.get("shell_commands", [])
+    if not isinstance(shell_commands, list) or not all(
+        isinstance(s, str) for s in shell_commands
+    ):
+        raise ConfigError("tools.shell_commands must be a list of strings")
 
     gap_marker_minutes = raw.get("gap_marker_minutes", 30)
     if (
@@ -728,9 +735,10 @@ def load_config(path: Path) -> Config:
         channels=_parse_channels(raw.get("channels")),
         tool_permissions={**DEFAULT_TOOL_PERMISSIONS, **{
             k: v for k, v in raw_tools.items()
-            if k != "shell_preapproved"
+            if k not in ("shell_preapproved", "shell_commands")
         }},
         shell_preapproved=shell_preapproved,
+        shell_commands=shell_commands,
         search=search,
         voice=voice,
         daily_note=_parse_daily_note(raw.get("daily_note")),

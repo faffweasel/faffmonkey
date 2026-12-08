@@ -421,6 +421,28 @@ def test_shell_preapproved_from_tools_block(tmp_path):
     assert "shell_preapproved" not in config.tool_permissions
 
 
+@pytest.mark.parametrize("commands", [["faff"], ["faff", "git"], []], ids=["one", "multiple", "empty"])
+def test_shell_commands_from_tools_block(tmp_path: Path, commands: list[str]) -> None:
+    """Command lists load separately from tool permissions, including an unrestricted empty list."""
+    defaults = load_config(_write_config(tmp_path)).tool_permissions
+    path = _write_config(tmp_path, tools={"shell_commands": commands})
+    config = load_config(path)
+    assert config.shell_commands == commands
+    assert config.tool_permissions == defaults
+
+
+@pytest.mark.parametrize("value", [
+    pytest.param("always", id="permission-string"),
+    pytest.param({"faff": True}, id="object"),
+    pytest.param(["faff", 42], id="non-string-member"),
+])
+def test_invalid_shell_commands_rejected(tmp_path: Path, value: object) -> None:
+    """Only a list of strings is valid, even when a string is a valid tool permission."""
+    path = _write_config(tmp_path, tools={"shell_commands": value})
+    with pytest.raises(ConfigError):
+        load_config(path)
+
+
 @pytest.mark.parametrize("base_url,error", [
     ("http://api.openai.com/v1", "http://.*only allowed for localhost"),
     ("ftp://files.example.com/v1", "must use https:// or http://"),

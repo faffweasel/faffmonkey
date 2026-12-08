@@ -403,7 +403,7 @@ TOOL_SCHEMAS: list[dict] = [
         "type": "function",
         "function": {
             "name": "file_search",
-            "description": "Search workspace files recursively for a literal, case-insensitive substring. Returns path:line: text for each match. For regular expressions, use shell_exec with grep -E.",
+            "description": "Search workspace files recursively for a literal, case-insensitive substring. Returns path:line: text for each match.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -847,6 +847,7 @@ class ToolRegistry:
         self._memory_limits = memory_limits or {}
         self._resolve_provider = resolve_provider
         self._config = config
+        self._shell_commands = list(config.shell_commands) if config is not None else []
         self._permissions = dict(permissions)
         self._shell_preapproved = list(shell_preapproved)
         self._shell_preapproved_text = ", ".join(f"`{pattern}`" for pattern in self._shell_preapproved)
@@ -940,6 +941,21 @@ class ToolRegistry:
                 return ToolResult(
                     id=call.id, content="command blocked by security policy", is_error=True,
                 )
+            if self._shell_commands and any(
+                words[0] not in self._shell_commands
+                for part in re.split(r";|&&|\|\||\||(?<![<>])&(?!>)|\n", command)
+                if (words := part.split())
+            ):
+                return ToolResult(
+                    id=call.id,
+                    content=(
+                        "shell_exec here runs only commands starting with: "
+                        f"{', '.join(self._shell_commands)}. "
+                        "Use your file, web and skill tools for anything else. "
+                        "This command was not run."
+                    ),
+                    is_error=True,
+                )
 
         perm = self._permissions.get(call.name, "never")
         if perm == "never":
@@ -1019,6 +1035,8 @@ class ToolRegistry:
                         f"only single commands matching {self._shell_preapproved_text}; "
                         "no ; & | ` $( > < or newlines"
                     )
+        if "shell_exec" in tools and self._shell_commands:
+            tools["shell_exec"] += f"; commands starting with: {', '.join(self._shell_commands)}"
         return tools
 
     def schemas(self) -> list[dict]:

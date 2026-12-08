@@ -27,6 +27,7 @@ import pytest
 
 from faffmonkey.config import Config, MemoryConfig, MemoryFileLimit, ModelConfig, load_config
 from faffmonkey.runtime.blocklist import check_blocklist
+from faffmonkey.runtime.bootstrap import load_bootstrap
 from faffmonkey.runtime.lint import lint_file
 from faffmonkey.runtime.loop import (
     AgentLoop,
@@ -556,6 +557,166 @@ class TestPreApproval:
             ("WARNING", f"blocklisted command: {command}"),
         ]
         handler.assert_not_called()
+
+
+def _load_shell_commands_config(workspace: Path, tools: dict[str, object]) -> Config:
+    state = workspace.parent / "state"
+    state.mkdir(exist_ok=True)
+    path = state / "config.json"
+    path.write_text(json.dumps({
+        "models": {"main": {
+            "provider": "test", "model": "test", "base_url": "http://localhost/v1",
+        }},
+        "tools": tools,
+    }))
+    return load_config(path)
+
+
+class TestShellCommands:
+    @pytest.mark.parametrize("permission,can_prompt,preapproved", [
+        pytest.param("ask", True, [], id="interactive-ask"),
+        pytest.param("ask", False, ["touch *"], id="unattended-preapproved"),
+        pytest.param("always", False, [], id="always"),
+    ])
+    def test_unlisted_command_never_runs_or_requests_approval(
+        self, ws: Path, permission: str, can_prompt: bool, preapproved: list[str],
+    ) -> None:
+        """The command list takes precedence over permission and preapproval without side effects."""
+        config = _load_shell_commands_config(ws, {
+            "shell_exec": permission, "shell_commands": ["faff", "git"],
+            "shell_preapproved": preapproved,
+        })
+        registry = _registry(
+            ws, config.tool_permissions, config=config,
+            shell_preapproved=config.shell_preapproved, can_request_approval=can_prompt,
+        )
+        result = registry.dispatch(ToolCall("refused", "shell_exec", {"command": "touch marker.txt"}))
+        assert not (ws / "marker.txt").exists()
+        assert result.is_error
+        assert "faff" in result.content and "git" in result.content
+        assert "not run" in result.content
+
+    @pytest.mark.parametrize("command", [
+        "cat notes.md",
+        'skill_invoke github-deps status 2>&1 || echo "none"',
+        "faff skill list && cat x",
+        "faffish status",
+    ])
+    def test_unlisted_words_are_refused_before_approval(self, ws: Path, command: str) -> None:
+        """Every command word must match a listed name, including tool names and trailing parts."""
+        config = _load_shell_commands_config(ws, {"shell_exec": "ask", "shell_commands": ["faff"]})
+        registry = _registry(ws, config.tool_permissions, config=config, can_request_approval=True)
+        result = registry.dispatch(ToolCall("refused", "shell_exec", {"command": command}))
+        assert result.is_error
+        assert "faff" in result.content
+        assert "not run" in result.content
+
+    @pytest.mark.parametrize("separator", [";", "&&", "||", "|", "&", "\n"], ids=[
+        "semicolon", "and", "or", "pipe", "background", "newline",
+    ])
+    def test_each_shell_part_is_checked_before_anything_runs(self, ws: Path, separator: str) -> None:
+        """An unlisted later part refuses the entire command before requesting approval."""
+        config = _load_shell_commands_config(ws, {"shell_exec": "ask", "shell_commands": ["printf"]})
+        registry = _registry(ws, config.tool_permissions, config=config, can_request_approval=True)
+        result = registry.dispatch(ToolCall("parts", "shell_exec", {
+            "command": f"printf started > started.txt {separator} touch marker.txt",
+        }))
+        assert not (ws / "started.txt").exists()
+        assert not (ws / "marker.txt").exists()
+        assert result.is_error
+        assert "printf" in result.content
+        assert "not run" in result.content
+
+    @pytest.mark.parametrize("command", [
+        pytest.param("faff skill list 2>&1", id="descriptor-redirect"),
+        pytest.param("faff skill list &>output.txt", id="combined-redirect"),
+        pytest.param(
+            "faff one; faff two && faff three || faff four | faff five & faff six\nfaff seven",
+            id="listed-parts",
+        ),
+    ])
+    def test_listed_commands_still_require_approval(self, ws: Path, command: str) -> None:
+        """Redirect ampersands add no command words to inspect."""
+        config = _load_shell_commands_config(ws, {"shell_exec": "ask", "shell_commands": ["faff"]})
+        registry = _registry(ws, config.tool_permissions, config=config, can_request_approval=True)
+        call = ToolCall("approve", "shell_exec", {"command": command})
+        with pytest.raises(ApprovalRequired) as request:
+            registry.dispatch(call)
+        assert request.value.call == call
+        assert not (ws / "output.txt").exists()
+
+    def test_listed_commands_run_with_always_permission(self, ws: Path) -> None:
+        """An always permission executes every listed part without approval."""
+        config = _load_shell_commands_config(ws, {"shell_exec": "always", "shell_commands": ["faff", "printf"]})
+        registry = _registry(ws, config.tool_permissions, config=config)
+        result = registry.dispatch(ToolCall("run", "shell_exec", {"command": "printf first; printf second"}))
+        assert not result.is_error
+        assert "firstsecond" in result.content
+
+    def test_unattended_listed_commands_still_need_preapproval(self, ws: Path) -> None:
+        """Being listed does not grant unattended execution without a matching preapproval."""
+        config = _load_shell_commands_config(ws, {
+            "shell_exec": "ask", "shell_commands": ["printf", "touch"],
+            "shell_preapproved": ["printf preapproved"],
+        })
+        registry = _registry(
+            ws, config.tool_permissions, config=config, shell_preapproved=config.shell_preapproved,
+        )
+        allowed = registry.dispatch(ToolCall("allowed", "shell_exec", {"command": "printf preapproved"}))
+        assert not allowed.is_error
+        assert "preapproved" in allowed.content
+        refused = registry.dispatch(ToolCall("refused", "shell_exec", {"command": "touch marker.txt"}))
+        assert refused.is_error
+        assert not (ws / "marker.txt").exists()
+
+    @pytest.mark.parametrize("commands", [["faff"], ["rm"]], ids=["unlisted", "listed"])
+    def test_blocklist_precedes_command_list(self, ws: Path, commands: list[str]) -> None:
+        """Security policy supplies the refusal whether or not the command name is listed."""
+        config = _load_shell_commands_config(ws, {"shell_exec": "ask", "shell_commands": commands})
+        registry = _registry(ws, config.tool_permissions, config=config, can_request_approval=True)
+        result = registry.dispatch(ToolCall("blocked", "shell_exec", {"command": "rm -rf /"}))
+        assert result.is_error
+        assert result.content == "command blocked by security policy"
+
+    @pytest.mark.parametrize("permission,can_prompt,preapproved", [
+        pytest.param("ask", True, [], id="interactive-ask"),
+        pytest.param("ask", False, ["faff *"], id="unattended-preapproved"),
+        pytest.param("always", False, [], id="always"),
+    ])
+    def test_offered_command_names_reach_system_prompt(
+        self, ws: Path, permission: str, can_prompt: bool, preapproved: list[str],
+    ) -> None:
+        """The tool summary carries every listed name through bootstrap in each usable permission mode."""
+        config = _load_shell_commands_config(ws, {
+            "shell_exec": permission, "shell_commands": ["faff", "git"],
+            "shell_preapproved": preapproved,
+        })
+        registry = _registry(
+            ws, config.tool_permissions, config=config,
+            shell_preapproved=config.shell_preapproved, can_request_approval=can_prompt,
+        )
+        offered = registry.offered()
+        shell = offered["shell_exec"]
+        assert "faff" in shell and "git" in shell
+        prompt = load_bootstrap(ws, config, tools=offered)
+        assert f"  - shell_exec: {shell}" in prompt.text
+
+    def test_empty_list_preserves_existing_permission_rules(self, ws: Path) -> None:
+        """An empty command list permits arbitrary names without changing approval requirements."""
+        absent_config = _load_shell_commands_config(ws, {"shell_exec": "always"})
+        unrestricted = _registry(ws, absent_config.tool_permissions, config=absent_config)
+        absent = unrestricted.dispatch(ToolCall("absent", "shell_exec", {"command": "touch absent.txt"}))
+        assert not absent.is_error
+        assert (ws / "absent.txt").is_file()
+        config = _load_shell_commands_config(ws, {"shell_exec": "always", "shell_commands": []})
+        registry = _registry(ws, config.tool_permissions, config=config)
+        result = registry.dispatch(ToolCall("run", "shell_exec", {"command": "touch marker.txt"}))
+        assert not result.is_error
+        assert (ws / "marker.txt").is_file()
+        interactive = _registry(ws, {"shell_exec": "ask"}, config=config, can_request_approval=True)
+        with pytest.raises(ApprovalRequired):
+            interactive.dispatch(ToolCall("approve", "shell_exec", {"command": "touch other.txt"}))
+        assert not (ws / "other.txt").exists()
 
 
 class TestCanonicalBinding:

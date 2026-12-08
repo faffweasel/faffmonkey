@@ -1,6 +1,7 @@
 import json
 import os
 import stat
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -56,6 +57,13 @@ def _run_init_noninteractive(base_path):
 
 
 class TestInit:
+    def test_fresh_config_limits_shell_commands_to_faff(self, project_dir: Path) -> None:
+        """Fresh agents allow faff through the shell and retain approval for its execution."""
+        _run_init_noninteractive(project_dir)
+        config = json.loads((project_dir / "state/config.json").read_text())
+        assert config["tools"]["shell_commands"] == ["faff"]
+        assert config["tools"]["shell_exec"] == "ask"
+
     def test_closing_output_points_to_personality_files(self, project_dir, capsys):
         """Init directs the operator to finish the personality using operator-only guidance."""
         project_dir.mkdir()

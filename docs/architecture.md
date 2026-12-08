@@ -934,6 +934,13 @@ runs without approval everywhere, unless it contains `;`, `&`, `|`, a
 backtick, `$(`, `>`, `<` or a newline once every character other than
 printable ASCII, tab and newline is removed. The hardline blocklist is checked first, with no override.
 
+When `tools.shell_commands` is not empty, shell_exec runs a command only
+if the first word of each part is on it. Parts are split on `;`, `&&`,
+`||`, `|`, `&` (not a redirect's) and newlines, inside quotes too.
+Otherwise the model gets a refusal naming the list. This happens after
+the blocklist and before any permission or approval step. Command
+substitution and `bash -c` are not inspected.
+
 The permissions in `tools` do not govern rollover: its file tools always
 run, limited by the runtime to the paths in [Rollover](#rollover).
 

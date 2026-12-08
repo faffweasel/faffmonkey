@@ -203,7 +203,7 @@ Missing keys take their defaults.
              "file_search": "always", "file_copy": "always", "file_move": "always", "file_delete": "always",
              "archive_extract": "always",
              "web_search": "always", "web_fetch": "always", "shell_exec": "ask",
-             "skill_invoke": "always", "shell_preapproved": [] },
+             "skill_invoke": "always", "shell_preapproved": [], "shell_commands": ["faff"] },
   "search": { "provider": "brave", "api_key_env": "BRAVE_API_KEY" },
   "voice": { ... }
 }
@@ -433,6 +433,14 @@ containing `;`, `&`, `|`, a backtick, `$(`, `>`, `<` or a newline never
 matches. The blocklist applies first and cannot be overridden. The full
 list of what the agent can reach is the
 [Security model](architecture.md#security-model).
+
+`shell_commands` lists the commands `shell_exec` may run, by first word;
+`faff init` writes `["faff"]`. A command is split on `;`, `&&`, `||`,
+`|`, `&` and newlines, inside quotes too, and refused unless every part
+starts with a listed word. The refusal goes to the agent; you are not
+asked. It applies at `ask` and `always` and in cron jobs. Listed
+commands still need approval or a `shell_preapproved` match. Empty or
+absent, any command may run.
 
 ### search
 

@@ -61,7 +61,7 @@ DEFAULT_CONFIG = {
     "fallback_models": [],
     "channels": {},
     "compaction": asdict(CompactionConfig()),
-    "tools": dict(DEFAULT_TOOL_PERMISSIONS),
+    "tools": {**DEFAULT_TOOL_PERMISSIONS, "shell_commands": ["faff"]},
 }
 
 # Every five minutes because a quiet tick costs nothing (no model call)
