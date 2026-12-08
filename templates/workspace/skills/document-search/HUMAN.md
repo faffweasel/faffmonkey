@@ -23,7 +23,8 @@ Supported formats: `.md`, `.txt`, `.csv`, `.xlsx`, `.pdf`.
 - `read <path> [--from "<place>"]` updates the index, then reads stored text in
   document order for every supported format, including PDFs and spreadsheets.
   It prints whole passages, any notices for the file, and a `Next: read ...`
-  command or `End of <path>.`. Use a search result's location with `--from`,
+  command, `End of <path>.`, or for a file that gave no text
+  `No text read from <path>.`. Use a search result's location with `--from`,
   such as `page 4` or `Budget rows 1-50`.
 
 ## Limits

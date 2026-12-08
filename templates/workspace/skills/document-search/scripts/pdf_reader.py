@@ -35,6 +35,8 @@ _WORD = re.compile(rb"[^\x00\t\n\f\r ()<>\[\]{}/%]+")
 _NUMBER = re.compile(rb"[+-]?(?:\d+\.?\d*|\.\d+)\Z")
 _REFERENCE = re.compile(rb"(\d+)[\x00\t\n\f\r ]+R\b")
 _OBJECT = re.compile(rb"\b(?:(\d+)\s+(\d+)\s+obj\b|trailer\b)")
+_OBJECT_TOKEN = re.compile(rb"%[^\r\n]*|" + _WORD.pattern + rb"|[()<>\[\]{}/]")
+_INTEGER_OBJECT = re.compile(rb"(\d+) \d+ obj ([+-]?\d+) endobj")
 _STREAM_END = re.compile(rb"\r?\nendstream\b|\rendstream\b")
 _ESCAPES = {ord(k): ord(v) for k, v in zip("nrtbf", "\n\r\t\b\f")}
 _LIGATURES = str.maketrans({
@@ -590,6 +592,20 @@ class _Reader:
         return font
 
     def _scan(self, data: bytes) -> None:
+        # Index forward lengths once, including when many references are missing.
+        integer_objects: dict[int, int] = {}
+        tokens: list[bytes] = []
+        for token in _OBJECT_TOKEN.finditer(data):
+            self.budget.check()
+            if token[0].startswith(b"%"):
+                continue
+            tokens.append(token[0])
+            if len(tokens) > 5:
+                del tokens[0]
+            if tokens[-1] == b"endobj":
+                match = _INTEGER_OBJECT.fullmatch(b" ".join(tokens))
+                if match is not None:
+                    integer_objects[int(match[1])] = int(match[2])
         position = 0
         while match := _OBJECT.search(data, position):
             self.budget.check()
@@ -608,7 +624,10 @@ class _Reader:
                     if eol is None:
                         raise ValueError("invalid PDF stream start")
                     start = eol.end()
-                    length = self.resolve(value.get("Length"))
+                    declared_length = value.get("Length")
+                    length = self.resolve(declared_length)
+                    if length is None and isinstance(declared_length, _Reference):
+                        length = integer_objects.get(declared_length.number)
                     end = start + length if isinstance(length, int) and length >= 0 else -1
                     boundary = _SKIP.match(data, end).end() if start <= end <= len(data) else -1
                     if boundary < 0 or not data.startswith(b"endstream", boundary):

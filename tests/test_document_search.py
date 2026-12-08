@@ -385,6 +385,51 @@ class TestPdfPageCounts:
 
 
 class TestRead:
+    def test_pdf_comment_run_after_object_header_does_not_hang(self, workspace: Path) -> None:
+        """A long comment after an object header reports malformed input without hanging."""
+        (workspace / "documents/percent.pdf").write_bytes(b"%PDF-1.7\n1 0 obj " + b"%" * 64)
+
+        result = _run_script(workspace, "read", ["documents/percent.pdf"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == (
+            "documents/percent.pdf: ValueError: unexpected end of PDF\n"
+            "No text read from documents/percent.pdf.\n"
+        )
+        assert result.stderr == ""
+
+    def test_pdf_later_stream_length_without_endstream_line_break(self, workspace: Path) -> None:
+        """A later length object bounds stream data even without a newline before endstream."""
+        stream = b"BT /F1 12 Tf (the kraken awakens in the harbour) Tj ET"
+        _write_pdf_objects(workspace / "documents/later-length.pdf", [
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] "
+                b"/Resources << " + _PDF_FONT + b" >> >>"),
+            (3, b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"),
+            (4, b"<< /Length 5 0 R >>\nstream\n" + stream + b"endstream"),
+            (5, str(len(stream)).encode()),
+        ])
+
+        result = _run_script(workspace, "read", ["documents/later-length.pdf"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == (
+            "[page 1]\nthe kraken awakens in the harbour\nEnd of documents/later-length.pdf.\n"
+        )
+        assert result.stderr == ""
+
+    def test_file_without_text_prints_notice_and_no_text_footer(self, workspace: Path) -> None:
+        """A file yielding no text reports its notice without claiming a completed read."""
+        _write_pdf_objects(workspace / "documents/no-pages.pdf", [
+            (1, _pdf_stream(b"BT (unattached) Tj ET")),
+        ])
+
+        result = _run_script(workspace, "read", ["documents/no-pages.pdf"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == (
+            "documents/no-pages.pdf: ValueError: no pages found\n"
+            "No text read from documents/no-pages.pdf.\n"
+        )
+        assert result.stderr == ""
+
     def test_long_paragraph_after_short_text_keeps_document_order(self, workspace: Path) -> None:
         """Chunking preserves document order, whole keywords and the per-chunk limit."""
         paragraph = "a " * 748 + "narwhal end"

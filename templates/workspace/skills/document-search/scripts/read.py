@@ -55,6 +55,10 @@ def main() -> int:
     if without_text:
         notices.append(f"{args.path}: {without_text} of {total} pages gave no text")
 
+    if not passages:
+        print("\n".join([*notices, f"No text read from {args.path}."]))
+        return 0
+
     start = 0
     if args.place is not None:
         start = next((
