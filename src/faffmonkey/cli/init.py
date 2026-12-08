@@ -112,9 +112,6 @@ _AGENT_ROLE_PLACEHOLDER = (
     '<!-- e.g. "research aide", "chief of staff", "coach", "companion" -->'
 )
 _USER_NAME_PLACEHOLDER = "<!-- Your name -->"
-_MEMORY_SEED_PLACEHOLDER = (
-    "<!-- Persistent facts: timezone, critical preferences, recurring context -->"
-)
 
 
 def _prompt_line(prompt: str, default: str = "") -> str:
@@ -420,7 +417,7 @@ def run_init(base_path: Path) -> None:
     if not identity_path.exists():
         agent_name = _prompt_line("Agent's name")
         role = _prompt_line("Agent's role", "personal assistant")
-    if not memory_path.exists():
+    if not user_path.exists():
         seed = _prompt_line("One thing the agent should remember about you")
     if not location_path.exists():
         city = _prompt_line("Your city")
@@ -436,14 +433,15 @@ def run_init(base_path: Path) -> None:
         }), root=base_path)
     user_src = template_workspace / "USER.md"
     if not user_path.exists():
-        _write_if_missing(user_path, _render_template(user_src, {
+        user_text = _render_template(user_src, {
             _USER_NAME_PLACEHOLDER: user_name,
-        }), root=base_path)
+        })
+        if seed:
+            user_text += f"\n{seed}\n"
+        _write_if_missing(user_path, user_text, root=base_path)
     memory_src = template_workspace / "MEMORY.md"
     if not memory_path.exists():
-        _write_if_missing(memory_path, _render_template(memory_src, {
-            _MEMORY_SEED_PLACEHOLDER: f"- {seed}" if seed else "",
-        }), root=base_path)
+        _write_if_missing(memory_path, memory_src.read_text(), root=base_path)
 
     from faffmonkey.cli.update import _sync_templates
     try:

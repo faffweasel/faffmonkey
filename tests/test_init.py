@@ -448,17 +448,16 @@ class TestInitIdentity:
         ]
 
         user = (project_dir / "workspace" / "USER.md").read_text()
-        assert [line.strip() for line in strip_html_comments(user).splitlines() if line.strip()] == [
-            "# USER.md", "Name: Alex",
-        ]
         config = json.loads((project_dir / "state" / "config.json").read_text())
         assert config["timezone"] == "Pacific/Auckland"
         assert "Pacific/Auckland" not in user
 
+        assert [line.strip() for line in strip_html_comments(user).splitlines() if line.strip()] == [
+            "# USER.md", "Name: Alex", "Based in Lisbon",
+        ]
+
         memory = (project_dir / "workspace" / "MEMORY.md").read_text()
-        assert "- Based in Lisbon" in memory
-        assert "<!-- Persistent facts" not in memory
-        assert "## Active projects" in memory
+        assert memory == (_find_project_root() / "templates/workspace/MEMORY.md").read_text()
 
     def test_empty_answers_keep_placeholders(self, project_dir):
         project_dir.mkdir()
@@ -469,11 +468,7 @@ class TestInitIdentity:
         assert "Role: personal assistant" in identity
 
         user = (project_dir / "workspace" / "USER.md").read_text()
-        assert "Name: <!-- Your name -->" in user
-
-        memory = (project_dir / "workspace" / "MEMORY.md").read_text()
-        assert "## Key facts" in memory
-        assert "<!-- Persistent facts" in memory
+        assert user == (_find_project_root() / "templates/workspace/USER.md").read_text()
 
     def test_rerun_skips_identity_prompts(self, project_dir):
         project_dir.mkdir()
@@ -484,14 +479,15 @@ class TestInitIdentity:
         skill.write_text("customised")
         identity = project_dir / "workspace/IDENTITY.md"
         before = identity.read_bytes()
-        with patch("builtins.input", side_effect=["y"]) as mock_input:
+        (project_dir / "workspace/MEMORY.md").unlink()
+        with patch("builtins.input", return_value="") as mock_input:
             run_init(project_dir)
 
-        assert mock_input.call_count == 1
         assert identity.read_bytes() == before
         assert skill.read_text() == "customised"
         memory = (project_dir / "workspace" / "MEMORY.md").read_text()
-        assert memory.count("Based in Lisbon") == 1
+        assert memory == (_find_project_root() / "templates/workspace/MEMORY.md").read_text()
+        assert mock_input.call_count == 1
 
 
 class TestInitLocation:
