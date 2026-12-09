@@ -195,14 +195,14 @@ without a restart.
 | `on_failure` | no | `alert_after` and `remind_every_hours` for this job ([on_failure](configuration.md#on_failure)); a key left out takes the agent default |
 | `catch_up_minutes` | no | Integer 1–1440, never a boolean or string; scheduled non-heartbeat jobs only. Omitted or `null` means no window. |
 | `require_reply` | no | Boolean, default `false`; `null` is the same as omitted. Scheduled non-heartbeat jobs only. With `true`, `NO_REPLY` is a failed run with no output. |
-| `context` | no | `"heartbeat"` for the heartbeat job |
+| `context` | no | `"heartbeat"` for the heartbeat job; `"morning"` for the morning job, which is skipped when there is nothing to report |
 
 `faff init` creates two jobs, the day's skeleton:
 
 | Job | When | What |
 |---|---|---|
 | `heartbeat` | every 5 min, in the hours you give `faff init` | Wakes the agent only when there are triggers (below) |
-| `morning` | 07:05 | Runs morning-routine: carry-over and the skills you ask for, saved in `skills-data/morning-routine/config.json`; asks what to include on the first run without config; skipped, with nothing sent, when no skills are chosen and no carry-over item is pending except simmering ones |
+| `morning` | five past the first of those hours (09:05 by default) | Runs morning-routine: carry-over and the skills you ask for, saved in `skills-data/morning-routine/config.json`; asks what to include on the first run without config; skipped, with nothing sent, when no skills are chosen and no carry-over item is pending except simmering ones |
 
 Heartbeat and morning announce to `last`.
 Edit or remove these jobs like any other job. `faff init` writes them

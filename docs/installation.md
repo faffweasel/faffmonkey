@@ -62,7 +62,7 @@ docker compose run --rm faffmonkey faff setup provider
 ```
 
 `faff init` asks for your timezone (in the container detection fails,
-so type a city or zone name), the heartbeat's active hours, names,
+so type a city or zone name), the active hours (the heartbeat's hours; the morning message comes at five past the first), names,
 role, one thing to remember and your city; Enter skips a question.
 
 Re-running init offers the configured timezone as the default, and

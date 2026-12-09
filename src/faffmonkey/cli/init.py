@@ -85,7 +85,7 @@ HEARTBEAT_JOB = {
 
 MORNING_JOB = {
     "id": "morning",
-    "schedule": "5 7 * * *",
+    "schedule": "5 9 * * *",
     "catch_up_minutes": 120,
     "require_reply": True,
     "prompt": "Invoke the morning-routine skill and follow its procedure.",
@@ -516,6 +516,7 @@ def run_init(base_path: Path) -> None:
                 hours += f",0-{end - 1}"
         jobs = [dict(job) for job in DEFAULT_JOBS]
         jobs[0]["schedule"] = f"*/5 {hours} * * *"
+        jobs[1]["schedule"] = f"5 {start} * * *"
         if _write_if_missing(jobs_path, json.dumps(jobs, indent=2) + "\n", root=base_path):
             print(f"  heartbeat active hours: {start:02d}:00-{end:02d}:00")
     _write_if_missing(base_path / "requirements.extra.txt", "")

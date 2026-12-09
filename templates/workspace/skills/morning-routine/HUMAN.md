@@ -23,18 +23,19 @@ read data files. Example `workspace/config/jobs.json` entry:
 ```json
 {
   "id": "morning",
-  "schedule": "5 7 * * *",
+  "schedule": "5 9 * * *",
   "catch_up_minutes": 120,
   "require_reply": true,
   "prompt": "Invoke the morning-routine skill and follow its procedure.",
+  "context": "morning",
   "session": "agent",
   "model": "cheap",
   "deliver": {"mode": "announce", "channel": "last"}
 }
 ```
 
-`faff init` uses this two-hour window: failed runs retry on backoff until
-09:05, holding failure alerts until the window closes. `catch_up_minutes`
+`faff init` uses this two-hour window: failed runs retry on backoff for
+two hours after the scheduled time, holding failure alerts until the window closes. `catch_up_minutes`
 accepts integers 1–1440; omit it or use `null` to disable the window.
 
 If you delete this skill, remove the `morning` job from
