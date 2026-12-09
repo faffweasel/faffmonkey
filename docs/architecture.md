@@ -388,7 +388,11 @@ file that MEMORY.md does not list. A write matching an injection pattern is stor
 the match redacted and a `[WARNING: rollover write flagged: <reason>]`
 line. The model ends with `ROLLOVER_DONE`, within 25 model calls per
 chunk. Each finished chunk is saved at once, so a retry starts after the
-last finished chunk.
+last finished chunk. A chunk that does not settle (no `ROLLOVER_DONE`
+after one correction, all 25 model calls used, or the checks below still
+failing after their retry) logs a WARNING with the chunk's date, the
+reason, the number of model replies and the first 200 characters of the
+last reply, redacted.
 
 **Person and project files** have a title, `## Current` for what is true
 now, then `## History` for older text and dated changes. The first time

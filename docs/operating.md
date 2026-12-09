@@ -434,7 +434,9 @@ has the detail.
 
 The `morning` job reads carry-over and memory for the greeting. If an
 expected daily log is missing, check the container logs for daily-note
-failures and `faff cron history rollover`.
+failures and `faff cron history rollover`. A rollover chunk that does not
+settle logs a WARNING in the container logs saying why, with the start of
+the model's last reply.
 
 A memory flag from rollover, delivered through a heartbeat wake, names
 the file and what rollover did. It means a damaged file layout, lost

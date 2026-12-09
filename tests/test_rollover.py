@@ -1,5 +1,6 @@
 import io
 import json
+import logging
 import os
 import re
 import shutil
@@ -869,7 +870,7 @@ def test_history_retry_repairs_without_restore(
     "## Current\nActive.\nOld fact.\n",
     "## History\nOld fact.\n## Current\nActive.\n",
 ])
-def test_layout_loss_retries_then_restores(chunk, tmp_path, rollover_config, original, opening, replacement):
+def test_layout_loss_retries_then_restores(chunk, tmp_path, rollover_config, original, opening, replacement, caplog):
     """Both newly converted and existing layouts must keep Current before History."""
     _seed_log(tmp_path, chunk.date)
     path = "memory/people/Ana.md"
@@ -881,11 +882,18 @@ def test_layout_loss_retries_then_restores(chunk, tmp_path, rollover_config, ori
         faux_response(text="ROLLOVER_DONE"), faux_response(text="ROLLOVER_DONE"),
     ])
     backup = tmp_path / "backup"
-    assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, backup, tmp_path / "state") is None
+    with caplog.at_level(logging.WARNING, logger="faffmonkey.runtime.rollover"):
+        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, backup, tmp_path / "state") is None
     provider.assert_exhausted()
     assert "layout" in provider.calls[-1].messages[-1].content
     assert target.read_bytes() == (backup / path).read_bytes() == original.encode()
     assert path in _flag(tmp_path, "layout") and "restored" in _flag(tmp_path, "layout")
+    warnings = [record for record in caplog.records
+                if record.name == "faffmonkey.runtime.rollover" and record.levelno == logging.WARNING]
+    assert warnings, "expected a rollover WARNING explaining why the chunk did not settle"
+    assert len(warnings) == 1
+    warning = warnings[0].getMessage().lower()
+    assert "check" in warning and "repair" in warning
 
 
 def test_history_must_remain_in_its_section(chunk, tmp_path, rollover_config, checked_memory):
@@ -1347,6 +1355,42 @@ def test_rollover_failed_night_defers_cleanup_reporting_and_retention_until_retr
     assert store.message_count(retired.id, include_compacted=True) == 0
     assert not (state / "backups/memory-20260901T040000Z").exists()
     assert store.get_or_create_main_session(MAIN_SESSION_KEY).id != live.id
+
+
+@pytest.mark.parametrize("responses,reason_words,excluded", [
+    pytest.param([
+        faux_response(text="Unfinished."),
+        faux_response(text="Still unfinished. " + "y" * 161 + " Key: sk-synthetic01234567890123456789. More context."),
+    ], ("unfinished", "correction"), "sk-synthetic", id="unfinished-key-across-cut"),
+    pytest.param([
+        faux_response(text=f"Reading memory, reply {index + 1}.", tool_calls=[{
+            "name": "read_file", "arguments": {"path": "MEMORY.md"},
+        }]) for index in range(24)
+    ] + [faux_response(text="Last read: " + "x" * 200 + "DO_NOT_LOG_REPLY_TAIL", tool_calls=[{
+        "name": "read_file", "arguments": {"path": "MEMORY.md"},
+    }])], ("round", "limit"), "Last read: " + "x" * 190, id="round-limit"),
+])
+def test_unsettled_chunk_warns_with_reason_and_redacted_reply(
+    chunk, tmp_path, rollover_config, caplog, responses, reason_words, excluded,
+):
+    """Unfinished chunks report their cause, reply count and bounded, redacted last reply."""
+    _seed_log(tmp_path, chunk.date)
+    (tmp_path / "MEMORY.md").write_text("Memory index.\n")
+    provider = FauxProvider(responses)
+    with caplog.at_level(logging.WARNING, logger="faffmonkey.runtime.rollover"):
+        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") is None
+    provider.assert_exhausted()
+    warnings = [record for record in caplog.records
+                if record.name == "faffmonkey.runtime.rollover" and record.levelno == logging.WARNING]
+    assert warnings, "expected a rollover WARNING explaining why the chunk did not settle"
+    assert len(warnings) == 1
+    warning = warnings[0].getMessage()
+    assert chunk.date in warning
+    assert all(word in warning.lower() for word in reason_words)
+    assert re.search(rf"\b(?:{len(responses)} (?:model )?replies|replies[=: ]+{len(responses)})\b", warning)
+    assert excluded not in warning
+    excerpt = responses[-1].text.replace("sk-synthetic01234567890123456789", "[REDACTED]")[:200]
+    assert excerpt in warning
 
 
 @pytest.mark.parametrize("ending,check_error,error,reason,expected_calls", [

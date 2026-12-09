@@ -669,7 +669,7 @@ def settle_chunk(
     corrected = False
     retried_checks = False
     try:
-        for _ in range(MAX_ROLLOVER_ROUNDS):
+        for replies in range(1, MAX_ROLLOVER_ROUNDS + 1):
             try:
                 response = retry_with_fallback(
                     lambda: complete(model),
@@ -721,6 +721,10 @@ def settle_chunk(
                         _flag_memory_failure(
                             workspace, failure, "chunk failed; all file changes restored to before this chunk",
                         )
+                    logger.warning(
+                        f"rollover chunk {chunk.date}: memory checks still failing after repair; "
+                        f"{replies} model replies; last reply: {redact(response.text)[:200]!r}"
+                    )
                     return None
                 log = workspace / log_path
                 if log.exists() and (size := log.stat().st_size) > config.memory.daily_log_kb * 1024:
@@ -732,9 +736,17 @@ def settle_chunk(
                     working_dir.rename(state_dir / "rollover/settled")
                 return changed
             if corrected:
+                logger.warning(
+                    f"rollover chunk {chunk.date}: unfinished, no ROLLOVER_DONE after correction; "
+                    f"{replies} model replies; last reply: {redact(response.text)[:200]!r}"
+                )
                 return None
             messages.append(Message(role="user", content=_CORRECTION))
             corrected = True
+        logger.warning(
+            f"rollover chunk {chunk.date}: round limit reached; "
+            f"{MAX_ROLLOVER_ROUNDS} model replies; last reply: {redact(response.text)[:200]!r}"
+        )
         return None
     finally:
         _recover_chunk(workspace, state_dir)
