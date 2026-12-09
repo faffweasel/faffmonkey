@@ -3480,6 +3480,112 @@ class TestJobHealth:
     def _tray(self, scheduler):
         return scheduler.workspace / "triggers"
 
+    @pytest.mark.parametrize("config_files, queue, context, status, call_count", [
+        pytest.param(
+            ('{"skills": []}',), [], "morning", "skipped", 0, id="empty-queue",
+        ),
+        pytest.param(
+            ('{"skills": []}',), [{"status": "done", "priority": "normal"}],
+            "morning", "skipped", 0, id="completed-carry-over",
+        ),
+        pytest.param(
+            ('{"skills": []}',), [{
+                "status": "pending", "priority": "simmering",
+                "timestamp": (datetime.now(timezone.utc) - timedelta(days=2)).isoformat(),
+            }], "morning", "skipped", 0, id="simmering-under-three-days",
+        ),
+        pytest.param(
+            ('{"skills": []}',), [{
+                "status": "pending", "priority": "simmering",
+                "timestamp": (datetime.now(timezone.utc) - timedelta(days=4)).isoformat(),
+            }], "morning", "success", 1, id="simmering-over-three-days",
+        ),
+        pytest.param(
+            ('{"skills": []}',), [{"status": "pending", "priority": "normal"}],
+            "morning", "success", 1, id="pending-carry-over",
+        ),
+        pytest.param((), [], "morning", "success", 1, id="missing-config"),
+        pytest.param(("{",), [], "morning", "success", 1, id="invalid-json"),
+        pytest.param(("[]",), [], "morning", "success", 1, id="non-object-config"),
+        pytest.param(("{}",), [], "morning", "success", 1, id="missing-skills-list"),
+        pytest.param(
+            ('{"skills": ["weather"]}',), [], "morning", "success", 1, id="chosen-skill",
+        ),
+        pytest.param(
+            ('{"skills": []}',), [], None, "success", 1, id="no-morning-context",
+        ),
+    ])
+    def test_morning_run_skips_only_when_nothing_is_chosen_or_pending(
+        self, tmp_path: Path, preflight: MagicMock, config_files: tuple[str, ...],
+        queue: list[dict[str, str]], context: str | None, status: str, call_count: int,
+    ) -> None:
+        """Only an explicitly empty morning skips preflight, the model and delivery."""
+        scheduler = self._make(tmp_path, [self._job(
+            "morning", context=context, session="agent", require_reply=True,
+            deliver={"mode": "announce", "channel": "telegram"},
+        )])
+        scheduler.state_dir.mkdir()
+        provider = scheduler.resolve_provider(scheduler.config.models["main"])
+        channel = FakeChannel()
+        scheduler.channels["telegram"] = channel
+        data = scheduler.workspace / "skills-data"
+        (data / "morning-routine").mkdir(parents=True)
+        for content in config_files:
+            (data / "morning-routine/config.json").write_text(content)
+        (data / "carry-over").mkdir()
+        (data / "carry-over/queue.json").write_text(json.dumps(queue))
+        job, = load_jobs(scheduler.workspace)
+
+        result = scheduler.run_job(job)
+
+        assert result.status == status
+        assert result.error == {"skipped": "nothing to report", "success": None}[status]
+        assert preflight.call_count == call_count
+        assert len(provider.calls) == call_count
+        assert channel.sent_text == ["done"] * call_count
+        logged, = recent_cron_runs(scheduler.state_dir)
+        assert (logged.job_id, logged.status, logged.error) == (job.id, status, result.error)
+
+    def test_morning_skip_settles_catch_up_without_failure_alert(
+        self, tmp_path: Path, preflight: MagicMock,
+    ) -> None:
+        """An empty morning stays settled through its catch-up window without an alert."""
+        scheduler = self._make(tmp_path, [self._job(
+            "morning", context="morning", session="agent", catch_up_minutes=120,
+            require_reply=True, on_failure={"alert_after": 1},
+            deliver={"mode": "announce", "channel": "telegram"},
+        )])
+        provider = scheduler.resolve_provider(scheduler.config.models["main"])
+        channel = FakeChannel()
+        scheduler.channels["telegram"] = channel
+        data = scheduler.workspace / "skills-data"
+        (data / "morning-routine").mkdir(parents=True)
+        (data / "morning-routine/config.json").write_text('{"skills": []}')
+        (data / "carry-over").mkdir()
+        (data / "carry-over/queue.json").write_text("[]")
+        now = self._time(minute=5)
+
+        with patch("faffmonkey.runtime.scheduler.time.monotonic", return_value=1000) as clock:
+            runs = scheduler.tick(now)
+            assert [run.status for run in runs] == ["skipped"]
+            assert runs[0].error == "nothing to report"
+            logged, = recent_cron_runs(scheduler.state_dir)
+            assert (logged.job_id, logged.status, logged.error) == (
+                "morning", "skipped", "nothing to report",
+            )
+            backoff = scheduler._get_backoff("morning")
+            assert (backoff.failure_count, backoff.next_retry_after, backoff.next_retry_at) == (0, 0, None)
+            assert list(self._tray(scheduler).glob("*.json")) == []
+            for seconds in (30, 3600, 7199, 7200):
+                clock.return_value = 1000 + seconds
+                assert scheduler.tick(now + timedelta(seconds=seconds)) == []
+                assert list(self._tray(scheduler).glob("*.json")) == []
+
+        preflight.assert_not_called()
+        assert provider.calls == []
+        assert channel.sent == []
+        assert recent_cron_runs(scheduler.state_dir) == [logged]
+
     @pytest.mark.parametrize("preflight_passes, responses, first_calls, fields, status", [
         (False, [], 0, {}, "skipped"),
         (True, [RuntimeError("provider down")], 1, {}, "error"),

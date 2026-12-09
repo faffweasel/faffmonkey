@@ -345,7 +345,7 @@ MUTATIONS: list[Mutation] = [
     Mutation(
         name="catch-up-failure-not-retried",
         path="src/faffmonkey/runtime/scheduler.py",
-        old='            if job.catch_up_minutes is not None and run.status != "success":\n',
+        old='            if job.catch_up_minutes is not None and run.status != "success" and run.error != "nothing to report":\n',
         new="            if False:\n",
         why="A failed morning briefing with catch_up_minutes is not retried inside its window.",
         tests="tests/test_scheduler.py",

@@ -19,7 +19,9 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 from faffmonkey.config import DEFAULT_MAX_ATTACHMENT_MIB, Config, ConfigError, ModelConfig, OnFailureConfig, parse_on_failure
-from faffmonkey.runtime.bootstrap import strip_html_comments, with_style_reminder, with_system_prompt
+from faffmonkey.runtime.bootstrap import (
+    _locked_queue, _promote_simmering, strip_html_comments, with_style_reminder, with_system_prompt,
+)
 from faffmonkey.runtime.ingest import ingest, scan_patterns, strip_invisible
 from faffmonkey.runtime.retry import provider_complete_with_timeout, retry_with_fallback, run_with_timeout
 from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
@@ -1398,6 +1400,26 @@ def _run_none(
     return output, TokenUsage()
 
 
+def _morning_has_nothing_to_report(workspace: Path) -> bool:
+    config_path = workspace / "skills-data" / "morning-routine" / "config.json"
+    try:
+        config = json.loads(config_path.read_text())
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    if not isinstance(config, dict) or config.get("skills") != []:
+        return False
+    with _locked_queue(workspace) as (queue, queue_path):
+        if queue is None:
+            return not queue_path.exists()
+        if not isinstance(queue, list) or not all(isinstance(item, dict) for item in queue):
+            return False
+        _promote_simmering(queue)
+        return not any(
+            item.get("status") == "pending" and item.get("priority") != "simmering"
+            for item in queue
+        )
+
+
 # -- main scheduler --
 
 def _hash_file(path: Path) -> str | None:
@@ -1764,6 +1786,17 @@ class Scheduler:
         pending = self._pending_deliveries.get(job.id) if keep_delivery else None
         attachments: list[Path] = []
         trigger_snapshots: dict[str, str] = {}
+
+        if job.context == "morning" and pending is None and _morning_has_nothing_to_report(self.workspace):
+            backoff.record_success()
+            self._save_state()
+            run_log = RunLog(
+                timestamp=now_str, job_id=job.id,
+                status="skipped", duration_ms=int((time.monotonic() - start) * 1000),
+                error="nothing to report",
+            )
+            _log_run(self.state_dir, run_log)
+            return run_log
 
         needs_provider = job.session in ("isolated", "main", "agent") or job.context == "heartbeat"
         if needs_provider and pending is None:
@@ -2140,7 +2173,7 @@ class Scheduler:
             elif not pending and not retrying:
                 continue
             run = self.run_job(job)
-            if job.catch_up_minutes is not None and run.status != "success":
+            if job.catch_up_minutes is not None and run.status != "success" and run.error != "nothing to report":
                 self._catch_up[job.id] = _CatchUp(
                     run.error or "run failed", run.output is None or job.id in self._pending_deliveries,
                 )

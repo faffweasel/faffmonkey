@@ -89,6 +89,7 @@ MORNING_JOB = {
     "catch_up_minutes": 120,
     "require_reply": True,
     "prompt": "Invoke the morning-routine skill and follow its procedure.",
+    "context": "morning",
     "session": "agent",
     "model": "cheap",
     "deliver": {"mode": "announce", "channel": LAST_CHANNEL},

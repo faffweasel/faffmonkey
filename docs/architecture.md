@@ -679,6 +679,16 @@ It therefore retries inside a `catch_up_minutes` window. The field accepts
 booleans on scheduled non-heartbeat jobs only; omitted, `false` or `null`
 keeps `NO_REPLY` successful. `faff init` enables it for the morning job.
 
+`context: "morning"`, set on the morning job by `faff init`, skips before
+provider preflight or any model call when
+`skills-data/morning-routine/config.json` contains an empty `skills` list
+and the carry-over queue has no pending items except simmering ones.
+A simmering item old enough for bootstrap to promote counts as pending.
+Missing or invalid morning config, or a `skills` value other than an empty
+list, keeps the normal run. A skip sends nothing and logs `skipped` with
+`nothing to report`; it settles the fire without backoff, failure alerts
+or catch-up retries.
+
 `catch_up_minutes` overrides the look-back for scheduled non-heartbeat jobs:
 an integer 1–1440, never a boolean or string; omitted or `null` opts out.
 Failures retry on backoff until that many minutes after the scheduled fire.
