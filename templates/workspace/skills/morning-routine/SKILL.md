@@ -31,7 +31,7 @@ Use only the listed skills; do not add checks from the installed skill catalog.
 
 The greeting should be:
 
-- As long as the chosen content needs, with no sentence limit
+- Written the way SOUL.md says to write a message you start, if it says; otherwise as long as the chosen content needs
 - Informed by carry-over
 - Include data from Step 2 if relevant and noteworthy
 - Natural, not a status report or task list
