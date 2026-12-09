@@ -437,8 +437,8 @@ list of what the agent can reach is the
 `shell_commands` lists the commands `shell_exec` may run, by first word;
 `faff init` writes `["faff"]`. A command is split on `;`, `&&`, `||`,
 `|`, `&` and newlines, inside quotes too, and refused unless every part
-starts with a listed word. The refusal goes to the agent; you are not
-asked. It applies at `ask` and `always` and in cron jobs. Listed
+starts with a listed word. The refusal, naming the list and the refused
+words, goes to the agent; you are not asked. It applies at `ask` and `always` and in cron jobs. Listed
 commands still need approval or a `shell_preapproved` match. Empty or
 absent, any command may run.
 

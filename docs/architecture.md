@@ -943,7 +943,8 @@ printable ASCII, tab and newline is removed. The hardline blocklist is checked f
 When `tools.shell_commands` is not empty, shell_exec runs a command only
 if the first word of each part is on it. Parts are split on `;`, `&&`,
 `||`, `|`, `&` (not a redirect's) and newlines, inside quotes too.
-Otherwise the model gets a refusal naming the list. This happens after
+Otherwise the model gets a refusal naming the list and up to ten of the
+refused words. This happens after
 the blocklist and before any permission or approval step. Command
 substitution and `bash -c` are not inspected.
 

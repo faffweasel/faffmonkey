@@ -942,16 +942,24 @@ class ToolRegistry:
                 return ToolResult(
                     id=call.id, content="command blocked by security policy", is_error=True,
                 )
-            if self._shell_commands and any(
-                words[0] not in self._shell_commands
-                for part in re.split(r";|&&|\|\||\||(?<![<>])&(?!>)|\n", command)
-                if (words := part.split())
-            ):
+            # Ten names are enough to rewrite a command; the cap bounds the
+            # refusal's size and work for a command with thousands of parts.
+            refused = []
+            if self._shell_commands:
+                for part in re.split(r";|&&|\|\||\||(?<![<>])&(?!>)|\n", command):
+                    words = part.split()
+                    if words and words[0] not in self._shell_commands and words[0] not in refused:
+                        if len(refused) == 10:
+                            refused.append("…")
+                            break
+                        refused.append(words[0])
+            if refused:
                 return ToolResult(
                     id=call.id,
                     content=(
-                        "shell_exec here runs only commands starting with: "
-                        f"{', '.join(self._shell_commands)}. "
+                        "shell_exec here runs only these commands: "
+                        f"{', '.join(self._shell_commands)}. Refused: {', '.join(refused)}. "
+                        "Each part of a command joined by ;, &&, ||, |, & or a newline must start with one of them. "
                         "Use your file, web and skill tools for anything else. "
                         "This command was not run."
                     ),

@@ -596,20 +596,28 @@ class TestShellCommands:
         assert "faff" in result.content and "git" in result.content
         assert "not run" in result.content
 
-    @pytest.mark.parametrize("command", [
-        "cat notes.md",
-        'skill_invoke github-deps status 2>&1 || echo "none"',
-        "faff skill list && cat x",
-        "faffish status",
+    @pytest.mark.parametrize("command,refused", [
+        pytest.param("cat notes.md", "cat", id="unlisted"),
+        pytest.param('skill_invoke github-deps status 2>&1 || echo "none"', "skill_invoke, echo",
+                     id="two-unlisted-in-order"),
+        pytest.param("faff skill list && cat x", "cat", id="listed-then-unlisted"),
+        pytest.param("faffish status", "faffish", id="listed-prefix"),
+        pytest.param("faff skill list 2>/dev/null || echo 'faff not available'", "echo", id="live-command"),
+        pytest.param("faff skill list || echo unavailable; echo done", "echo", id="repeated-unlisted"),
+        pytest.param(";".join(f"w{i}" for i in range(12)), "w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, …",
+                     id="more-than-ten-unlisted"),
     ])
-    def test_unlisted_words_are_refused_before_approval(self, ws: Path, command: str) -> None:
-        """Every command word must match a listed name, including tool names and trailing parts."""
+    def test_unlisted_words_are_refused_before_approval(self, ws: Path, command: str, refused: str) -> None:
+        """Refusals name each unlisted first word once, in command order, before approval."""
         config = _load_shell_commands_config(ws, {"shell_exec": "ask", "shell_commands": ["faff"]})
         registry = _registry(ws, config.tool_permissions, config=config, can_request_approval=True)
         result = registry.dispatch(ToolCall("refused", "shell_exec", {"command": command}))
         assert result.is_error
-        assert "faff" in result.content
-        assert "not run" in result.content
+        assert result.content == (
+            f"shell_exec here runs only these commands: faff. Refused: {refused}. "
+            "Each part of a command joined by ;, &&, ||, |, & or a newline must start with one of them. "
+            "Use your file, web and skill tools for anything else. This command was not run."
+        )
 
     @pytest.mark.parametrize("separator", [";", "&&", "||", "|", "&", "\n"], ids=[
         "semicolon", "and", "or", "pipe", "background", "newline",
