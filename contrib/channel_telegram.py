@@ -30,7 +30,7 @@ TELEGRAM_MAX_LENGTH = 4096
 SEND_ATTEMPTS = 3
 SEND_BACKOFF_BASE = 0.5
 # A backstop behind python-telegram-bot's own request timeouts.
-SEND_RESULT_TIMEOUT = 15.0
+SEND_RESULT_TIMEOUT = 50.0
 
 
 def _split_message(text: str) -> list[str]:
@@ -158,6 +158,7 @@ class TelegramChannel:
         self._app = (
             Application.builder()
             .token(self._token)
+            .read_timeout(20.0)
             .post_init(self._capture_loop)
             .build()
         )
