@@ -28,7 +28,8 @@ TELEGRAM_MAX_LENGTH = 4096
 # retries get_updates but not the calls that send. One attempt per message
 # means any of those loses it outright.
 SEND_ATTEMPTS = 3
-SEND_BACKOFF_BASE = 0.5
+# Pauses of 20 s then 40 s ride out a network drop of about a minute.
+SEND_BACKOFF_BASE = 20.0
 # A backstop behind python-telegram-bot's own request timeouts.
 SEND_RESULT_TIMEOUT = 50.0
 
