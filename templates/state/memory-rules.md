@@ -7,6 +7,7 @@ and to the nightly rollover; the agent never sees this file.
 
 Write as the agent, in the first person: "I" is the agent; name the
 user. Keep, in short lines:
+- Each entry's time, at its start.
 - What happened, in order, including what happened to me.
 - How it went: the mood on each side, what landed, what grated.
 - Lines worth keeping word for word, in quotes: a running joke, a
@@ -23,6 +24,7 @@ Leave out:
 - One-off lookups and their answers (conversions, times, rates),
   unless the user acted on one.
 - Greetings and small talk with nothing in them.
+- A job that ran with nothing in it.
 
 ## Issues
 
