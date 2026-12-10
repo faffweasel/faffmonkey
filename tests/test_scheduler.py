@@ -2934,7 +2934,7 @@ class TestNightlyRollover:
         ]:
             responses.append(faux_response(tool_calls=[
                 {"name": "edit_file", "arguments": {"path": person_path, "edits": [
-                    {"old_text": old, "new_text": new},
+                    {"old_text": old, "new_text": f"{old}\n{new}"},
                 ]}},
                 {"name": "write_log", "arguments": {"content": new}},
             ]))
@@ -2968,7 +2968,7 @@ class TestNightlyRollover:
                 assert (backup / "created.txt").read_text() == f"{log_path}\n"
                 assert not (backup / log_path).exists()
                 assert list((scheduler.state_dir / "backups").iterdir()) == [backup]
-                assert person.read_text() == "## Current\nfinished\n## History\n"
+                assert person.read_text() == "## Current\noriginal\nfinished\n## History\n"
                 assert (scheduler.workspace / log_path).read_text() == "finished"
                 assert "backup" not in self._entry(restarted)
 
@@ -2977,7 +2977,7 @@ class TestNightlyRollover:
                 clock.now.return_value = datetime(2026, 10, 21, 21, 5, 12, tzinfo=timezone.utc)
                 assert restarted.tick(self._time(day=22))[0].status == "success"
             next_backup = scheduler.state_dir / "backups/memory-20261021T210512Z"
-            assert (next_backup / person_path).read_text() == "## Current\nfinished\n## History\n"
+            assert (next_backup / person_path).read_text() == "## Current\noriginal\nfinished\n## History\n"
             assert {p.name for p in next_backup.parent.iterdir()} == {name, next_backup.name}
             assert "backup" not in self._entry(restarted)
             provider.assert_exhausted()
@@ -3209,21 +3209,21 @@ class TestNightlyRollover:
         """Persistent checks roll back the whole chunk; only unsettled text replays after restart."""
         path = "memory/people/Ana.md"
         original = "## Current\nLondon\n## History\n- Met Ana.\n"
-        settled = "## Current\nHanoi\n## History\n- Met Ana.\n- Moved to Hanoi.\n"
+        settled = "## Current\nHanoi\n- until 2026-10-19: London\n## History\n- Met Ana.\n- Moved to Hanoi.\n"
         issue = "- missed-note | missing | open | 1 | 2026-10-20 | 2026-10-20 | Missing note.\n"
         retry_tools = [
             {"name": "edit_file", "arguments": {"path": path, "edits": [
-                {"old_text": "## Current\nHanoi", "new_text": "## Current\nParis"},
+                {"old_text": "## Current\nHanoi", "new_text": "## Current\nParis\n- until 2026-10-20: Hanoi"},
             ]}},
-            {"name": "edit_file", "arguments": {"path": "MEMORY.md", "edits": [
-                {"old_text": "Original index.", "new_text": "Changed index."},
+            {"name": "edit_file", "arguments": {"path": "memory/projects/atlas.md", "edits": [
+                {"old_text": "", "new_text": "# Atlas\n## Current\nPreparing release.\n## History\n"},
             ]}},
             {"name": "edit_file", "arguments": {"path": "memory/issues.md", "edits": [
                 {"old_text": "", "new_text": issue},
             ]}},
         ]
         failed_tools = [{"name": "edit_file", "arguments": {"path": path, "edits": [
-            {"old_text": "## Current", "new_text": "## Other"},
+            {"old_text": "- Met Ana.\n", "new_text": ""},
         ]}}] + retry_tools[1:] + [
             {"name": "write_log", "arguments": {"content": "Finished record."}},
         ]
@@ -3270,9 +3270,11 @@ class TestNightlyRollover:
                 for file in scheduler.workspace.rglob("*.md")
             } == expected
             assert not (scheduler.state_dir / "rollover").exists()
-            flag = json.loads((scheduler.workspace / "triggers/memory-layout.json").read_text())
+            trigger = scheduler.workspace / "triggers/memory-lines.json"
+            assert trigger.is_file()
+            flag = json.loads(trigger.read_text())
             assert (flag["source"], flag["kind"]) == ("memory", "alert")
-            assert "must have ## Current" in flag["text"]
+            assert "- Met Ana." in flag["text"]
             assert path in flag["text"]
             assert self._entry(scheduler)["settled_through"] == first
             assert self._entry(scheduler)["pending"] is True
@@ -3291,7 +3293,9 @@ class TestNightlyRollover:
             provider.assert_exhausted()
             assert "Unsettled day" in provider.calls[5].messages[1].content
             assert "Finished day" not in provider.calls[5].messages[1].content
-            assert person.read_text() == settled.replace("- Met Ana.\n", "").replace("## Current\nHanoi", "## Current\nParis")
+            assert person.read_text() == settled.replace("- Met Ana.\n", "").replace(
+                "## Current\nHanoi", "## Current\nParis\n- until 2026-10-20: Hanoi",
+            )
             assert self._entry(restarted)["settled_through"] == second
             assert not self._entry(restarted).get("pending", False)
             assert store.daily_note_at(live.id) == second

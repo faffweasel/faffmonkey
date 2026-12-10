@@ -248,6 +248,27 @@ class TestSyncTemplates:
         template_state.mkdir(parents=True)
         (template_state / "memory-rules.md").write_text("Memory rules\n")
         (template_state / "summary-rules.md").write_text("Summary rules\n")
+        template_memory = tmp_path / "templates/workspace/config/templates"
+        template_memory.mkdir(parents=True)
+        (template_memory / "person.md").write_text("# Person\n")
+        (template_memory / "project.md").write_text("# Project\n")
+
+    @pytest.mark.parametrize("initial", [{}, {"person.md": b"# My person template\r\n## Contact details\r\n"}],
+                             ids=["missing-folder", "edited-person"])
+    def test_update_copies_missing_memory_templates(self, tmp_path, initial):
+        """Update supplies shipped memory templates while preserving an edited person template."""
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        destination = workspace / "config/templates"
+        for name, content in initial.items():
+            destination.mkdir(parents=True)
+            (destination / name).write_bytes(content)
+
+        assert run_update(tmp_path) == 0
+
+        source = Path(__file__).resolve().parents[1] / "templates/workspace/config/templates"
+        expected = {name: (source / name).read_bytes() for name in ("person.md", "project.md")} | initial
+        assert {p.name: p.read_bytes() for p in destination.glob("*.md")} == expected
 
     @pytest.mark.parametrize("name", ["memory-rules.md", "summary-rules.md"])
     def test_rules_are_copied_once(self, tmp_path, monkeypatch, name):
@@ -255,7 +276,7 @@ class TestSyncTemplates:
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         monkeypatch.setattr("faffmonkey.cli.update._find_template_dir", lambda: tmp_path / "templates")
-        (tmp_path / "templates/workspace").mkdir()
+        (tmp_path / "templates/workspace").mkdir(exist_ok=True)
         template = tmp_path / "templates/state" / name
         rules = tmp_path / "state" / name
 
@@ -271,7 +292,7 @@ class TestSyncTemplates:
         workspace.mkdir()
         (workspace / "SOUL.md").write_bytes(b"# My soul\r\n")
         template_dir = tmp_path / "templates/workspace"
-        template_dir.mkdir(parents=True)
+        template_dir.mkdir(parents=True, exist_ok=True)
         (template_dir / "NEW_TEMPLATE.md").write_bytes(b"# New template\n")
         (template_dir / "SOUL.md").write_text("# Template soul")
         (template_dir / ".DS_Store").write_bytes(b"junk")
@@ -296,6 +317,10 @@ class TestSyncBuiltinSkills:
         template_state.mkdir(parents=True, exist_ok=True)
         (template_state / "memory-rules.md").write_text("Memory rules\n")
         (template_state / "summary-rules.md").write_text("Summary rules\n")
+        template_memory = tmp_path / "templates/workspace/config/templates"
+        template_memory.mkdir(parents=True, exist_ok=True)
+        (template_memory / "person.md").write_text("# Person\n")
+        (template_memory / "project.md").write_text("# Project\n")
         skill_dir = tmp_path / "templates" / "workspace" / "skills" / "sk"
         skill_dir.mkdir(parents=True, exist_ok=True)
         (skill_dir / "SKILL.md").write_text(template_content)
@@ -550,6 +575,10 @@ class TestRunUpdate:
         template_state.mkdir()
         (template_state / "memory-rules.md").write_text("Memory rules\n")
         (template_state / "summary-rules.md").write_text("Summary rules\n")
+        template_memory = tmp_path / "templates/workspace/config/templates"
+        template_memory.mkdir(parents=True)
+        (template_memory / "person.md").write_text("# Person\n")
+        (template_memory / "project.md").write_text("# Project\n")
 
     def test_idempotent(self, tmp_path, capsys):
         """Repeated updates preserve configured state, history and operator workspace content."""

@@ -57,6 +57,21 @@ def _run_init_noninteractive(base_path):
 
 
 class TestInit:
+    @pytest.mark.parametrize("initial", [{}, {"person.md": b"# My person template\r\n## Contact details\r\n"}],
+                             ids=["missing-folder", "edited-person"])
+    def test_memory_templates_are_copied_only_when_missing(self, project_dir, initial):
+        """Init supplies both shipped memory templates without replacing operator edits."""
+        destination = project_dir / "workspace/config/templates"
+        for name, content in initial.items():
+            destination.mkdir(parents=True)
+            (destination / name).write_bytes(content)
+
+        _run_init_noninteractive(project_dir)
+
+        source = _find_project_root() / "templates/workspace/config/templates"
+        expected = {name: (source / name).read_bytes() for name in ("person.md", "project.md")} | initial
+        assert {p.name: p.read_bytes() for p in destination.glob("*.md")} == expected
+
     def test_fresh_config_limits_shell_commands_to_faff(self, project_dir: Path) -> None:
         """Fresh agents allow faff through the shell and retain approval for its execution."""
         _run_init_noninteractive(project_dir)

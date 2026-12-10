@@ -357,7 +357,7 @@ conversation makes no calls.
 | `limits.<file>.max_line_chars` | below | Most characters in any of those lines |
 | `warn_every_days` | `1` | Fewest days between size warnings for each file; `0` turns them off |
 | `daily_log_kb` | `10` | The size in KB rollover asks for when it rewrites each day's log; above it, the heartbeat warns |
-| `list_cleanup_days` | `30` | Rollover removes a MEMORY.md `## Active projects` or `## Key people` line once every file it names is missing or untouched this long; `0` turns it off |
+| `list_cleanup_days` | `30` | Rollover adds a MEMORY.md `## Active projects` or `## Key people` line for an unlisted person or project file changed within this many days, and removes a line once every file it names is missing or untouched this long; `0` turns both off |
 | `closed_issue_days` | `90` | Days before a closed line in `workspace/memory/issues.md` is removed; `0` keeps them |
 
 | File | `max_lines` | `max_line_chars` |

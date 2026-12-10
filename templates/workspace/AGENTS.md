@@ -17,6 +17,7 @@
 - User asks you to remember something: write it now, to the file they mean.
 - User asks you to forget something: find every mention with memory-search and remove it now. Do not note that it was forgotten.
 - User states or corrects a fact about themselves, their people or their projects: their statement beats the files. Update the files now. Do not ask for confirmation.
+- New person or project file: start from `config/templates/person.md` or `config/templates/project.md`. Each event goes in its dated list as `- YYYY-MM-DD: what happened`. A line that stops being true moves unchanged to `## Past` as `- until YYYY-MM-DD: <the line>`.
 - Something failed, or the user corrected you: say so plainly in your reply.
 - The user says to make an issue a rule: add that rule to AGENTS.md now and say so.
 - MEMORY.md is an index, not the record. Detail goes in the person, project or daily file.

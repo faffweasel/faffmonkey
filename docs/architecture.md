@@ -52,7 +52,7 @@ edit and how it reaches the image.
   IDENTITY.md, USER.md, AGENTS.md, HEARTBEAT.md), the optional character
   files (WORLD.md, NOW.md, CORE.md) and MEMORY.md in its root, then
   memory/, skills/, skills-data/, readings/, shared/ (file exchange,
-  with inbox/ for inbound media), config/ (jobs.json, location.json),
+  with inbox/ for inbound media), config/ (jobs.json, location.json, templates/),
   documents/ and tmp/ (scratch; the runtime saves long shell output
   there and keeps the latest 10 dumps; nothing else is cleaned).
 - **state/** holds config.json, .env (secrets), commands.json (named
@@ -376,20 +376,21 @@ full and conversations retired after startup. Rollover splits that text at
 local midnight and at 40% of the `routing.memory` model's window,
 cutting a single message that is too big in the middle. Each chunk goes
 to the model with USER.md, the dated daily log, the person and project
-file names, and the operator's rules from `state/memory-rules.md`. The
-model can read MEMORY.md and memory/, edit existing MEMORY.md,
-`memory/issues.md` and person and project files by exact match, convert
-an old person or project file, and replace the chunk's daily log. One
+file names, the person and project templates from
+`workspace/config/templates/`, and the operator's rules from
+`state/memory-rules.md`. The model can read MEMORY.md and memory/, edit
+`memory/issues.md` and person and project files by exact match, and
+replace the chunk's daily log. One
 edit with empty `old_text` and non-empty `new_text` appends to
 `memory/issues.md` on its own line, creating it if needed, or creates a
 missing `.md` file directly in `memory/people/` or `memory/projects/`
 with `new_text` as its content. Person files are for other people; the
 prompt forbids creating or editing one for the user, who is in USER.md. The
-rules ask it to merge and correct the log under `memory.daily_log_kb` KB,
-read a file before changing it, and keep `## Current` true while adding
-dated changes to `## History`. The prompt asks it to add a line to
-`## Active projects` or `## Key people` for a changed person or project
-file that MEMORY.md does not list. A write matching an injection pattern is stored with
+rules ask it to merge and correct the log under `memory.daily_log_kb` KB.
+The prompt asks it to read a file before changing it and keep its
+sections, start a new file from the matching template, add each event as
+`- YYYY-MM-DD: what happened`, and move a line that stops being true
+unchanged to `## Past` as `- until YYYY-MM-DD: <the line>`. A write matching an injection pattern is stored with
 the match redacted and a `[WARNING: rollover write flagged: <reason>]`
 line. The model ends with `ROLLOVER_DONE`, within 25 model calls per
 chunk. Each finished chunk is saved at once, so a retry starts after the
@@ -399,17 +400,17 @@ failing after their retry) logs a WARNING with the chunk's date, the
 reason, the number of model replies and the first 200 characters of the
 last reply, redacted.
 
-**Person and project files** have a title, `## Current` for what is true
-now, then `## History` for older text and dated changes. The first time
-rollover changes a file without `## Current` before `## History` heading
-lines, it converts it: the model writes the Current text and the runtime
-moves the old text under History, demoting its headings so none can end
-History early.
+**Person and project files** keep the sections they have. `faff init`
+and `faff update` copy `person.md` and `project.md` to
+`workspace/config/templates/` when missing; an existing copy is never
+replaced.
 
 **Checks.** After a chunk, the runtime checks every person and project
-file it edited or created: both headings, Current first, and every History
-line from before the chunk still there. A file created in the chunk has
-no earlier History lines to preserve. The daily log must exist and keep at
+file it edited or created: every non-blank line from before the chunk
+must still be there. A line counts as kept if only its dates changed, or
+if it gained a leading `- YYYY-MM-DD: ` or `- until YYYY-MM-DD: `; a
+leading `- ` is ignored. A file created in the chunk has no earlier lines
+to preserve. The daily log must exist and keep at
 least 40% of its size before the chunk. A failure goes back to the model
 once, naming the file and check. If it persists, the chunk fails: every
 file it changed is restored and every file it created is deleted. The
@@ -434,9 +435,11 @@ is restored at the next run, before model work.
 
 **After the chunks.** A successful run then:
 
-- removes lines from MEMORY.md's `## Active projects` and `## Key people`
-  whose every named file is missing or unchanged for more than
-  `memory.list_cleanup_days` days;
+- adds `- <title>: <path>` under MEMORY.md's `## Key people` or
+  `## Active projects` for each person or project file changed within
+  `memory.list_cleanup_days` days that MEMORY.md does not list, when that
+  heading exists, and removes lines there whose every named file is
+  missing or unchanged for longer;
 - checks MEMORY.md, WORLD.md, NOW.md and CORE.md against `memory.limits`
   and raises `memory-budget.json` for a file over them, at most once per
   `memory.warn_every_days`; nothing is trimmed,

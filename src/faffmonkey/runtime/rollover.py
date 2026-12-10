@@ -186,23 +186,20 @@ def run_rollover(
 def _system_prompt(date: str, daily_log_kb: int) -> str:
     return (
         f"Below are USER.md, messages between the user and the agent from {date}, "
-        f"the current content of memory/daily/{date}.md, and the "
-        "names of the person and project files. Rewrite the log as the "
+        f"the current content of memory/daily/{date}.md, the names of the person "
+        "and project files, and the person and project templates. Rewrite the log as the "
         f"record of {date}, following the memory rules below: "
         "merge, dedupe and fix the notes already there and add what the messages show, "
-        f"staying under {daily_log_kb} KB. Then update each person and project file the "
-        "messages touch, following the same rules. "
+        f"staying under {daily_log_kb} KB. Then update each person and project file the messages touch. "
+        "Write in a file only what the messages say about its person or project. "
         "Person files are for other people. Never create or edit one for the user; "
         "the user is in USER.md, which you do not edit. "
-        "Read it first. A person or project file without `## Current` before `## History` heading lines "
-        "must be converted with convert_file before editing: give only what "
-        "is true now; the runtime keeps the old text under `## History`. "
-        "Keep `## Current` to what is true now. When a change is worth "
-        f"keeping, add `- {date}: what changed and why` under `## History`. "
-        "Never remove a History line. "
-        "When you change a person or project file that MEMORY.md does not "
-        "list under `## Active projects` or `## Key people`, add one line for "
-        "it there with its path. "
+        "Read a file before editing it, and keep its sections. "
+        "Create a new file from the matching template. "
+        "Put each event in the file's dated list as `- YYYY-MM-DD: what happened`. "
+        "When a line stops being true, move it unchanged to `## Past` as "
+        "`- until YYYY-MM-DD: <the line>`, and write what is true now in its place. "
+        "Never delete a line. "
         "Also maintain memory/issues.md for issues defined by the memory rules. "
         "Read it first. To add an issue, use edit_file with one edit whose old_text is empty "
         "and the new line as new_text; this also creates the file. "
@@ -227,7 +224,9 @@ def _allowed_path(path: object, edit: bool) -> bool:
     parts = Path(path).parts
     if Path(path).is_absolute() or ".." in parts:
         return False
-    if path in ("MEMORY.md", _ISSUES_PATH):
+    if path == "MEMORY.md":
+        return not edit
+    if path == _ISSUES_PATH:
         return True
     if not edit:
         return len(parts) > 1 and parts[0] == "memory"
@@ -288,32 +287,10 @@ def _recover_chunk(workspace: Path, state_dir: Path) -> None:
         shutil.rmtree(directory)
 
 
-def _is_converted(lines: list[str]) -> bool:
-    return (
-        "## Current" in lines and "## History" in lines
-        and lines.index("## Current") < lines.index("## History")
-    )
-
-
-def _history_lines(lines: list[str]) -> list[str]:
-    if "## History" not in lines:
-        return []
-    history: list[str] = []
-    for line in lines[lines.index("## History") + 1:]:
-        if line.startswith("## "):
-            break
-        if line.strip():
-            history.append(line)
-    return history
-
-
-def _conversion_history(text: str) -> str:
-    lines = text.splitlines(keepends=True)
-    if lines and lines[0].startswith("# "):
-        lines = lines[1:]
-    while lines and not lines[0].strip():
-        lines = lines[1:]
-    return "".join("##" + line if line.startswith("#") else line for line in lines)
+def _normalise_memory_line(line: str) -> str:
+    line = re.sub(r"^(?:- (?:until )?\d{4}-\d{2}-\d{2}: )+", "", line.rstrip())
+    line = line.removeprefix("- ")
+    return re.sub(r"\d{4}-\d{2}(?:-\d{2})?", "<date>", line)
 
 
 def _log_body_size(text: str) -> int:
@@ -330,27 +307,18 @@ def _check_memory_files(
             continue
         backup = working_dir / path
         original = backup.read_bytes().decode("utf-8") if backup.is_file() else ""
-        before = [line.rstrip() for line in original.splitlines()]
-        if not _is_converted(before):
-            required_history = [
-                line.rstrip() for line in _conversion_history(original).splitlines() if line.strip()
-            ]
-        else:
-            required_history = _history_lines(before)
         target = workspace / path
         current = (
-            [line.rstrip() for line in target.read_text(encoding="utf-8").splitlines()]
-            if target.exists() else []
+            {_normalise_memory_line(line) for line in target.read_text(encoding="utf-8").splitlines()}
+            if target.exists() else set()
         )
-        if not _is_converted(current):
-            failures.append(_CheckFailure(
-                "layout", path, "must have ## Current before ## History heading lines",
-            ))
-        history = _history_lines(current)
-        missing = [line for line in required_history if line not in history]
+        missing = [
+            line.rstrip() for line in original.splitlines()
+            if line.strip() and _normalise_memory_line(line) not in current
+        ]
         if missing:
             failures.append(_CheckFailure(
-                "history", path, "missing lines under ## History: " + "; ".join(missing),
+                "lines", path, "missing lines: " + "; ".join(missing),
             ))
     log = workspace / log_path
     if not log.exists():
@@ -450,6 +418,28 @@ def _maintain_memory_lists(workspace: Path, backup_dir: Path, list_cleanup_days:
                 continue
         if not stale:
             kept.append(line)
+    listed = set(_MEMORY_PATH.findall("".join(kept)))
+    for directory, heading in (("people", "## Key people"), ("projects", "## Active projects")):
+        position = next((i for i, line in enumerate(kept) if line.rstrip() == heading), None)
+        if position is None:
+            continue
+        additions: list[str] = []
+        for candidate in sorted((workspace / "memory" / directory).glob("*.md")):
+            relative = candidate.relative_to(workspace).as_posix()
+            target = validate_workspace_path(workspace, relative)
+            if (relative in listed or target is None or not target.is_file()
+                    or target.stat().st_mtime < cutoff):
+                continue
+            title = next((
+                line[2:].strip() for line in target.read_text(encoding="utf-8").splitlines()
+                if line.startswith("# ")
+            ), target.name)
+            additions.append(f"- {title}: {relative}\n")
+            listed.add(relative)
+        if additions:
+            if not kept[position].endswith("\n"):
+                kept[position] += "\n"
+            kept[position + 1:position + 1] = additions
     content = "".join(kept)
     if content != original:
         backup_memory_file(backup_dir, workspace, "MEMORY.md")
@@ -465,26 +455,21 @@ def _run_tool(
     if call.name == "write_log":
         tool = "file_write"
         args = {"path": log_path, "content": call.arguments.get("content"), "mode": "overwrite"}
-    elif call.name == "convert_file":
-        tool = "file_write"
-        args = {"path": call.arguments.get("path"), "mode": "overwrite"}
     elif call.name in ("read_file", "edit_file"):
         tool = "file_read" if call.name == "read_file" else "file_edit"
         args = call.arguments
     else:
         return ToolResult(call.id, "unknown rollover tool", is_error=True), None
     path = args.get("path")
-    edit_scope = call.name in ("edit_file", "convert_file")
-    if (not _allowed_path(path, edit=edit_scope)
-            or (call.name == "convert_file" and path in ("MEMORY.md", _ISSUES_PATH))):
+    edit_scope = call.name == "edit_file"
+    if not _allowed_path(path, edit=edit_scope):
         return ToolResult(call.id, "path is outside this rollover tool's scope", is_error=True), None
     resolved = validate_workspace_path(workspace, path)
     if resolved is None:
         return ToolResult(call.id, "path rejected", is_error=True), None
     relative = resolved.relative_to(workspace.resolve()).as_posix()
     if (not _allowed_path(relative, edit=edit_scope)
-            or (call.name == "write_log" and relative != log_path)
-            or (call.name == "convert_file" and relative in ("MEMORY.md", _ISSUES_PATH))):
+            or (call.name == "write_log" and relative != log_path)):
         return ToolResult(call.id, "resolved path is outside this rollover tool's scope", is_error=True), None
     try:
         before = resolved.read_bytes() if tool != "file_read" and resolved.is_file() else None
@@ -496,10 +481,7 @@ def _run_tool(
                     call.id, "memory/issues.md is not valid UTF-8, so it cannot be edited; carry on without it",
                     is_error=True,
                 ), None
-        if call.name == "convert_file" and before is None:
-            return ToolResult(call.id, "convert_file requires an existing file", is_error=True), None
-        if (call.name == "edit_file" and relative != "MEMORY.md"
-                and (relative == _ISSUES_PATH or before is None)):
+        if call.name == "edit_file" and (relative == _ISSUES_PATH or before is None):
             edits = args.get("edits")
             if (isinstance(edits, list) and len(edits) == 1
                     and isinstance(edits[0], dict) and edits[0].get("old_text") == ""
@@ -515,28 +497,6 @@ def _run_tool(
             elif relative == _ISSUES_PATH and before is None:
                 return ToolResult(
                     call.id, "creating memory/issues.md requires one edit with empty old_text and non-empty new_text",
-                    is_error=True,
-                ), None
-        if edit_scope and relative not in ("MEMORY.md", _ISSUES_PATH) and before is not None:
-            original = before.decode("utf-8")
-            converted = _is_converted([line.rstrip() for line in original.splitlines()])
-            if call.name == "convert_file":
-                if converted:
-                    return ToolResult(
-                        call.id, "file already has ## Current before ## History heading lines", is_error=True,
-                    ), None
-                current = call.arguments.get("current")
-                if (not isinstance(current, str) or not current.strip()
-                        or any(line.startswith(("# ", "## ")) for line in current.splitlines())):
-                    return ToolResult(call.id, "current must be non-empty text without # or ## headings", is_error=True), None
-                title = original.splitlines()[0] if original.startswith("# ") else f"# {resolved.stem}"
-                args["content"] = (
-                    f"{title}\n\n## Current\n{current.strip()}\n\n## History\n"
-                    + _conversion_history(original)
-                )
-            elif not converted:
-                return ToolResult(
-                    call.id, "file lacks ## Current before ## History heading lines; must be converted with convert_file first",
                     is_error=True,
                 ), None
     except (OSError, UnicodeError) as error:
@@ -611,30 +571,16 @@ def settle_chunk(
         elif function["name"] == "file_edit":
             function = function | {
                 "name": "edit_file", "description": (
-                    "Edit MEMORY.md, memory/issues.md or a .md file directly in "
+                    "Edit memory/issues.md or a .md file directly in "
                     "memory/people/ or memory/projects/. Each old_text must match exactly once. "
                     "Read it first. One edit with empty old_text adds new_text at the end of "
                     "memory/issues.md, creating it if needed, or creates a new person or project "
-                    "file with new_text as its content. A new person or project file must have "
-                    "`## Current` before `## History`."
+                    "file with new_text as its content."
                 ),
             }
         else:
             continue
         schemas.append({"type": "function", "function": function})
-    schemas.append({"type": "function", "function": {
-        "name": "convert_file", "description": (
-            "A file is converted only if it has both heading lines in this order: "
-            "`## Current`, then `## History`. "
-            "Convert an existing unconverted person or project file before editing it: "
-            "give only what is true now; the runtime keeps the old text under `## History`."
-        ),
-        "parameters": {
-            "type": "object", "properties": {
-                "path": {"type": "string"}, "current": {"type": "string"},
-            }, "required": ["path", "current"],
-        },
-    }})
     schemas.append({"type": "function", "function": {
         "name": "write_log", "description": f"Replace memory/daily/{chunk.date}.md.",
         "parameters": {
@@ -662,11 +608,19 @@ def settle_chunk(
         f"About the user (USER.md):\n{redact(strip_html_comments(user_path.read_text(encoding='utf-8')))}\n\n"
         if user_path.exists() else ""
     )
+    templates = ""
+    for name in ("person.md", "project.md"):
+        template = workspace / "config" / "templates" / name
+        if template.is_file():
+            templates += (
+                f"\n\n{template.relative_to(workspace).as_posix()}:\n"
+                + redact(template.read_text(encoding="utf-8"))
+            )
     messages = [
         Message(role="system", content=system),
         Message(role="user", content=(
             f"{about_user}Messages:\n{redact(chunk.text)}\n\nCurrent log ({log_path}):\n{redact(log.content)}\n\n"
-            "Person and project files:\n" + "\n".join(files)
+            "Person and project files:\n" + "\n".join(files) + templates
         )),
     ]
     model = config.resolve_model("memory")
@@ -715,7 +669,7 @@ def settle_chunk(
                     repair_lines = []
                     for failure in failures:
                         reason = failure.reason
-                        if failure.check == "history":
+                        if failure.check == "lines":
                             description, _, quoted = reason.partition(": ")
                             reason = f"{description}:\n{redact(ingest(quoted, label=failure.path))}"
                         repair_lines.append(f"{failure.check}: {failure.path}: {reason}")

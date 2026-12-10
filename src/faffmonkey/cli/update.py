@@ -108,6 +108,12 @@ def _sync_templates(workspace: Path) -> None:
     for name in ("memory-rules.md", "summary-rules.md"):
         rules = template_dir / "state" / name
         count += _copy_if_missing(rules, root / "state" / name, root=root)
+    for name in ("person.md", "project.md"):
+        src = template_workspace / "config" / "templates" / name
+        dst = workspace / "config" / "templates" / name
+        _check_no_symlink_components(dst, root)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        count += _copy_if_missing(src, dst, root=root)
     for src in sorted(template_workspace.iterdir()):
         if src.is_file():
             if src.name.startswith("."):

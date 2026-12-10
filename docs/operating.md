@@ -404,7 +404,9 @@ told not to write it again.
 
 What memory keeps is set in `state/memory-rules.md`, and what a
 conversation summary keeps in `state/summary-rules.md`; you edit both,
-and the agent's file tools cannot reach them.
+and the agent's file tools cannot reach them. New person and project
+files start from `workspace/config/templates/person.md` and
+`project.md`; edit them to change what new files look like.
 
 Group conversations get your private memory in their system prompt
 ([Channels](#channels)) and are not captured into the daily log.
@@ -425,10 +427,11 @@ in today's log. Idle conversations make no calls.
 
 Nightly rollover, at [`memory.rollover_at`](configuration.md#memory),
 settles the day: it rewrites the daily logs into
-their final form, updates `MEMORY.md` and the person and project files,
-maintains `memory/issues.md`, starts a new main session, and removes
-`MEMORY.md` `## Active projects` and `## Key people` lines whose files
-have gone untouched for `memory.list_cleanup_days`. It backs up every
+their final form, updates the person and project files, maintains
+`memory/issues.md`, starts a new main session, and keeps `MEMORY.md`'s
+`## Active projects` and `## Key people` in step with the files: it adds
+a line for an unlisted file changed within `memory.list_cleanup_days`
+and removes lines whose files have gone untouched that long. It backs up every
 file it changes first (below). [Rollover](architecture.md#rollover)
 has the detail.
 
@@ -439,11 +442,10 @@ settle logs a WARNING in the container logs saying why, with the start of
 the model's last reply.
 
 A memory flag from rollover, delivered through a heartbeat wake, names
-the file and what rollover did. It means a damaged file layout, lost
-lines in a person or project file's `## History` section, a missing or
-empty log, a log
-below 40% of its previous size, or a file over its size limit. A layout,
-History or daily log failure gets one model retry. If it persists, the
+the file and what rollover did. It means a line lost from a person or
+project file, a missing or empty log, a log below 40% of its previous
+size, or a file over its size limit. A lost line or a daily log failure
+gets one model retry. If it persists, the
 chunk fails: rollover restores every file it changed to its pre-chunk
 bytes and deletes every file it created. The run logs an error and stays
 pending without advancing progress past that chunk. The next attempt
@@ -515,7 +517,8 @@ refresh the checkout's `requirements.extra.txt`.
 1. Snapshots the data root to
    `$FAFF_HOME/backups/update-<timestamp>.tar.gz`.
 2. Checks the database schema version.
-3. Copies new workspace templates, built-in skills, and
+3. Copies new workspace templates, built-in skills, the person and
+   project templates in `workspace/config/templates/`, and
    `state/memory-rules.md` and `state/summary-rules.md` when missing.
    A built-in you have not modified is replaced when its template
    changed; a modified one is never touched, and is reported when its
