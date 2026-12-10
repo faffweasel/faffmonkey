@@ -575,6 +575,32 @@ def test_settle_refuses_closed_new_issues(chunk, tmp_path, rollover_config, init
     }
 
 
+def test_settle_refuses_closing_issue_added_in_same_chunk(chunk, tmp_path, rollover_config):
+    """An issue absent at chunk start must stay open through later edits in that chunk."""
+    _seed_log(tmp_path, chunk.date)
+    issues = tmp_path / "memory/issues.md"
+    original = "- a | failure | open | 1 | 2026-10-19 | 2026-10-19 | A\n"
+    added = "- b | failure | open | 1 | 2026-10-19 | 2026-10-19 | B\n"
+    issues.write_text(original)
+    provider = FauxProvider([
+        _replace("memory/issues.md", "", added),
+        _replace("memory/issues.md", added, added.replace("open |", "fixed 2026-10-19 |")),
+        faux_response(text="ROLLOVER_DONE"),
+    ])
+    changed = settle_chunk(
+        chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state",
+    )
+    provider.assert_exhausted()
+    results = [m.content for m in provider.calls[-1].messages if m.role == "tool"]
+    assert len(results) == 2
+    assert not results[0].startswith("Error:")
+    assert results[1] == (
+        "Error: a new issue must have status open: a problem solved in the same conversation is not an issue"
+    )
+    assert changed == {"memory/issues.md"}
+    assert issues.read_text() == original + added
+
+
 @pytest.mark.parametrize("directory", ["people", "projects"])
 def test_settle_creates_memory_with_one_empty_old_text_edit(chunk, tmp_path, rollover_config, directory):
     """One insertion creates a memory file and records it in the creation manifest."""

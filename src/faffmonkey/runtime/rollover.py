@@ -475,7 +475,7 @@ def _run_tool(
         before = resolved.read_bytes() if tool != "file_read" and resolved.is_file() else None
         if call.name == "edit_file" and relative == _ISSUES_PATH:
             try:
-                original = (before or b"").decode("utf-8")
+                (before or b"").decode("utf-8")
             except UnicodeDecodeError:
                 return ToolResult(
                     call.id, "memory/issues.md is not valid UTF-8, so it cannot be edited; carry on without it",
@@ -518,6 +518,8 @@ def _run_tool(
     try:
         result = registry.dispatch(ToolCall(call.id, tool, args))
         if not result.is_error and call.name == "edit_file" and relative == _ISSUES_PATH:
+            working_copy = working_dir / relative
+            original = working_copy.read_text(encoding="utf-8") if working_copy.is_file() else ""
             previous = {
                 issue.slug for line in original.splitlines()
                 if (issue := _parse_issue(line)) is not None
