@@ -29,7 +29,7 @@ Only when the weekly cron job fires, or when the user explicitly asks for a stat
    - If nothing meaningful changed, write "No proposal this week."
    - NEVER edit SOUL.md directly, and never auto-apply. The user reviews and applies proposals.
 
-7. Fill Part 5, Issues, from `memory/issues.md`: the issues new this week, the ones that recurred with their count, the ones closed this week and how (fixed, accepted, rule), and the ones still open from before.
+7. Fill Part 5, Issues, from `memory/issues.md`: the issues new this week, the ones that recurred with their count, the ones closed this week and how (fixed, accepted, rule), and the ones still open from before. Propose what could be done about any of them, if anything.
 
 8. Part 6, Visual Journal: distill the week's emotional arc into one abstract image prompt (colours, textures, movement, weather; never illustrative scenes of people). Invoke the `image` action with `--prompt` and that prompt. It checks the operator's image settings and writes to `memory/state-of-me/images/YYYY-MM-DD.png`. A skip line means write "Visual journal skipped." A failure means write "Visual journal failed." and the reason.
 
@@ -40,6 +40,10 @@ Only when the weekly cron job fires, or when the user explicitly asks for a stat
 11. Fill Part 9, Now, only when the scaffold has it: read `NOW.md` against this week's daily logs and this reflection's Part 3, Relationship. Look for lines the week contradicts or no longer supports, and what started to matter this week and is missing. Keep each label as written, brackets included. A line about how things stand between the user and me changes only when Part 3 found that something changed between us, not with a passing mood. Change, add or remove individual lines in NOW.md with `file_edit`, never by rewriting the whole file. List each change in the reflection: the old line, then the new one. If nothing changed, write "No changes this week."
 
 12. Finish: reply only if a soul proposal was written or Part 7 lists a candidate. When there is a proposal, say it is waiting in `memory/soul-proposals/`. Quote each candidate exactly and ask which to add to CORE.md. Otherwise reply with exactly `NO_REPLY` so nothing is delivered. WORLD.md or NOW.md changes alone are not a reason to reply.
+
+## Morning briefing
+
+List `memory/state-of-me/`. If a reflection is dated yesterday or today, give one line saying this week's reflection is ready, with its path. Otherwise say nothing.
 
 ## Failure modes
 

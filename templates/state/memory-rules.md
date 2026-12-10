@@ -26,11 +26,16 @@ Leave out:
 
 ## Issues
 
-During rollover, keep one issue in memory/issues.md for each underlying:
+During rollover, keep one issue in memory/issues.md for each underlying
+problem the user can fix in the agent's setup:
 - Tool, skill or job failure shown in the conversation (`failure`).
-- User correction of how the agent behaved (`mistake`).
-- Wrong fact the user corrected (`fact`).
+- User correction of how the agent behaves: length, tone, language,
+  habits (`mistake`).
 - Request no installed tool or skill can meet (`missing`).
+
+Not an issue: what a character does or says in a scene, a fact the
+user corrected, a problem solved in the same conversation, a failure
+of rollover itself.
 
 ## Always
 

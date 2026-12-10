@@ -28,9 +28,9 @@ MAX_ROLLOVER_ROUNDS = 25
 MIN_LOG_BODY_RATIO = 0.4
 _ISSUES_PATH = "memory/issues.md"
 _ISSUE_LINE = re.compile(
-    r"- ([a-z0-9]+(?:-[a-z0-9]+)*) \| (?:failure|mistake|fact|missing) \| "
-    r"(open|fixed|accepted|rule)(?: (\d{4}-\d{2}-\d{2}))? \| ([1-9][0-9]*) \| "
-    r"(\d{4}-\d{2}-\d{2}) \| (\d{4}-\d{2}-\d{2}) \| ([^|\r\n]{0,100})"
+    r"- ([a-z0-9]+(?:-[a-z0-9]+)*) \| (?:failure|mistake|missing) \| "
+    r"(open|fixed|accepted|rule)(?: (\d{4}-\d{2}-\d{2}))? \| [1-9][0-9]* \| "
+    r"(\d{4}-\d{2}-\d{2}) \| (\d{4}-\d{2}-\d{2}) \| [^|\r\n]{0,100}"
 )
 _MEMORY_PATH = re.compile(
     r"(?<![\w./])memory/(?:people|projects)/[^\s/<>\[\]()'\"`]+\.md(?![\w./])"
@@ -60,8 +60,6 @@ class _Issue:
     slug: str
     status: str
     closed: date | None
-    count: int
-    summary: str
 
 
 def build_chunks(
@@ -194,6 +192,8 @@ def _system_prompt(date: str, daily_log_kb: int) -> str:
         "merge, dedupe and fix the notes already there and add what the messages show, "
         f"staying under {daily_log_kb} KB. Then update each person and project file the "
         "messages touch, following the same rules. "
+        "Person files are for other people. Never create or edit one for the user; "
+        "the user is in USER.md, which you do not edit. "
         "Read it first. A person or project file without `## Current` before `## History` heading lines "
         "must be converted with convert_file before editing: give only what "
         "is true now; the runtime keeps the old text under `## History`. "
@@ -204,11 +204,11 @@ def _system_prompt(date: str, daily_log_kb: int) -> str:
         "list under `## Active projects` or `## Key people`, add one line for "
         "it there with its path. "
         "Also maintain memory/issues.md for issues defined by the memory rules. "
-        "Read it first; create it only when there is a first issue. Use edit_file "
-        "with one edit whose old_text is empty to create this file. "
+        "Read it first. To add an issue, use edit_file with one edit whose old_text is empty "
+        "and the new line as new_text; this also creates the file. "
         "One line per issue, in exactly this format: "
         "- <slug> | <kind> | <status> | <count> | <first seen> | <last seen> | <summary>. "
-        "Use a stable lowercase hyphen-separated slug; kind is failure, mistake, fact or missing. "
+        "Use a stable lowercase hyphen-separated slug; kind is failure, mistake or missing. "
         "Dates are YYYY-MM-DD and summary is at most 100 characters, with no pipe characters. "
         f"A new issue has count 1, status open, and both dates {date}. "
         "Match repeats by the underlying issue however worded, not by symptom: reuse its line, "
@@ -329,9 +329,7 @@ def _check_memory_files(
         if not path.startswith(("memory/people/", "memory/projects/")):
             continue
         backup = working_dir / path
-        if not backup.is_file():
-            continue
-        original = backup.read_bytes().decode("utf-8")
+        original = backup.read_bytes().decode("utf-8") if backup.is_file() else ""
         before = [line.rstrip() for line in original.splitlines()]
         if not _is_converted(before):
             required_history = [
@@ -394,14 +392,14 @@ def _parse_issue(line: str) -> _Issue | None:
     match = _ISSUE_LINE.fullmatch(line.rstrip("\r\n"))
     if match is None:
         return None
-    slug, status, closed, count, first_seen, last_seen, summary = match.groups()
+    slug, status, closed, first_seen, last_seen = match.groups()
     if (status == "open") != (closed is None):
         return None
     try:
         date.fromisoformat(first_seen)
         date.fromisoformat(last_seen)
         closed_date = date.fromisoformat(closed) if closed else None
-        return _Issue(slug, status, closed_date, int(count), summary)
+        return _Issue(slug, status, closed_date)
     except ValueError:
         return None
 
@@ -411,7 +409,10 @@ def _maintain_issues(workspace: Path, backup_dir: Path, tz: ZoneInfo, closed_iss
     if (path is None or path.relative_to(workspace.resolve()).as_posix() != _ISSUES_PATH
             or not path.is_file()):
         return
-    original = path.read_bytes().decode("utf-8")
+    try:
+        original = path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        return
     cutoff = datetime.now(tz).date() - timedelta(days=closed_issue_days)
     kept: list[str] = []
     for line in original.splitlines(keepends=True):
@@ -422,39 +423,6 @@ def _maintain_issues(workspace: Path, backup_dir: Path, tz: ZoneInfo, closed_iss
     if content != original:
         backup_memory_file(backup_dir, workspace, _ISSUES_PATH)
         _safe_write_bytes(path, content.encode("utf-8"))
-    backup = backup_dir / _ISSUES_PATH
-    created = backup_dir / "created.txt"
-    if backup.is_file():
-        before = backup.read_bytes().decode("utf-8")
-    elif created.is_file() and _ISSUES_PATH in created.read_text(encoding="utf-8").splitlines():
-        before = ""
-    else:
-        before = original
-    if content == before:
-        return
-    previous = {
-        issue.slug: issue for line in before.splitlines()
-        if (issue := _parse_issue(line)) is not None
-    }
-    reports: list[str] = []
-    for line in kept:
-        issue = _parse_issue(line)
-        if issue is None or issue.status == "accepted":
-            continue
-        old = previous.get(issue.slug)
-        if old is None:
-            change = f"new (count {issue.count})"
-        elif old.status in ("fixed", "rule") and issue.status == "open":
-            change = f"come back, closed as {old.status} on {old.closed} (count {issue.count})"
-        elif issue.count > old.count:
-            change = f"count {issue.count}"
-        else:
-            continue
-        reports.append(f"{issue.slug}: {change}: {issue.summary}")
-    if reports:
-        _flag_memory_failure(workspace, _CheckFailure(
-            "issues", _ISSUES_PATH, "changed",
-        ), "\n".join(reports))
 
 
 def _maintain_memory_lists(workspace: Path, backup_dir: Path, list_cleanup_days: int) -> None:
@@ -520,19 +488,35 @@ def _run_tool(
         return ToolResult(call.id, "resolved path is outside this rollover tool's scope", is_error=True), None
     try:
         before = resolved.read_bytes() if tool != "file_read" and resolved.is_file() else None
+        if call.name == "edit_file" and relative == _ISSUES_PATH:
+            try:
+                original = (before or b"").decode("utf-8")
+            except UnicodeDecodeError:
+                return ToolResult(
+                    call.id, "memory/issues.md is not valid UTF-8, so it cannot be edited; carry on without it",
+                    is_error=True,
+                ), None
         if call.name == "convert_file" and before is None:
             return ToolResult(call.id, "convert_file requires an existing file", is_error=True), None
-        if call.name == "edit_file" and relative == _ISSUES_PATH and before is None:
+        if (call.name == "edit_file" and relative != "MEMORY.md"
+                and (relative == _ISSUES_PATH or before is None)):
             edits = args.get("edits")
-            if (not isinstance(edits, list) or len(edits) != 1
-                    or not isinstance(edits[0], dict) or edits[0].get("old_text") != ""
-                    or not isinstance(edits[0].get("new_text"), str) or not edits[0]["new_text"]):
+            if (isinstance(edits, list) and len(edits) == 1
+                    and isinstance(edits[0], dict) and edits[0].get("old_text") == ""
+                    and isinstance(edits[0].get("new_text"), str) and edits[0]["new_text"]):
+                content = edits[0]["new_text"]
+                if before and not before.endswith(b"\n"):
+                    content = "\n" + content
+                tool = "file_write"
+                args = {
+                    "path": relative, "content": content,
+                    "mode": "append" if before is not None else "overwrite",
+                }
+            elif relative == _ISSUES_PATH and before is None:
                 return ToolResult(
                     call.id, "creating memory/issues.md requires one edit with empty old_text and non-empty new_text",
                     is_error=True,
                 ), None
-            tool = "file_write"
-            args = {"path": relative, "content": edits[0]["new_text"], "mode": "overwrite"}
         if edit_scope and relative not in ("MEMORY.md", _ISSUES_PATH) and before is not None:
             original = before.decode("utf-8")
             converted = _is_converted([line.rstrip() for line in original.splitlines()])
@@ -573,6 +557,30 @@ def _run_tool(
         backup_memory_file(working_dir, workspace, relative, atomic=True)
     try:
         result = registry.dispatch(ToolCall(call.id, tool, args))
+        if not result.is_error and call.name == "edit_file" and relative == _ISSUES_PATH:
+            previous = {
+                issue.slug for line in original.splitlines()
+                if (issue := _parse_issue(line)) is not None
+            }
+            for line in resolved.read_text(encoding="utf-8").splitlines():
+                issue = _parse_issue(line)
+                if issue is not None and issue.slug not in previous and issue.status != "open":
+                    if before is None:
+                        resolved.unlink()
+                        for directory in (backup_dir, working_dir):
+                            created = directory / "created.txt"
+                            if created.is_file():
+                                entries = created.read_bytes().splitlines(keepends=True)
+                                _safe_write_bytes(created, b"".join(
+                                    line for line in entries if line.rstrip(b"\r\n") != relative.encode("utf-8")
+                                ))
+                    else:
+                        _safe_write_bytes(resolved, before)
+                    return ToolResult(
+                        call.id,
+                        "a new issue must have status open: a problem solved in the same conversation is not an issue",
+                        is_error=True,
+                    ), None
         if not result.is_error and tool != "file_read" and resolved.read_bytes() != before:
             return result, relative
     except OSError as error:
@@ -603,10 +611,12 @@ def settle_chunk(
         elif function["name"] == "file_edit":
             function = function | {
                 "name": "edit_file", "description": (
-                    "Edit MEMORY.md, memory/issues.md or an existing .md file directly in "
+                    "Edit MEMORY.md, memory/issues.md or a .md file directly in "
                     "memory/people/ or memory/projects/. Each old_text must match exactly once. "
-                    "Read it first. Only memory/issues.md can be created, using one edit "
-                    "with empty old_text and the initial content as new_text."
+                    "Read it first. One edit with empty old_text adds new_text at the end of "
+                    "memory/issues.md, creating it if needed, or creates a new person or project "
+                    "file with new_text as its content. A new person or project file must have "
+                    "`## Current` before `## History`."
                 ),
             }
         else:

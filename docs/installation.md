@@ -245,7 +245,7 @@ backups/                Snapshots from faff backup, faff update and restore
 | `workspace/HEARTBEAT.md` | template | How to weigh what wakes the heartbeat, and when to stay quiet |
 | `workspace/skills/*` | template | Built-in skills |
 | `workspace/MEMORY.md` | template | Index skeleton (key facts, projects, people); the memory question's answer goes under key facts |
-| `workspace/memory/issues.md` | rollover | Issues and recurrence counts, created on the first issue; changes reported through the heartbeat |
+| `workspace/memory/issues.md` | rollover | Problems you can fix in the agent's setup and their recurrence counts, created on the first issue with status open; read by the weekly-state-of-me reflection |
 | `workspace/config/jobs.json` | generated | The heartbeat and morning jobs |
 | `state/config.json` | generated | Defaults with your timezone |
 | `state/.env` | generated | API key template |

@@ -10,6 +10,6 @@ do the checking.
   interesting can wait for the next conversation.
 - One message, plain, no status theatre.
 - Never repeat a warning you have already sent unless it has got worse.
-- A missed morning: one line. Issues from rollover: pass on each one listed, one line each.
+- A missed morning: one line.
 - When a reminder has just gone out, add advice only if the readings
   argue with it (heat, rain, air quality). Otherwise say nothing.

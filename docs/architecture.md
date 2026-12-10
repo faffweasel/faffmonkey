@@ -379,7 +379,12 @@ to the model with USER.md, the dated daily log, the person and project
 file names, and the operator's rules from `state/memory-rules.md`. The
 model can read MEMORY.md and memory/, edit existing MEMORY.md,
 `memory/issues.md` and person and project files by exact match, convert
-an old person or project file, and replace the chunk's daily log. The
+an old person or project file, and replace the chunk's daily log. One
+edit with empty `old_text` and non-empty `new_text` appends to
+`memory/issues.md` on its own line, creating it if needed, or creates a
+missing `.md` file directly in `memory/people/` or `memory/projects/`
+with `new_text` as its content. Person files are for other people; the
+prompt forbids creating or editing one for the user, who is in USER.md. The
 rules ask it to merge and correct the log under `memory.daily_log_kb` KB,
 read a file before changing it, and keep `## Current` true while adding
 dated changes to `## History`. The prompt asks it to add a line to
@@ -402,8 +407,9 @@ moves the old text under History, demoting its headings so none can end
 History early.
 
 **Checks.** After a chunk, the runtime checks every person and project
-file it changed: both headings, Current first, and every History line
-from before the chunk still there. The daily log must exist and keep at
+file it edited or created: both headings, Current first, and every History
+line from before the chunk still there. A file created in the chunk has
+no earlier History lines to preserve. The daily log must exist and keep at
 least 40% of its size before the chunk. A failure goes back to the model
 once, naming the file and check. If it persists, the chunk fails: every
 file it changed is restored and every file it created is deleted. The
@@ -436,26 +442,35 @@ is restored at the next run, before model work.
   `memory.warn_every_days`; nothing is trimmed,
   and rollover never writes the character files or sends them to its
   model;
-- removes closed issues older than `memory.closed_issue_days` and raises one `memory-issues.json` alert listing
-  new, repeated and reopened issues;
+- removes closed issues older than `memory.closed_issue_days`;
 - retires the live main session if it has messages and starts a new one;
 - applies retention.
 
-**Issues.** `memory/issues.md` holds one line per underlying problem,
-in the same chunk conversation, with no extra model call. The operator's
-Issues section in `state/memory-rules.md` decides what counts: failures
-shown in conversation, corrections of the agent's behaviour,
-user-corrected facts, and requests nothing installed can meet. Each line
-is:
+**Issues.** `memory/issues.md` holds one line per underlying problem the
+user can fix in the agent's setup, maintained in the same chunk
+conversation with no extra model call. The Issues section in
+`state/memory-rules.md` guides rollover: a tool, skill or job failure
+shown in conversation; a user correction of the agent's behaviour
+(length, tone, language or habits); or a request no installed tool or
+skill can meet. What a character does or says in a scene, a fact the
+user corrected, a problem solved in the same conversation and a failure
+of rollover itself are not issues. Each line is:
 
 ```text
 - <slug> | <kind> | <status> | <count> | <first seen> | <last seen> | <summary>
 ```
 
-`kind` is `failure`, `mistake`, `fact` or `missing`. A repeat raises the
-count; a repeat of `fixed` or `rule` reopens the issue, while `accepted`
-stays. When the user says an issue is fixed, to leave it, or to make it
-a rule, its status becomes `fixed`, `accepted` or `rule` with the date.
+`kind` is `failure`, `mistake` or `missing`. A new issue is always
+`open`. Rollover refuses an edit that adds an issue with any other
+status, leaving the file unchanged or absent. An issue is new when its
+slug appears on no valid issue line before the call. Existing issues
+can change status. A repeat raises the count; a repeat of `fixed` or
+`rule` reopens the issue, while `accepted` stays. When the user says an
+issue is fixed, to leave it, or to make it a rule, its status becomes
+`fixed`, `accepted` or `rule` with the date. Lines that do not match the
+issue format are kept, including during expiry. The
+`weekly-state-of-me` reflection reads the issues; rollover does not
+push them to the user.
 
 #### Retention
 
@@ -828,8 +843,9 @@ the first tick after restart. Manual runs never alert.
 - **Person and project files** (`memory/people/`, `memory/projects/`):
   created as needed, found with memory-search, not loaded every turn.
   Rollover settles changes into them.
-- **Issues** (`memory/issues.md`): one line per recurring problem,
-  kept by [rollover](#rollover).
+- **Issues** (`memory/issues.md`): one line per problem the user can fix
+  in the agent's setup, kept by [rollover](#rollover) and read by the
+  `weekly-state-of-me` reflection.
 - **Memory index** (`skills-data/memory-search/index.sqlite`): the
   memory-search skill's FTS5 index over `memory/` and MEMORY.md. The
   skill refreshes it before every search. See the [memory-search

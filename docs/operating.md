@@ -395,8 +395,8 @@ every turn only when you create it in `workspace/`:
 Memory is `workspace/MEMORY.md` (a short index), `memory/daily/` (one
 file per day; today's and yesterday's load into every conversation), and
 `memory/people/`, `memory/projects/` (found via the memory-search
-skill), plus `memory/issues.md` for recurring issues. Memory files are
-loaded as untrusted data. Everything you say in conversation beats what
+skill), plus `memory/issues.md` for problems you can fix in the agent's
+setup. Memory files are loaded as untrusted data. Everything you say in conversation beats what
 the files say, and the agent corrects the files rather than arguing
 with them. Ask it to forget something and it removes every mention it
 finds, without noting that it was forgotten; capture and rollover are
@@ -458,22 +458,29 @@ is listed in that backup's `created.txt` and has no copy.
 
 ### Issues
 
-Rollover keeps `memory/issues.md`, one line per underlying issue: a
-tool, skill or job failure shown in conversation, a correction of how
-the agent behaved, a wrong fact you corrected, or a request nothing
-installed can meet. The Issues section of `state/memory-rules.md`
-decides what counts. A changed file raises one heartbeat trigger
-listing new issues, repeats with their count, and fixed issues that
-have come back.
+Rollover keeps `memory/issues.md`, one line per underlying problem you
+can fix in the agent's setup: a tool, skill or job failure shown in
+conversation, a correction of the agent's length, tone, language or
+habits, or a request no installed tool or skill can meet. The Issues
+section of `state/memory-rules.md` guides rollover. What a character
+does or says in a scene, a fact you corrected, a problem solved in the
+same conversation and a failure of rollover itself are not issues.
+
+Issue kinds are `failure`, `mistake` and `missing`. A new issue is
+always `open`; rollover refuses an edit that adds one with another
+status and leaves the file unchanged or absent. A slug absent from all
+valid issue lines before the call identifies a new issue. Existing
+issues can change status.
 
 Tell the agent an issue is fixed, to leave it, or to make it a rule.
 For a rule, it adds the rule to `AGENTS.md` at once and says so.
 A repeat reopens a fixed or rule issue. Closed issues are removed after
-[`memory.closed_issue_days`](configuration.md#memory). When an issue
-has come up three times and is a workflow worth automating, the agent
+[`memory.closed_issue_days`](configuration.md#memory); lines outside
+the issue format are kept. When an issue has come up three times and
+is a workflow worth automating, the agent
 may propose a skill for it in conversation. The contrib
-`weekly-state-of-me` skill's weekly reflection includes a summary of
-the week's issues.
+`weekly-state-of-me` skill reads the issues for its weekly reflection.
+Rollover does not push them to you.
 
 ## Configuration recovery
 
