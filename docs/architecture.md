@@ -347,6 +347,14 @@ Until an answer is accepted, the same messages are offered again on the
 next due turn. Capture also catches up anything left uncaptured in main
 sessions retired earlier the same local day.
 
+When NOW.md exists, the same request carries it and the latest message's
+local time, and the model may return a whole new NOW.md in the tool's
+`now` argument. The runtime writes it only if every label of the current
+file (the text before the first colon on each line) is still there, it
+is within NOW.md's `memory.limits`, and the injection check passes;
+otherwise NOW.md stays as it was and a warning is logged. The note is
+saved either way. The daily note never creates NOW.md.
+
 `/clear` removes the daily log entries covering the cleared
 conversation, then deletes it and starts a new one. Anything saved to a
 person, project or MEMORY.md at the user's request stays.
@@ -833,7 +841,8 @@ the first tick after restart. Manual runs never alert.
 - **WORLD.md**: the character's setting, written by the character and
   the operator. Optional; loaded every turn after IDENTITY.md as data.
 - **NOW.md**: the agent's current state, one `Label: value (since when)`
-  line each. Optional; the user creates it and the agent keeps it true.
+  line each. Optional; the user creates it, and the agent and the daily
+  note keep it true.
   The runtime never clears it.
 - **CORE.md**: shared moments, one `YYYY-MM-DD: what happened` line each.
   Optional. Lines are added or retired only when the user agrees; the

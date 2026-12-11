@@ -15,6 +15,8 @@ from faffmonkey.runtime.redaction import redact
 from faffmonkey.runtime.retry import provider_complete_with_timeout
 from faffmonkey.runtime.session import SessionStore
 from faffmonkey.runtime.tokens import count_tokens, cut_to_budget
+from faffmonkey.runtime.tools import _safe_write_text, memory_lines
+from faffmonkey.runtime.trust import read_and_check_trust
 from faffmonkey.seams.provider import Provider
 from faffmonkey.types import CompletionRequest, Message, ToolCall
 
@@ -273,6 +275,31 @@ def remove_daily_notes(workspace: Path, start: datetime, end: datetime) -> None:
             path.write_bytes(remaining)
 
 
+def _update_now(workspace: Path, current: str, replacement: object, config: Config) -> None:
+    path = workspace / "NOW.md"
+    if not isinstance(replacement, str) or not replacement.strip():
+        logger.warning("daily_note: NOW.md replacement must be a nonblank string")
+        return
+    try:
+        labels = {line.partition(":")[0] for line in current.splitlines() if ":" in line}
+        new_labels = {line.partition(":")[0] for line in replacement.splitlines() if ":" in line}
+        if not labels <= new_labels:
+            logger.warning("daily_note: NOW.md replacement dropped or changed labels")
+            return
+        lines = memory_lines(replacement)
+        limit = config.memory.limits["NOW.md"]
+        if len(lines) > limit.max_lines or any(len(line) > limit.max_line_chars for _, line in lines):
+            logger.warning("daily_note: NOW.md replacement exceeds memory.limits")
+            return
+        _, hit = flag_response(replacement, str(path), "NOW.md replacement")
+        if hit is not None:
+            logger.warning("daily_note: NOW.md replacement refused: %s", hit)
+            return
+        _safe_write_text(path, replacement)
+    except (OSError, UnicodeError) as error:
+        logger.warning("daily_note: could not replace NOW.md: %s", error)
+
+
 def daily_note(
     session_store: SessionStore,
     session_id: str,
@@ -297,9 +324,22 @@ def daily_note(
     latest = max(m.timestamp for m in pending if m.timestamp is not None)
     now = datetime.fromisoformat(latest).astimezone(config.timezone)
     date = now.date().isoformat()
+    now_file = read_and_check_trust("NOW.md", workspace)
+    now_content = now_file.content if now_file is not None else None
+    prompt = _daily_note_prompt(date, workspace)
+    if now_content is not None:
+        prompt += (
+            f"\n\nThe latest message's local time is {now.isoformat(sep=' ', timespec='minutes')}. "
+            "Review the current NOW.md below against this same conversation. "
+            "Rewrite any line the conversation made untrue. Return the whole file in "
+            "daily_note's now argument, keeping every label exactly as written, brackets included. "
+            "A label is the text before the first colon on a line. "
+            "Leave now out when every line is still true.\n\nCurrent NOW.md:\n"
+            + redact(now_content)
+        )
     system = Message(
         role="system",
-        content=_daily_note_prompt(date, workspace)
+        content=prompt
         + "\n\nMemory rules:\n" + load_rules(state_dir, "memory-rules.md"),
     )
     conversation = [Message(role=m.role, content=redact(m.content)) for m in pending]
@@ -320,6 +360,11 @@ def daily_note(
             },
         },
     }
+    if now_content is not None:
+        tool_schema["function"]["parameters"]["properties"]["now"] = {
+            "type": "string",
+            "description": "The whole updated NOW.md, with every existing label preserved exactly.",
+        }
     # The compaction route's model is tried first, then the conversation model.
     calls = None
     answered_wrongly: set[tuple[str, str]] = set()
@@ -374,6 +419,8 @@ def daily_note(
             content = content[:MAX_DAILY_NOTE_CHARS]
         path = _append_daily_note(workspace, content, now)
         logger.info("daily_note: appended to %s", path.name)
+        if now_content is not None and "now" in tc.arguments:
+            _update_now(workspace, now_content, tc.arguments["now"], config)
     session_store.set_daily_note_at(session_id, latest)
     return True
 

@@ -668,6 +668,15 @@ def _getaddrinfo_with_timeout(hostname: str, port: int, timeout: float = DNS_TIM
     )
 
 
+def memory_lines(content: str) -> list[tuple[int, str]]:
+    """Count visible, nonblank memory lines with their source line numbers."""
+    content = content.replace("\r\n", "\n").replace("\r", "\n")
+    return [
+        (number, line) for number, line in enumerate(strip_html_comments(content).splitlines(), 1)
+        if line.strip()
+    ]
+
+
 def _safe_write_text(path: Path, content: str, append: bool = False) -> None:
     """Overwrite atomically, or append in place with O_APPEND; refuse symlinks."""
     if not append:
@@ -1457,13 +1466,8 @@ class ToolRegistry:
                 return ToolResult(id=call_id, content=f"read error: {error}", is_error=True)
         if append:
             content = original + content
-        original = original.replace("\r\n", "\n").replace("\r", "\n")
-        content = content.replace("\r\n", "\n").replace("\r", "\n")
-        before = [line for line in strip_html_comments(original).splitlines() if line.strip()]
-        after = [
-            (number, line) for number, line in enumerate(strip_html_comments(content).splitlines(), 1)
-            if line.strip()
-        ]
+        before = memory_lines(original)
+        after = memory_lines(content)
         refusals: list[str] = []
         if len(after) > max(limit.max_lines, len(before)):
             remedy = (
@@ -1475,7 +1479,7 @@ class ToolRegistry:
             refusals.append(
                 f"Not saved: {filename} would have {len(after)} lines, limit {limit.max_lines}. {remedy}"
             )
-        long_before = sum(len(line) > limit.max_line_chars for line in before)
+        long_before = sum(len(line) > limit.max_line_chars for _, line in before)
         long_after = [(number, line) for number, line in after if len(line) > limit.max_line_chars]
         if len(long_after) > long_before:
             number, line = long_after[0]

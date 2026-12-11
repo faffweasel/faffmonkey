@@ -379,7 +379,8 @@ every turn only when you create it in `workspace/`:
   action, as `Label: value (since when)` lines. You choose the labels,
   with any guidance in brackets: `Mood (how you feel right now): content
   (since 14:00)`. It may start empty. The agent changes a line when it
-  stops being true or something new starts to matter; nothing clears it.
+  stops being true or something new starts to matter, and the daily note
+  rewrites lines the conversation has made untrue; nothing clears it.
 - `CORE.md`: shared moments, one `YYYY-MM-DD: what happened` line each.
   Seed it if you like; after that the agent adds or retires lines only
   when the user agrees. Retired lines go to `memory/core-archive.md`,
