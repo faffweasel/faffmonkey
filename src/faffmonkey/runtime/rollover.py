@@ -192,6 +192,8 @@ def _system_prompt(date: str, daily_log_kb: int) -> str:
         "merge, dedupe and fix the notes already there and add what the messages show, "
         f"staying under {daily_log_kb} KB. Then update each person and project file the messages touch. "
         "Write in a file only what the messages say about its person or project. "
+        "Person and project files hold what stays true. "
+        "Something true for days (a trip, this week's plans) goes in the log, not the file. "
         "Person files are for other people. Never create or edit one for the user; "
         "the user is in USER.md, which you do not edit. "
         "Read a file before editing it, and keep its sections. "

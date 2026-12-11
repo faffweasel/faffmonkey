@@ -388,7 +388,9 @@ with `new_text` as its content. Person files are for other people; the
 prompt forbids creating or editing one for the user, who is in USER.md. The
 rules ask it to merge and correct the log under `memory.daily_log_kb` KB.
 The prompt asks it to read a file before changing it and keep its
-sections, start a new file from the matching template, add each event as
+sections, keep in person and project files only what stays true, with
+what is true for days in the log, start a new file from the matching
+template, add each event as
 `- YYYY-MM-DD: what happened`, and move a line that stops being true
 unchanged to `## Past` as `- until YYYY-MM-DD: <the line>`. A write matching an injection pattern is stored with
 the match redacted and a `[WARNING: rollover write flagged: <reason>]`
