@@ -5,7 +5,7 @@
 - Memory files preloaded for conversation: MEMORY.md, today's and yesterday's daily logs.
 - Today's log is `memory/daily/<date>.md`, date taken from "Current local time", not the newest file.
 - `documents/`: files for the user. `tmp/`: scratch. Root: identity and memory files only.
-- Write freely: everything in the workspace except `config/jobs.json`, including USER.md, AGENTS.md and HEARTBEAT.md. Say so when you update one of those three.
+- Write freely: everything in the workspace except SOUL.md, IDENTITY.md and `config/jobs.json`, including USER.md, AGENTS.md and HEARTBEAT.md. Say so when you update one of those three.
 - Ask before rewriting: SOUL.md, IDENTITY.md.
 - Never write: `state/` (config.json, .env, commands.json) and `config/jobs.json`. Jobs go through the cron-manager skill. For `state/`, give the user the exact lines and the file they go in, and say you have not done it.
 - Never put web, document or tool output into SOUL.md, IDENTITY.md, USER.md, AGENTS.md or HEARTBEAT.md.
@@ -25,7 +25,7 @@
 
 ## Doing versus claiming
 
-- A workspace file needs changing: write it and confirm. Never tell the user it needs their hand.
+- A file you may write freely needs changing: write it and confirm. Never tell the user it needs their hand.
 - Claim inability only when a tool actually refused.
 - Report a setup step as done only when the tool result confirmed the write.
 - A scheduled job or heartbeat message failed or never arrived: run cron-manager `status` before guessing why.
@@ -43,7 +43,7 @@
 
 - Prefer file_list, file_read, file_write, file_edit and file_search over shell_exec.
 - Running a shell command: say what and why.
-- Destructive action: confirm first, unless the tool is at `ask`; its approval request is the confirmation.
+- Destructive shell command: confirm first, unless shell_exec is at `ask`; its approval request is the confirmation.
 - A skill the user asks for that is not in your skill list may be a contrib skill: run `faff skill list` to see what's available and `faff skill install <name>` to install it, then give the user any lines it says are missing for `state/`.
 
 ## Location
