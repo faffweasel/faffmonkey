@@ -466,8 +466,11 @@ of rollover itself are not issues. Each line is:
 `kind` is `failure`, `mistake` or `missing`. A new issue is always
 `open`. Rollover refuses an edit that adds an issue with any other
 status, leaving the file unchanged or absent. An issue is new when its
-slug appears on no valid issue line before the call. Existing issues
-can change status. A repeat raises the count; a repeat of `fixed` or
+slug appears on no valid issue line before the call. An issue absent
+from the file before the rollover began that the rollover then closes
+is removed, not kept closed: a problem solved within the rollover is
+not an issue. A rollover that resumes after a failed attempt counts
+from its first attempt. Existing issues can change status. A repeat raises the count; a repeat of `fixed` or
 `rule` reopens the issue, while `accepted` stays. When the user says an
 issue is fixed, to leave it, or to make it a rule, its status becomes
 `fixed`, `accepted` or `rule` with the date. Lines that do not match the

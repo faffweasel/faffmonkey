@@ -471,8 +471,9 @@ same conversation and a failure of rollover itself are not issues.
 Issue kinds are `failure`, `mistake` and `missing`. A new issue is
 always `open`; rollover refuses an edit that adds one with another
 status and leaves the file unchanged or absent. A slug absent from all
-valid issue lines before the call identifies a new issue. Existing
-issues can change status.
+valid issue lines before the call identifies a new issue. An issue
+that a rollover adds and then closes is removed, not kept as closed.
+Existing issues can change status.
 
 Tell the agent an issue is fixed, to leave it, or to make it a rule.
 For a rule, it adds the rule to `AGENTS.md` at once and says so.

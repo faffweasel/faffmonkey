@@ -520,6 +520,7 @@ def test_settle_creates_and_edits_issues_with_existing_tools(chunk, tmp_path, ro
     assert original in results["read"]
     assert all(not results[key].startswith("Error:") for key in ("create", "read", "edit"))
 
+    backup = tmp_path / "backup-2"
     provider = FauxProvider([
         _replace("memory/issues.md", "open |", "fixed 2026-10-19 |"),
         faux_response(text="ROLLOVER_DONE"),
@@ -575,8 +576,9 @@ def test_settle_refuses_closed_new_issues(chunk, tmp_path, rollover_config, init
     }
 
 
-def test_settle_refuses_closing_issue_added_in_same_chunk(chunk, tmp_path, rollover_config):
-    """An issue absent at chunk start must stay open through later edits in that chunk."""
+@pytest.mark.parametrize("status", ["fixed", "accepted", "rule"])
+def test_settle_removes_issue_added_and_closed_in_same_chunk(chunk, tmp_path, rollover_config, status):
+    """Closing an issue added in the same chunk removes it and preserves existing issues."""
     _seed_log(tmp_path, chunk.date)
     issues = tmp_path / "memory/issues.md"
     original = "- a | failure | open | 1 | 2026-10-19 | 2026-10-19 | A\n"
@@ -584,21 +586,60 @@ def test_settle_refuses_closing_issue_added_in_same_chunk(chunk, tmp_path, rollo
     issues.write_text(original)
     provider = FauxProvider([
         _replace("memory/issues.md", "", added),
-        _replace("memory/issues.md", added, added.replace("open |", "fixed 2026-10-19 |")),
+        _replace("memory/issues.md", added, added.replace("open |", f"{status} 2026-10-19 |")),
         faux_response(text="ROLLOVER_DONE"),
     ])
-    changed = settle_chunk(
+    settle_chunk(
         chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state",
     )
     provider.assert_exhausted()
-    results = [m.content for m in provider.calls[-1].messages if m.role == "tool"]
-    assert len(results) == 2
-    assert not results[0].startswith("Error:")
-    assert results[1] == (
-        "Error: a new issue must have status open: a problem solved in the same conversation is not an issue"
-    )
-    assert changed == {"memory/issues.md"}
+    assert issues.read_text() == original
+
+
+def test_rollover_removes_issue_added_before_failed_attempt_resumes(rollover_workspace, rollover_config):
+    """A retry removes newly closed issues but retains closed issues present before the rollover."""
+    workspace, state, store, live = rollover_workspace
+    rollover_config.memory.retain_days = 0
+    rollover_config.memory.closed_issue_days = 0
+    stamps = ["2026-10-19T04:00:00+00:00", "2026-10-20T04:00:00+00:00"]
+    store.append_message(live.id, "user", "B failed.", timestamp=stamps[0])
+    store.append_message(live.id, "user", "A and B are fixed.", timestamp=stamps[1])
+    _seed_log(workspace, "2026-10-19")
+    _seed_log(workspace, "2026-10-20")
+    issues = workspace / "memory/issues.md"
+    original = "- a | failure | open | 1 | 2026-10-19 | 2026-10-19 | A\n"
+    added = "- b | failure | open | 1 | 2026-10-19 | 2026-10-19 | B\n"
+    issues.write_text(original)
+    backup = state / "backups/memory-test"
+    provider = FauxProvider([
+        _replace("memory/issues.md", "", added),
+        faux_response(text="ROLLOVER_DONE"),
+        faux_response(text="Unfinished."),
+        faux_response(text="Still unfinished."),
+    ])
+    progress = []
+    with pytest.raises(RuntimeError, match="did not settle"):
+        run_rollover(
+            rollover_config, lambda _: provider, workspace, state, "2026-01-01T00:00:00+00:00",
+            progress.append, Event(), backup, {},
+        )
+    provider.assert_exhausted()
+    assert progress == stamps[:1]
     assert issues.read_text() == original + added
+
+    closed_original = original.replace("open |", "fixed 2026-10-20 |")
+    retry = FauxProvider([
+        _replace("memory/issues.md", added, added.replace("open |", "fixed 2026-10-20 |")),
+        _replace("memory/issues.md", original, closed_original),
+        faux_response(text="ROLLOVER_DONE"),
+    ])
+    run_rollover(
+        rollover_config, lambda _: retry, workspace, state, progress[-1],
+        progress.append, Event(), backup, {},
+    )
+    retry.assert_exhausted()
+    assert progress == stamps
+    assert issues.read_text() == closed_original
 
 
 @pytest.mark.parametrize("directory", ["people", "projects"])

@@ -518,13 +518,19 @@ def _run_tool(
     try:
         result = registry.dispatch(ToolCall(call.id, tool, args))
         if not result.is_error and call.name == "edit_file" and relative == _ISSUES_PATH:
-            working_copy = working_dir / relative
-            original = working_copy.read_text(encoding="utf-8") if working_copy.is_file() else ""
-            previous = {
+            baseline = backup_dir / relative
+            original = baseline.read_bytes().decode("utf-8") if baseline.is_file() else ""
+            initial = {
                 issue.slug for line in original.splitlines()
                 if (issue := _parse_issue(line)) is not None
             }
-            for line in resolved.read_text(encoding="utf-8").splitlines():
+            previous = {
+                issue.slug for line in (before or b"").decode("utf-8").splitlines()
+                if (issue := _parse_issue(line)) is not None
+            }
+            kept: list[str] = []
+            removed: list[str] = []
+            for line in resolved.read_bytes().decode("utf-8").splitlines(keepends=True):
                 issue = _parse_issue(line)
                 if issue is not None and issue.slug not in previous and issue.status != "open":
                     if before is None:
@@ -543,6 +549,16 @@ def _run_tool(
                         "a new issue must have status open: a problem solved in the same conversation is not an issue",
                         is_error=True,
                     ), None
+                if issue is not None and issue.slug not in initial and issue.status != "open":
+                    removed.append(issue.slug)
+                else:
+                    kept.append(line)
+            if removed:
+                _safe_write_bytes(resolved, "".join(kept).encode("utf-8"))
+                result = ToolResult(
+                    call.id,
+                    f"Removed issues {', '.join(removed)}: a problem solved within the rollover is not an issue",
+                )
         if not result.is_error and tool != "file_read" and resolved.read_bytes() != before:
             return result, relative
     except OSError as error:
