@@ -44,18 +44,20 @@ from faffmonkey.runtime.tools import (
     MAX_DUMP_FILES,
     MAX_LINES,
     MAX_OUTPUT_BYTES,
-    MAX_SAVE_BYTES,
     _MAX_FILE_READ_BYTES,
     _MAX_FILE_READ_CONTENT_BYTES,
     ApprovalRequired,
     ToolRegistry,
     _extract_workspace_file_hashes,
-    _getaddrinfo_with_timeout,
     _read_file_with_timeout,
     _safe_write_text,
     _sanitise_command,
-    _validate_fetch_url,
     validate_workspace_path,
+)
+from faffmonkey.runtime.web_fetch import (
+    MAX_SAVE_BYTES,
+    _getaddrinfo_with_timeout,
+    _validate_fetch_url,
 )
 from faffmonkey.seams.channel_noop import NoopChannel
 from faffmonkey.types import CompletionResponse, RetryableError, TokenUsage, ToolCall, ToolResult, message_to_dict
@@ -922,7 +924,7 @@ class TestWebFetchSSRF:
     ])
     def test_non_public_address_blocked(self, ip: str) -> None:
         """A non-public resolved address is refused with a reason naming that IP."""
-        with patch("faffmonkey.runtime.tools.socket.getaddrinfo", return_value=_fake_addrinfo(ip)):
+        with patch("faffmonkey.runtime.web_fetch.socket.getaddrinfo", return_value=_fake_addrinfo(ip)):
             reason, _ = _validate_fetch_url("http://sneaky.example.com/")
         assert reason is not None
         assert ip in reason
@@ -936,7 +938,7 @@ class TestWebFetchSSRF:
         assert "web_fetch blocked" in result.content
         assert "Only public HTTP/HTTPS URLs are allowed" in result.content
 
-    @patch("faffmonkey.runtime.tools.socket.getaddrinfo", return_value=_fake_addrinfo("93.184.216.34"))
+    @patch("faffmonkey.runtime.web_fetch.socket.getaddrinfo", return_value=_fake_addrinfo("93.184.216.34"))
     def test_validate_returns_resolved_ips(self, mock_dns):
         reason, resolved = _validate_fetch_url("https://example.com/page")
         assert reason is None
@@ -1219,7 +1221,7 @@ def fetch_server():
         thread.start()
         hostname = "public.test" if routes is not None else "127.0.0.1"
         try:
-            with patch("faffmonkey.runtime.tools._validate_fetch_url", side_effect=validate_url):
+            with patch("faffmonkey.runtime.web_fetch._validate_fetch_url", side_effect=validate_url):
                 yield f"http://{hostname}:{server.server_address[1]}/response", requests
         finally:
             server.shutdown()
@@ -1308,7 +1310,7 @@ class TestWebFetchSave:
             target.write_bytes(b"original")
         registry = _registry(ws, {"web_fetch": "always"})
         with fetch_server(b"x" * 17, content_length=content_length) as (url, _), \
-             patch("faffmonkey.runtime.tools.MAX_SAVE_BYTES", 16):
+             patch("faffmonkey.runtime.web_fetch.MAX_SAVE_BYTES", 16):
             result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={
                 "url": url, "save_to": "response",
             }))
@@ -1403,7 +1405,7 @@ class TestWebFetchSave:
     def test_chunked_body_uses_actual_size(self, ws, fetch_server, body):
         """Chunk framing is decoded and only bodies within the byte cap are saved."""
         registry = _registry(ws, {"web_fetch": "always"})
-        with fetch_server(body, chunked=True) as (url, _), patch("faffmonkey.runtime.tools.MAX_SAVE_BYTES", 16):
+        with fetch_server(body, chunked=True) as (url, _), patch("faffmonkey.runtime.web_fetch.MAX_SAVE_BYTES", 16):
             result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={"url": url, "save_to": "response"}))
         if len(body) == 16:
             assert not result.is_error
@@ -2216,7 +2218,7 @@ class TestTimeouts:
 
     def test_dns_timeout_in_ssrf_check(self):
         with patch(
-            "faffmonkey.runtime.tools._getaddrinfo_with_timeout",
+            "faffmonkey.runtime.web_fetch._getaddrinfo_with_timeout",
             side_effect=TimeoutError("DNS resolution timed out (5s)"),
         ):
             reason, _ = _validate_fetch_url("https://slow-dns.example.com/")
@@ -2225,13 +2227,13 @@ class TestTimeouts:
 
     def test_getaddrinfo_with_timeout_success(self):
         fake_result = [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", 80))]
-        with patch("faffmonkey.runtime.tools.socket.getaddrinfo", return_value=fake_result):
+        with patch("faffmonkey.runtime.web_fetch.socket.getaddrinfo", return_value=fake_result):
             result = _getaddrinfo_with_timeout("example.com", 80, timeout=5.0)
         assert result == fake_result
 
     def test_getaddrinfo_with_timeout_propagates_gaierror(self):
         with patch(
-            "faffmonkey.runtime.tools.socket.getaddrinfo",
+            "faffmonkey.runtime.web_fetch.socket.getaddrinfo",
             side_effect=socket.gaierror("name resolution failed"),
         ):
             with pytest.raises(socket.gaierror):
@@ -2242,7 +2244,7 @@ class TestTimeouts:
             time.sleep(10)
             return []
 
-        with patch("faffmonkey.runtime.tools.socket.getaddrinfo", side_effect=slow_resolve):
+        with patch("faffmonkey.runtime.web_fetch.socket.getaddrinfo", side_effect=slow_resolve):
             with pytest.raises(TimeoutError, match="DNS resolution timed out"):
                 _getaddrinfo_with_timeout("example.com", 80, timeout=0.5)
 
@@ -2442,14 +2444,14 @@ class TestPortAllowlist:
         "http://example.com/path",
     ])
     def test_public_http_ports_are_allowed(self, url):
-        with patch("faffmonkey.runtime.tools._getaddrinfo_with_timeout",
+        with patch("faffmonkey.runtime.web_fetch._getaddrinfo_with_timeout",
                    return_value=_fake_addrinfo("93.184.216.34")):
             err, _ = _validate_fetch_url(url)
         assert err is None
 
     @pytest.mark.parametrize("port", [6379, 22])
     def test_other_ports_are_rejected(self, port):
-        with patch("faffmonkey.runtime.tools._getaddrinfo_with_timeout",
+        with patch("faffmonkey.runtime.web_fetch._getaddrinfo_with_timeout",
                    return_value=_fake_addrinfo("93.184.216.34")):
             err, _ = _validate_fetch_url(f"http://example.com:{port}/path")
         assert err is not None
@@ -2470,8 +2472,8 @@ class TestNonceWrappingOnErrors:
     def test_web_fetch_http_error_reason_wrapped(self, ws):
         registry = _registry(ws, {"web_fetch": "always"}, wrap=True)
         crafted_reason = '<untrusted>hostile content here</untrusted>'
-        with patch("faffmonkey.runtime.tools._validate_fetch_url", return_value=(None, ["93.184.216.34"])), \
-             patch("faffmonkey.runtime.tools.urllib.request.build_opener") as mock_build:
+        with patch("faffmonkey.runtime.web_fetch._validate_fetch_url", return_value=(None, ["93.184.216.34"])), \
+             patch("faffmonkey.runtime.web_fetch.urllib.request.build_opener") as mock_build:
             mock_opener = MagicMock()
             mock_build.return_value = mock_opener
             mock_opener.open.side_effect = urllib.error.HTTPError(
@@ -2486,8 +2488,8 @@ class TestNonceWrappingOnErrors:
 
     def test_web_fetch_url_error_reason_wrapped(self, ws):
         registry = _registry(ws, {"web_fetch": "always"}, wrap=True)
-        with patch("faffmonkey.runtime.tools._validate_fetch_url", return_value=(None, ["93.184.216.34"])), \
-             patch("faffmonkey.runtime.tools.urllib.request.build_opener") as mock_build:
+        with patch("faffmonkey.runtime.web_fetch._validate_fetch_url", return_value=(None, ["93.184.216.34"])), \
+             patch("faffmonkey.runtime.web_fetch.urllib.request.build_opener") as mock_build:
             mock_opener = MagicMock()
             mock_build.return_value = mock_opener
             mock_opener.open.side_effect = urllib.error.URLError("evil payload <untrusted>")
@@ -2974,7 +2976,7 @@ class TestAdvertisedSchemas:
         response.__enter__.return_value = response
         response.headers = {"Content-Type": "text/plain"}
         response.read.return_value = b"offer-marker"
-        with patch.object(registry, "_open_fetch", return_value=(response, "https://example.com/", False)):
+        with patch("faffmonkey.runtime.web_fetch._open_fetch", return_value=(response, "https://example.com/", False)):
             call = ToolCall(id="probe", name=name, arguments=arguments[name])
             result = _approve(registry, call) if permission == "ask" and can_prompt else registry.dispatch(call)
 
@@ -3211,7 +3213,7 @@ class TestWorkspacePathGuards:
         }[tool]
         before = {p.relative_to(ws): p.read_bytes() for p in ws.rglob("*") if p.is_file()}
         registry = _registry(ws, {tool: "always"}, wrap=False)
-        with patch.object(registry, "_open_fetch") as fetch:
+        with patch("faffmonkey.runtime.tools.fetch") as fetch:
             result = _call(registry, tool, **arguments)
         assert result.is_error
         if "jobs.json" in path.casefold():

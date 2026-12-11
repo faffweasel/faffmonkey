@@ -1042,6 +1042,10 @@ the agent runs.
 | shell_exec | 600-second timeout, runs in the workspace, blocklist first; see [Approval](#approval) |
 | skill_invoke | returns SKILL.md, or runs an action script with the full environment; see [Approval](#approval) |
 
+`runtime/web_fetch.py` owns web_fetch's HTTP connections, SSRF checks,
+redirects and bounded response reading. `ToolRegistry` in `runtime/tools.py`
+owns tool permissions and workspace writes.
+
 The file tools' path checks are in [Layers](#layers). The writing tools (file_write, file_edit, file_copy, web_fetch
 save_to, archive_extract) refuse a write that would leave less than 1 GB
 free.

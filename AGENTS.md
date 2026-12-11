@@ -60,6 +60,7 @@ src/faffmonkey/
 │   ├── bootstrap.py   ← system prompt assembly from workspace files
 │   ├── tokens.py      ← token counting heuristic and budget checking
 │   ├── tools.py       ← tool registry, permissions, approval flow
+│   ├── web_fetch.py   ← SSRF-checked HTTP, redirects, bounded response reading
 │   ├── skills.py      ← skill scanning, loading, invocation
 │   ├── scheduler.py   ← in-process cron (TZ-aware)
 │   ├── compaction.py  ← context summarisation pipeline
