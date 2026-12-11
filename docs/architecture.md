@@ -802,9 +802,7 @@ fetches, appends a reading, applies a rule against its own state in
 `skills-data/<skill>/` and drops a trigger when the rule fires, writing its state first so a failed wake cannot re-alert
 every tick. The rules are deterministic on purpose: crossed a number,
 not seen before, now due. Whether a finding matters is judged on the
-wake, where the context is. `reminders` delivers each reminder itself and also
-drops an `occasion` trigger, so the wake can add advice if the readings
-argue with the plan.
+wake, where the context is.
 
 #### Job health
 

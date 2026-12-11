@@ -39,4 +39,3 @@ All times resolve in the user's timezone. Past one-shot times are rejected; rela
 
 - After adding, confirm back the resolved time the script printed, so mistakes surface immediately ("Set: call mum, Thursday 9:00").
 - One-shot reminders disappear after firing; recurring ones advance to the next occurrence automatically.
-- Each due reminder also drops a heartbeat trigger, so the next heartbeat wake sees "Reminder due: go for a run" beside the latest readings and can add advice if they argue with it. Delivery never waits for that.

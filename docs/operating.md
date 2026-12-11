@@ -319,11 +319,6 @@ sensors. Install one first
 (`docker compose exec faffmonkey faff skill install aqi`), then ask the
 agent and it sets the threshold and the job up itself.
 
-Reminders from the contrib `reminders` skill keep delivering themselves
-on time, and each one also drops a trigger, so the next wake can add
-"rain by four, take the bike tomorrow" when the readings argue with what
-you planned.
-
 ### When the heartbeat never messages you
 
 - **No triggers.** It wakes only when something has dropped a trigger.

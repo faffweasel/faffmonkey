@@ -2616,12 +2616,7 @@ class TestReminders:
                 "id": "rem_002", "text": "daily", "fire_at": "2026-08-06T09:00:00+00:00",
                 "recurring": "0 9 * * *", "created": past, "delivered": False,
             }, future]
-            tray = tmp_path / "triggers"
-            assert sorted(path.name for path in tray.iterdir()) == ["reminders-rem_001.json", "reminders-rem_002.json"]
-            assert json.loads((tray / "reminders-rem_001.json").read_text()) == {
-                "at": "2026-08-05T14:00:00+00:00", "source": "reminders", "kind": "occasion",
-                "text": "Reminder due: one shot",
-            }
+            assert not (tmp_path / "triggers").exists()
             saved = r.REMINDERS_FILE.read_bytes()
             assert r.cmd_check() == 0
             assert capsys.readouterr().out.strip() == "NO_REPLY"

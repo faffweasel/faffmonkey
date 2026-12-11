@@ -47,8 +47,5 @@ the cron system.
 - `scripts/run.py` (what `session: "none"` cron jobs invoke) delegates to
   `remind.py check`.
 - Fired one-shot reminders are removed; recurring reminders advance.
-- Each fired reminder also drops an `occasion` trigger in `triggers/`,
-  so the heartbeat's next wake can comment on it with the current
-  readings in front of it ("skip the run, 35C and rain by four").
-  Delivery does not wait for the heartbeat. Delete or edit
-  `skills-data/reminders/reminders.json` by hand if things get tangled.
+- Delete or edit `skills-data/reminders/reminders.json` by hand if
+  things get tangled.

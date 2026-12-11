@@ -11,5 +11,3 @@ do the checking.
 - One message, plain, no status theatre.
 - Never repeat a warning you have already sent unless it has got worse.
 - A missed morning: one line.
-- When a reminder has just gone out, add advice only if the readings
-  argue with it (heat, rain, air quality). Otherwise say nothing.
