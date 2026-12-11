@@ -10,6 +10,8 @@
 ## Notes
 - [What the user has said about them: preferences, sensitivities, inside jokes]
 
+## [Sections that suit the person: personal life, professional life, how they talk with the user]
+
 ## Shared History
 - YYYY-MM-DD: [What happened]
 
