@@ -1038,13 +1038,20 @@ the agent runs.
 | image_view | answers a question about a workspace image through `routing.image_understanding`, with no tools in that request; only the answer text, wrapped as untrusted, reaches the conversation model, and its tokens count in the run's usage; images over [`max_image_mib`](configuration.md#max_image_mib) are refused |
 | archive_extract | zip and tar (gz, bz2, xz); the destination must not exist; links and special files skipped; every member checked for traversal, duplicates and protected paths before anything is written; 5,000 entries and 100 MB; files 0644 |
 | web_search | through the SearchProvider seam; offered only when configured; refuses a query containing a secret |
-| web_fetch | refuses a URL containing a secret; up to 50 KB of text inline; save_to writes the raw response (100 MB cap) under file_write's checks; 30-second socket timeout, within a 120-second limit on the call; SSRF-checked, up to five redirects |
+| web_fetch | refuses a URL containing a secret; up to 50 KiB of text inline, with readable HTML extraction under a separate 5 MiB download cap; save_to writes the raw response (100 MiB cap) under file_write's checks; 30-second socket timeout, within a 120-second limit on the call; SSRF-checked, up to five redirects |
 | shell_exec | 600-second timeout, runs in the workspace, blocklist first; see [Approval](#approval) |
 | skill_invoke | returns SKILL.md, or runs an action script with the full environment; see [Approval](#approval) |
 
 `runtime/web_fetch.py` owns web_fetch's HTTP connections, SSRF checks,
-redirects and bounded response reading. `ToolRegistry` in `runtime/tools.py`
+redirects, bounded response reading and HTML extraction. `ToolRegistry` in `runtime/tools.py`
 owns tool permissions and workspace writes.
+
+HTML (`text/html`, `application/xhtml+xml`) is read up to 5 MiB and
+reduced to readable text with stdlib `HTMLParser`: head, script, style,
+template and SVG are dropped; headings, paragraphs, lists, table rows and
+http(s) links are kept. The 50 KiB limit then applies to that text, and
+each limit adds its own truncation notice. `save_to` saves the original
+bytes.
 
 The file tools' path checks are in [Layers](#layers). The writing tools (file_write, file_edit, file_copy, web_fetch
 save_to, archive_extract) refuse a write that would leave less than 1 GB

@@ -402,7 +402,7 @@ TOOL_SCHEMAS: list[dict] = [
         "type": "function",
         "function": {
             "name": "web_fetch",
-            "description": "Fetch a URL: follows up to 5 redirects; return text up to 50KB, or use save_to to save any response (30s timeout).",
+            "description": "Fetch a URL: follows up to 5 redirects; extracts readable HTML (5 MiB download cap), returning up to 50 KiB of text, or use save_to to save the raw response (30s timeout).",
             "parameters": {
                 "type": "object",
                 "properties": {

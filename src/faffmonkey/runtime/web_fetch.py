@@ -2,18 +2,21 @@ from __future__ import annotations
 
 import http.client
 import ipaddress
+import re
 import socket
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
+from html.parser import HTMLParser
 
 from faffmonkey import __version__
 from faffmonkey.runtime.retry import run_with_timeout
 from faffmonkey.types import ToolResult
 
 MAX_FETCH_BYTES = 50 * 1024
+MAX_HTML_BYTES = 5 * 1024 * 1024
 MAX_SAVE_BYTES = 100 * 1024 * 1024
 FETCH_TIMEOUT = 30
 MAX_REDIRECTS = 5
@@ -26,6 +29,89 @@ class FetchedResponse:
     content_type: str
     final_url: str
     redirected: bool
+
+
+class _ReadableHTML(HTMLParser):
+    _DISCARD = frozenset({"head", "script", "style", "template", "svg"})
+    _BLOCKS = frozenset({
+        "address", "article", "aside", "blockquote", "br", "caption", "dd",
+        "div", "dl", "dt", "footer", "header", "hr", "li", "main", "nav",
+        "ol", "p", "pre", "section", "table", "tr", "ul",
+        "h1", "h2", "h3", "h4", "h5", "h6",
+    })
+
+    def __init__(self, url: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self._url = url
+        self._parts: list[str] = []
+        self._discard = ""
+        self._discard_depth = 0
+        self._link = ""
+        self._has_cell = False
+        self._in_cell = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "body" and self._discard == "head":
+            self._discard = ""
+            self._discard_depth = 0
+        if self._discard:
+            if tag == self._discard:
+                self._discard_depth += 1
+            return
+        if tag in self._DISCARD:
+            self._discard = tag
+            self._discard_depth = 1
+            return
+        if tag == "tr":
+            self._has_cell = False
+            self._in_cell = False
+        if tag in self._BLOCKS:
+            self._parts.append(" " if self._in_cell else "\n")
+        if tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+            self._parts.append("#" * int(tag[1]) + " ")
+        elif tag == "li":
+            self._parts.append("- ")
+        elif tag in {"td", "th"}:
+            if self._has_cell:
+                self._parts.append(" | ")
+            self._has_cell = True
+            self._in_cell = True
+        elif tag == "a":
+            self._link = ""
+            href = dict(attrs).get("href")
+            if not href or href.startswith("#"):
+                return
+            try:
+                target = urllib.parse.urljoin(self._url, href)
+                parsed = urllib.parse.urlsplit(target)
+                if parsed.scheme in {"http", "https"} and parsed.hostname:
+                    self._link = target
+            except ValueError:
+                pass
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._discard:
+            if tag == self._discard:
+                self._discard_depth -= 1
+                if self._discard_depth == 0:
+                    self._discard = ""
+            return
+        if tag in {"td", "th", "tr"}:
+            self._in_cell = False
+        if tag == "a" and self._link:
+            self._parts.append(f" ({self._link})")
+            self._link = ""
+        if tag in self._BLOCKS:
+            self._parts.append(" " if self._in_cell else "\n")
+
+    def handle_data(self, data: str) -> None:
+        if not self._discard:
+            self._parts.append(re.sub(r"\s+", " ", data))
+
+    def text(self) -> str:
+        """Keep block boundaries while collapsing HTML formatting whitespace."""
+        lines = (re.sub(r"\s+", " ", line).strip() for line in "".join(self._parts).splitlines())
+        return "\n".join(line for line in lines if line)
 
 
 def _getaddrinfo_with_timeout(hostname: str, port: int, timeout: float = DNS_TIMEOUT) -> list:
@@ -215,8 +301,10 @@ def fetch(
                 if declared_length is not None and len(data) < declared_length:
                     raise http.client.IncompleteRead(data, declared_length - len(data))
             else:
-                data = resp.read(MAX_FETCH_BYTES + 1)
                 media_type = content_type.split(";", 1)[0].strip().lower()
+                is_html = media_type in ("text/html", "application/xhtml+xml")
+                download_limit = MAX_HTML_BYTES if is_html else MAX_FETCH_BYTES
+                data = resp.read(download_limit + 1)
                 is_text = (
                     media_type.startswith("text/")
                     or media_type in ("application/json", "application/xml", "application/javascript")
@@ -228,9 +316,20 @@ def fetch(
                         id=call_id,
                         content=f"binary content ({wrap_output(content_type or 'unknown')}) not shown; pass save_to to save it",
                     )
-                body = data[:MAX_FETCH_BYTES].decode("utf-8", errors="replace")
-                if len(data) > MAX_FETCH_BYTES:
-                    body += "\n\n[Content truncated at 50 KB]"
+                if is_html:
+                    parser = _ReadableHTML(final_url)
+                    parser.feed(data[:MAX_HTML_BYTES].decode("utf-8", errors="replace"))
+                    parser.close()
+                    text = parser.text().encode("utf-8")
+                    body = text[:MAX_FETCH_BYTES].decode("utf-8", errors="ignore")
+                    if len(data) > MAX_HTML_BYTES:
+                        body += "\n\n[Downloaded HTML truncated at 5 MiB]"
+                    if len(text) > MAX_FETCH_BYTES:
+                        body += "\n\n[Extracted text truncated at 50 KiB]"
+                else:
+                    body = data[:MAX_FETCH_BYTES].decode("utf-8", errors="replace")
+                    if len(data) > MAX_FETCH_BYTES:
+                        body += "\n\n[Content truncated at 50 KB]"
                 if redirected:
                     body += f"\n\n[Redirected to {final_url}]"
                 return ToolResult(id=call_id, content=wrap_output(body))

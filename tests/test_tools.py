@@ -55,6 +55,7 @@ from faffmonkey.runtime.tools import (
     validate_workspace_path,
 )
 from faffmonkey.runtime.web_fetch import (
+    MAX_FETCH_BYTES,
     MAX_SAVE_BYTES,
     _getaddrinfo_with_timeout,
     _validate_fetch_url,
@@ -1158,15 +1159,131 @@ class TestShellExecTruncation:
         assert f"{total_lines}\n" in full_content
 
 
+@contextmanager
+def _fetch_response(body: bytes, content_type: str = "text/html", *,
+                    final_url: str = "https://example.com/folder/page", redirected: bool = False):
+    response = MagicMock()
+    response.__enter__.return_value = response
+    response.headers = {"Content-Type": content_type}
+    response.length = len(body)
+    response.read.side_effect = io.BytesIO(body).read
+    with patch("faffmonkey.runtime.web_fetch._open_fetch", return_value=(response, final_url, redirected)):
+        yield response
+
+
 class TestWebFetchTruncation:
     def test_truncation_at_50kb(self, ws, fetch_server):
         """Inline fetches retain the first 50 KB and report truncation."""
         registry = _registry(ws, {"web_fetch": "always"}, wrap=False)
-        with fetch_server(b"x" * (MAX_OUTPUT_BYTES + 1000), content_type="text/plain") as (url, _):
+        with fetch_server(b"x" * (MAX_FETCH_BYTES + 1000), content_type="text/plain") as (url, _):
             call = ToolCall(id="tc1", name="web_fetch", arguments={"url": url})
             result = registry.dispatch(call)
         assert not result.is_error
-        assert result.content == "x" * MAX_OUTPUT_BYTES + "\n\n[Content truncated at 50 KB]"
+        assert result.content == "x" * MAX_FETCH_BYTES + "\n\n[Content truncated at 50 KB]"
+
+
+class TestWebFetchHTML:
+    def test_tables_after_large_scripts_remain_readable(self, ws):
+        """HTML overhead cannot consume the inline allowance before a useful table."""
+        body = (
+            b"<html><head><script>" + b"x" * (50 * 1024 + 1)
+            + b"</script></head><body><script>" + b"y" * (50 * 1024 + 1)
+            + b"</script><table><tr><th>Player</th><th>Goals</th></tr>"
+            b"<tr><td>Salah</td><td>12</td></tr></table></body></html>"
+        )
+        registry = _registry(ws, {"web_fetch": "always"}, wrap=False)
+        with _fetch_response(body):
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={"url": "https://example.com/"}))
+        assert not result.is_error
+        assert result.content == "Player | Goals\nSalah | 12"
+
+    def test_body_ends_unclosed_head(self, ws):
+        """A body start ends head suppression even when the head end tag is omitted."""
+        registry = _registry(ws, {"web_fetch": "always"}, wrap=False)
+        with _fetch_response(b"<html><head><title>T</title><body><p>Kept</p>"):
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={"url": "https://example.com/"}))
+        assert not result.is_error
+        assert result.content == "Kept"
+
+    def test_structure_entities_and_hidden_content(self, ws):
+        """Readable blocks survive while non-content elements and comments disappear."""
+        body = b"""<html><head><title>Hidden title</title><meta name="x" content="hidden"></head>
+            <body><h1> Match &amp; stats </h1><p>Hello <strong>world</strong>.<br>Next line.</p>
+            <ul><li>First <em>item</em></li><li>Second item</li></ul>
+            <h2>Results</h2><table><tr><th>Club</th><th>Points</th></tr>
+            <tr><td><div>Liverpool</div><p>home<br>record</p></td><td>42</td></tr></table>
+            <script>hidden script</script><style>hidden style</style>
+            <template><div>hidden template</div><template>nested hidden</template></template>
+            <svg><g><text>hidden svg</text></g></svg><svg/><!-- hidden comment -->
+            <p>Visible after hidden elements.</p></body></html>"""
+        registry = _registry(ws, {"web_fetch": "always"}, wrap=False)
+        with _fetch_response(body):
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={"url": "https://example.com/"}))
+        assert not result.is_error
+        assert result.content == (
+            "# Match & stats\nHello world.\nNext line.\n- First item\n- Second item\n"
+            "## Results\nClub | Points\nLiverpool home record | 42\nVisible after hidden elements."
+        )
+
+    @pytest.mark.parametrize("href, expected", [
+        ("../stats?a=1&amp;b=2", "https://example.com/stats?a=1&b=2"),
+        ("//other.example/stats", "https://other.example/stats"),
+        ("http://other.example/stats", "http://other.example/stats"),
+        ("#section", ""),
+        ("", ""),
+        ("javascript:alert(1)", ""),
+        ("http://[broken", ""),
+    ])
+    def test_links_use_final_url_and_only_http_destinations(self, ws, href, expected):
+        """HTML links are readable text resolved against the final response URL."""
+        registry = _registry(ws, {"web_fetch": "always"}, wrap=False)
+        body = f'<p><a href="{href}">Stats</a> after</p>'.encode()
+        final_url = "https://example.com/folder/page"
+        with _fetch_response(body, final_url=final_url, redirected=True):
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={"url": "https://original.example/"}))
+        assert not result.is_error
+        link = f" ({expected})" if expected else ""
+        assert result.content == f"Stats{link} after\n\n[Redirected to {final_url}]"
+
+    @pytest.mark.parametrize("suffix, notice", [
+        (b"", ""),
+        (b"<p>Beyond download cap</p>", "\n\n[Downloaded HTML truncated at 5 MiB]"),
+    ], ids=["at-cap", "over-cap"])
+    def test_html_download_limit(self, ws, suffix, notice):
+        """The HTML download cap reports missing source without claiming text truncation."""
+        prefix = b"<p>Kept</p><!--"
+        body = prefix + b"x" * (5 * 1024 * 1024 - len(prefix) - 3) + b"-->" + suffix
+        registry = _registry(ws, {"web_fetch": "always"}, wrap=False)
+        with _fetch_response(body):
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={"url": "https://example.com/"}))
+        assert not result.is_error
+        assert result.content == f"Kept{notice}"
+
+    @pytest.mark.parametrize("text, expected", [
+        ("x" * (50 * 1024), "x" * (50 * 1024)),
+        ("x" * (50 * 1024 + 1), "x" * (50 * 1024) + "\n\n[Extracted text truncated at 50 KiB]"),
+        ("x" * (50 * 1024 - 1) + "é", "x" * (50 * 1024 - 1) + "\n\n[Extracted text truncated at 50 KiB]"),
+    ], ids=["at-cap", "over-cap", "multibyte-boundary"])
+    def test_extracted_text_limit(self, ws, text, expected):
+        """The inline byte limit applies to extracted UTF-8 text without splitting characters."""
+        body = f"<p>{text}</p>".encode()
+        registry = _registry(ws, {"web_fetch": "always"}, wrap=False)
+        with _fetch_response(body):
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={"url": "https://example.com/"}))
+        assert not result.is_error
+        assert result.content == expected
+
+    def test_both_limits_are_reported(self, ws):
+        """Source and text truncation are both reported when both limits are exceeded."""
+        body = b"<p>" + b"x" * (5 * 1024 * 1024 + 1) + b"</p>"
+        registry = _registry(ws, {"web_fetch": "always"}, wrap=False)
+        with _fetch_response(body):
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={"url": "https://example.com/"}))
+        assert not result.is_error
+        assert result.content == (
+            "x" * (50 * 1024) + "\n\n[Downloaded HTML truncated at 5 MiB]"
+            "\n\n[Extracted text truncated at 50 KiB]"
+        )
 
 
 @pytest.fixture
@@ -1271,6 +1388,7 @@ class TestWebFetchSave:
     @pytest.mark.parametrize("body, content_type", [
         (b"\x00\xff\x80binary\x00", "image/png"),
         ("hello café\r\n".encode(), "text/plain; charset=utf-8"),
+        (b"<script>" + b"x" * (5 * 1024 * 1024) + b"</script><p>raw HTML</p>", "text/html"),
     ])
     @pytest.mark.parametrize("existing", [False, True])
     def test_saved_bytes_match_response(self, ws, fetch_server, body, content_type, existing):
@@ -1373,30 +1491,30 @@ class TestWebFetchSave:
         assert result.content == "'save_to' must be a non-empty string"
         assert requests == []
 
-    @pytest.mark.parametrize("content_type, body, text", [
-        ("image/png", b"\x00\xffprivate image body", False),
-        ("text/html", b"<p>hello</p>", True),
-        ("application/rss+xml", b"<rss/>", True),
-        ("application/json", b'{"hello": true}', True),
-        ("application/xml", b"<hello/>", True),
-        ("application/javascript", b"hello();", True),
-        ("application/ld+json", b'{"hello": true}', True),
-        ("Text/Plain; charset=utf-8", b"hello", True),
-        (None, b"hidden\x00body", False),
-        (None, b"hello", True),
-        (None, b"x" * 8191 + b"\x00", False),
-        (None, b"x" * 8192 + b"\x00", True),
-    ], ids=["png", "html", "rss", "json", "xml", "javascript", "json-suffix", "mixed-case",
+    @pytest.mark.parametrize("content_type, body, expected", [
+        ("image/png", b"\x00\xffprivate image body", None),
+        ("Text/HTML; charset=utf-8", b"<p>hello</p>", "hello"),
+        ("application/xhtml+xml", b"<p>hello<br/>world</p>", "hello\nworld"),
+        ("application/rss+xml", b"<rss/>", "<rss/>"),
+        ("application/json", b'{"hello": true}', '{"hello": true}'),
+        ("application/xml", b"<hello/>", "<hello/>"),
+        ("application/javascript", b"hello();", "hello();"),
+        ("application/ld+json", b'{"hello": true}', '{"hello": true}'),
+        ("Text/Plain; charset=utf-8", b"<p>hello</p>", "<p>hello</p>"),
+        (None, b"hidden\x00body", None),
+        (None, b"<p>hello</p>", "<p>hello</p>"),
+        (None, b"x" * 8191 + b"\x00", None),
+        (None, b"x" * 8192 + b"\x00", "x" * 8192 + "\x00"),
+    ], ids=["png", "html", "xhtml", "rss", "json", "xml", "javascript", "json-suffix", "mixed-case",
             "untyped-binary", "untyped-text", "nul-in-prefix", "nul-after-prefix"])
-    def test_inline_content_classification(self, ws, fetch_server, content_type, body, text):
-        """Text, JSON, XML and JavaScript media types, and untyped content
-        with no NUL in its first 8192 bytes, are returned inline."""
+    def test_inline_content_classification(self, ws, fetch_server, content_type, body, expected):
+        """Only HTML is extracted; other text types and untyped text retain their markup."""
         registry = _registry(ws, {"web_fetch": "always"}, wrap=False)
         with fetch_server(body, content_type) as (url, _):
             result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={"url": url}))
         assert not result.is_error
-        if text:
-            assert result.content == body.decode()
+        if expected is not None:
+            assert result.content == expected
         else:
             assert result.content == f"binary content ({content_type or 'unknown'}) not shown; pass save_to to save it"
         assert list(ws.iterdir()) == []
