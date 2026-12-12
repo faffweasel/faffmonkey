@@ -46,15 +46,7 @@ print the output path for the skill that called them.
 ## Configuration (optional)
 
 Models and safe-mode defaults live in `skills-data/venice-ai-media/config.json` (same
-pattern as openrouter-image-simple):
-
-```json
-{
-  "image": { "model": "qwen-image-3", "safe_mode": true },
-  "edit": { "model": "firered-image-edit-1.1", "safe_mode": true },
-  "video": { "model": "wan-3-0-image-to-video" }
-}
-```
+pattern as openrouter-image-simple). The shipped values are in `seed/config.json`.
 
 That file is created on first run by copying the skill's
 `seed/config.json`, and is the only config the scripts read after that.

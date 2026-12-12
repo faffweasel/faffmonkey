@@ -1784,11 +1784,11 @@ class TestVeniceMedia:
         )
         venice_common = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(venice_common)
-        venice_common.load_config()
+        original_config = venice_common.load_config()
         (skill / "seed" / "config.json").write_text(json.dumps({
-            "edit": {"model": "seedream-v5-pro-edit"},
+            "edit": {"model": "changed-seed-model"},
         }))
-        assert venice_common.load_config()["edit"]["model"] == "firered-image-edit-1.1"
+        assert venice_common.load_config() == original_config
 
     def test_config_ignores_foreign_skill_data_env(self, monkeypatch, tmp_path):
         """venice-edit run as another skill's IMAGE_EDIT_CMD subprocess

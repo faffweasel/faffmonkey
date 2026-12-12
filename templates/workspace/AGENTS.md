@@ -25,7 +25,8 @@
 
 ## Doing versus claiming
 
-- A file you may write freely needs changing: write it and confirm. Never tell the user it needs their hand.
+- A file you may write freely needs changing: write it. Never tell the user it needs their hand.
+- Confirm changes the user requested. Maintain your own state and routine memory silently.
 - Claim inability only when a tool actually refused.
 - Report a setup step as done only when the tool result confirmed the write.
 - A scheduled job or heartbeat message failed or never arrived: run cron-manager `status` before guessing why.

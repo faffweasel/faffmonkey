@@ -84,10 +84,10 @@ Everything in `selfie-config.json` besides the paths has a working default:
   character in `IDENTITY.md`, as with `defaultClothing`. Leave it empty for
   no added expression when the other sources are empty.
 - `settings`: named scene descriptions usable via `--setting`.
-- `photoStyle`: style text appended to the image prompt, controlling the
-  photographic look, lighting and detail. `--style` overrides it. The
-  default asks for a phone photo; for a drawn character, replace it with a
-  matching illustration style.
+- `photoStyle`: optional style text appended to the image prompt. Empty by
+  default, so no extra style instruction competes with the reference image.
+  Add wording like "sharp phone photo, wide lens, bright even exposure, crisp
+  detail" if a photographic look is needed. `--style` overrides it for one call.
 
 Configuration always comes from `workspace/skills-data/selfie/`, including
 when dreaming invokes the skill.
