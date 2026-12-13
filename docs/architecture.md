@@ -121,6 +121,8 @@ repeat until a reply with no tool calls.
 **Limits.** 50 tool calls and 25 model calls per turn, five hung tools
 per turn, a 600-second inactivity timeout and a 3,600-second cap on the
 whole turn, so a turn that keeps making progress cannot run all day.
+At the tool-call or model-call limit, one last completion with no tools
+reports what the turn changed and what is unfinished.
 Each provider call uses its model's `timeout` and `retries`. With the
 defaults (`timeout: 120`, `retries: 2`) a hung provider uses its three
 tries inside one inactivity window and fails over; with a higher timeout

@@ -31,7 +31,6 @@ from faffmonkey.runtime.bootstrap import load_bootstrap
 from faffmonkey.runtime.lint import lint_file
 from faffmonkey.runtime.loop import (
     AgentLoop,
-    MAX_LLM_CALLS_PER_TURN,
     MAX_TOOL_CALLS_PER_TURN,
 )
 from faffmonkey.runtime.skills import (
@@ -765,39 +764,62 @@ class TestPermissions:
 
 class TestToolDispatchLoop:
     @pytest.mark.parametrize("batch_sizes", [
+        (MAX_TOOL_CALLS_PER_TURN + 1,),
         (MAX_TOOL_CALLS_PER_TURN + 5,),
         (MAX_TOOL_CALLS_PER_TURN // 2, MAX_TOOL_CALLS_PER_TURN // 2, 5),
-    ], ids=["oversized-batch", "cumulative-batches"])
+    ], ids=["51st-call", "oversized-batch", "cumulative-batches"])
     def test_tool_call_cap_enforced(self, ws, batch_sizes):
-        """Single and cumulative over-budget batches leave no unanswered calls."""
-        (ws / "file.txt").write_text("data")
-        registry = _registry(ws, {"file_read": "always"})
+        """Over-budget batches are answered before a stored report, with no more tools run."""
+        registry = _registry(ws, {"file_write": "always"})
+        report = "Changed work.txt. Recorded each completed step. Further work is unfinished."
         provider = FauxProvider([
             CompletionResponse(text="", model="llama3", tool_calls=[
-                ToolCall(f"tc-{round_index}-{i}", "file_read", {"path": "file.txt"})
+                ToolCall(f"tc-{round_index}-{i}", "file_write", {
+                    "path": "work.txt", "content": f"tc-{round_index}-{i}\n", "mode": "append",
+                })
                 for i in range(size)
             ])
             for round_index, size in enumerate(batch_sizes)
-        ])
+        ] + [faux_response(report, [{
+            "id": "unexpected", "name": "file_write",
+            "arguments": {"path": "work.txt", "content": "UNEXPECTED", "mode": "append"},
+        }])])
         loop = AgentLoop(
             resolve_provider=lambda m: provider, config=_make_config(),
             channel=NoopChannel(), tool_registry=registry,
+            db_path=ws.parent / "sessions.db",
         )
 
-        assert "tool call limit exceeded" in loop.handle_message("read forever").lower()
+        try:
+            assert loop.handle_message("keep working") == report
+            stored = loop._store.get_history(loop._session_id)
+        finally:
+            loop._store.close()
         provider.assert_exhausted()
+        assert len(provider.calls) == len(batch_sizes) + 1
+        final = provider.calls[-1]
+        assert final.tools is None
+        assert "Tool-call limit (50 per turn) reached" in final.messages[-1].content
+        assert (
+            "Report which files you changed this turn, what else you did this turn, and what is unfinished. "
+            "Answer in text without calling tools. Do not answer NO_REPLY."
+        ) in final.messages[-1].content
         requested = [
             tc.id
-            for m in loop.history
+            for m in final.messages
             if m.role == "assistant" and m.tool_calls
             for tc in m.tool_calls
         ]
-        results = [m for m in loop.history if m.role == "tool"]
+        results = [m for m in final.messages if m.role == "tool"]
         assert requested, "no tool calls were made"
         assert [m.tool_call_id for m in results] == requested
         refused = [m for m in results if "limit exceeded" in (m.content or "")]
-        assert len(refused) == 5
-        assert len(results) - len(refused) == MAX_TOOL_CALLS_PER_TURN
+        assert len(refused) == sum(batch_sizes) - MAX_TOOL_CALLS_PER_TURN
+        assert (ws / "work.txt").read_text().splitlines() == requested[:MAX_TOOL_CALLS_PER_TURN]
+        assert [message_to_dict(m) for m in stored] == [message_to_dict(m) for m in loop.history]
+        assert stored[-1].role == "assistant"
+        assert stored[-1].content == report
+        assert stored[-1].tool_calls is None
 
     def test_tool_calls_with_registry_none_skips_dispatch(self):
         provider = FauxProvider([faux_response("I would use a tool but cannot.", [
@@ -812,29 +834,83 @@ class TestToolDispatchLoop:
         assert len(provider.calls) == 1
 
     def test_llm_round_trip_limit_enforced(self, ws):
-        """The model-call cap ends with a notice instead of exposing raw tool output."""
-        marker = "DISTINCTIVE TOOL OUTPUT"
-        (ws / "file.txt").write_text(marker)
-        registry = _registry(ws, {"file_read": "always"})
-        # Enough reads reach the tool cap if the model-call cap is missing.
+        """The 26th completion reports the turn with no tools and is saved as its reply."""
+        registry = _registry(ws, {"file_write": "always"})
+        report = "Changed work.txt. Recorded 25 steps. The remaining steps are unfinished."
         provider = FauxProvider([
             faux_response(tool_calls=[{
-                "id": f"tc-{i}", "name": "file_read", "arguments": {"path": "file.txt"},
+                "id": f"tc-{i}", "name": "file_write",
+                "arguments": {"path": "work.txt", "content": f"{i}\n", "mode": "append"},
             }])
-            for i in range(MAX_TOOL_CALLS_PER_TURN + 1)
-        ])
+            for i in range(25)
+        ] + [faux_response(report, [{
+            "id": "unexpected", "name": "file_write",
+            "arguments": {"path": "work.txt", "content": "UNEXPECTED", "mode": "append"},
+        }])])
         loop = AgentLoop(
             resolve_provider=lambda m: provider, config=_make_config(),
             channel=NoopChannel(), tool_registry=registry,
+            db_path=ws.parent / "sessions.db",
         )
 
-        result = loop.handle_message("keep going")
-        assert "[Turn ended: too many LLM round-trips]" in result
-        assert len(provider.calls) == MAX_LLM_CALLS_PER_TURN
-        results = [m for m in loop.history if m.role == "tool"]
-        assert len(results) == MAX_LLM_CALLS_PER_TURN
-        assert all(marker in m.content for m in results)
-        assert marker not in result
+        try:
+            assert loop.handle_message("keep working") == report
+            stored = loop._store.get_history(loop._session_id)
+        finally:
+            loop._store.close()
+        provider.assert_exhausted()
+        assert len(provider.calls) == 26
+        final = provider.calls[-1]
+        assert final.tools is None
+        assert "Model-call limit (25 per turn) reached" in final.messages[-1].content
+        assert (
+            "Report which files you changed this turn, what else you did this turn, and what is unfinished. "
+            "Answer in text without calling tools. Do not answer NO_REPLY."
+        ) in final.messages[-1].content
+        requested = [tc.id for m in final.messages for tc in m.tool_calls or []]
+        results = [m.tool_call_id for m in final.messages if m.role == "tool"]
+        assert requested == [f"tc-{i}" for i in range(25)]
+        assert results == requested
+        assert (ws / "work.txt").read_text().splitlines() == [str(i) for i in range(25)]
+        assert [message_to_dict(m) for m in stored] == [message_to_dict(m) for m in loop.history]
+        assert stored[-1].role == "assistant"
+        assert stored[-1].content == report
+        assert stored[-1].tool_calls is None
+
+    @pytest.mark.parametrize("batch_sizes,last_text,expected", [
+        ((51,), "", "Tool call limit exceeded."),
+        ((51,), "Started work.", "Started work."),
+        ((1,) * 25, "Still working.", "\n[Turn ended: too many LLM round-trips]"),
+    ], ids=["tool-no-text", "tool-with-text", "model"])
+    @pytest.mark.parametrize("final_response", [
+        RetryableError("report unavailable"),
+        faux_response(tool_calls=[{
+            "id": "unexpected", "name": "file_write",
+            "arguments": {"path": "unexpected.txt", "content": "must not run"},
+        }]),
+    ], ids=["failed", "tools-only"])
+    def test_limit_report_failure_preserves_reply(self, ws, batch_sizes, last_text, expected, final_response):
+        """A failed or textless limit report preserves the exact limit reply."""
+        (ws / "file.txt").write_text("data")
+        provider = FauxProvider([
+            CompletionResponse(last_text, model="llama3", tool_calls=[
+                ToolCall(f"tc-{round_index}-{i}", "file_read", {"path": "file.txt"})
+                for i in range(size)
+            ])
+            for round_index, size in enumerate(batch_sizes)
+        ] + [final_response])
+        config = _make_config()
+        config.models["main"].retries = 0
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider, config=config,
+            channel=NoopChannel(), tool_registry=_registry(ws, ALL_ALWAYS),
+        )
+
+        assert loop.handle_message("keep working") == expected
+        provider.assert_exhausted()
+        assert len(provider.calls) == len(batch_sizes) + 1
+        assert provider.calls[-1].tools is None
+        assert not (ws / "unexpected.txt").exists()
 
 
 class TestPostWriteLint:

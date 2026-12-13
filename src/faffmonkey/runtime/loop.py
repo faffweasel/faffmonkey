@@ -895,6 +895,7 @@ class AgentLoop:
 
     def _complete_once(
         self, model_config: ModelConfig, messages: list[Message], *, retry_empty: bool = False,
+        offer_tools: bool = True,
     ) -> CompletionResponse:
         last_request = None
         if self._store is not None and self._session_id is not None:
@@ -917,7 +918,7 @@ class AgentLoop:
         request = CompletionRequest(
             messages=with_style_reminder(messages, self._reminder, model_config.reminder_role),
             model=model_config.model,
-            tools=self._tools.schemas() if self._tools is not None else None,
+            tools=self._tools.schemas() if offer_tools and self._tools is not None else None,
         )
 
         tool_count = len(request.tools) if request.tools else 0
@@ -935,7 +936,7 @@ class AgentLoop:
             fb_request = CompletionRequest(
                 messages=with_style_reminder(messages, self._reminder, fb_model.reminder_role),
                 model=fb_model.model,
-                tools=self._tools.schemas() if self._tools is not None else None,
+                tools=self._tools.schemas() if offer_tools and self._tools is not None else None,
             )
             fb_timeout = float(fb_model.timeout)
             fallbacks.append((
@@ -995,6 +996,32 @@ class AgentLoop:
             self.usage_total = TokenUsage()
         self.history = self._store.get_history(session.id)
 
+    def _report_limit(self, model_config: ModelConfig, limit: str, fallback: str) -> str:
+        messages = self._build_messages()
+        messages.append(Message(
+            role="user",
+            content=(
+                f"[Runtime notice: {limit} reached. No more tools are available this turn. "
+                "Report which files you changed this turn, what else you did this turn, "
+                "and what is unfinished. Answer in text without calling tools. Do not answer NO_REPLY.]"
+            ),
+        ))
+        try:
+            response = self._complete_once(model_config, messages, offer_tools=False)
+        except Exception:
+            logger.exception("limit report failed")
+            return fallback
+        if not response.text.strip():
+            return fallback
+
+        history_text, scan_hit = flag_response(response.text, "<provider>", "provider response")
+        with self._session_lock or nullcontext():
+            self.history.append(Message(role="assistant", content=history_text))
+            self._persist_message("assistant", history_text)
+        if scan_hit is not None:
+            return f"[WARNING: provider response flagged: {scan_hit}]\n{response.text}"
+        return response.text
+
     def _complete(self, model_config: ModelConfig) -> str:
         self._turn_start = time.monotonic()
         self._last_activity = self._turn_start
@@ -1014,7 +1041,10 @@ class AgentLoop:
                 # is worse than saying nothing.
                 last = self.history[-1] if self.history else None
                 prefix = last.content if last is not None and last.role == "assistant" else ""
-                return (prefix or "") + "\n[Turn ended: too many LLM round-trips]"
+                return self._report_limit(
+                    model_config, "Model-call limit (25 per turn)",
+                    (prefix or "") + "\n[Turn ended: too many LLM round-trips]",
+                )
 
             try:
                 messages = self._build_messages()
@@ -1186,7 +1216,10 @@ class AgentLoop:
                     self._persist_message("tool", redacted_content, tool_call_id=tc.id)
 
             if tool_call_count > MAX_TOOL_CALLS_PER_TURN:
-                return response_text or "Tool call limit exceeded."
+                return self._report_limit(
+                    model_config, "Tool-call limit (50 per turn)",
+                    response_text or "Tool call limit exceeded.",
+                )
 
     def _do_daily_note(self) -> bool:
         if not (self._store and self._session_id and self._workspace):
