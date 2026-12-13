@@ -129,13 +129,7 @@ def with_style_reminder(messages: list[Message], reminder: str, role: str) -> li
     if role == "system":
         result.append(Message(role="system", content=f"Style reminder: {reminder}"))
     else:
-        for i in range(len(result) - 1, -1, -1):
-            if result[i].role == "user":
-                result[i] = replace(
-                    result[i],
-                    content=f"{result[i].content or ''}\n\n[Style reminder, not from the user: {reminder}]",
-                )
-                break
+        result[0] = replace(result[0], content=f"{result[0].content}\n\n## Reminder\n\n{reminder}")
     return result
 
 

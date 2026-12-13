@@ -1418,9 +1418,9 @@ class TestSessionSlashCommands:
         )
 
 
-@pytest.mark.parametrize("role", ["user", "system"])
+@pytest.mark.parametrize("role", ["off", "system"])
 def test_style_reminder_is_request_only_across_tool_rounds(tmp_path: Path, role: str) -> None:
-    """Each call carries one reminder in its chosen role without altering either history."""
+    """Each call carries one reminder in its chosen position without altering either history."""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / "SOUL.md").write_text("Be helpful.\n\n## Reminder\nBe brief.<!-- operator -->")
@@ -1448,16 +1448,16 @@ def test_style_reminder_is_request_only_across_tool_rounds(tmp_path: Path, role:
         provider.assert_exhausted()
         assert len(provider.calls) == 2
         for index, request in enumerate(provider.calls):
-            assert request.messages[0].content == bootstrap.text
+            expected_prompt = bootstrap.text + "\n\n## Reminder\n\nBe brief." if role == "off" else bootstrap.text
+            assert request.messages[0] == Message(role="system", content=expected_prompt)
             users = [m for m in request.messages if m.role == "user"]
             assert users[0].content == "Earlier"
+            assert users[-1].content == "Hello"
             assert sum(m.content.count("Be brief.") for m in request.messages) == 1
             assert all("operator" not in m.content for m in request.messages)
-            if role == "user":
-                assert users[-1].content == "Hello\n\n[Style reminder, not from the user: Be brief.]"
+            if role == "off":
                 assert request.messages[-1].role == ("user" if index == 0 else "tool")
             else:
-                assert users[-1].content == "Hello"
                 assert request.messages[-1] == Message(role="system", content="Style reminder: Be brief.")
                 if index == 1:
                     assert request.messages[-2].role == "tool"
@@ -1470,7 +1470,7 @@ def test_style_reminder_is_request_only_across_tool_rounds(tmp_path: Path, role:
         loop._store.close()
 
 
-@pytest.mark.parametrize("primary_role,fallback_role", [("user", "system"), ("system", "user")])
+@pytest.mark.parametrize("primary_role,fallback_role", [("off", "system"), ("system", "off")])
 def test_fallback_uses_its_own_reminder_role(primary_role: str, fallback_role: str) -> None:
     """Failover rebuilds guidance for the destination model without retaining the primary's form."""
     config = _make_config()
@@ -1489,13 +1489,17 @@ def test_fallback_uses_its_own_reminder_role(primary_role: str, fallback_role: s
         provider.complete.assert_called_once()
         request = provider.complete.call_args.args[0]
         assert sum(m.content.count("Be brief.") for m in request.messages) == 1
-        expected = (
-            Message(role="system", content="Style reminder: Be brief.") if role == "system"
-            else Message(role="user", content="Hello\n\n[Style reminder, not from the user: Be brief.]")
-        )
-        assert request.messages[-1] == expected
         if role == "system":
-            assert request.messages[-2] == Message(role="user", content="Hello")
+            assert request.messages == [
+                Message(role="system", content="Be helpful."),
+                Message(role="user", content="Hello"),
+                Message(role="system", content="Style reminder: Be brief."),
+            ]
+        else:
+            assert request.messages == [
+                Message(role="system", content="Be helpful.\n\n## Reminder\n\nBe brief."),
+                Message(role="user", content="Hello"),
+            ]
     assert [m.content for m in loop.history] == ["Hello", "Done"]
 
 
@@ -1538,7 +1542,7 @@ def test_fallback_notice_follows_reply_without_entering_history(
         loop._store.close()
 
 
-@pytest.mark.parametrize("role", ["user", "system"])
+@pytest.mark.parametrize("role", ["off", "system"])
 def test_reminder_refreshes_with_bootstrap_each_turn(tmp_path: Path, role: str) -> None:
     """Edits, removals and trust rejection refresh the prompt and reminder together."""
     config = _make_config()
@@ -1551,11 +1555,20 @@ def test_reminder_refreshes_with_bootstrap_each_turn(tmp_path: Path, role: str) 
         system_prompt_fn=lambda: load_bootstrap(tmp_path, config),
     )
     loop.handle_message("One")
-    assert "First rule." in provider.complete.call_args.args[0].messages[-1].content
+    messages = provider.complete.call_args.args[0].messages
+    if role == "off":
+        assert messages[0].content.endswith("\n\n## Reminder\n\nFirst rule.")
+        assert messages[-1] == Message(role="user", content="One")
+    else:
+        assert messages[-1] == Message(role="system", content="Style reminder: First rule.")
     soul.write_text("Be helpful.\n## Reminder\nSecond rule.")
     loop.handle_message("Two")
     messages = provider.complete.call_args.args[0].messages
-    assert "Second rule." in messages[-1].content
+    if role == "off":
+        assert messages[0].content.endswith("\n\n## Reminder\n\nSecond rule.")
+        assert messages[-1] == Message(role="user", content="Two")
+    else:
+        assert messages[-1] == Message(role="system", content="Style reminder: Second rule.")
     assert all("First rule." not in m.content for m in messages)
     soul.write_text("Be helpful.")
     loop.handle_message("Three")
@@ -2307,7 +2320,6 @@ class TestEmptyResponseRetry:
     ) -> None:
         """Each retry adds one marked pair without changing either conversation history."""
         config = _make_config()
-        config.models["main"].reminder_role = "user"
         provider = MagicMock()
         registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
         registry.dispatch_timeout.return_value = 120.0
@@ -2387,39 +2399,6 @@ class TestEmptyResponseRetry:
             assert stored_after[:len(stored_before)] == stored_before
             stored_final = stored_after[len(stored_before):]
             assert [dataclasses.replace(m, timestamp=None) for m in stored_final] == expected_final
-        finally:
-            loop._store.close()
-
-    def test_style_reminder_attaches_to_retry_nudge(self, tmp_path: Path) -> None:
-        """The retry's user nudge receives the request-only style reminder."""
-        config = _make_config()
-        config.models["main"].reminder_role = "user"
-        provider = FauxProvider([faux_response(""), faux_response("Recovered")])
-        loop = AgentLoop(
-            resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
-            system_prompt="Be helpful.", reminder="Be brief.",
-            db_path=tmp_path / "sessions.db",
-        )
-        try:
-            assert loop.handle_message("Hello") == "Recovered"
-            provider.assert_exhausted()
-            assert len(provider.calls) == 2
-            assert provider.calls[1].messages == [
-                Message(role="system", content="Be helpful."),
-                Message(role="user", content="Hello"),
-                Message(role="assistant", content=""),
-                Message(
-                    role="user",
-                    content=(
-                        "[Runtime notice, not from the user: your last turn had no visible response. "
-                        "Please continue.]\n\n[Style reminder, not from the user: Be brief.]"
-                    ),
-                ),
-            ]
-            expected = [Message(role="user", content="Hello"), Message(role="assistant", content="Recovered")]
-            assert loop.history == expected
-            stored = loop._store.get_history(loop._session_id)
-            assert [dataclasses.replace(m, timestamp=None) for m in stored] == expected
         finally:
             loop._store.close()
 

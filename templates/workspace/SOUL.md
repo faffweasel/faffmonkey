@@ -51,5 +51,5 @@ A bad day:
 
 ## Reminder
 
-<!-- Sent after the conversation on every request, where it weighs most. Keep it to one line: the rule your agent drifts from first. -->
+<!-- Keep it to one line: the rule your agent drifts from first. -->
 Short and plain. Agree plainly; disagree once, then let it rest.

@@ -170,8 +170,8 @@ def test_cron_falls_back_on_every_request(
         assert request.tools is None
         if provider is primary:
             assert call.kwargs["timeout"] == 11
+            assert request.messages[0].content.endswith("\n\n## Reminder\n\nBe brief.")
             assert request.messages[-1].role == "user"
-            assert request.messages[-1].content.endswith("[Style reminder, not from the user: Be brief.]")
         else:
             assert provider is fallback
             assert call.kwargs["timeout"] == 7
@@ -223,7 +223,7 @@ def test_cron_exhaustion_reports_last_failure(
 
 
 @pytest.mark.parametrize("mode", ["isolated", "main"])
-@pytest.mark.parametrize("role", ["user", "system"])
+@pytest.mark.parametrize("role", ["off", "system"])
 def test_cron_reminder_on_every_request(tmp_path: Path, mode: str, role: str) -> None:
     """The first call and the acknowledgement retry each carry one reminder."""
     from faffmonkey.runtime.session import SessionStore
@@ -252,21 +252,24 @@ def test_cron_reminder_on_every_request(tmp_path: Path, mode: str, role: str) ->
     assert text == "Done"
     provider.assert_exhausted()
     assert len(provider.calls) == 2
-    for request in provider.calls:
-        assert "## Reminder" not in request.messages[0].content
-        assert "Be brief." not in request.messages[0].content
+    for index, request in enumerate(provider.calls):
         assert sum(m.content.count("Be brief.") for m in request.messages) == 1
         assert all("operator" not in m.content for m in request.messages)
         users = [m for m in request.messages if m.role == "user"]
         if mode == "main":
             assert users[0].content == "Earlier"
         if role == "system":
+            assert "## Reminder" not in request.messages[0].content
+            assert "Be brief." not in request.messages[0].content
             assert request.messages[-1] == Message(role="system", content="Style reminder: Be brief.")
             assert all("Style reminder" not in m.content for m in users)
         else:
+            assert request.messages[0].content.endswith("\n\n## Reminder\n\nBe brief.")
             assert request.messages[-1].role == "user"
-            assert users[-1].content.endswith("\n\n[Style reminder, not from the user: Be brief.]")
-            assert all("Style reminder" not in m.content for m in users[:-1])
+            assert users[-1].content == (
+                "Check the weather." if index == 0
+                else "Please provide the actual result, not just an acknowledgement."
+            )
     if mode == "main":
         store = SessionStore(state_dir / "sessions.db")
         try:
@@ -281,7 +284,7 @@ def test_cron_reminder_on_every_request(tmp_path: Path, mode: str, role: str) ->
         assert not (state_dir / "sessions.db").exists()
 
 
-@pytest.mark.parametrize("role", ["user", "system"])
+@pytest.mark.parametrize("role", ["off", "system"])
 def test_agent_cron_reminder_on_followup(tmp_path: Path, role: str) -> None:
     """The ephemeral loop used by agent jobs and heartbeat retains its reminder on a second turn."""
     from faffmonkey.runtime.scheduler import _run_agent
@@ -303,9 +306,12 @@ def test_agent_cron_reminder_on_followup(tmp_path: Path, role: str) -> None:
     assert len(provider.calls) == 2
     for request in provider.calls:
         assert sum(m.content.count("Be brief.") for m in request.messages) == 1
-        assert "Be brief." in request.messages[-1].content
-        assert request.messages[-1].role == role
-        assert "## Reminder" not in request.messages[0].content
+        if role == "system":
+            assert request.messages[-1] == Message(role="system", content="Style reminder: Be brief.")
+            assert "## Reminder" not in request.messages[0].content
+        else:
+            assert request.messages[0].content.endswith("\n\n## Reminder\n\nBe brief.")
+            assert request.messages[-1].role == "user"
     assert not (state_dir / "sessions.db").exists()
 
 

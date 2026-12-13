@@ -132,7 +132,7 @@ def test_model_retries_defaults_and_overrides(tmp_path: Path, settings: dict, ex
     pytest.param("max_retry_wait", 120.0, "max_retry_wait must be a positive integer", id="float-wait"),
     pytest.param("max_retry_wait", True, "max_retry_wait must be a positive integer", id="true-wait"),
     pytest.param("max_retry_wait", False, "max_retry_wait must be a positive integer", id="false-wait"),
-    pytest.param("reminder_role", "assistant", "reminder_role", id="assistant-reminder-role"),
+    pytest.param("reminder_role", "user", "reminder_role", id="user-reminder-role"),
 ])
 def test_invalid_model_field_names_slot(
     tmp_path: Path, slot: str, field: str, value: object, error: str,
@@ -163,14 +163,14 @@ def test_model_max_retry_wait_defaults_and_overrides(tmp_path: Path, settings: d
     assert ModelConfig(**MAIN_MODEL, api_key="").max_retry_wait == 120
 
 
-@pytest.mark.parametrize("settings,expected", [({}, "user"), ({"reminder_role": "user"}, "user"), ({"reminder_role": "system"}, "system")])
+@pytest.mark.parametrize("settings,expected", [({}, "off"), ({"reminder_role": "off"}, "off"), ({"reminder_role": "system"}, "system")])
 def test_model_reminder_role_defaults_and_overrides(tmp_path: Path, settings: dict, expected: str) -> None:
     """Slots and fallback entries independently accept the same reminder roles."""
     model = {**MAIN_MODEL, **settings}
     config = load_config(_write_config(
         tmp_path, models={"main": MAIN_MODEL, "other": model}, fallback_models=[model],
     ))
-    assert config.models["main"].reminder_role == "user"
+    assert config.models["main"].reminder_role == "off"
     assert config.models["other"].reminder_role == expected
     assert config.fallback_models[0].reminder_role == expected
 

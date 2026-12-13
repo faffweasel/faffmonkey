@@ -152,12 +152,11 @@ the turn's user message gets a prefix such as
 `[4 hours later] ` in the request, so the model knows time has passed.
 It is never stored.
 
-**Style reminder.** SOUL.md's `## Reminder` section is left out of the
-system prompt and sent with every request built from it instead, cron
-and heartbeat included, in the form the model's
-[`reminder_role`](configuration.md#models) sets. Like the gap marker it exists only in the
-request. Compaction, daily capture and rollover build their own prompts
-and get no reminder.
+**Style reminder.** SOUL.md's `## Reminder` section is moved to the end
+of the system prompt, or sent as a final system message, as the model's
+[`reminder_role`](configuration.md#models) sets, cron and heartbeat
+included. It exists only in the request. Compaction, daily capture and
+rollover build their own prompts and get no reminder.
 
 **Failure.** A failing turn does not take the channel with it: the loop
 replies with the failure and keeps listening, so a provider outage shows
