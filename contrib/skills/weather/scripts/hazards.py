@@ -1,6 +1,7 @@
 """Weather hazard rules and forecast cross-checking."""
 
 import json
+import math
 import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -145,6 +146,14 @@ def _hazards(
     ]
 
 
+def _rain_disagrees(meteo: float, owm: float, threshold: float) -> bool:
+    if (meteo >= threshold) == (owm >= threshold):
+        return False
+    gap = abs(meteo - owm)
+    # Fraction-to-percent conversion can introduce floating-point noise at the boundary.
+    return gap >= 30 or math.isclose(gap, 30)
+
+
 def _disagreements(
     period: str, meteo: _Conditions, owm: _Conditions, thresholds: _HazardThresholds,
     *, complete_day: bool = False,
@@ -153,7 +162,12 @@ def _disagreements(
     for (hazard, meteo_hazard, meteo_text), (_, owm_hazard, owm_text) in zip(
         _hazards(meteo, thresholds), _hazards(owm, thresholds), strict=True,
     ):
-        if meteo_hazard != owm_hazard:
+        disagrees = meteo_hazard != owm_hazard
+        if hazard == "rain or snow":
+            disagrees = _rain_disagrees(
+                meteo.precipitation, owm.precipitation, thresholds.precipitation_probability,
+            )
+        if disagrees:
             lines.append(
                 f"  {period}, {hazard}: Open-Meteo {meteo_text}; OpenWeatherMap {owm_text}"
             )

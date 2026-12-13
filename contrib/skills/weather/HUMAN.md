@@ -75,8 +75,9 @@ defaults:
 
 `precipitation_probability` is a percent. A thunderstorm and freezing rain
 or drizzle always count, with no setting. The same thresholds decide the
-disagreement lines in `today`, `tomorrow`, `forecast` and `advice`. Without
-the file the defaults apply; a file that is not valid JSON, or a value that
+disagreement lines in `today`, `tomorrow`, `forecast` and `advice`; for rain
+or snow, there and in alerts, the two chances must also be at least 30
+points apart. Without the file the defaults apply; a file that is not valid JSON, or a value that
 is not a number, stops the sensor, and any command that cross-checks, with
 an error. Which hazards have already
 warned is in `skills-data/weather/watch.json`.

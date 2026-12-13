@@ -33,6 +33,7 @@ from hazards import (
     _load_thresholds,
     _local,
     _meteo_conditions,
+    _rain_disagrees,
 )
 
 READINGS_KEEP_DAYS = 7
@@ -138,7 +139,9 @@ def main() -> int:
         forecast = weather.get_open_meteo(lat, lon, "sensor")
         local_now = now.astimezone(ZoneInfo(forecast["timezone"]))
         start = local_now.replace(minute=0, second=0, microsecond=0, tzinfo=None)
-        outlooks = _hazard_outlooks(_meteo_periods(forecast["hourly"], start, thresholds), thresholds)
+        periods = _meteo_periods(forecast["hourly"], start, thresholds)
+        outlooks = _hazard_outlooks(periods, thresholds)
+        meteo_rain_peak = max(period.conditions.precipitation for period in periods)
         current = {field: float(forecast["current"][field]) for field in weather._CURRENT_FIELDS}
         conditions = weather._WMO.get(current["weather_code"], "unknown")
         observed = datetime.fromisoformat(forecast["current"]["time"]).strftime("%Y-%m-%d %H:%M")
@@ -170,15 +173,21 @@ def main() -> int:
         if weather.API_KEY:
             try:
                 periods = _owm_periods(lat, lon, now, thresholds)
-                comparison = _hazards(_combine_conditions([
+                owm_conditions = _combine_conditions([
                     period.conditions for period in periods
-                ]), thresholds)
+                ])
+                comparison = _hazards(owm_conditions, thresholds)
             except (weather._SourceError, *weather._DATA_ERRORS):
                 note = "Not cross-checked: OpenWeatherMap was unavailable."
         if comparison is None:
             outlooks = {hazard: f"{text}; {note}" for hazard, text in outlooks.items()}
         else:
             for hazard, active, figure in comparison:
+                if hazard == "rain or snow" and not _rain_disagrees(
+                    meteo_rain_peak, owm_conditions.precipitation,
+                    thresholds.precipitation_probability,
+                ):
+                    continue
                 if hazard in outlooks and not active:
                     outlooks[hazard] += f"; OpenWeatherMap disagrees: {figure}."
     outlook = "; ".join(outlooks.values()) or "no hazards"

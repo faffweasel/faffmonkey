@@ -2044,11 +2044,11 @@ class TestWeather:
         "command, day, hazard, safe, dangerous, slots, daily, yes, no",
         [
             ("today", 0, r"rain|snow|precipitation",
-             {"precipitation_probability": 49}, {"precipitation_probability": [50, 50]},
-             [{"pop": 0.49, "weather": [{"id": 500, "description": "light rain"}]},
+             {"precipitation_probability": 20}, {"precipitation_probability": [50, 50]},
+             [{"pop": 0.2, "weather": [{"id": 500, "description": "light rain"}]},
               {"pop": 0.5, "weather": [{"id": 600, "description": "light snow"}]},
               {"pop": 0.8, "weather": [{"id": 501, "description": "moderate rain"}]}],
-             {"precipitation_probability_max": 50}, r"50\s*%", r"49\s*%"),
+             {"precipitation_probability_max": 50}, r"50\s*%", r"20\s*%"),
             ("tomorrow", 1, "thunderstorm",
              {"weather_code": 3}, {"weather_code": [95, 99]},
              [{"weather": [{"id": 300, "description": "light drizzle"}]},
@@ -2104,11 +2104,33 @@ class TestWeather:
         ])
         assert requests
 
+    @pytest.mark.parametrize("meteo_probability, owm_probability, periods", [
+        (51, 49, []),
+        (58, 28, [r"2026-12-06.*11:00.*14:00", r"2026-12-06 \(covered.*\),"]),
+        (45, 10, []),
+        (95, 60, []),
+    ], ids=["51-49", "58-28", "45-10", "95-60"])
+    def test_rain_disagreement_requires_threshold_crossing_and_thirty_point_gap(
+        self, monkeypatch, tmp_path, capsys, meteo_probability, owm_probability, periods,
+    ):
+        """Hourly and day rain notes require opposite hazard flags and a gap of at least 30 points."""
+        meteo, owm = self._comparison_data()
+        meteo["hourly"]["precipitation_probability"][14] = meteo_probability
+        owm["list"][0]["pop"] = owm_probability / 100
+        out, _ = self._answer(
+            monkeypatch, tmp_path, capsys, "today", ["hourly", "daily"],
+            meteo=meteo, openweathermap=owm,
+        )
+        self._assert_disagreements(out, [
+            (period, r"rain|snow|precipitation", rf"{meteo_probability}\s*%",
+             rf"{owm_probability}\s*%") for period in periods
+        ])
+
     @pytest.mark.parametrize(
         "key, threshold, field, value, slot, hazard, meteo_text, owm_text",
         [
             ("precipitation_probability", 70, "precipitation_probability", 60,
-             {"pop": 0.8}, r"rain|snow|precipitation", r"60\s*%", r"80\s*%"),
+             {"pop": 0.9}, r"rain|snow|precipitation", r"60\s*%", r"90\s*%"),
             ("gust_ms", 20, "wind_gusts_10m", 19,
              {"wind": {"gust": 21}}, r"wind|gust", r"19\s*m/s", r"21\s*m/s"),
             ("heat_feels_like_c", 45, "apparent_temperature", 42,
@@ -4791,25 +4813,29 @@ class TestWeatherSensor:
                 status = failure.code
         return status, requests
 
+    @pytest.mark.parametrize("threshold, probability, first_pop, peak_pop, notes", [
+        (70, 70, 0.35, 0.4, ["40"]),
+        (50, 51, 0.49, 0.49, []),
+    ], ids=["material-disagreement", "51-49"])
     def test_cross_check_notes_only_disagreement_within_covered_lookahead(
-        self, monkeypatch, tmp_path,
+        self, monkeypatch, tmp_path, threshold, probability, first_pop, peak_pop, notes,
     ):
-        """Open-Meteo decides alerts; only a missing matching hazard gets the other figure."""
+        """Open-Meteo decides alerts; only material disagreement in the lookahead gets a note."""
         sensor = self._sensor(monkeypatch, tmp_path, api_key=True)
         (tmp_path / "skills-data" / "weather" / "config.json").write_text(json.dumps({
-            "precipitation_probability": 70, "gust_ms": 20,
+            "precipitation_probability": threshold, "gust_ms": 20,
         }))
         data = self._forecast()
-        data["hourly"]["precipitation_probability"][2] = 70
+        data["hourly"]["precipitation_probability"][2] = probability
         data["hourly"]["wind_gusts_10m"][4] = 20
         owm, current = self._openweathermap()
         for slot in owm["list"]:
             slot["dt"] += 3600
             slot["pop"] = 1
         # Slots ending at 16:00 and 19:00 cover hours in the 15:00 to 18:00 window.
-        owm["list"][1]["pop"] = 0.6
+        owm["list"][1]["pop"] = first_pop
         owm["list"][2].update({
-            "pop": 0.65, "wind": {"gust": 20}, "main": {"temp": 30, "feels_like": 45},
+            "pop": peak_pop, "wind": {"gust": 20}, "main": {"temp": 30, "feels_like": 45},
         })
 
         assert self._run(sensor, data, openweathermap=owm, current=current)[0] == 0
@@ -4820,7 +4846,8 @@ class TestWeatherSensor:
         wind = [text for text in texts if re.search(r"wind|gust", text)]
         assert len(rain) == len(wind) == 1, texts
         assert not re.search(r"disagree|not cross[- ]checked|openweathermap.*\d", wind[0]), wind[0]
-        assert re.search(r"openweathermap.*65\s*%", rain[0]), rain[0]
+        assert re.search(rf"rain likely.*{probability}\s*%", rain[0]), rain[0]
+        assert re.findall(r"openweathermap disagrees:\s*(\d+)\s*%", rain[0]) == notes, rain[0]
 
     @pytest.mark.parametrize("api_key, owm, error, reason", [
         (False, None, None, r"openweathermap_api_key.*not set"),
