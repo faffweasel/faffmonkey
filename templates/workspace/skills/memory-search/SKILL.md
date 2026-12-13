@@ -1,6 +1,6 @@
 ---
 name: memory-search
-description: Search across all memory files when you don't know the exact wording or which file contains it. Use for: 'what did we decide about...', 'when did I mention...', cross-file topic lookup, finding past conversations or decisions. Use file_search for literal text lookups.
+description: Search everything in memory: past conversations, people, projects, decisions, dates. Use it first for any question about the past, even when you know the exact word: 'what did we decide about...', 'when did I mention...', 'have we talked about...'.
 metadata: '{"faffmonkey":{"requires":{"bins":["python3"]}}}'
 actions: index, search
 timeout: 300
@@ -10,14 +10,13 @@ timeout: 300
 
 | Situation | Use |
 |-----------|-----|
-| Literal text lookup ("ERR-20260315") | `file_search` |
 | Known filename or path | Direct `file_read` |
 | Topic search, unknown wording | **memory-search** |
 | Cross-file lookup (person across months) | **memory-search** |
 | "What did we decide about..." | **memory-search** |
 | "When did I mention..." | **memory-search** |
 
-Do not use when you already know the file path (file_read) or need a literal text lookup (file_search, matching substrings case-insensitively). To search a known file, set `path` to its parent directory and `glob` to its filename. For the user's documents, use document-search; this skill covers memory files.
+Do not use when you already know the file path (file_read). For the user's documents, use document-search; this skill covers memory files.
 
 ## Actions
 
