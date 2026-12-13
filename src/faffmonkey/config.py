@@ -316,7 +316,6 @@ class Config:
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     search: SearchConfig = field(default_factory=SearchConfig)
     voice: VoiceConfig = field(default_factory=VoiceConfig)
-    gap_marker_minutes: int = 30
     max_image_mib: int = DEFAULT_MAX_IMAGE_MIB
     max_attachment_mib: int = DEFAULT_MAX_ATTACHMENT_MIB
     on_failure: OnFailureConfig = field(default_factory=OnFailureConfig)
@@ -562,7 +561,7 @@ def _parse_channels(raw: dict | None) -> dict[str, ChannelConfig]:
 _KNOWN_CONFIG_KEYS = frozenset({
     "models", "routing", "fallback_models", "timezone",
     "compaction", "channels", "tools", "search", "voice",
-    "daily_note", "memory", "gap_marker_minutes", "max_image_mib",
+    "daily_note", "memory", "max_image_mib",
     "on_failure", "log_level", "max_attachment_mib",
 })
 
@@ -702,14 +701,6 @@ def load_config(path: Path) -> Config:
     ):
         raise ConfigError("tools.shell_commands must be a list of strings")
 
-    gap_marker_minutes = raw.get("gap_marker_minutes", 30)
-    if (
-        not isinstance(gap_marker_minutes, int)
-        or isinstance(gap_marker_minutes, bool)
-        or gap_marker_minutes < 0
-    ):
-        raise ConfigError("gap_marker_minutes must be a non-negative integer")
-
     max_image_mib = raw.get("max_image_mib", DEFAULT_MAX_IMAGE_MIB)
     if (
         not isinstance(max_image_mib, int)
@@ -743,7 +734,6 @@ def load_config(path: Path) -> Config:
         voice=voice,
         daily_note=_parse_daily_note(raw.get("daily_note")),
         memory=_parse_memory(raw.get("memory")),
-        gap_marker_minutes=gap_marker_minutes,
         max_image_mib=max_image_mib,
         max_attachment_mib=max_attachment_mib,
         on_failure=parse_on_failure(raw.get("on_failure", {})),

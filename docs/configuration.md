@@ -173,7 +173,6 @@ Missing keys take their defaults.
 ```json
 {
   "timezone": "Asia/Ho_Chi_Minh",
-  "gap_marker_minutes": 30,
   "max_image_mib": 10,
   "max_attachment_mib": 20,
   "log_level": "INFO",
@@ -225,13 +224,6 @@ from a sender not in `allowed_users`. Telegram's request log stays at
 `WARNING` even at `DEBUG`. `DEBUG` also logs each model request (model
 and tool count) and each reply (text length and tool-call count). Other
 commands ignore it and show only warnings and errors.
-
-### gap_marker_minutes
-
-When you write after at least this many minutes, the model sees how
-long it has been before your message: `[4 hours later] I'm back`. The
-gap runs from the previous message, yours or the agent's, and the
-marker is never stored. Default `30`; `0` turns it off.
 
 ### max_image_mib
 

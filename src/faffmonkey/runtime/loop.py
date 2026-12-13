@@ -536,7 +536,6 @@ class AgentLoop:
         self._workspace = workspace
         self._context_window = context_window
         self.history: list[Message] = []
-        self._turn_arrived_at: datetime | None = None
         self._turn_is_group = False
         self._turn_fallback_model: str | None = None
         self._db_path = db_path
@@ -835,26 +834,6 @@ class AgentLoop:
     def _build_messages(self) -> list[Message]:
         cutoff = self._live_image_cutoff()
         messages = with_request_images(self.history, cutoff)
-        if (
-            self.config.gap_marker_minutes > 0
-            and 0 < cutoff < len(messages)
-            and self._turn_arrived_at is not None
-        ):
-            previous = parse_timestamp(messages[cutoff - 1].timestamp or "", timezone.utc)
-            if previous is not None:
-                minutes = int((self._turn_arrived_at - previous).total_seconds() // 60)
-                if minutes >= self.config.gap_marker_minutes:
-                    if minutes < 60:
-                        amount, unit = minutes, "minute"
-                    elif minutes < 1440:
-                        amount, unit = minutes // 60, "hour"
-                    else:
-                        amount, unit = minutes // 1440, "day"
-                    suffix = "" if amount == 1 else "s"
-                    messages[cutoff] = dataclasses.replace(
-                        messages[cutoff],
-                        content=f"[{amount} {unit}{suffix} later] {messages[cutoff].content}",
-                    )
         system_prompt = self.system_prompt
         if self._turn_is_group:
             system_prompt = (
@@ -1299,7 +1278,6 @@ class AgentLoop:
         turn = history[user_index:-1] if final_reply is not None else history[user_index:]
         self.history = [message for message in history[:user_index] if message.id in active_ids]
         self.history.extend(turn)
-        self._turn_arrived_at = parse_timestamp(history[user_index].timestamp or "", timezone.utc)
         return None
 
     def _answer_approval(self, approve: bool) -> str | None:
@@ -1335,11 +1313,7 @@ class AgentLoop:
         self._persist_message("tool", content, tool_call_id=call.id)
         return None
 
-    def handle_message(
-        self, text: str, images: list[str] | None = None,
-        *, arrived_at: datetime | None = None,
-    ) -> str:
-        self._turn_arrived_at = (arrived_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    def handle_message(self, text: str, images: list[str] | None = None) -> str:
         self.last_response_empty = False
         self._ensure_db()
         self._refresh_system_prompt()
@@ -1444,7 +1418,6 @@ class AgentLoop:
         """
         self._turn_attachments = []
         self._turn_fallback_model = None
-        arrived_at = msg.timestamp or datetime.now(timezone.utc)
         text, was_voice = self._resolve_inbound_text(msg)
         if text is not None and was_voice:
             # Mark the transcript, or it reads as typed text and the agent
@@ -1482,7 +1455,7 @@ class AgentLoop:
                     self._on_activity(self._channel_id)
                 self._turn_is_group = bool(msg.group_id)
                 try:
-                    response_text = self.handle_message(text, images=images, arrived_at=arrived_at)
+                    response_text = self.handle_message(text, images=images)
                 finally:
                     self._turn_is_group = False
         except Exception as e:

@@ -146,12 +146,6 @@ text, which omits it: an empty string is valid on every OpenAI-compatible
 endpoint and a missing key is rejected by Ollama's compat layer. A
 message with images carries a list of text and image parts.
 
-**Gap marker.** When the gap between the previous message and the
-user's reaches [`gap_marker_minutes`](configuration.md#gap_marker_minutes),
-the turn's user message gets a prefix such as
-`[4 hours later] ` in the request, so the model knows time has passed.
-It is never stored.
-
 **Style reminder.** SOUL.md's `## Reminder` section is moved to the end
 of the system prompt, or sent as a final system message, as the model's
 [`reminder_role`](configuration.md#models) sets, cron and heartbeat
