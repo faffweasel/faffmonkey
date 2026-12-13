@@ -15,7 +15,7 @@ On a morning run, if the config is missing, write `{"skills": []}` in the same r
 
 ### Step 1: Absorb context
 
-Raise every carry-over item in your context except those marked `[simmering]`. State the actual finding, question or next action; never merely announce that carry-over items exist. A pending item is not done; never tell the user it is.
+Raise a carry-over item only when it needs a decision today, is time-sensitive, or has changed since it was last raised. State the actual finding, question or next action; never merely announce that carry-over items exist. A pending item is not done; never tell the user it is.
 
 ### Step 2: Run the chosen skills
 
@@ -31,7 +31,7 @@ Use only the listed skills; do not add checks from the installed skill catalog.
 
 The greeting should be:
 
-- Written the way SOUL.md says to write a message you start, if it says; otherwise as long as the chosen content needs
+- Written the way SOUL.md says to write a message you start, if it says; otherwise two or three sentences
 - Informed by carry-over
 - Include data from Step 2 if relevant and noteworthy
 - Natural, not a status report or task list

@@ -53,7 +53,7 @@ Keep the advice to a sentence or two grounded in the numbers, and keep the data 
 
 ## Morning briefing
 
-Run `weather today`. Give one short line: today's range and how it feels, plus rain timing or anything severe when there is some.
+Run `weather today`. Give one short line: today's range and how it feels, plus rain timing or anything severe when there is some. Do not mention the two sources.
 
 ## Watching for bad weather
 
