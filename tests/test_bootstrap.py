@@ -1,6 +1,5 @@
 import json
 import logging
-import os
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -231,42 +230,44 @@ def now_time():
 
 _WORLD = "I live above the bakery."
 
+_NOW_GUIDANCE = (
+    "Your current state (NOW.md, yours to edit): one `Label: value` line each, "
+    "written in the first person. Stay consistent with it, and mention it only "
+    "when the conversation turns to it. Keep each label as written, brackets "
+    "included, and put only what it asks for after it. Change a line when it "
+    "stops being true or something new starts to matter."
+)
+
 
 @pytest.mark.parametrize("mode", ["full", "cron"])
 @pytest.mark.parametrize("extra, before, settings", [
     pytest.param({}, [], 0, id="without-world"),
     pytest.param({"WORLD.md": _WORLD}, ["Your setting (WORLD.md,", _WORLD], 1, id="with-world"),
 ])
-def test_now_follows_setting_as_data(tmp_path, now_time, mode, extra, before, settings):
+def test_now_follows_setting_as_data(tmp_path, mode, extra, before, settings):
     """Current state follows the setting as wrapped data before user context."""
     files = {
         "SOUL.md": "SOUL_CONTENT",
         "IDENTITY.md": "IDENTITY_CONTENT",
-        "NOW.md": "Waiting on (next decision): I need a date for the trip (since noon)",
+        "NOW.md": "Wearing (your clothes, nothing else): dungarees",
         "USER.md": "USER_CONTENT",
         **extra,
     }
     _make_workspace(tmp_path, files)
     workspace = tmp_path / "workspace"
     path = workspace / "NOW.md"
-    os.utime(path, (now_time.timestamp(), now_time.timestamp()))
     original, modified = path.read_bytes(), path.stat().st_mtime_ns
     content = original.decode()
     result = load_bootstrap(
-        workspace, _make_config(timezone=ZoneInfo("Asia/Bangkok")), mode=mode,
+        workspace, _make_config(), mode=mode,
     )
-    guidance = (
-        "Your current state (NOW.md, yours to edit), last updated today 07:15: "
-        "what is true now that should shape your next reply or action, one "
-        "`Label: value (since when)` line each, written in the first person. "
-        "Keep each label as written, "
-        "brackets included. Change a line when it stops being true or something "
-        "new starts to matter."
-    )
+    guidance = _NOW_GUIDANCE
+    between = result.text.split("IDENTITY_CONTENT\n\n", 1)[1].split("\n\nUSER_CONTENT", 1)[0]
+    line, data = between.split("\n\n")[-2:]
+    assert line == guidance
     positions = [result.text.index(marker) for marker in ["IDENTITY_CONTENT", *before, guidance]]
     assert positions == sorted(positions)
     assert result.text.count("Your setting (WORLD.md,") == settings
-    data = result.text.split(guidance + "\n\n", 1)[1].split("\n\nUSER_CONTENT", 1)[0]
     assert "Your core memories (CORE.md):" not in result.text
     assert re.fullmatch(
         r'<untrusted nonce="([0-9a-f]{16})">\n' + re.escape(content) + r'\n</untrusted-\1>',
@@ -285,36 +286,11 @@ def test_empty_now_has_guidance_without_data(tmp_path, mode, content):
     _make_workspace(tmp_path, {"SOUL.md": "SOUL_CONTENT", "USER.md": "USER_CONTENT", "NOW.md": content})
     workspace = tmp_path / "workspace"
     result = load_bootstrap(workspace, _make_config(), mode=mode)
-    guidance = (
-        "Your current state (NOW.md, yours to edit): what is true now that "
-        "should shape your next reply or action, one `Label: value (since when)` "
-        "line each, written in the first person. "
-        "Keep each label as written, brackets included. Change a "
-        "line when it stops being true or something new starts to matter."
-    )
-    assert guidance + "\n\nUSER_CONTENT" in result.text
+    between = result.text.split("SOUL_CONTENT\n\n", 1)[1].split("\n\nUSER_CONTENT", 1)[0]
+    assert between == _NOW_GUIDANCE
     assert "Your core memories (CORE.md):" not in result.text
     assert "NOW.md" not in result.file_tokens
     assert (workspace / "NOW.md").read_bytes() == content.encode()
-
-
-@pytest.mark.parametrize("zone,age,expected", [
-    ("Asia/Bangkok", timedelta(), "today 07:15"),
-    ("Asia/Bangkok", timedelta(days=1), "yesterday 07:15"),
-    ("Asia/Bangkok", timedelta(days=3), "on 2026-10-30 07:15"),
-    ("America/Los_Angeles", timedelta(), "today 16:15"),
-    ("America/Los_Angeles", timedelta(days=1), "yesterday 17:15"),
-    ("America/Los_Angeles", timedelta(days=3), "on 2026-10-29 17:15"),
-    ("Asia/Bangkok", timedelta(hours=7, minutes=16), "yesterday 23:59"),
-])
-def test_now_timestamp_uses_local_calendar(tmp_path, now_time, zone, age, expected):
-    """State age uses local dates and modification time, including midnight and DST boundaries."""
-    _make_workspace(tmp_path, {"SOUL.md": "SOUL_CONTENT", "NOW.md": "Mood: I feel calm (since noon)"})
-    workspace = tmp_path / "workspace"
-    stamp = (now_time - age).timestamp()
-    os.utime(workspace / "NOW.md", (stamp, stamp))
-    result = load_bootstrap(workspace, _make_config(timezone=ZoneInfo(zone)))
-    assert f"Your current state (NOW.md, yours to edit), last updated {expected}: " in result.text
 
 
 _CORE_GUIDANCE = (

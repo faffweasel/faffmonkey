@@ -62,6 +62,14 @@ _WORLD_GUIDANCE = (
     "Change it only when your life does or something new sticks."
 )
 
+_NOW_GUIDANCE = (
+    "Your current state (NOW.md, yours to edit): one `Label: value` line each, "
+    "written in the first person. Stay consistent with it, and mention it only "
+    "when the conversation turns to it. Keep each label as written, brackets "
+    "included, and put only what it asks for after it. Change a line when it "
+    "stops being true or something new starts to matter."
+)
+
 _CORE_GUIDANCE = (
     "Your core memories (CORE.md): the moments you and the user would both "
     "still recognise in a year, one `YYYY-MM-DD: what happened` line each, "
@@ -198,41 +206,6 @@ def _format_voice(config: Config) -> str:
 def _format_time(tz: ZoneInfo) -> str:
     now = datetime.now(tz)
     return f"Current local time: {now.strftime('%A %Y-%m-%d %H:%M %Z')}"
-
-
-def _count_nonblank_lines(workspace: Path, filename: str) -> int:
-    result = read_and_check_trust(filename, workspace)
-    if result is None:
-        return 0
-    return sum(bool(line.strip()) for line in strip_html_comments(result.content).splitlines())
-
-
-def _format_now(workspace: Path, tz: ZoneInfo) -> str:
-    lines = _count_nonblank_lines(workspace, "NOW.md")
-    if not lines:
-        return (
-            "Your current state (NOW.md, yours to edit): what is true now that "
-            "should shape your next reply or action, one `Label: value (since when)` "
-            "line each, written in the first person. "
-            "Keep each label as written, brackets included. Change a "
-            "line when it stops being true or something new starts to matter."
-        )
-    updated = datetime.fromtimestamp((workspace / "NOW.md").stat().st_mtime, tz)
-    today = datetime.now(tz).date()
-    if updated.date() == today:
-        when = f"today {updated:%H:%M}"
-    elif updated.date() == today - timedelta(days=1):
-        when = f"yesterday {updated:%H:%M}"
-    else:
-        when = f"on {updated:%Y-%m-%d %H:%M}"
-    return (
-        f"Your current state (NOW.md, yours to edit), last updated {when}: "
-        "what is true now that should shape your next reply or action, one "
-        "`Label: value (since when)` line each, written in the first person. "
-        "Keep each label as written, "
-        "brackets included. Change a line when it stops being true or something "
-        "new starts to matter."
-    )
 
 
 def _promote_simmering(queue: list[dict]) -> bool:
@@ -479,7 +452,7 @@ def load_bootstrap(
         sections.append(_WORLD_GUIDANCE)
         _add_untrusted(workspace / "WORLD.md")
     if (workspace / "NOW.md").exists():
-        sections.append(_format_now(workspace, config.timezone))
+        sections.append(_NOW_GUIDANCE)
         _add_untrusted(workspace / "NOW.md")
     if (workspace / "CORE.md").exists():
         sections.append(_CORE_GUIDANCE)

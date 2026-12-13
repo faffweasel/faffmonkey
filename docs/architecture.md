@@ -251,17 +251,14 @@ root; [Character files](operating.md#character-files) says how.
 
 > Your setting (WORLD.md, yours to edit): your home, job, places, people, routine, and the running jokes, nicknames and phrases that have stuck between you and the user, written in the first person. Change it only when your life does or something new sticks.
 
-> Your current state (NOW.md, yours to edit), last updated <when>: what is true now that should shape your next reply or action, one `Label: value (since when)` line each, written in the first person. Keep each label as written, brackets included. Change a line when it stops being true or something new starts to matter.
+> Your current state (NOW.md, yours to edit): one `Label: value` line each, written in the first person. Stay consistent with it, and mention it only when the conversation turns to it. Keep each label as written, brackets included, and put only what it asks for after it. Change a line when it stops being true or something new starts to matter.
 
 > Your core memories (CORE.md): the moments you and the user would both still recognise in a year, one `YYYY-MM-DD: what happened` line each, written in the first person. Add or retire a line only when the user agrees.
 
-NOW.md's `<when>` is the file's modified time in `config.timezone`
-(`today HH:MM`, `yesterday HH:MM` or `on YYYY-MM-DD HH:MM`). When NOW.md
-has no lines left after comment removal, the guidance has no
-`last updated` clause and no content follows; CORE.md's guidance is the
-same either way. Per-turn guidance
-does not restate size limits: `file_write` and `file_edit` enforce them
-(see [Memory limits](#memory-limits)).
+When NOW.md or CORE.md has no lines left after comment removal, its
+guidance is the same and no content follows. Per-turn guidance does not
+restate size limits: `file_write` and `file_edit` enforce them (see
+[Memory limits](#memory-limits)).
 
 **Size cap.** The system prompt, the tool definitions as sent and the
 style reminder are estimated (1 token per CJK character, 1 per 4 bytes
@@ -836,8 +833,8 @@ the first tick after restart. Manual runs never alert.
 
 - **WORLD.md**: the character's setting, written by the character and
   the operator. Optional; loaded every turn after IDENTITY.md as data.
-- **NOW.md**: the agent's current state, one `Label: value (since when)`
-  line each. Optional; the user creates it, and the agent and the daily
+- **NOW.md**: the agent's current state, one `Label: value` line each.
+  Optional; the user creates it, and the agent and the daily
   note keep it true.
   The runtime never clears it.
 - **CORE.md**: shared moments, one `YYYY-MM-DD: what happened` line each.
