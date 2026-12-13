@@ -358,49 +358,19 @@ class TestSelfie:
             )
             assert "since breakfast" not in edit
 
-    @pytest.mark.parametrize("note", ["", " (how you feel right now)"])
-    def test_mood_sources_override_current_state_without_changing_filename_source(self, tmp_path, selfie_env, note):
-        """Current mood supplies the expression, while only an explicit mood enters the filename."""
-        (Path(selfie_env["WORKSPACE"]) / "NOW.md").write_text(
-            f"Mood{note}: quietly hopeful (after tea) (since morning)\n"
-            "Mood tomorrow: furious (since noon)\n"
-            "Moodiness: furious (since noon)\n"
-        )
-        for mood, expression, suffix in [
-            (None, "quietly hopeful (after tea) expression", "-at-a-desk.png"),
-            (" \t ", "quietly hopeful (after tea) expression", "-at-a-desk.png"),
-            ("delighted but sleepy", "delighted but sleepy expression", "-delighted-but-sleepy-at-a-desk.png"),
-        ]:
-            command = ["--prompt", "at a desk"]
-            if mood is not None:
-                command.extend(["--mood", mood])
-            result = _run("selfie", "selfie.py", command, selfie_env)
-            assert result.returncode == 0, result.stderr
-            args = json.loads((tmp_path / "edit-args.json").read_text())
-            assert f"at a desk, {expression}. close-up, head and shoulders" in args["prompt"]
-            assert "since morning" not in args["prompt"]
-            assert re.fullmatch(
-                re.escape(suffix.removesuffix(".png")) + r"(?:-\d+)?\.png",
-                Path(args["output"]).name[17:],
-            )
-            assert f"generating selfie (close-up, {expression})" in result.stderr
-
     @pytest.mark.parametrize("content,scene", [
-        ("Wearing: a red scarf (since dawn)\nMood: wistful (since noon)\n",
-         "a red scarf. at a desk, wistful expression"),
-        ("Mood: wistful (since noon)\n", "casual everyday clothes. at a desk, wistful expression"),
         ("Wearing: a red scarf (since dawn)\n", "a red scarf. at a desk, relaxed, natural smile"),
         ("", "casual everyday clothes. at a desk, relaxed, natural smile"),
-        ("Wearing:\nMood:\n", "casual everyday clothes. at a desk, relaxed, natural smile"),
-        ("Wearing: \t \nMood: \t \n", "casual everyday clothes. at a desk, relaxed, natural smile"),
-        ("Wearing: (since dawn)\nMood: (since noon)\n",
+        ("Wearing:\n", "casual everyday clothes. at a desk, relaxed, natural smile"),
+        ("Wearing: \t \n", "casual everyday clothes. at a desk, relaxed, natural smile"),
+        ("Wearing: (since dawn)\n",
          "casual everyday clothes. at a desk, relaxed, natural smile"),
-    ], ids=["both", "mood-only", "clothing-only", "empty-file", "empty-values",
+    ], ids=["clothing-only", "empty-file", "empty-values",
             "whitespace-values", "timestamps-only"])
     def test_current_state_falls_back_when_file_lines_or_values_disappear(
         self, tmp_path, selfie_env, content, scene,
     ):
-        """Each current-state value falls back independently when its line has no value."""
+        """Current clothing falls back when its line has no value."""
         (Path(selfie_env["WORKSPACE"]) / "NOW.md").write_text(content)
         result = _run("selfie", "selfie.py", ["--prompt", "at a desk"], selfie_env)
         assert result.returncode == 0, result.stderr
@@ -414,10 +384,10 @@ class TestSelfie:
         ("at a desk", None, "casual everyday clothes", "relaxed, natural smile"),
         ("at a desk, wearing a blue coat", "reflective", "a blue coat", "reflective expression"),
     ])
-    def test_no_now_ignores_outfit_and_mood(self, tmp_path, selfie_env, prompt, mood, clothing, expression):
-        """Ignoring current state leaves explicit choices, scene clothing and configured defaults."""
+    def test_no_now_ignores_outfit(self, tmp_path, selfie_env, prompt, mood, clothing, expression):
+        """Ignoring current clothing leaves explicit choices, scene clothing and configured defaults."""
         (Path(selfie_env["WORKSPACE"]) / "NOW.md").write_text(
-            "Wearing: a red scarf (since dawn)\nMood: wistful (since noon)\n"
+            "Wearing: a red scarf (since dawn)\n"
         )
         command = ["--prompt", prompt, "--no-now"]
         if mood:

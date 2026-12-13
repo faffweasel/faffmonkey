@@ -21,17 +21,17 @@ selfie --prompt "in a forest clearing" --shot wide --no-now --output memory/drea
 Arguments:
 
 - `--prompt` (required): scene description. Write it as where you are and what you are doing. Mentioning clothing works ("wearing a yellow raincoat").
-- `--mood`: the character's expression in any words, picked from the conversation. A nonblank `--mood` wins, then NOW.md's nonempty `Mood:` value, then `appearance.defaultExpression`. Explicit and NOW.md moods become `<mood> expression`; the configured default is used as written. If none is set, no expression is added.
+- `--mood`: the character's expression in any words, picked from the conversation. It becomes `<mood> expression`. Without it, `appearance.defaultExpression` is used as written. If neither is set, no expression is added.
 - `--shot`: the framing; you choose it. `close-up` (default) gives head and shoulders; `full-body` keeps the whole figure in frame; `wide` makes the figure small within the surroundings.
 - `--setting`: a named setting from `settings` in `skills-data/selfie/selfie-config.json`.
 - `--clothing`: clothing comes from `--clothing`, clothing named in the scene, NOW.md's `Wearing:` value, then `appearance.defaultClothing`, in that order, skipping missing or empty values. If none is set, no clothing phrase is added.
 - `--style`: overrides the configured photo style.
-- `--no-now`: ignores NOW.md for both clothing and mood. Dreaming passes this automatically so dream images use the dream's clothing and mood.
+- `--no-now`: ignores NOW.md's clothing. Dreaming passes this automatically so dream images use the dream's clothing.
 - `--output`: output path inside the workspace; relative paths start at the workspace root. Paths resolving outside it, including symlinks, are refused. Otherwise files land in `shared/selfies/`.
 
 On success the image is attached to your reply automatically. Describe the moment in a sentence when you send it, do not narrate the generation process.
 
-NOW.md is read once from the workspace root. Labels `Wearing` and `Mood` can include a bracketed note before the colon, such as `Mood (how you feel right now): content (since 14:00)`. A different label beginning with the same word is ignored. Values have any trailing `(since ...)` removed before use.
+NOW.md is read once from the workspace root. The `Wearing` label can include a bracketed note before the colon, such as `Wearing (your clothes, nothing else): dungarees`. A different label beginning with the same word is ignored. A trailing `(since ...)` is removed before use.
 
 Mood examples, other words are fine:
 

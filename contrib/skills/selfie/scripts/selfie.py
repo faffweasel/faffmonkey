@@ -1,7 +1,7 @@
 """Generate consistent character images via IMAGE_EDIT_CMD.
 
 Uses a reference image and a natural-language edit prompt built from mood,
-shot, setting, and clothing, with current state from NOW.md unless disabled.
+shot, setting, and clothing, with current clothing from NOW.md unless disabled.
 Prints the run's attachment prefix and output path on success.
 
 Usage:
@@ -43,7 +43,6 @@ SHOT_HINTS = {
 @dataclass
 class CurrentState:
     clothing: str = ""
-    mood: str = ""
 
 
 def load_now() -> CurrentState:
@@ -54,14 +53,11 @@ def load_now() -> CurrentState:
         return state
     for line in lines:
         label, separator, value = line.partition(":")
-        match = re.fullmatch(r"(Wearing|Mood)(?: \([^()]*\))?", label)
+        match = re.fullmatch(r"Wearing(?: \([^()]*\))?", label)
         if not separator or match is None:
             continue
         value = re.sub(r"\s*\(since\b[^()]*\)\s*$", "", value).strip()
-        if match[1] == "Wearing":
-            state.clothing = value
-        else:
-            state.mood = value
+        state.clothing = value
     return state
 
 
@@ -232,7 +228,7 @@ def generate_selfie(
         return None
 
     current_state = CurrentState() if no_now else load_now()
-    selected_mood = (mood or "").strip() or current_state.mood
+    selected_mood = (mood or "").strip()
     expression = (
         f"{selected_mood} expression" if selected_mood
         else config.get("appearance", {}).get("defaultExpression", "")
@@ -282,11 +278,11 @@ def main() -> int:
     )
     ap.add_argument("--prompt", required=True, help="Scene description")
     ap.add_argument("--shot", choices=list(SHOT_HINTS), default="close-up", help="Framing (default: close-up)")
-    ap.add_argument("--mood", help="Expression in any words (default: NOW.md Mood, then appearance.defaultExpression)")
+    ap.add_argument("--mood", help="Expression in any words (default: appearance.defaultExpression)")
     ap.add_argument("--setting", help="Named setting from selfie-config.json")
     ap.add_argument("--clothing", help="Override clothing description")
     ap.add_argument("--style", help="Override photo style")
-    ap.add_argument("--no-now", action="store_true", help="Ignore NOW.md clothing and mood")
+    ap.add_argument("--no-now", action="store_true", help="Ignore NOW.md clothing")
     ap.add_argument("--output", "-o", help="Output path (default: shared/selfies/)")
     args = ap.parse_args()
 
