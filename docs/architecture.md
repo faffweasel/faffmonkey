@@ -397,7 +397,8 @@ missing `.md` file directly in `memory/people/` or `memory/projects/`
 with `new_text` as its content. Person files are for other people; the
 prompt forbids creating or editing one for the user, who is in USER.md. The
 rules ask it to merge and correct the log under `memory.daily_log_kb` KB.
-The prompt asks it to read a file before changing it and keep its
+The prompt asks it to write person and project files only from what the
+user said or asked for, read a file before changing it and keep its
 sections, keep in person and project files only what stays true, with
 what is true for days in the log, start a new file from the matching
 template, add each event as
