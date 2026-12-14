@@ -4235,10 +4235,26 @@ class TestFileSearch:
         assert not result.is_error
         assert result.content == f"long.txt:2: {pattern}"
 
-    def test_no_matches_reports_files_searched(self, ws):
-        r = _call(self._populated(ws), "file_search", pattern="zzz")
+    @pytest.mark.parametrize("pattern, explanation", [
+        ("zzz", ""),
+        ("word|zzz", "\nfile_search only finds exact text: | and .* do not work. "
+         "Search for one word or phrase at a time."),
+        ("word.*count", "\nfile_search only finds exact text: | and .* do not work. "
+         "Search for one word or phrase at a time."),
+    ])
+    def test_no_matches_reports_files_searched(self, ws, pattern, explanation):
+        r = _call(self._populated(ws), "file_search", pattern=pattern)
         assert not r.is_error
-        assert r.content == "no matches (2 files searched, 1 skipped: binary, too large or unreadable)"
+        assert r.content == (
+            "no matches (2 files searched, 1 skipped: binary, too large or unreadable)" + explanation
+        )
+
+    def test_literal_pipe_match_has_no_explanation(self, ws):
+        registry = self._populated(ws)
+        (ws / "documents" / "notes.txt").write_text("word count\na|b\n")
+        r = _call(registry, "file_search", pattern="a|b")
+        assert not r.is_error
+        assert r.content == "documents/notes.txt:2: a|b"
 
     @pytest.mark.parametrize("failure", ["stat", "read_bytes"])
     def test_no_matches_counts_skipped_files_separately_and_excludes_symlinks(self, ws, failure):

@@ -1761,6 +1761,11 @@ class ToolRegistry:
             )
             if capped:
                 content += f"\n[stopped after {_MAX_SEARCH_FILES} files; narrow the path or glob]"
+            if "|" in pattern or ".*" in pattern:
+                content += (
+                    "\nfile_search only finds exact text: | and .* do not work. "
+                    "Search for one word or phrase at a time."
+                )
             return ToolResult(id=call_id, content=content)
         if len(hits) >= max_results:
             hits.append(f"[stopped at {max_results} matches; narrow the pattern, path or glob]")

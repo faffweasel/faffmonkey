@@ -1032,7 +1032,7 @@ the agent runs.
 | file_read | negative offset reads from the end |
 | file_list | one directory, or with recursive=true the tree below it, returning at most 5,000 entries; optional name glob; size and modified time; sorted by name or newest first; symlinks skipped |
 | file_write / file_edit | file_write overwrites or appends and reports the path actually written; file_edit replaces exact text; both lint .py, .json, .toml and .yaml afterwards (informational) |
-| file_search | recursive, case-insensitive; 100 matches by default, at most 5,000 files |
+| file_search | recursive, case-insensitive, exact text only; a search that finds nothing says so if it used `\|` or `.*`; 100 matches by default, at most 5,000 files |
 | file_copy / file_move / file_delete | copy and move refuse an existing destination; delete needs recursive=true for a non-empty directory and refuses the workspace root or a directory holding a protected file |
 | file_send | sends an existing workspace file with the reply in chat, cron agent jobs and the heartbeat, under file_read's path checks and the [attachment checks](#skills); files are sent as they are |
 | image_view | answers a question about a workspace image through `routing.image_understanding`, with no tools in that request; only the answer text, wrapped as untrusted, reaches the conversation model, and its tokens count in the run's usage; images over [`max_image_mib`](configuration.md#max_image_mib) are refused |
