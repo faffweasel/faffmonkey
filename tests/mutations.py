@@ -487,14 +487,6 @@ MUTATIONS: list[Mutation] = [
         why="selfie writes or overwrites a file outside the workspace.",
         tests="tests/test_contrib_skills.py",
     ),
-    Mutation(
-        name="dreaming-edits-outside-dreams",
-        path="contrib/skills/dreaming/scripts/post-dream.py",
-        old="    if not dream_file.is_relative_to(dreams_dir) or not dream_file.is_file():\n",
-        new="    if not dream_file.is_file():\n",
-        why="post-dream rewrites the header of any file it is pointed at, such as MEMORY.md.",
-        tests="tests/test_contrib_skills.py",
-    ),
 ]
 
 

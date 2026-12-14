@@ -4,7 +4,7 @@
   "maxDreamsPerNight": 3,
   "dreamChance": 1.0,
   "dreamImages": false,
-  "dreamImageThreshold": 4,
+  "dreamImageThreshold": 6,
   "mediums": {
     "polaroid": "square instant photo with a thick white border, flash-lit, soft focus, faded colours with a blue-green cast",
     "iphone": "sharp phone photo, wide lens, bright even exposure, crisp detail",
