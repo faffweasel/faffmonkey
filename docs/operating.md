@@ -220,8 +220,8 @@ When something scheduled fails or never arrives, run
 
 Behaviour worth knowing:
 
-- Output that is `NO_REPLY` and nothing else (quotes, backticks and
-  trailing punctuation tolerated) is never delivered. With `require_reply: true`,
+- Output whose first line is `NO_REPLY` on its own (quotes, backticks and
+  trailing punctuation tolerated) is never delivered, whatever follows it. With `require_reply: true`,
   it logs an error and follows normal failure alerts and catch-up retries;
   otherwise it succeeds. `faff init` sets this on `morning`, which must always reply.
 - Jobs run one at a time. Jobs due in the same minute run in `jobs.json` order, each starting when the one before it finishes, so give a long agent job a minute of its own.

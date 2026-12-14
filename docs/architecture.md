@@ -677,9 +677,9 @@ response" message.
 
 #### Delivery
 
-With `announce`, the reply is sent unless it is a bare `NO_REPLY`
-(quotes, backticks and trailing punctuation tolerated), which sends
-neither text nor files. A delivered reply is appended to the main
+With `announce`, the reply is sent unless its first line is `NO_REPLY`
+on its own (quotes, backticks and trailing punctuation tolerated), which
+sends neither text nor files. A delivered reply is appended to the main
 session as an assistant message tagged with the job id, so replying to a
 morning briefing has the briefing in its history. `deliver.channel:
 "last"` is the channel the user last sent a direct message on, kept in
@@ -697,7 +697,7 @@ an hour of backoff against a dead provider. Run logs are JSONL in
 `state/logs/cron/`, stored in UTC and shown in the configured timezone,
 kept 14 days and 2,000 lines per job.
 
-`require_reply: true` makes a bare `NO_REPLY`, using the delivery check,
+`require_reply: true` makes a `NO_REPLY`, using the delivery check,
 an error with no output or delivery, following normal backoff and failure alerts.
 It therefore retries inside a `catch_up_minutes` window. The field accepts
 booleans on scheduled non-heartbeat jobs only; omitted, `false` or `null`

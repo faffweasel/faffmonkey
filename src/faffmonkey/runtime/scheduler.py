@@ -1036,10 +1036,14 @@ def _record_delivery(
 
 
 def _is_no_reply(text: str) -> bool:
-    """A bare NO_REPLY however the model dressed it: quotes, backticks,
-    trailing punctuation, lowercase; an exact match would deliver
-    "NO_REPLY." as a message."""
-    return text.strip().strip("`'\"*.!\t \n").casefold() == "no_reply"
+    """NO_REPLY on the first line silences everything that follows, ignoring
+    quotes, backticks, asterisks, trailing punctuation and case.
+
+    A code fence around a standalone NO_REPLY also counts.
+    """
+    dressing = "`'\"*.!\t \n"
+    first_line = text.strip().strip(dressing).partition("\n")[0]
+    return first_line.strip(dressing).casefold() == "no_reply"
 
 
 def write_trigger(workspace: Path, name: str, source: str, text: str) -> None:

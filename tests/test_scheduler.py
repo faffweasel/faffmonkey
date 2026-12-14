@@ -463,12 +463,15 @@ class TestNoReply:
     @pytest.mark.parametrize("text", [
         "NO_REPLY.", '"NO_REPLY"', "`NO_REPLY`", "no_reply", "  NO_REPLY!\n",
         "**NO_REPLY**",
+        "NO_REPLY\n\nGeneral Dogsbody", "```\nNO_REPLY\n```",
+        "**NO_REPLY.**\n\nGeneral Dogsbody",
     ])
     def test_dressed_no_reply_is_still_no_reply(self, text):
         assert _is_no_reply(text) is True
 
     @pytest.mark.parametrize("text", [
         "NO_REPLY, but the disk is nearly full.", "REPLY", "", "NO REPLY",
+        "Nothing to do.\n\nNO_REPLY",
     ])
     def test_anything_else_is_delivered(self, text):
         assert _is_no_reply(text) is False
