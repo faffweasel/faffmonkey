@@ -840,15 +840,15 @@ class TestRemoveRotateSessionJobs:
 
         path = tmp_path / "workspace" / "config" / "jobs.json"
         path.parent.mkdir(parents=True)
-        heartbeat, morning = DEFAULT_JOBS
+        defaults = {job["id"]: job for job in DEFAULT_JOBS}
         jobs = [
-            heartbeat,
+            defaults["heartbeat"],
             {
                 "id": "evening", "schedule": "0 22 * * *",
                 "session": "main", "deliver": {"mode": "none"},
                 "rotate_session": True, "prompt": "Reflect on the day.",
             },
-            morning,
+            defaults["morning"],
             {
                 "id": "weekly-review", "schedule": "30 21 * * 5",
                 "session": "main", "rotate_session": True,

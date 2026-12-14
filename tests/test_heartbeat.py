@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from unittest.mock import patch
@@ -375,6 +376,66 @@ class TestHeartbeatTick:
         provider.assert_exhausted()
         assert not (tray / "aqi-high.json").exists()
         assert scheduler.channels["telegram"].sent_text == ["AQI is 192, stay in."]
+
+
+class TestMorningTriggers:
+    def test_sent_report_consumes_triggers_before_heartbeat(self, tmp_path):
+        """A delivered morning report takes the triggers and leaves the heartbeat clean."""
+        scheduler, provider, workspace = _scheduler(tmp_path, "AQI is 192, stay in.")
+        write_trigger(workspace, "aqi-high", "aqi", "AQI 192, above your 180 threshold")
+
+        result = _run(scheduler, _job(
+            id="morning", context="morning", schedule="0 9 * * *",
+            prompt="Write the morning report.", require_reply=True,
+        ))
+
+        assert result.status == "success"
+        request, = provider.calls
+        untrusted = re.findall(
+            r'<untrusted nonce="([^"]+)">\n(.*?)\n</untrusted-\1>',
+            request.messages[-1].content, re.DOTALL,
+        )
+        assert "aqi (alert): AQI 192, above your 180 threshold" in "\n".join(text for _, text in untrusted)
+        assert scheduler.channels["telegram"].sent_text == ["AQI is 192, stay in."]
+        assert not (workspace / "triggers/aqi-high.json").exists()
+
+        heartbeat = _run(scheduler, _job())
+
+        assert (heartbeat.status, heartbeat.error) == ("skipped", "clean")
+        assert provider.calls == [request]
+        assert scheduler.channels["telegram"].sent_text == ["AQI is 192, stay in."]
+
+    @pytest.mark.parametrize("responses, send_errors, error", [
+        pytest.param([RuntimeError("provider down")], [], "provider down", id="provider-error"),
+        pytest.param(
+            [faux_response(text="AQI is 192, stay in.")], [RuntimeError("send down")],
+            "delivery to 'telegram' failed: send down", id="send-error",
+        ),
+    ])
+    def test_unsent_report_keeps_its_triggers(self, tmp_path, responses, send_errors, error):
+        """Triggers given to a morning run survive unchanged if its model or delivery fails."""
+        scheduler, _, workspace = _scheduler(tmp_path)
+        provider = FauxProvider(responses)
+        scheduler.resolve_provider = lambda _: provider
+        scheduler.channels["telegram"] = FakeChannel(send_errors=send_errors)
+        write_trigger(workspace, "aqi-high", "aqi", "AQI 192, above your 180 threshold")
+        path = workspace / "triggers/aqi-high.json"
+        original = path.read_bytes()
+
+        result = _run(scheduler, _job(
+            id="morning", context="morning", schedule="0 9 * * *",
+            prompt="Write the morning report.", require_reply=True,
+        ))
+
+        assert (result.status, result.error) == ("error", error)
+        assert path.read_bytes() == original
+        assert scheduler.channels["telegram"].sent == []
+        request, = provider.calls
+        untrusted = re.findall(
+            r'<untrusted nonce="([^"]+)">\n(.*?)\n</untrusted-\1>',
+            request.messages[-1].content, re.DOTALL,
+        )
+        assert "aqi (alert): AQI 192, above your 180 threshold" in "\n".join(text for _, text in untrusted)
 
 
 class TestHeartbeatFileTrust:

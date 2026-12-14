@@ -202,7 +202,7 @@ without a restart.
 | Job | When | What |
 |---|---|---|
 | `heartbeat` | every 5 min, in the hours you give `faff init` | Wakes the agent only when there are triggers (below) |
-| `morning` | five past the first of those hours (09:05 by default) | Runs morning-routine: carry-over and the skills you ask for, saved in `skills-data/morning-routine/config.json`; asks what to include on the first run without config; skipped, with nothing sent, when no skills are chosen and no carry-over item is pending except simmering ones |
+| `morning` | the start of the first of those hours (09:00 by default), before the heartbeat | Runs morning-routine: carry-over and the skills you ask for, saved in `skills-data/morning-routine/config.json`; includes any waiting triggers, which are deleted once it is sent; asks what to include on the first run without config; skipped, with nothing sent, when no skills are chosen and no carry-over item is pending except simmering ones |
 
 Heartbeat and morning announce to `last`.
 Edit or remove these jobs like any other job. `faff init` writes them

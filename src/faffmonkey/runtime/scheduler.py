@@ -120,6 +120,7 @@ class _PendingDelivery:
     job: CronJob
     text: str
     remaining: OutboundMessage
+    trigger_snapshots: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -1110,18 +1111,7 @@ def _age(at: str, now: datetime) -> str:
     return f"{minutes // (24 * 60)}d ago"
 
 
-def _run_heartbeat(
-    job: CronJob,
-    config: Config,
-    resolve_provider: Callable[[ModelConfig], object],
-    workspace: Path,
-    state_dir: Path,
-    recent: list[dict] | None = None,
-    search_provider: SearchProvider | None = None,
-    attachments: list[Path] | None = None,
-) -> tuple[str, TokenUsage, str | None, dict[str, str]]:
-    """Collect triggers and readings, then run an agent turn only for triggers.
-    Returns (text, usage, skip_reason, trigger_snapshots)."""
+def _read_triggers(workspace: Path) -> tuple[list[str], list[str]]:
     trigger_lines: list[str] = []
     files: list[str] = []
     triggers_dir = workspace / "triggers"
@@ -1141,6 +1131,22 @@ def _run_heartbeat(
         trigger_lines.append(f"{source} ({kind}): {text.strip()}")
         files.append(path.name)
 
+    return trigger_lines, files
+
+
+def _run_heartbeat(
+    job: CronJob,
+    config: Config,
+    resolve_provider: Callable[[ModelConfig], object],
+    workspace: Path,
+    state_dir: Path,
+    recent: list[dict] | None = None,
+    search_provider: SearchProvider | None = None,
+    attachments: list[Path] | None = None,
+) -> tuple[str, TokenUsage, str | None, dict[str, str]]:
+    """Collect triggers and readings, then run an agent turn only for triggers.
+    Returns (text, usage, skip_reason, trigger_snapshots)."""
+    trigger_lines, files = _read_triggers(workspace)
     if not trigger_lines:
         logger.info("heartbeat: clean")
         return "", TokenUsage(), "clean", {}
@@ -1830,6 +1836,16 @@ class Scheduler:
                 return run_log
 
         try:
+            execution_job = job
+            if pending is None and job.context == "morning" and needs_provider:
+                trigger_lines, files = _read_triggers(self.workspace)
+                if trigger_lines:
+                    trigger_snapshots = _snapshot_triggers(self.workspace, files)
+                    execution_job = dataclasses.replace(
+                        job, prompt=(job.prompt or "") + "\n\nTriggers:\n" + "\n".join(
+                            ingest(f"- {t}", label="heartbeat trigger") for t in trigger_lines
+                        ),
+                    )
             if pending is not None:
                 text, usage = pending.text, TokenUsage()
             elif job.context == "heartbeat":
@@ -1851,13 +1867,13 @@ class Scheduler:
                     )
             elif job.session == "isolated":
                 text, usage = _run_isolated(
-                    job, self.config, self.resolve_provider,
+                    execution_job, self.config, self.resolve_provider,
                     self.workspace,
                 )
             elif job.session == "main":
                 with main_session_lock(self.state_dir):
                     text, usage = _run_main(
-                        job, self.config, self.resolve_provider,
+                        execution_job, self.config, self.resolve_provider,
                         self.workspace, self.state_dir,
                     )
             elif job.session == "none":
@@ -1868,7 +1884,7 @@ class Scheduler:
                 )
             elif job.session == "agent":
                 text, usage = _run_agent(
-                    job, self.config, self.resolve_provider,
+                    execution_job, self.config, self.resolve_provider,
                     self.workspace, self.state_dir,
                     search_provider=self.search_provider,
                     attachments=attachments,
@@ -1941,6 +1957,7 @@ class Scheduler:
                     job=job,
                     text=delivered,
                     remaining=OutboundMessage(text=delivered, attachments=attachments),
+                    trigger_snapshots=trigger_snapshots,
                 )
             else:
                 delivery = pending
@@ -1956,6 +1973,8 @@ class Scheduler:
                 if keep_delivery:
                     self._pending_deliveries[job.id] = delivery
             else:
+                if job.context == "morning":
+                    _consume_triggers(self.workspace, delivery.trigger_snapshots)
                 self._record_in_conversation(job, delivered)
                 self._remember_delivery(job.id, delivered)
 

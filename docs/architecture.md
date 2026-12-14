@@ -713,6 +713,11 @@ list, keeps the normal run. A skip sends nothing and logs `skipped` with
 `nothing to report`; it settles the fire without backoff, failure alerts
 or catch-up retries.
 
+A run that is not skipped gets the waiting triggers after its prompt, as
+untrusted data. Those it saw are deleted once its message is sent;
+otherwise they stay for the heartbeat. `faff init` lists the job before
+the heartbeat, at the first active hour, so it gets them first.
+
 `catch_up_minutes` overrides the look-back for scheduled non-heartbeat jobs:
 an integer 1–1440, never a boolean or string; omitted or `null` opts out.
 Failures retry on backoff until that many minutes after the scheduled fire.

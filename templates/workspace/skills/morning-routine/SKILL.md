@@ -17,6 +17,8 @@ On a morning run, if the config is missing, write `{"skills": []}` in the same r
 
 Raise a carry-over item only when it needs a decision today, is time-sensitive, or has changed since it was last raised. State the actual finding, question or next action; never merely announce that carry-over items exist. A pending item is not done; never tell the user it is.
 
+Alerts waiting from overnight come with the job's prompt. Include what still matters. Where a skill you run gives a newer figure, use that one.
+
 ### Step 2: Run the chosen skills
 
 For each skill in the config's `skills` list:

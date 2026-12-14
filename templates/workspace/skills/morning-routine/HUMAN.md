@@ -14,6 +14,9 @@ Composes a morning message from carry-over items and the skills you choose.
   in the message.
 - With no config, the first morning asks what to include and creates an
   empty list so it asks only once.
+- Alerts waiting when the job runs go into the message and are deleted
+  once it is sent. List this job before the heartbeat in `jobs.json`,
+  and do not let the heartbeat start earlier.
 
 ## Cron configuration
 
@@ -23,7 +26,7 @@ read data files. Example `workspace/config/jobs.json` entry:
 ```json
 {
   "id": "morning",
-  "schedule": "5 9 * * *",
+  "schedule": "0 9 * * *",
   "catch_up_minutes": 120,
   "require_reply": true,
   "prompt": "Invoke the morning-routine skill and follow its procedure.",
@@ -41,3 +44,18 @@ accepts integers 1–1440; omit it or use `null` to disable the window.
 If you delete this skill, remove the `morning` job from
 `workspace/config/jobs.json` too; otherwise it keeps firing and asking
 for a skill that is gone.
+
+### A morning message that is not on the hour
+
+A schedule's minutes apply to every hour in it, so one heartbeat job
+cannot start at 07:30 and then run every five minutes all day. Use two,
+in this order in `jobs.json`:
+
+| Job | Schedule | Runs |
+|---|---|---|
+| `morning` | `30 7 * * *` | 07:30 |
+| `heartbeat-first` | `30-59/5 7 * * *` | every five minutes, 07:30 to 07:55 |
+| `heartbeat` | `*/5 8-21 * * *` | every five minutes, 08:00 to 21:55 |
+
+Make `heartbeat-first` a copy of the `heartbeat` job with only `id` and
+`schedule` changed. Make any later change to one in both.

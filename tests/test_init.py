@@ -117,11 +117,11 @@ class TestInit:
         assert "# OPENROUTER_API_KEY=" in env_path.read_text()
         assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
         jobs = load_jobs(project_dir / "workspace")
-        assert [job.id for job in jobs] == ["heartbeat", "morning"]
-        assert jobs[0].schedule == "*/5 9-21 * * *"
+        assert [(job.id, job.schedule) for job in jobs] == [
+            ("morning", "0 9 * * *"), ("heartbeat", "*/5 9-21 * * *"),
+        ]
         saved_jobs = json.loads((project_dir / "workspace/config/jobs.json").read_text())
         morning, = [job for job in saved_jobs if job["id"] == "morning"]
-        assert morning["schedule"] == "5 9 * * *"
         assert morning.get("context") == "morning"
         assert morning.get("catch_up_minutes") == 120
         assert morning.get("require_reply") is True
@@ -628,17 +628,17 @@ class TestActiveHours:
     """Init validates hours and schedules the heartbeat and morning jobs accordingly."""
 
     @pytest.mark.parametrize("hours, schedule, morning_schedule", [
-        ("22-7", "*/5 22-23,0-6 * * *", "5 22 * * *"),
-        ("21-0", "*/5 21-23 * * *", "5 21 * * *"),
+        ("22-7", "*/5 22-23,0-6 * * *", "0 22 * * *"),
+        ("21-0", "*/5 21-23 * * *", "0 21 * * *"),
     ])
     def test_overnight_range_is_written(self, project_dir, hours, schedule, morning_schedule):
         project_dir.mkdir()
         with patch("builtins.input", side_effect=_answering([hours])):
             run_init(project_dir)
         jobs = load_jobs(project_dir / "workspace")
-        assert jobs[0].schedule == schedule
-        morning, = [job for job in jobs if job.id == "morning"]
-        assert morning.schedule == morning_schedule
+        assert [(job.id, job.schedule) for job in jobs] == [
+            ("morning", morning_schedule), ("heartbeat", schedule),
+        ]
 
     def test_bad_ranges_are_reprompted(self, project_dir):
         project_dir.mkdir()
@@ -646,9 +646,9 @@ class TestActiveHours:
         with patch("builtins.input", side_effect=_answering(bad_then_good)):
             run_init(project_dir)
         jobs = load_jobs(project_dir / "workspace")
-        assert jobs[0].schedule == "*/5 8-22 * * *"
-        morning, = [job for job in jobs if job.id == "morning"]
-        assert morning.schedule == "5 8 * * *"
+        assert [(job.id, job.schedule) for job in jobs] == [
+            ("morning", "0 8 * * *"), ("heartbeat", "*/5 8-22 * * *"),
+        ]
 
 
 @pytest.mark.parametrize("text, expected", [

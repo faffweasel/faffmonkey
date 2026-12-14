@@ -85,7 +85,7 @@ HEARTBEAT_JOB = {
 
 MORNING_JOB = {
     "id": "morning",
-    "schedule": "5 9 * * *",
+    "schedule": "0 9 * * *",
     "catch_up_minutes": 120,
     "require_reply": True,
     "prompt": "Invoke the morning-routine skill and follow its procedure.",
@@ -95,7 +95,7 @@ MORNING_JOB = {
     "deliver": {"mode": "announce", "channel": LAST_CHANNEL},
 }
 
-DEFAULT_JOBS = (HEARTBEAT_JOB, MORNING_JOB)
+DEFAULT_JOBS = (MORNING_JOB, HEARTBEAT_JOB)
 
 
 ENV_TEMPLATE = """\
@@ -515,8 +515,8 @@ def run_init(base_path: Path) -> None:
             if end:
                 hours += f",0-{end - 1}"
         jobs = [dict(job) for job in DEFAULT_JOBS]
-        jobs[0]["schedule"] = f"*/5 {hours} * * *"
-        jobs[1]["schedule"] = f"5 {start} * * *"
+        jobs[0]["schedule"] = f"0 {start} * * *"
+        jobs[1]["schedule"] = f"*/5 {hours} * * *"
         if _write_if_missing(jobs_path, json.dumps(jobs, indent=2) + "\n", root=base_path):
             print(f"  heartbeat active hours: {start:02d}:00-{end:02d}:00")
     _write_if_missing(base_path / "requirements.extra.txt", "")
