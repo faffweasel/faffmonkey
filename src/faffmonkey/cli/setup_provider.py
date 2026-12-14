@@ -135,7 +135,7 @@ def _test_connection(base_url: str, api_key: str, model: str) -> bool:
         print(f"  Connection failed: {cause}")
         return False
     if not response.text.strip():
-        print("  Warning: empty response from provider.")
+        print("  Connected. The model sent no text in this short test.")
         return True
     text = _sanitise_display(redact(response.text.strip()[:1024]))
     print(f"  Response: {text}")

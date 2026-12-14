@@ -427,23 +427,24 @@ class TestMalformedToolCalls:
         assert self._parse([{"id": "a"}]).tool_calls is None
 
 
-class TestReasoningFieldFallback:
-    """Some models (Kimi K2.6 via Ollama Cloud) answer entirely in the
-    reasoning field with empty content; the parser falls back to it, or a
-    cron job delivers nothing."""
+class TestReasoningNeverUsedAsReply:
+    """Reasoning never becomes reply text, including when content is empty."""
 
     def _parse(self, message):
         provider = OpenAICompatProvider("http://localhost:11434/v1")
         choice = {"message": message}
         return provider._parse_response({"model": "test", "choices": [choice]})
 
-    def test_empty_content_falls_back_to_reasoning(self):
-        resp = self._parse({"content": "", "reasoning": "Good morning, AQI is 42."})
-        assert resp.text == "Good morning, AQI is 42."
-
-    def test_empty_content_falls_back_to_reasoning_content(self):
-        resp = self._parse({"content": None, "reasoning_content": "the answer"})
-        assert resp.text == "the answer"
+    @pytest.mark.parametrize("message", [
+        pytest.param({"content": "", "reasoning": "Good morning, AQI is 42."}, id="reasoning"),
+        pytest.param({"content": None, "reasoning_content": "the answer"}, id="reasoning_content"),
+    ])
+    def test_reasoning_is_never_used_as_reply(self, message, caplog):
+        resp = self._parse(message)
+        assert resp.text == ""
+        assert len(caplog.records) == 1
+        assert caplog.records[0].levelname == "WARNING"
+        assert "chars in the reasoning field" in caplog.records[0].getMessage()
 
     def test_tool_calls_keep_reasoning_out_of_text(self):
         resp = self._parse({
@@ -457,6 +458,16 @@ class TestReasoningFieldFallback:
     def test_normal_content_ignores_reasoning(self):
         resp = self._parse({"content": "hello", "reasoning": "hidden thoughts"})
         assert resp.text == "hello"
+
+    @pytest.mark.parametrize("content,expected", [
+        pytest.param("Hello you. </think> Hello you.", "Hello you.", id="reply-follows"),
+        pytest.param("one</think>two</think>Hello.", "Hello.", id="last-tag-wins"),
+        pytest.param("Only a plan.</think>\n", "", id="nothing-follows"),
+        pytest.param("Use <think> and </think> tags.", "Use <think> and </think> tags.", id="both-tags"),
+    ])
+    def test_text_before_an_unopened_closing_tag_is_dropped(self, content, expected):
+        """Thinking leaked into content ends at a closing tag that nothing opened."""
+        assert self._parse({"content": content}).text == expected
 
 
 class TestErrorBodySurfaced:

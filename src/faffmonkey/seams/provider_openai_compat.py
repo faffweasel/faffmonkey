@@ -222,27 +222,28 @@ class OpenAICompatProvider:
         if not isinstance(message, dict):
             return CompletionResponse(text="", model=raw.get("model", ""), usage=usage)
         text = self._coerce_content(message.get("content"))
+        # Thinking can leak into content with only its closing tag. With an
+        # opening tag present, the reply may be writing about the tags.
+        before, closing_tag, after = text.rpartition("</think>")
+        if closing_tag and "<think>" not in before:
+            text = after.lstrip()
 
         raw_tool_calls = message.get("tool_calls", [])
         if raw_tool_calls is not None and not isinstance(raw_tool_calls, list):
             logger.warning("ignoring non-list tool_calls: %r", raw_tool_calls)
             raw_tool_calls = []
 
+        # Reasoning is private and must never become reply text. Leave empty
+        # replies for the runtime's existing retry handling.
         if not text.strip() and not raw_tool_calls:
-            # Some models (Kimi K2.6 via Ollama Cloud) put the whole answer
-            # in the reasoning field and leave content empty. Reasoning text
-            # is the answer's only carrier in that shape, so it is used; the
-            # response shape is logged either way so an empty completion is
-            # diagnosable from the log.
             reasoning = message.get("reasoning_content") or message.get("reasoning")
             finish_reason = choice.get("finish_reason")
             if isinstance(reasoning, str) and reasoning.strip():
                 logger.warning(
                     "empty content with %d chars in the reasoning field "
-                    "(finish_reason=%r); using the reasoning text",
+                    "(finish_reason=%r)",
                     len(reasoning), finish_reason,
                 )
-                text = reasoning
             else:
                 logger.warning(
                     "empty completion: finish_reason=%r, message keys=%s",

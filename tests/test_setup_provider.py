@@ -638,7 +638,7 @@ class TestProviderResponseTruncated:
     @pytest.mark.parametrize("body,expected_output,expected_result", [
         pytest.param(
             b'{"choices": [{"message": {"content": null}}]}',
-            "  Warning: empty response from provider.\n", True, id="null-content",
+            "  Connected. The model sent no text in this short test.\n", True, id="null-content",
         ),
         pytest.param(
             b'{"choices": [{"message": {"content": [{"type": "text", "text": " Hello "}, {"type": "text", "text": "world "}]}}]}',

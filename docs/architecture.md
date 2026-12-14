@@ -133,9 +133,11 @@ stalls every one of them.
 to three times. Each retry adds, in the request only, an empty assistant
 message and the user message `[Runtime notice, not from the user: your
 last turn had no visible response. Please continue.]`. A reasoning model
-over an OpenAI-compatible endpoint can put its whole answer in a
-`reasoning` or `reasoning_content` field; the provider uses that text when content is empty and
-logs the response shape, so the failure is diagnosable.
+can return reasoning and nothing else. That text is never used as the
+reply: it counts as empty, and the provider logs how much reasoning there
+was, so the failure is diagnosable. Some models leak thinking into the
+reply itself, ending it with `</think>`. With no `<think>` before it, the
+provider keeps only the text after the last `</think>`.
 
 **Constraints for provider code.** When a turn is cut short mid-batch,
 every remaining tool call still gets an error result, since strict
