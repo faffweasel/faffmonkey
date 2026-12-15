@@ -37,7 +37,7 @@ first search builds it):
 {
   "index_paths": ["memory/"],
   "max_chunk_chars": 1600,
-  "recency_half_life_days": 30,
+  "recency_half_life_days": 270,
   "top_k": 10,
   "max_snippet_chars": 700
 }

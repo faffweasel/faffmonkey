@@ -227,7 +227,7 @@ class TestRecencyWeighting:
         assert decayed[0]["source_file"] == "memory/2026-08-05.md"
 
     def test_load_half_life_config(self, tmp_path):
-        assert load_half_life(tmp_path) == 30.0
+        assert load_half_life(tmp_path) == 270.0
         (tmp_path / "config.json").write_text(json.dumps({"recency_half_life_days": 7}))
         assert load_half_life(tmp_path) == 7.0
         (tmp_path / "config.json").write_text(json.dumps({"recency_half_life_days": 0}))
@@ -367,7 +367,7 @@ class TestConfigLoading:
         cfg = json.loads(config_path.read_text())
         assert cfg["index_paths"] == ["memory/"]
         assert cfg["max_chunk_chars"] == 1600
-        assert cfg["recency_half_life_days"] == 30
+        assert cfg["recency_half_life_days"] == 270
         assert cfg["top_k"] == 10
         assert cfg["max_snippet_chars"] == 700
         assert "embedding" not in cfg
