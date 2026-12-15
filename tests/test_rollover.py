@@ -549,7 +549,7 @@ def test_settle_creates_and_edits_issues_with_existing_tools(chunk, tmp_path, ro
     pytest.param({"issues.md": "- a | failure | open | 1 | 2026-10-19 | 2026-10-19 | A\n"},
                  "", "fixed", id="append"),
     pytest.param({"issues.md": "- a | failure | open | 1 | 2026-10-19 | 2026-10-19 | A\n"},
-                 "- a | failure | open | 1 | 2026-10-19 | 2026-10-19 | A\n", "rule", id="replacement"),
+                 "- a | failure | open | 1 | 2026-10-19 | 2026-10-19 | A\n", "fixed", id="replacement"),
 ])
 def test_settle_refuses_closed_new_issues(chunk, tmp_path, rollover_config, initial, old_text, status):
     """Every edit form refuses a closed new issue without changing or creating the file."""
@@ -576,7 +576,7 @@ def test_settle_refuses_closed_new_issues(chunk, tmp_path, rollover_config, init
     }
 
 
-@pytest.mark.parametrize("status", ["fixed", "accepted", "rule"])
+@pytest.mark.parametrize("status", ["fixed", "accepted"])
 def test_settle_removes_issue_added_and_closed_in_same_chunk(chunk, tmp_path, rollover_config, status):
     """Closing an issue added in the same chunk removes it and preserves existing issues."""
     _seed_log(tmp_path, chunk.date)
@@ -1160,7 +1160,6 @@ def _expire_issues(rollover_workspace, rollover_config, status, ages):
 @pytest.mark.parametrize(("status", "days"), [
     pytest.param("fixed", 7, id="short-retention"),
     pytest.param("accepted", 90, id="accepted-default-retention"),
-    pytest.param("rule", 180, id="rule-long-retention"),
 ])
 def test_rollover_expires_only_valid_closed_issues_older_than_configured_days(
     rollover_workspace, rollover_config, status, days,

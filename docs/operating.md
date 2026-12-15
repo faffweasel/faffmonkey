@@ -469,9 +469,8 @@ valid issue lines before the call identifies a new issue. An issue
 that a rollover adds and then closes is removed, not kept as closed.
 Existing issues can change status.
 
-Tell the agent an issue is fixed, to leave it, or to make it a rule.
-For a rule, it adds the rule to `AGENTS.md` at once and says so.
-A repeat reopens a fixed or rule issue. Closed issues are removed after
+Tell the agent an issue is fixed or to leave it.
+A repeat reopens a fixed issue. Closed issues are removed after
 [`memory.closed_issue_days`](configuration.md#memory); lines outside
 the issue format are kept. When an issue has come up three times and
 is a workflow worth automating, the agent

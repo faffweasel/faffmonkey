@@ -29,7 +29,7 @@ Only when the weekly cron job fires, or when the user explicitly asks for a stat
    - If nothing meaningful changed, write "No proposal this week."
    - NEVER edit SOUL.md directly, and never auto-apply. The user reviews and applies proposals.
 
-7. Fill Part 5, Issues, from `memory/issues.md`: the issues new this week, the ones that recurred with their count, the ones closed this week and how (fixed, accepted, rule), and the ones still open from before. Propose what could be done about any of them, if anything. List only issues that are in that file, and never change the file.
+7. Fill Part 5, Issues, from `memory/issues.md`: the issues new this week, the ones that recurred with their count, the ones closed this week and how (fixed or accepted), and the ones still open from before. Propose what could be done about any of them, if anything. List only issues that are in that file, and never change the file.
 
 8. Part 6, Visual Journal: when Part 6 says the visual journal is skipped, leave it as it is. Otherwise distill the week's emotional arc into one abstract image prompt (colours, textures, movement, weather; never illustrative scenes of people). Invoke the `image` action with `--prompt` and that prompt. It writes to `memory/state-of-me/images/YYYY-MM-DD.png`. A skip line means write "Visual journal skipped." A failure means write "Visual journal failed." and the reason.
 

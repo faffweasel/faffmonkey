@@ -475,10 +475,10 @@ slug appears on no valid issue line before the call. An issue absent
 from the file before the rollover began that the rollover then closes
 is removed, not kept closed: a problem solved within the rollover is
 not an issue. A rollover that resumes after a failed attempt counts
-from its first attempt. Existing issues can change status. A repeat raises the count; a repeat of `fixed` or
-`rule` reopens the issue, while `accepted` stays. When the user says an
-issue is fixed, to leave it, or to make it a rule, its status becomes
-`fixed`, `accepted` or `rule` with the date. Lines that do not match the
+from its first attempt. Existing issues can change status. A repeat raises the count; a repeat of `fixed`
+reopens the issue, while `accepted` stays. When the user says an
+issue is fixed or to leave it, its status becomes
+`fixed` or `accepted` with the date. Lines that do not match the
 issue format are kept, including during expiry. The
 `weekly-state-of-me` reflection reads the issues; rollover does not
 push them to the user.

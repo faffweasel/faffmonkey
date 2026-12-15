@@ -29,7 +29,7 @@ MIN_LOG_BODY_RATIO = 0.4
 _ISSUES_PATH = "memory/issues.md"
 _ISSUE_LINE = re.compile(
     r"- ([a-z0-9]+(?:-[a-z0-9]+)*) \| (?:failure|mistake|missing) \| "
-    r"(open|fixed|accepted|rule)(?: (\d{4}-\d{2}-\d{2}))? \| [1-9][0-9]* \| "
+    r"(open|fixed|accepted)(?: (\d{4}-\d{2}-\d{2}))? \| [1-9][0-9]* \| "
     r"(\d{4}-\d{2}-\d{2}) \| (\d{4}-\d{2}-\d{2}) \| [^|\r\n]{0,100}"
 )
 _MEMORY_PATH = re.compile(
@@ -214,9 +214,9 @@ def _system_prompt(date: str, daily_log_kb: int) -> str:
         f"A new issue has count 1, status open, and both dates {date}. "
         "Match repeats by the underlying issue however worded, not by symptom: reuse its line, "
         f"increase count by one and set last seen to {date}, preserving first seen. "
-        "A repeat of fixed or rule reopens it; a repeat of accepted keeps its status and closure date. "
-        "When the user says an issue is fixed, to leave it, or to make it a rule, set status "
-        f"to fixed {date}, accepted {date}, or rule {date}, respectively. "
+        "A repeat of fixed reopens it; a repeat of accepted keeps its status and closure date. "
+        "When the user says an issue is fixed or to leave it, set status "
+        f"to fixed {date} or accepted {date}, respectively. "
         "Otherwise preserve its status. Leave lines that do not match the format unchanged. "
         "When finished, reply with exactly ROLLOVER_DONE."
     )
