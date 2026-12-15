@@ -2,19 +2,14 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import shlex
 import subprocess
 import sys
 from pathlib import Path
 
-from generate import WORKSPACE, _now
+from generate import CONFIG_FILE, SKILL_DATA, WORKSPACE, _now, image_settings
 
-SKILL_DATA = Path(os.environ.get(
-    "SKILL_DATA", WORKSPACE / "skills-data" / "weekly-state-of-me",
-))
-CONFIG_FILE = SKILL_DATA / "state-of-me-config.json"
 SEED_FILE = Path(__file__).resolve().parent.parent / "seed" / CONFIG_FILE.name
 
 
@@ -30,14 +25,11 @@ def main() -> int:
                 stream.write(SEED_FILE.read_text(encoding="utf-8"))
         except FileExistsError:
             pass
-        config = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        if not isinstance(config, dict):
-            raise ValueError(f"{CONFIG_FILE} must contain a JSON object")
-        if config.get("journalImages") is not True:
+        journal_images, image_cmd = image_settings()
+        if not journal_images:
             print(f"Visual journal skipped: journalImages is off in {CONFIG_FILE}")
             return 0
 
-        image_cmd = os.environ.get("IMAGE_GEN_CMD", "").strip()
         if not image_cmd:
             print("Visual journal skipped: IMAGE_GEN_CMD not set")
             return 0

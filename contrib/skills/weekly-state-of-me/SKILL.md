@@ -31,7 +31,7 @@ Only when the weekly cron job fires, or when the user explicitly asks for a stat
 
 7. Fill Part 5, Issues, from `memory/issues.md`: the issues new this week, the ones that recurred with their count, the ones closed this week and how (fixed, accepted, rule), and the ones still open from before. Propose what could be done about any of them, if anything. List only issues that are in that file, and never change the file.
 
-8. Part 6, Visual Journal: distill the week's emotional arc into one abstract image prompt (colours, textures, movement, weather; never illustrative scenes of people). Invoke the `image` action with `--prompt` and that prompt. It checks the operator's image settings and writes to `memory/state-of-me/images/YYYY-MM-DD.png`. A skip line means write "Visual journal skipped." A failure means write "Visual journal failed." and the reason.
+8. Part 6, Visual Journal: when Part 6 says the visual journal is skipped, leave it as it is. Otherwise distill the week's emotional arc into one abstract image prompt (colours, textures, movement, weather; never illustrative scenes of people). Invoke the `image` action with `--prompt` and that prompt. It writes to `memory/state-of-me/images/YYYY-MM-DD.png`. A skip line means write "Visual journal skipped." A failure means write "Visual journal failed." and the reason.
 
 9. Fill Part 7, Core Candidates, only when the scaffold has it: check `CORE.md`, and read `memory/core-archive.md` if present. Suggest at most two moments from this week that the user and I would both still recognise in a year, one line each as `YYYY-MM-DD: what happened`. Leave out anything already in either file. Candidates go only in the reflection; do not add them to CORE.md or change the archive. If none qualify, write "None this week."
 
@@ -49,4 +49,3 @@ List `memory/state-of-me/`. If a reflection is dated yesterday or today, give on
 
 - Missing optional sources (dreams, CORE.md, memory/core-archive.md): skip that input, not an error.
 - No previous reflection: first-reflection framing in Part 2.
-- Images off or IMAGE_GEN_CMD unset: skip Part 6.

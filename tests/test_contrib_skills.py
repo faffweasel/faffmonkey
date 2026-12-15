@@ -4146,6 +4146,34 @@ class TestWeeklyStateOfMe:
             {"WORKSPACE": str(tmp_path), "TZ": "UTC"},
         )
 
+    @pytest.mark.parametrize(("configs", "command", "part_6"), [
+        (({"journalImages": True},), {"IMAGE_GEN_CMD": "image-generator"},
+         "[To be written: images are on. Write one abstract image prompt "
+         "and invoke the image action with it.]"),
+        ((), {"IMAGE_GEN_CMD": "image-generator"},
+         "Visual journal skipped: journalImages is off."),
+        (({"journalImages": True},), {},
+         "Visual journal skipped: IMAGE_GEN_CMD not set."),
+        (({"journalImages": False},), {"IMAGE_GEN_CMD": "image-generator"},
+         "Visual journal skipped: journalImages is off."),
+    ])
+    def test_scaffold_states_current_image_setting(self, tmp_path, configs, command, part_6):
+        """Part 6 states the current image settings and the action they require."""
+        data = tmp_path / "sd"
+        data.mkdir()
+        for config in configs:
+            (data / "state-of-me-config.json").write_text(json.dumps(config))
+
+        result = _run("weekly-state-of-me", "generate.py", [], {
+            "WORKSPACE": str(tmp_path), "SKILL_DATA": str(data), "TZ": "UTC", **command,
+        })
+
+        assert result.returncode == 0, result.stderr
+        content = Path(result.stdout.strip()).read_text()
+        section = re.search(r"^## Part 6:[^\n]*\n(.*?)(?=^## |^---$)", content, re.M | re.S)
+        assert section is not None
+        assert section[1].strip() == part_6
+
     @pytest.mark.parametrize(("files", "optional_parts"), [
         ((), []), (("CORE.md",), ["7"]), (("WORLD.md",), ["8"]), (("NOW.md",), ["9"]),
         (("CORE.md", "WORLD.md"), ["7", "8"]), (("WORLD.md", "NOW.md"), ["8", "9"]),

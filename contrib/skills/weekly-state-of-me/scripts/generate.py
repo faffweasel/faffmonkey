@@ -10,6 +10,7 @@ Idempotent: prints ALREADY_EXISTS and exits 0 if today's scaffold is present.
 """
 from __future__ import annotations
 
+import json
 import os
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -24,6 +25,20 @@ MEMORY_DIR = WORKSPACE / "memory"
 DAILY_DIR = MEMORY_DIR / "daily"
 STATE_DIR = MEMORY_DIR / "state-of-me"
 PROPOSALS_DIR = MEMORY_DIR / "soul-proposals"
+SKILL_DATA = Path(os.environ.get(
+    "SKILL_DATA", WORKSPACE / "skills-data" / "weekly-state-of-me",
+))
+CONFIG_FILE = SKILL_DATA / "state-of-me-config.json"
+
+
+def image_settings() -> tuple[bool, str]:
+    try:
+        config = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False, ""
+    if not isinstance(config, dict):
+        raise ValueError(f"{CONFIG_FILE} must contain a JSON object")
+    return config.get("journalImages") is True, os.environ.get("IMAGE_GEN_CMD", "").strip()
 
 
 def _now() -> datetime:
@@ -106,9 +121,9 @@ Weekly reflection. Who am I right now?
 
 {issues_section}
 
-## Part 6: Visual Journal (Optional)
+## Part 6: Visual Journal
 
-[To be written]
+{image_section}
 {core_section}{world_section}{now_section}
 ---
 
@@ -156,6 +171,16 @@ def main() -> int:
         "[To be written]"
         if (MEMORY_DIR / "issues.md").is_file() else "No issues recorded."
     )
+    journal_images, image_cmd = image_settings()
+    if not journal_images:
+        image_section = "Visual journal skipped: journalImages is off."
+    elif not image_cmd:
+        image_section = "Visual journal skipped: IMAGE_GEN_CMD not set."
+    else:
+        image_section = (
+            "[To be written: images are on. Write one abstract image prompt "
+            "and invoke the image action with it.]"
+        )
     has_world = (WORKSPACE / "WORLD.md").is_file()
     has_core = (WORKSPACE / "CORE.md").is_file()
     has_now = (WORKSPACE / "NOW.md").is_file()
@@ -168,6 +193,7 @@ def main() -> int:
         memory_list=memory_list,
         prev_section=prev_section,
         issues_section=issues_section,
+        image_section=image_section,
         core_section=CORE_SECTION if has_core else "",
         world_section=WORLD_SECTION if has_world else "",
         now_section=NOW_SECTION if has_now else "",
