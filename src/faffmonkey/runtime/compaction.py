@@ -353,7 +353,7 @@ def daily_note(
                 "properties": {
                     "content": {
                         "type": "string",
-                        "description": "Short lines for the log, following the memory rules.",
+                        "description": "Notes for the log, following the memory rules.",
                     },
                 },
                 "required": ["content"],

@@ -377,7 +377,7 @@ time if it is empty. The first rollover reads that live conversation in
 full and conversations retired after startup. Rollover splits that text at
 local midnight and at 40% of the `routing.memory` model's window,
 cutting a single message that is too big in the middle. Each chunk goes
-to the model with USER.md, the dated daily log, the person and project
+to the model with USER.md, the dated daily log and its size, the person and project
 file names, the person and project templates from
 `workspace/config/templates/`, and the operator's rules from
 `state/memory-rules.md`. The model can read MEMORY.md and memory/, edit
@@ -388,7 +388,7 @@ edit with empty `old_text` and non-empty `new_text` appends to
 missing `.md` file directly in `memory/people/` or `memory/projects/`
 with `new_text` as its content. Person files are for other people; the
 prompt forbids creating or editing one for the user, who is in USER.md. The
-rules ask it to merge and correct the log under `memory.daily_log_kb` KB.
+rules ask it to merge and correct the log, using up to `memory.daily_log_kb` KB.
 The prompt asks it to write person and project files only from what the
 user said or asked for, read a file before changing it and keep its
 sections, keep in person and project files only what stays true, with

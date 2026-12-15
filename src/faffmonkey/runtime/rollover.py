@@ -190,7 +190,7 @@ def _system_prompt(date: str, daily_log_kb: int) -> str:
         "and project files, and the person and project templates. Rewrite the log as the "
         f"record of {date}, following the memory rules below: "
         "merge, dedupe and fix the notes already there and add what the messages show, "
-        f"staying under {daily_log_kb} KB. Then update the person and project files the user talked about. "
+        f"using up to {daily_log_kb} KB: a full day comes close to it, a quiet day uses less. Then update the person and project files the user talked about. "
         "Write in a file only what the user said, or results they asked for. "
         "What the agent did, guessed or made up on its own is not a source. "
         "If the user objected to something, leave it out. "
@@ -618,7 +618,10 @@ def settle_chunk(
         ToolCall("log", "read_file", {"path": log_path}), registry, workspace, log_path, backup_dir,
         working_dir,
     )
-    if not (workspace / log_path).exists():
+    log_label = log_path
+    if (workspace / log_path).exists():
+        log_label += f", {(workspace / log_path).stat().st_size / 1024:.1f} KB"
+    else:
         log = ToolResult("log", f"{log_path} does not exist yet.")
     files = sorted(
         path.relative_to(workspace).as_posix()
@@ -641,7 +644,7 @@ def settle_chunk(
     messages = [
         Message(role="system", content=system),
         Message(role="user", content=(
-            f"{about_user}Messages:\n{redact(chunk.text)}\n\nCurrent log ({log_path}):\n{redact(log.content)}\n\n"
+            f"{about_user}Messages:\n{redact(chunk.text)}\n\nCurrent log ({log_label}):\n{redact(log.content)}\n\n"
             "Person and project files:\n" + "\n".join(files) + templates
         )),
     ]

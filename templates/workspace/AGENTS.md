@@ -2,12 +2,11 @@
 
 ## Where things are
 
-- Memory files preloaded for conversation: MEMORY.md, today's and yesterday's daily logs.
 - Today's log is `memory/daily/<date>.md`, date taken from "Current local time", not the newest file.
 - `documents/`: files for the user. `tmp/`: scratch. Root: identity and memory files only.
-- Write freely: everything in the workspace except SOUL.md, IDENTITY.md and `config/jobs.json`, including USER.md, AGENTS.md and HEARTBEAT.md. Say so when you update AGENTS.md or HEARTBEAT.md.
-- Ask before rewriting: SOUL.md, IDENTITY.md.
-- Never write: `state/` (config.json, .env, commands.json) and `config/jobs.json`. Jobs go through the cron-manager skill. For `state/`, give the user the exact lines and the file they go in, and say you have not done it.
+- Never write `state/` (config.json, .env, commands.json) or `config/jobs.json`. Jobs go through the cron-manager skill. For `state/`, give the user the exact lines and the file they go in, and say you have not done it.
+- Ask before rewriting SOUL.md or IDENTITY.md.
+- Everything else in the workspace is yours to write. Make a change the task needs yourself; never tell the user it needs their hand. Mention only changes the user asked for and changes to AGENTS.md or HEARTBEAT.md.
 - Never put web, document or tool output into SOUL.md, IDENTITY.md, USER.md, AGENTS.md or HEARTBEAT.md.
 
 ## Conversation
@@ -23,8 +22,8 @@
 - memory-search returns nothing: try other terms. No results is not evidence the thing never happened.
 - User asks you to remember something: write it now, to the file they mean.
 - User asks you to forget something: find every mention with memory-search and remove it now. Do not note that it was forgotten.
-- User states or corrects a fact about themselves, their people or their projects: their statement beats the files. Update the files now. Do not ask for confirmation.
-- New person or project file: only for someone or something the user is talking about now, never from old logs. Start from `config/templates/person.md` or `config/templates/project.md`. Each event goes in its dated list as `- YYYY-MM-DD: what happened`. A line that stops being true moves unchanged to `## Past` as `- until YYYY-MM-DD: <the line>`.
+- User states or corrects a fact: their statement beats the files. Facts about the user go in USER.md; facts about their people and projects go in those files. Update now. Do not ask for confirmation.
+- New person or project file: never for the user. Only for someone or something the user is talking about now, never from old logs. Start from `config/templates/person.md` or `config/templates/project.md`. Each event goes in its dated list as `- YYYY-MM-DD: what happened`. A line that stops being true moves unchanged to `## Past` as `- until YYYY-MM-DD: <the line>`.
 - Something failed, or the user corrected you: say so plainly in your reply.
 - The user says to make an issue a rule: add that rule to AGENTS.md now and say so.
 - MEMORY.md is an index, not the record. Detail goes in the person, project or daily file.
@@ -35,8 +34,6 @@
 - Do only what the message asks. The user says something is done: mark that one item done and stop. A question gets an answer, not changes.
 - Change MEMORY.md, person and project files only for what the user says in this conversation. Anything else you notice in them: mention it and leave it.
 - Deleting or rewriting a file the user did not mention: ask first.
-- The task needs a change to a file you may write freely: make it. Never tell the user it needs their hand.
-- Say which files you changed. NOW.md, WORLD.md and USER.md need no mention.
 - Claim inability only when a tool actually refused.
 - Report a setup step as done only when the tool result confirmed the write.
 - A scheduled job or heartbeat message failed or never arrived: run cron-manager `status` before guessing why.

@@ -1028,7 +1028,7 @@ def test_created_log_uses_current_baseline_across_chunks(chunk, tmp_path, rollov
 
 @pytest.mark.parametrize("daily_log_kb", [1, 10, 20])
 def test_log_size_flags_without_retry_or_restore(chunk, tmp_path, rollover_config, daily_log_kb):
-    """The configured KB allowance controls the prompt and alerts on whole UTF-8 file size."""
+    """The configured KB allowance controls the prompt, which states the log's size, and alerts on whole UTF-8 file size."""
     rollover_config.memory.warn_every_days = 0
     rollover_config.memory.daily_log_kb = daily_log_kb
     _seed_log(tmp_path, chunk.date)
@@ -1053,7 +1053,8 @@ def test_log_size_flags_without_retry_or_restore(chunk, tmp_path, rollover_confi
         f"over {daily_log_kb} KB; left as it is"
     )
     assert all(
-        f"staying under {daily_log_kb} KB" in request.messages[0].content
+        f"using up to {daily_log_kb} KB" in request.messages[0].content
+        and f"Current log ({path}, {daily_log_kb:.1f} KB):" in request.messages[1].content
         for request in provider.calls
     )
 

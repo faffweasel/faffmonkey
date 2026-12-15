@@ -6,7 +6,7 @@ and to the nightly rollover; the agent never sees this file.
 ## Daily log
 
 Write as the agent, in the first person: "I" is the agent; name the
-user. Keep, in short lines:
+user. Keep:
 - Each entry's time, at its start.
 - What happened, in order, including what happened to me.
 - How it went: the mood on each side, what landed, what grated.
