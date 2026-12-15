@@ -124,7 +124,7 @@ class TestInit:
         morning, = [job for job in saved_jobs if job["id"] == "morning"]
         assert morning.get("context") == "morning"
         assert morning.get("catch_up_minutes") == 120
-        assert morning.get("require_reply") is True
+        assert "require_reply" not in morning
         assert not (project_dir / "workspace/jobs.json").exists()
         assert (project_dir / "requirements.extra.txt").read_bytes() == b""
         assert json.loads((project_dir / "extensions/.origin.json").read_text()) == {}

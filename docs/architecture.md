@@ -703,7 +703,7 @@ kept 14 days and 2,000 lines per job.
 an error with no output or delivery, following normal backoff and failure alerts.
 It therefore retries inside a `catch_up_minutes` window. The field accepts
 booleans on scheduled non-heartbeat jobs only; omitted, `false` or `null`
-keeps `NO_REPLY` successful. `faff init` enables it for the morning job.
+keeps `NO_REPLY` successful.
 
 `context: "morning"`, set on the morning job by `faff init`, skips before
 provider preflight or any model call when

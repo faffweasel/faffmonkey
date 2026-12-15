@@ -87,7 +87,6 @@ MORNING_JOB = {
     "id": "morning",
     "schedule": "0 9 * * *",
     "catch_up_minutes": 120,
-    "require_reply": True,
     "prompt": "Invoke the morning-routine skill and follow its procedure.",
     "context": "morning",
     "session": "agent",

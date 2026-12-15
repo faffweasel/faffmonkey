@@ -82,7 +82,7 @@ args: ["status"]
 | `require_reply` | No | `false` | Boolean; `null` is the same as omitted. Scheduled non-heartbeat jobs only. With `true`, `NO_REPLY` fails with no output, following normal failure alerts and catch-up retries. |
 | `enabled` | No | `true` | Set `false` to disable without deleting. |
 
-Set `require_reply: true` on a job that must always say something, such as the morning briefing. Never set it on a job that may rightly have nothing to report, such as digests or reminders.
+Set `require_reply: true` on a job that must always say something. Never set it on a job that may rightly have nothing to report, such as the morning briefing, digests or reminders.
 
 With `catch_up_minutes`, failed runs retry on backoff until the window closes,
 measured from the scheduled fire. Failure and missed-run alerts wait until

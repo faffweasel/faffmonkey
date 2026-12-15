@@ -39,4 +39,4 @@ The greeting should be:
 - Natural, not a status report or task list
 - Not generic ("Good morning! How can I help?")
 
-Say only what is worth saying: leave out a skill with nothing new, and do not say it ran. Always send a morning message, even if no skill has anything to report.
+Say only what is worth saying: leave out a skill with nothing new, and do not say it ran. If no listed skill, carry-over item or alert has anything worth saying, reply with exactly `NO_REPLY`.
