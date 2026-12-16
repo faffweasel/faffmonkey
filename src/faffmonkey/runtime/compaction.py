@@ -328,10 +328,13 @@ def daily_note(
     now_content = now_file.content if now_file is not None else None
     prompt = _daily_note_prompt(date, workspace)
     if now_content is not None:
+        changed = datetime.fromtimestamp((workspace / "NOW.md").stat().st_mtime, config.timezone)
         prompt += (
             f"\n\nThe latest message's local time is {now.isoformat(sep=' ', timespec='minutes')}. "
+            f"NOW.md was last changed {changed.isoformat(sep=' ', timespec='minutes')}. "
             "Review the current NOW.md below against this same conversation. "
-            "Rewrite any line the conversation made untrue. Return the whole file in "
+            "Rewrite any line the conversation made untrue, or that is no longer likely true at that time. "
+            "Return the whole file in "
             "daily_note's now argument, keeping every label exactly as written, brackets included. "
             "A label is the text before the first colon on a line. "
             "Leave now out when every line is still true.\n\nCurrent NOW.md:\n"

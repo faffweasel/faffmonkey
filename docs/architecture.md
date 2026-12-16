@@ -341,9 +341,9 @@ Until an answer is accepted, the same messages are offered again on the
 next due turn. Capture also catches up anything left uncaptured in main
 sessions retired earlier the same local day.
 
-When NOW.md exists, the same request carries it and the latest message's
-local time, and the model may return a whole new NOW.md in the tool's
-`now` argument. The runtime writes it only if every label of the current
+When NOW.md exists, the same request carries it, the time it was last
+changed and the latest message's local time, and the model may return a
+whole new NOW.md in the tool's `now` argument. The runtime writes it only if every label of the current
 file (the text before the first colon on each line) is still there, it
 is within NOW.md's `memory.limits`, and the injection check passes;
 otherwise NOW.md stays as it was and a warning is logged. The note is

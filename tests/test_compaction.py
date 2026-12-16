@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 from contextlib import closing
@@ -504,6 +505,8 @@ def test_daily_note_updates_now_from_the_same_conversation(capture, tmp_path):
     current = "Place (where I am): on the doorstep (since 23:00)\nMood: calm\n"
     replacement = "Place (where I am): at home (since 00:15)\nMood: sleepy\n"
     (workspace / "NOW.md").write_text(current)
+    changed = datetime.fromisoformat("2026-08-23T08:58:00+00:00").timestamp()
+    os.utime(workspace / "NOW.md", (changed, changed))
     store.append_message(session, "user", "Let's head home.", timestamp="2026-08-24T16:59:00+00:00")
     latest = "2026-08-24T17:20:00+00:00"
     store.append_message(session, "assistant", "I'm home now.", timestamp=latest)
@@ -521,6 +524,7 @@ def test_daily_note_updates_now_from_the_same_conversation(capture, tmp_path):
     sent = "\n".join(message.content or "" for message in request.messages)
     assert current in sent
     assert "00:20" in sent
+    assert "2026-08-23 15:58" in sent
 
 
 @pytest.mark.parametrize("replacement", [
