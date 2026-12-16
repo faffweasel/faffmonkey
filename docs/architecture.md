@@ -394,7 +394,8 @@ edit with empty `old_text` and non-empty `new_text` appends to
 `memory/issues.md` on its own line, creating it if needed, or creates a
 missing `.md` file directly in `memory/people/` or `memory/projects/`
 with `new_text` as its content. Person files are for other people; the
-prompt forbids creating or editing one for the user, who is in USER.md. The
+prompt forbids creating or editing one for the user, who is in USER.md, or
+for the agent, named by the `Name:` line of IDENTITY.md when it has one. The
 rules ask it to merge and correct the log, using up to `memory.daily_log_kb` KB.
 The prompt asks it to write person and project files only from what the
 user said or asked for, read a file before changing it and keep its

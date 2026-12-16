@@ -417,6 +417,7 @@ def test_failed_edits_preserve_existing_and_missing_files(chunk, tmp_path, rollo
 
 def test_settle_reads_edits_and_replaces_log(chunk, tmp_path, rollover_config):
     """A completed tool conversation saves both records and backs up only files it writes."""
+    (tmp_path / "IDENTITY.md").write_text("Name: Kit\n")
     person = tmp_path / "memory/people/alex.md"
     person.parent.mkdir(parents=True)
     original = (
@@ -485,6 +486,7 @@ def test_settle_reads_edits_and_replaces_log(chunk, tmp_path, rollover_config):
     read_result = next(m for m in provider.calls[1].messages if m.role == "tool")
     assert "Lives in London." in read_result.content
     assert '<untrusted nonce="' in read_result.content
+    assert "Never create or edit one for the user or for the agent, Kit;" in request.messages[0].content
 
 
 @pytest.mark.parametrize("ending", ["\n", ""], ids=["final-newline", "no-final-newline"])

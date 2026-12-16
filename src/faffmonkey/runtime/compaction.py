@@ -166,16 +166,19 @@ def _save_attempt(
 MAX_DAILY_NOTE_CHARS = 2000
 
 
+def read_name(path: Path) -> str:
+    if not path.exists():
+        return ""
+    content = strip_html_comments(path.read_text(encoding="utf-8"))
+    return next(
+        (line.removeprefix("Name:").strip() for line in content.splitlines()
+         if line.startswith("Name:")),
+        "",
+    )
+
+
 def _daily_note_prompt(date: str, workspace: Path) -> str:
-    user_path = workspace / "USER.md"
-    name = ""
-    if user_path.exists():
-        content = strip_html_comments(user_path.read_text(encoding="utf-8"))
-        name = next(
-            (line.removeprefix("Name:").strip() for line in content.splitlines()
-             if line.startswith("Name:")),
-            "",
-        )
+    name = read_name(workspace / "USER.md")
     name_instruction = (
         f"The user's name is {redact(name)}. "
         if name else 'Call the user "the user". '

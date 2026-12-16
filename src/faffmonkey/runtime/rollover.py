@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from faffmonkey.config import Config, ModelConfig
 from faffmonkey.runtime.bootstrap import strip_html_comments
-from faffmonkey.runtime.compaction import load_rules
+from faffmonkey.runtime.compaction import load_rules, read_name
 from faffmonkey.runtime.ingest import flag_response, ingest
 from faffmonkey.runtime.redaction import redact
 from faffmonkey.runtime.retry import provider_complete_with_timeout, retry_with_fallback
@@ -183,7 +183,8 @@ def run_rollover(
         lock.release()
 
 
-def _system_prompt(date: str, daily_log_kb: int) -> str:
+def _system_prompt(date: str, daily_log_kb: int, agent_name: str) -> str:
+    agent_clause = f" or for the agent, {redact(agent_name)}" if agent_name else ""
     return (
         f"Below are USER.md, messages between the user and the agent from {date}, "
         f"the current content of memory/daily/{date}.md, the names of the person "
@@ -196,7 +197,7 @@ def _system_prompt(date: str, daily_log_kb: int) -> str:
         "If the user objected to something, leave it out. "
         "Person and project files hold what stays true. "
         "Something true for days (a trip, this week's plans) goes in the log, not the file. "
-        "Person files are for other people. Never create or edit one for the user; "
+        f"Person files are for other people. Never create or edit one for the user{agent_clause}; "
         "the user is in USER.md, which you do not edit. "
         "Read a file before editing it, and keep its sections. "
         "Create a new file from the matching template. "
@@ -610,7 +611,7 @@ def settle_chunk(
         },
     }})
     system = (
-        _system_prompt(chunk.date, config.memory.daily_log_kb)
+        _system_prompt(chunk.date, config.memory.daily_log_kb, read_name(workspace / "IDENTITY.md"))
         + "\n\nMemory rules:\n" + load_rules(state_dir, "memory-rules.md")
     )
     log_path = f"memory/daily/{chunk.date}.md"
