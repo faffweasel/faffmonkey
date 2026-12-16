@@ -153,12 +153,17 @@ class TestCronHistory:
             "status": "error",
             "duration_ms": 50,
             "error": "connection refused",
+        }) + "\n" + json.dumps({
+            "timestamp": "2026-05-15T10:00:00+07:00",
+            "status": "skipped",
+            "duration_ms": 2,
+            "error": "nothing to report",
         }) + "\n")
 
         run_cron_history(state_dir, "failing-job")
         out = capsys.readouterr().out
-        assert "error" in out
-        assert "connection refused" in out
+        assert "error=connection refused" in out
+        assert "2ms  nothing to report" in out
 
 
 class TestCronRunKeepsOneShots:

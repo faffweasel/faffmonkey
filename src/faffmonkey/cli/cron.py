@@ -110,7 +110,8 @@ def run_cron_history(state_dir: Path, job_id: str, tz: ZoneInfo | None = None) -
         status = entry.get("status", "")
         ms = entry.get("duration_ms", 0)
         err = entry.get("error", "")
-        suffix = f"  error={err}" if err else ""
+        label = "error=" if status == "error" else ""
+        suffix = f"  {label}{err}" if err else ""
         shown = render_timestamp(ts, tz) if tz is not None else ts
         print(f"  {shown}  {status:8s}  {ms}ms{suffix}")
 
