@@ -278,7 +278,6 @@ name that is not a slot.
 | `max_retry_wait` | `120` | Longest wait in seconds a rate-limited service may ask for; a longer one moves to the next model at once |
 | `allow_insecure` | `false` | Allow `http://` to any host |
 | `context_window` | `128000` | Tokens. At startup, the system prompt, tool definitions and SOUL.md's `## Reminder` together must fit in two thirds of `compaction.threshold` of this (50% at the default); otherwise faff refuses to start and lists each part. `faff doctor` warns when the conversation slot is on the default or differs from what the provider reports |
-| `reminder_role` | `"off"` | Where SOUL.md's `## Reminder` goes. `off` puts it at the end of the system prompt. `system` sends it as a final system message instead, but a provider or chat template that rejects a system message after the first fails the whole request |
 
 To start despite the startup check, put this in
 `docker-compose.override.yml` and run `docker compose up -d`:

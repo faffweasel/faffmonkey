@@ -11,16 +11,20 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from faffmonkey.config import Config
+from faffmonkey.config import Config, ModelConfig
 from faffmonkey.runtime.ingest import ingest as ingest_content
+from faffmonkey.runtime.retry import provider_complete_with_timeout
 from faffmonkey.runtime.skills import scan_skills
 from faffmonkey.runtime.tokens import count_tokens
 from faffmonkey.runtime.trust import read_and_check_trust
-from faffmonkey.types import Message
+from faffmonkey.seams.provider import Provider
+from faffmonkey.types import CompletionRequest, Message
 
 logger = logging.getLogger(__name__)
 
 _queue_lock = threading.Lock()
+_reminder_probe_lock = threading.Lock()
+_reminder_probe_results: dict[tuple[str, str], bool] = {}
 
 INSTRUCTION_SOURCE_POLICY = """\
 ## Instruction sources
@@ -129,12 +133,41 @@ def with_system_prompt(history: list[Message], system_prompt: str) -> list[Messa
     return messages
 
 
-def with_style_reminder(messages: list[Message], reminder: str, role: str) -> list[Message]:
+def _supports_system_reminder(model: ModelConfig, provider: Provider) -> bool:
+    key = (model.base_url, model.model)
+    with _reminder_probe_lock:
+        if key in _reminder_probe_results:
+            return _reminder_probe_results[key]
+        word = "marigold"
+        request = CompletionRequest(
+            model=model.model,
+            messages=[
+                Message(role="system", content="You are a helpful assistant."),
+                Message(role="user", content="Confirm that you are ready."),
+                Message(role="system", content=f'End your reply with the word "{word}".'),
+            ],
+        )
+        try:
+            response = provider_complete_with_timeout(provider, request, timeout=model.timeout)
+        except Exception:
+            return False
+        supported = re.search(rf"\b{word}[\W_]*\Z", response.text, re.IGNORECASE) is not None
+        _reminder_probe_results[key] = supported
+        logger.info(
+            "Style reminder for %s at %s: %s", model.model, model.base_url,
+            "final system message" if supported else "end of system prompt",
+        )
+        return supported
+
+
+def with_style_reminder(
+    messages: list[Message], reminder: str, model: ModelConfig, provider: Provider,
+) -> list[Message]:
     """Add bootstrap guidance to a request copy, keeping conversation history verbatim."""
     if not reminder:
         return messages
     result = list(messages)
-    if role == "system":
+    if _supports_system_reminder(model, provider):
         result.append(Message(role="system", content=f"Style reminder: {reminder}"))
     else:
         result[0] = replace(result[0], content=f"{result[0].content}\n\n## Reminder\n\n{reminder}")

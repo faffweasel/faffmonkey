@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from faffmonkey.types import CompletionRequest, CompletionResponse, ToolCall
 
 
@@ -36,6 +38,34 @@ class FauxProvider:
                 f"{self.remaining} of {len(self._responses)} scripted responses "
                 f"were never consumed (only {self._index} provider calls made)"
             )
+
+
+class TemplateProvider(FauxProvider):
+    """Answer a word probe with the trailing system slot kept or discarded.
+
+    The instruction names its word in quotes or as its final word. Real
+    requests consume the script; probes never consume conversation replies.
+    """
+
+    def __init__(
+        self, responses: list[CompletionResponse | Exception], *, keep: bool,
+        probe_errors: list[Exception] | None = None,
+    ) -> None:
+        super().__init__(responses)
+        self.keep = keep
+        self._probe_errors = list(probe_errors or [])
+
+    def complete(self, request: CompletionRequest) -> CompletionResponse:
+        tail = request.messages[-1]
+        if len(request.messages) > 1 and tail.role == "system" and not (tail.content or "").startswith("Style reminder:"):
+            self.calls.append(request)
+            if self._probe_errors:
+                raise self._probe_errors.pop(0)
+            instruction = tail.content or ""
+            quoted = re.findall(r"[\"'`]([\w-]+)[\"'`]", instruction)
+            word = quoted[-1] if quoted else instruction.split()[-1].strip(".:!\"'`")
+            return faux_response(f"Ready. {word}" if self.keep else "Ready.")
+        return super().complete(request)
 
 
 def faux_response(

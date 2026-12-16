@@ -4,7 +4,7 @@ The e2e suite fakes exactly one thing: the model. Everything else is the
 real code path, so a request only reaches here if config parsing, wiring,
 model routing and the provider seam all worked.
 
-Responses are scripted in order. Each request is recorded so a test can
+Responses are scripted in order. Conversation requests are recorded so a test can
 assert what was actually sent, which is how "did the briefing reach the
 history" style questions get answered.
 """
@@ -12,6 +12,7 @@ history" style questions get answered.
 from __future__ import annotations
 
 import json
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -26,6 +27,13 @@ class Script:
         self._lock = threading.Lock()
 
     def next_response(self, request_body: dict) -> dict:
+        messages = request_body.get("messages", [])
+        if len(messages) > 1 and messages[-1].get("role") == "system":
+            instruction = messages[-1].get("content") or ""
+            if not instruction.startswith("Style reminder:"):
+                quoted = re.findall(r"[\"'`]([\w-]+)[\"'`]", instruction)
+                word = quoted[-1] if quoted else instruction.split()[-1].strip(".:!\"'`")
+                return message(f"Ready. {word}")
         with self._lock:
             self.requests.append(request_body)
             if self._index >= len(self.responses):

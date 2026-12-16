@@ -28,15 +28,21 @@ from faffmonkey.runtime.bootstrap import (
 from faffmonkey.runtime.tokens import count_tokens
 from faffmonkey.types import Message
 
+from tests.faux_provider import TemplateProvider
 from tests.helpers import make_config
 from tests.helpers import make_workspace as _make_workspace
 
 
-def test_summary_merge_preserves_trailing_system_reminder() -> None:
+def test_summary_merge_preserves_trailing_system_reminder(tmp_path: Path) -> None:
     """The summary joins the initial prompt while a system style reminder remains last."""
     history = [Message(role="system", content="Trip plans."), Message(role="user", content="Hello")]
     original = list(history)
-    messages = with_style_reminder(with_system_prompt(history, "Be helpful."), "Be brief.", "system")
+    config = make_config()
+    config.models["main"].base_url = f"https://summary.invalid/{tmp_path.name}"
+    messages = with_style_reminder(
+        with_system_prompt(history, "Be helpful."), "Be brief.",
+        config.models["main"], TemplateProvider([], keep=True),
+    )
     assert messages == [
         Message(role="system", content="Be helpful.\n\n## Earlier in this conversation (summarised)\n\nTrip plans."),
         history[1],

@@ -48,7 +48,7 @@ from faffmonkey.runtime.scheduler import (
 )
 from faffmonkey.types import AuthError, CompletionResponse, Message, ProviderUnavailableError, RetryableError, TokenUsage, ToolCall
 from tests.fakes import FakeChannel
-from tests.faux_provider import FauxProvider, faux_response
+from tests.faux_provider import FauxProvider, TemplateProvider, faux_response
 from tests.helpers import make_config
 
 
@@ -68,11 +68,11 @@ _make_config = partial(make_config, defaults={
 def cron_completion(tmp_path: Path) -> tuple[Scheduler, MagicMock, MagicMock]:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    (workspace / "SOUL.md").write_text("Be helpful.\n## Reminder\nBe brief.")
+    (workspace / "SOUL.md").write_text("Be helpful.")
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     config = _make_config(fallback_models=[
-        ModelConfig("test", "fallback-model", "http://unused", "", timeout=7, reminder_role="system"),
+        ModelConfig("test", "fallback-model", "http://unused", "", timeout=7),
     ])
     config.models["main"].timeout = 11
     primary, fallback = MagicMock(), MagicMock()
@@ -166,16 +166,13 @@ def test_cron_falls_back_on_every_request(
         provider, request = call.args
         assert request.messages[0].role == "system"
         assert "You have no tools in this run. Answer in plain text only." in request.messages[0].content.splitlines()
-        assert sum(m.content.count("Be brief.") for m in request.messages) == 1
         assert request.tools is None
         if provider is primary:
             assert call.kwargs["timeout"] == 11
-            assert request.messages[0].content.endswith("\n\n## Reminder\n\nBe brief.")
             assert request.messages[-1].role == "user"
         else:
             assert provider is fallback
             assert call.kwargs["timeout"] == 7
-            assert request.messages[-1] == Message(role="system", content="Style reminder: Be brief.")
     retry_logs = [r.message for r in caplog.records if r.name == "faffmonkey.runtime.retry"]
     assert len(retry_logs) == 6
     assert all(job.id in message for message in retry_logs)
@@ -222,97 +219,35 @@ def test_cron_exhaustion_reports_last_failure(
     assert recent_cron_runs(scheduler.state_dir)[0].error == result.error
 
 
-@pytest.mark.parametrize("mode", ["isolated", "main"])
-@pytest.mark.parametrize("role", ["off", "system"])
-def test_cron_reminder_on_every_request(tmp_path: Path, mode: str, role: str) -> None:
-    """The first call and the acknowledgement retry each carry one reminder."""
-    from faffmonkey.runtime.session import SessionStore
-
+@pytest.mark.parametrize("keep,position,suffix", [
+    pytest.param(True, -1, "Style reminder: Be brief.", id="keep"),
+    pytest.param(False, 0, "\n\n## Reminder\n\nBe brief.", id="drop"),
+])
+def test_cron_reminder_on_every_request(
+    tmp_path: Path, keep: bool, position: int, suffix: str,
+) -> None:
+    """Isolated cron probes once and retains the chosen reminder on its acknowledgement retry."""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / "SOUL.md").write_text("Be helpful.\n## Reminder\nBe<!-- operator --> brief.")
-    state_dir = tmp_path / "state"
-    state_dir.mkdir()
     config = _make_config()
-    config.models["main"].reminder_role = role
-    provider = FauxProvider([faux_response("On it."), faux_response("Done")])
-    job = CronJob(id="reminder", prompt="Check the weather.", session=mode)
-    if mode == "main":
-        store = SessionStore(state_dir / "sessions.db")
-        try:
-            session = store.get_or_create_main_session(MAIN_SESSION_KEY)
-            store.append_message(session.id, "user", "Earlier")
-            store.append_message(session.id, "assistant", "Earlier answer")
-        finally:
-            store.close()
-    if mode == "main":
-        text, _ = _run_main(job, config, lambda m: provider, workspace, state_dir)
-    else:
-        text, _ = _run_isolated(job, config, lambda m: provider, workspace)
+    config.models["main"].base_url = f"https://cron.invalid/{tmp_path.name}"
+    provider = TemplateProvider([faux_response("On it."), faux_response("Done")], keep=keep)
+    text, _ = _run_isolated(CronJob(id="reminder", prompt="Check the weather."), config, lambda m: provider, workspace)
     assert text == "Done"
+    assert len(provider.calls) == 3
+    probe, *requests = provider.calls
+    assert probe.messages[-1].role == "system"
+    assert probe.model == config.models["main"].model
+    for request in requests:
+        assert sum((m.content or "").count("Be brief.") for m in request.messages) == 1
+        assert all("operator" not in (m.content or "") for m in request.messages)
+        assert request.messages[position].role == "system"
+        assert request.messages[position].content.endswith(suffix)
+    assert [m.content for m in requests[1].messages if m.role == "user"] == [
+        "Check the weather.", "Please provide the actual result, not just an acknowledgement.",
+    ]
     provider.assert_exhausted()
-    assert len(provider.calls) == 2
-    for index, request in enumerate(provider.calls):
-        assert sum(m.content.count("Be brief.") for m in request.messages) == 1
-        assert all("operator" not in m.content for m in request.messages)
-        users = [m for m in request.messages if m.role == "user"]
-        if mode == "main":
-            assert users[0].content == "Earlier"
-        if role == "system":
-            assert "## Reminder" not in request.messages[0].content
-            assert "Be brief." not in request.messages[0].content
-            assert request.messages[-1] == Message(role="system", content="Style reminder: Be brief.")
-            assert all("Style reminder" not in m.content for m in users)
-        else:
-            assert request.messages[0].content.endswith("\n\n## Reminder\n\nBe brief.")
-            assert request.messages[-1].role == "user"
-            assert users[-1].content == (
-                "Check the weather." if index == 0
-                else "Please provide the actual result, not just an acknowledgement."
-            )
-    if mode == "main":
-        store = SessionStore(state_dir / "sessions.db")
-        try:
-            session = store.get_or_create_main_session(MAIN_SESSION_KEY)
-            history = store.get_history(session.id)
-        finally:
-            store.close()
-        assert all("Style reminder" not in m.content and "Be brief." not in m.content for m in history)
-        assert history[-1].content == "Done"
-        assert history[2].content == "Check the weather."
-    else:
-        assert not (state_dir / "sessions.db").exists()
-
-
-@pytest.mark.parametrize("role", ["off", "system"])
-def test_agent_cron_reminder_on_followup(tmp_path: Path, role: str) -> None:
-    """The ephemeral loop used by agent jobs and heartbeat retains its reminder on a second turn."""
-    from faffmonkey.runtime.scheduler import _run_agent
-
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    (workspace / "SOUL.md").write_text("Be helpful.\n## Reminder\nBe brief.")
-    state_dir = tmp_path / "state"
-    state_dir.mkdir()
-    config = _make_config()
-    config.models["main"].reminder_role = role
-    provider = FauxProvider([faux_response("On it."), faux_response("Done")])
-    text, _ = _run_agent(
-        CronJob(id="reminder", prompt="Check the weather."), config,
-        lambda m: provider, workspace, state_dir,
-    )
-    assert text == "Done"
-    provider.assert_exhausted()
-    assert len(provider.calls) == 2
-    for request in provider.calls:
-        assert sum(m.content.count("Be brief.") for m in request.messages) == 1
-        if role == "system":
-            assert request.messages[-1] == Message(role="system", content="Style reminder: Be brief.")
-            assert "## Reminder" not in request.messages[0].content
-        else:
-            assert request.messages[0].content.endswith("\n\n## Reminder\n\nBe brief.")
-            assert request.messages[-1].role == "user"
-    assert not (state_dir / "sessions.db").exists()
 
 
 # -- cron parsing and job loading --

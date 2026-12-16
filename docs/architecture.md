@@ -148,11 +148,18 @@ text, which omits it: an empty string is valid on every OpenAI-compatible
 endpoint and a missing key is rejected by Ollama's compat layer. A
 message with images carries a list of text and image parts.
 
-**Style reminder.** SOUL.md's `## Reminder` section is moved to the end
-of the system prompt, or sent as a final system message, as the model's
-[`reminder_role`](configuration.md#models) sets, cron and heartbeat
-included. It exists only in the request. Compaction, daily capture and
-rollover build their own prompts and get no reminder.
+**Style reminder.** Before a model's first request carrying SOUL.md's
+`## Reminder`, a separate probe with no tools asks it to end its reply
+with a quoted word named in a final system message. If the reply ends
+with that word, reminders are sent as a final system message,
+`Style reminder: <reminder>`; otherwise they go at the end of the system
+prompt under `## Reminder`. The result is logged at INFO and kept until
+the process ends, keyed by base URL and model name, shared by chat, cron
+and heartbeat. Fallbacks and `/model` selections are probed only when
+used with a reminder. If a probe raises, that request uses the system
+prompt and the next request probes again. No reminder means no probe.
+Reminders and probes never enter history or sessions.db. Compaction,
+daily capture and rollover build their own prompts and get no reminder.
 
 **Failure.** A failing turn does not take the channel with it: the loop
 replies with the failure and keeps listening, so a provider outage shows

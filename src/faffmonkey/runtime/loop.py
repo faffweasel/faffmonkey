@@ -894,43 +894,32 @@ class AgentLoop:
                 Message(role="assistant", content=""),
                 Message(role="user", content=EMPTY_RESPONSE_NUDGE),
             ])
-        request = CompletionRequest(
-            messages=with_style_reminder(messages, self._reminder, model_config.reminder_role),
-            model=model_config.model,
-            tools=self._tools.schemas() if offer_tools and self._tools is not None else None,
-        )
-
-        tool_count = len(request.tools) if request.tools else 0
+        tools = self._tools.schemas() if offer_tools and self._tools is not None else None
+        tool_count = len(tools) if tools else 0
         logger.debug(
-            f"request: model={request.model}"
+            f"request: model={model_config.model}"
             f" tools={tool_count > 0} tool_count={tool_count}"
         )
 
-        provider = self.resolve_provider(model_config)
-        timeout = float(model_config.timeout)
-
-        fallbacks: list[tuple[Callable[[], CompletionResponse], int, int]] = []
-        for fb_model in self.config.fallback_models:
-            fb_provider = self.resolve_provider(fb_model)
-            fb_request = CompletionRequest(
-                messages=with_style_reminder(messages, self._reminder, fb_model.reminder_role),
-                model=fb_model.model,
-                tools=self._tools.schemas() if offer_tools and self._tools is not None else None,
+        def complete(model: ModelConfig) -> CompletionResponse:
+            provider = self.resolve_provider(model)
+            request = CompletionRequest(
+                messages=with_style_reminder(messages, self._reminder, model, provider),
+                model=model.model,
+                tools=tools,
             )
-            fb_timeout = float(fb_model.timeout)
-            fallbacks.append((
-                lambda p=fb_provider, r=fb_request, t=fb_timeout: provider_complete_with_timeout(p, r, t),
-                fb_model.retries,
-                fb_model.max_retry_wait,
-            ))
+            return provider_complete_with_timeout(provider, request, float(model.timeout))
 
         def fallback_answered(index: int) -> None:
             self._turn_fallback_model = self.config.fallback_models[index].model
             logger.warning("answered by fallback model %s", self._turn_fallback_model)
 
         response = retry_with_fallback(
-            lambda: provider_complete_with_timeout(provider, request, timeout),
-            fallbacks,
+            lambda: complete(model_config),
+            [
+                (lambda model=model: complete(model), model.retries, model.max_retry_wait)
+                for model in self.config.fallback_models
+            ],
             primary_retries=model_config.retries,
             primary_max_retry_wait=model_config.max_retry_wait,
             on_fallback=fallback_answered,

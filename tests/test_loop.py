@@ -45,7 +45,7 @@ from faffmonkey.types import (
 )
 
 from tests.fakes import FakeChannel, FakeSynthesiser, FakeTranscriber
-from tests.faux_provider import FauxProvider, faux_response
+from tests.faux_provider import FauxProvider, TemplateProvider, faux_response
 from tests.helpers import make_config as _make_config
 
 
@@ -671,7 +671,7 @@ class TestProviderSizedCompaction:
             resolve_provider=lambda m: provider,
             config=_make_config(
                 models={"main": ModelConfig(
-                    provider="faux", model="main", base_url="http://localhost", api_key="",
+                    provider="faux", model="main", base_url=f"https://sized.invalid/{tmp_path.name}", api_key="",
                     context_window=4000,
                 )},
                 routing={"conversation": "main", "compaction": "main"},
@@ -692,10 +692,9 @@ class TestProviderSizedCompaction:
         tool_tokens = count_tokens(json.dumps(schemas))
         reminder = "x" * 400
         system_tokens = total - tool_tokens - 100
-        provider = _make_provider()
-        provider.complete.return_value = CompletionResponse(
-            text="reply", model="main", usage=TokenUsage(prompt_tokens=total + 10),
-        )
+        provider = TemplateProvider([
+            CompletionResponse(text="reply", model="main", usage=TokenUsage(prompt_tokens=total + 10)),
+        ] * 2, keep=False)
         registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": schemas})
         loop = self._loop(
             tmp_path, provider, system_prompt="x" * (system_tokens * 4),
@@ -728,7 +727,7 @@ class TestProviderSizedCompaction:
 
     def test_warning_tracks_last_successful_bootstrap(self, tmp_path, caplog):
         """File counts and reminder match the current prompt, including after a failed refresh."""
-        provider = _make_provider()
+        provider = TemplateProvider([faux_response("hello")] * 3, keep=False)
         refresh = MagicMock(side_effect=[
             BootstrapResult("x" * 8000, {"GROWN.md": 2000}, reminder="x" * 400),
             OSError("cannot read bootstrap"),
@@ -792,6 +791,7 @@ class TestProviderSizedCompaction:
     def test_startup_and_compaction_report_the_same_fixed_content(self, tmp_path, caplog):
         """A real registry gives identical totals and breakdowns at startup and during compaction."""
         config = _make_config()
+        config.models["main"].base_url = f"https://fixed.invalid/{tmp_path.name}"
         config.models["main"].context_window = 1000
         registry = ToolRegistry(tmp_path, {"file_read": "always"}, [])
         prompt, reminder = "x" * 3000, "x" * 400
@@ -802,7 +802,7 @@ class TestProviderSizedCompaction:
             "SOUL.md (400), AGENTS.md (200), USER.md (100), "
             f"tool definitions ({tool_tokens}), reminder (100)"
         )
-        provider = _make_provider("reply")
+        provider = TemplateProvider([faux_response("reply")], keep=False)
         with pytest.raises(ConfigError) as exc:
             AgentLoop(
                 resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
@@ -1219,20 +1219,24 @@ class TestSessionSlashCommands:
         )
 
 
-@pytest.mark.parametrize("role", ["off", "system"])
-def test_style_reminder_is_request_only_across_tool_rounds(tmp_path: Path, role: str) -> None:
-    """Each call carries one reminder in its chosen position without altering either history."""
+@pytest.mark.parametrize("keep,position,suffix", [
+    pytest.param(True, -1, "Style reminder: Be brief.", id="keep"),
+    pytest.param(False, 0, "\n\n## Reminder\n\nBe brief.", id="drop"),
+])
+def test_style_reminder_is_request_only_across_tool_rounds(
+    tmp_path: Path, keep: bool, position: int, suffix: str,
+) -> None:
+    """A model is probed once across tool rounds and turns; guidance is never stored."""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / "SOUL.md").write_text("Be helpful.\n\n## Reminder\nBe brief.<!-- operator -->")
     config = _make_config()
-    if role == "system":
-        config.models["main"].reminder_role = role
+    config.models["main"].base_url = f"https://probe.invalid/{tmp_path.name}"
     bootstrap = load_bootstrap(workspace, config)
-    provider = FauxProvider([
+    provider = TemplateProvider([
         faux_response("Checking", [{"id": "read", "name": "file_read", "arguments": {}}]),
-        faux_response("Done"),
-    ])
+        faux_response("Done"), faux_response("Again"),
+    ], keep=keep)
     registry = MagicMock(spec=ToolRegistry, **{"schemas.return_value": []})
     registry.dispatch_timeout.return_value = 120.0
     registry.dispatch.return_value = ToolResult(id="read", content="Read it")
@@ -1246,62 +1250,54 @@ def test_style_reminder_is_request_only_across_tool_rounds(tmp_path: Path, role:
         loop._store.append_message(loop._session_id, "user", "Earlier")
         loop._store.append_message(loop._session_id, "assistant", "Earlier answer")
         assert loop.handle_message("Hello") == "Done"
-        provider.assert_exhausted()
-        assert len(provider.calls) == 2
-        for index, request in enumerate(provider.calls):
-            expected_prompt = bootstrap.text + "\n\n## Reminder\n\nBe brief." if role == "off" else bootstrap.text
-            assert request.messages[0] == Message(role="system", content=expected_prompt)
-            users = [m for m in request.messages if m.role == "user"]
-            assert users[0].content == "Earlier"
-            assert users[-1].content == "Hello"
-            assert sum(m.content.count("Be brief.") for m in request.messages) == 1
-            assert all("operator" not in m.content for m in request.messages)
-            if role == "off":
-                assert request.messages[-1].role == ("user" if index == 0 else "tool")
-            else:
-                assert request.messages[-1] == Message(role="system", content="Style reminder: Be brief.")
-                if index == 1:
-                    assert request.messages[-2].role == "tool"
-            if index == 1:
-                assert next(m for m in request.messages if m.role == "tool").tool_call_id == "read"
-        expected = ["Earlier", "Earlier answer", "Hello", "Checking", "Read it", "Done"]
+        assert loop.handle_message("Another") == "Again"
+        assert len(provider.calls) == 4
+        probe, *requests = provider.calls
+        assert probe.model == config.models["main"].model
+        assert probe.messages[-1].role == "system"
+        assert probe.tools is None
+        for request in requests:
+            assert request.messages[0].content.removesuffix(suffix) == bootstrap.text
+            assert request.messages[position].role == "system"
+            assert request.messages[position].content.endswith(suffix)
+            assert sum((m.content or "").count("Be brief.") for m in request.messages) == 1
+            assert all("operator" not in (m.content or "") for m in request.messages)
+        assert [m.tool_call_id for m in requests[1].messages if m.role == "tool"] == ["read"]
+        assert [(m.role, m.content) for m in requests[0].messages[1:3]] == [
+            ("user", "Earlier"), ("assistant", "Earlier answer"),
+        ]
+        expected = ["Earlier", "Earlier answer", "Hello", "Checking", "Read it", "Done", "Another", "Again"]
         assert [m.content for m in loop.history] == expected
-        assert [m.content for m in loop._store.get_history(loop._session_id)] == expected
+        rows = loop._store._conn.execute("SELECT content FROM messages ORDER BY rowid").fetchall()
+        assert [row[0] for row in rows] == expected
+        provider.assert_exhausted()
     finally:
         loop._store.close()
 
 
-@pytest.mark.parametrize("primary_role,fallback_role", [("off", "system"), ("system", "off")])
-def test_fallback_uses_its_own_reminder_role(primary_role: str, fallback_role: str) -> None:
-    """Failover rebuilds guidance for the destination model without retaining the primary's form."""
+def test_fallback_is_probed_only_when_used(tmp_path: Path) -> None:
+    """A fallback model is probed separately, only when it is reached."""
     config = _make_config()
-    config.models["main"].reminder_role = primary_role
-    fallback_model = dataclasses.replace(config.models["main"], model="fallback", reminder_role=fallback_role)
-    config.fallback_models = [fallback_model]
-    primary = _make_provider()
-    primary.complete.side_effect = AuthError("Unavailable")
-    fallback = _make_provider("Done")
+    config.models["main"].base_url = f"https://primary.invalid/{tmp_path.name}"
+    model = config.models["main"]
+    config.fallback_models = [dataclasses.replace(model, model="fallback")]
+    primary = TemplateProvider([faux_response("First"), AuthError("Unavailable")], keep=True)
+    fallback = TemplateProvider([faux_response("Done")], keep=False)
     loop = AgentLoop(
-        resolve_provider=lambda m: fallback if m.model == "fallback" else primary,
+        resolve_provider=lambda m: primary if m is model else fallback,
         config=config, channel=NoopChannel(), system_prompt="Be helpful.", reminder="Be brief.",
     )
-    assert loop.handle_message("Hello") == "Done"
-    for provider, role in [(primary, primary_role), (fallback, fallback_role)]:
-        provider.complete.assert_called_once()
-        request = provider.complete.call_args.args[0]
-        assert sum(m.content.count("Be brief.") for m in request.messages) == 1
-        if role == "system":
-            assert request.messages == [
-                Message(role="system", content="Be helpful."),
-                Message(role="user", content="Hello"),
-                Message(role="system", content="Style reminder: Be brief."),
-            ]
-        else:
-            assert request.messages == [
-                Message(role="system", content="Be helpful.\n\n## Reminder\n\nBe brief."),
-                Message(role="user", content="Hello"),
-            ]
-    assert [m.content for m in loop.history] == ["Hello", "Done"]
+    assert loop.handle_message("Hello") == "First"
+    assert fallback.calls == []
+    assert loop.handle_message("Again") == "Done"
+    assert len(primary.calls) == 3
+    assert len(fallback.calls) == 2
+    assert primary.calls[-1].messages[-1] == Message(role="system", content="Style reminder: Be brief.")
+    assert fallback.calls[-1].messages[0].content == "Be helpful.\n\n## Reminder\n\nBe brief."
+    assert fallback.calls[-1].messages[-1] == Message(role="user", content="Again")
+    assert [m.content for m in loop.history] == ["Hello", "First", "Again", "Done"]
+    primary.assert_exhausted()
+    fallback.assert_exhausted()
 
 
 def test_fallback_notice_follows_reply_without_entering_history(
@@ -1343,45 +1339,68 @@ def test_fallback_notice_follows_reply_without_entering_history(
         loop._store.close()
 
 
-@pytest.mark.parametrize("role", ["off", "system"])
-def test_reminder_refreshes_with_bootstrap_each_turn(tmp_path: Path, role: str) -> None:
-    """Edits, removals and trust rejection refresh the prompt and reminder together."""
+def test_reminder_refreshes_with_bootstrap_each_turn(tmp_path: Path) -> None:
+    """An absent reminder needs no probe; edits reuse the model result and removals stop guidance."""
     config = _make_config()
-    config.models["main"].reminder_role = role
+    config.models["main"].base_url = f"https://refresh.invalid/{tmp_path.name}"
     soul = tmp_path / "SOUL.md"
-    soul.write_text("Be helpful.\n## Reminder\nFirst rule.")
-    provider = _make_provider()
+    soul.write_text("Be helpful.")
+    provider = TemplateProvider([faux_response("Done")] * 5, keep=True)
     loop = AgentLoop(
         resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
         system_prompt_fn=lambda: load_bootstrap(tmp_path, config),
     )
+    loop.handle_message("No reminder")
+    assert len(provider.calls) == 1
+    assert provider.calls[0].messages[-1] == Message(role="user", content="No reminder")
+    soul.write_text("Be helpful.\n## Reminder\nFirst rule.")
     loop.handle_message("One")
-    messages = provider.complete.call_args.args[0].messages
-    if role == "off":
-        assert messages[0].content.endswith("\n\n## Reminder\n\nFirst rule.")
-        assert messages[-1] == Message(role="user", content="One")
-    else:
-        assert messages[-1] == Message(role="system", content="Style reminder: First rule.")
+    assert len(provider.calls) == 3
+    assert provider.calls[-1].messages[-1] == Message(role="system", content="Style reminder: First rule.")
     soul.write_text("Be helpful.\n## Reminder\nSecond rule.")
     loop.handle_message("Two")
-    messages = provider.complete.call_args.args[0].messages
-    if role == "off":
-        assert messages[0].content.endswith("\n\n## Reminder\n\nSecond rule.")
-        assert messages[-1] == Message(role="user", content="Two")
-    else:
-        assert messages[-1] == Message(role="system", content="Style reminder: Second rule.")
-    assert all("First rule." not in m.content for m in messages)
+    assert len(provider.calls) == 4
+    assert provider.calls[-1].messages[-1] == Message(role="system", content="Style reminder: Second rule.")
+    assert all("First rule." not in (m.content or "") for m in provider.calls[-1].messages)
     soul.write_text("Be helpful.")
     loop.handle_message("Three")
-    messages = provider.complete.call_args.args[0].messages
-    assert messages[-1] == Message(role="user", content="Three")
-    assert all("Style reminder" not in m.content for m in messages)
+    assert len(provider.calls) == 5
+    assert provider.calls[-1].messages[-1] == Message(role="user", content="Three")
+    assert all("rule." not in (m.content or "") for m in provider.calls[-1].messages)
     target = tmp_path / "target.md"
     target.write_text("## Reminder\nNever send.")
     soul.unlink()
     soul.symlink_to(target)
     loop.handle_message("Four")
-    assert all("Never send" not in m.content for m in provider.complete.call_args.args[0].messages)
+    assert len(provider.calls) == 6
+    assert all("Never send" not in (m.content or "") for m in provider.calls[-1].messages)
+    provider.assert_exhausted()
+
+
+def test_raising_reminder_probe_is_retried_next_request(tmp_path: Path) -> None:
+    """A failed probe uses the initial prompt once and leaves the model unprobed."""
+    config = _make_config()
+    config.models["main"].base_url = f"https://raising.invalid/{tmp_path.name}"
+    provider = TemplateProvider(
+        [faux_response("First"), faux_response("Second")], keep=True,
+        probe_errors=[RuntimeError("Probe unavailable")],
+    )
+    loop = AgentLoop(
+        resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
+        system_prompt="Be helpful.", reminder="Be brief.",
+    )
+    assert loop.handle_message("One") == "First"
+    assert len(provider.calls) == 2
+    assert provider.calls[-1].messages == [
+        Message(role="system", content="Be helpful.\n\n## Reminder\n\nBe brief."),
+        Message(role="user", content="One"),
+    ]
+    assert loop.handle_message("Two") == "Second"
+    assert len(provider.calls) == 4
+    assert provider.calls[2].messages[-1].role == "system"
+    assert provider.calls[-1].messages[-1] == Message(role="system", content="Style reminder: Be brief.")
+    assert [m.content for m in loop.history] == ["One", "First", "Two", "Second"]
+    provider.assert_exhausted()
 
 
 @pytest.mark.parametrize("case", ["with-prompt", "without-prompt", "tool-tail"])
@@ -1483,10 +1502,11 @@ class TestSystemPrompt:
             )
 
     @pytest.mark.parametrize("part", ["system prompt", "tool definitions", "reminder"])
-    def test_budget_overflow_allowed_with_flag(self, caplog, part):
+    def test_budget_overflow_allowed_with_flag(self, tmp_path, caplog, part):
         """The override permits a usable loop and warns for every source of excess."""
         config = _make_config()
-        provider = _make_provider("response")
+        config.models["main"].base_url = f"https://overflow.invalid/{tmp_path.name}"
+        provider = TemplateProvider([faux_response("response")], keep=False)
         registry = None
         if part == "tool definitions":
             registry = MagicMock(spec=ToolRegistry, **{

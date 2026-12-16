@@ -24,7 +24,7 @@ from faffmonkey.runtime.session import MAIN_SESSION_KEY
 from faffmonkey.types import ToolCall
 from faffmonkey.wiring import Runtime
 from tests.fakes import FakeChannel, FakeSearchProvider, FakeSynthesiser, FakeTranscriber
-from tests.faux_provider import FauxProvider, faux_response
+from tests.faux_provider import FauxProvider, TemplateProvider, faux_response
 from tests.test_channel_cli import ChatClient, cli_home
 
 
@@ -181,7 +181,7 @@ def conversation_runtime(tmp_path: Path) -> Runtime:
     (state / "config.json").write_text(json.dumps({
         "models": {"main": {
             "provider": "ollama-local", "model": "llama3",
-            "base_url": "http://localhost:11434/v1", "context_window": 16384,
+            "base_url": f"https://cli.invalid/{tmp_path.name}", "context_window": 16384,
         }},
         "timezone": "Asia/Ho_Chi_Minh",
         "tools": {
@@ -309,7 +309,7 @@ def test_run_restarts_a_channel_beside_an_open_channel(
             recovered_ready.set()
 
     recovered.on_receive = receive_recovered
-    provider = FauxProvider([faux_response(text="A reminder")])
+    provider = TemplateProvider([faux_response(text="A reminder")], keep=True)
     with (
         patch("faffmonkey.wiring._build_channels", return_value=[("discord", open_channel), ("telegram", failed)]),
         patch("faffmonkey.wiring._build_channel", return_value=recovered),

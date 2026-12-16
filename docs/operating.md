@@ -361,8 +361,15 @@ hides nothing. The files on disk keep them.
 
 Put the style rule your agent drifts from first in SOUL.md's
 `## Reminder` section, ideally one line, up to the next level-two
-heading. Each slot's [`reminder_role`](configuration.md#models) sets
-where it goes in the request.
+heading. Before each model first receives a reminder, a separate probe
+checks whether it follows a final system message by asking for a quoted
+word at the end of its reply. A pass puts the reminder in a final system
+message; a fail puts it at the end of the system prompt. The result is
+logged at INFO and kept for that base URL and model name until restart,
+shared by chat and cron. Fallbacks and `/model` selections are probed
+only when used with a reminder. A probe that raises uses the system
+prompt for that request and is tried again next time. Without a reminder
+there is no probe. Neither the probe nor the reminder enters history.
 
 ### Character files
 

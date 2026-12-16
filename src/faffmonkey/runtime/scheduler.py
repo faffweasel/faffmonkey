@@ -770,12 +770,13 @@ def _complete_cron(
     job_id: str,
 ) -> CompletionResponse:
     def complete(model: ModelConfig) -> CompletionResponse:
+        provider = resolve_provider(model)
         request = CompletionRequest(
-            messages=with_style_reminder(messages, reminder, model.reminder_role),
+            messages=with_style_reminder(messages, reminder, model, provider),
             model=model.model,
         )
         return provider_complete_with_timeout(
-            resolve_provider(model), request, timeout=model.timeout,
+            provider, request, timeout=model.timeout,
         )
 
     return retry_with_fallback(
