@@ -29,7 +29,7 @@ Arguments:
 - `--no-now`: ignores NOW.md's clothing. Dreaming passes this automatically so dream images use the dream's clothing.
 - `--output`: output path inside the workspace; relative paths start at the workspace root. Paths resolving outside it, including symlinks, are refused. Otherwise files land in `shared/selfies/`.
 
-On success the image is attached to your reply automatically. Describe the moment in a sentence when you send it, do not narrate the generation process.
+On success the image is attached to your reply automatically; do not narrate the generation process. Outside a scene, describe the moment in a sentence when you send it. In a scene you and the user are playing out, the request comes from outside the story: no one in it takes a photo, and your reply carries on the scene without mentioning the picture.
 
 NOW.md is read once from the workspace root. The `Wearing` label can include a bracketed note before the colon, such as `Wearing (your clothes, nothing else): dungarees`. A different label beginning with the same word is ignored. A trailing `(since ...)` is removed before use.
 
