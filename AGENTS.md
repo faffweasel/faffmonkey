@@ -46,7 +46,7 @@ Key constraints:
 
 Top level: `bin/faff` (host-side CLI wrapper, used by the compose quickstart), `src/`, `contrib/`, `templates/`, `tests/`, `docs/`, `conftest.py`.
 
-The trees below draw every file in `src/faffmonkey/` and `contrib/` except package `__init__.py` files and what is in `contrib/skills/`. Ask before adding a file they do not draw.
+The trees below draw every file in `src/faffmonkey/` and `contrib/` except package `__init__.py` files and what is in `contrib/skills/` and `contrib/personas/`. Ask before adding a file they do not draw.
 
 ```
 src/faffmonkey/
@@ -103,6 +103,7 @@ contrib/
 ├── transcriber_openai.py        ← OpenAI-compatible STT (stdlib-only)
 ├── synthesiser_openai.py        ← OpenAI-compatible TTS (stdlib-only)
 ├── skills/                      ← optional skills, installed via faff skill install
+├── personas/                    ← sample character files, copied into a new agent's data root
 └── providers/
     └── openai-compatible/
         ├── ollama-local.json

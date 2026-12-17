@@ -239,7 +239,7 @@ backups/                Snapshots from faff backup, faff update and restore
 | File | Source | Content |
 |---|---|---|
 | `workspace/SOUL.md` | template | Values, personality, boundaries |
-| `workspace/IDENTITY.md` | template | Name and role as `Label: value` lines; optional fields in a comment; longer content under its own `##` heading |
+| `workspace/IDENTITY.md` | template | Name and role as `Label: value` lines; optional fields in a comment; longer content under its own `##` heading; for a character agent, see [Characters](characters.md) |
 | `workspace/USER.md` | template | Your name as a `Label: value` line; optional facts in a comment; longer topics under their own `##` headings |
 | `workspace/AGENTS.md` | template | Working rules: output style, tool use, memory, its own files |
 | `workspace/HEARTBEAT.md` | template | How to weigh what wakes the heartbeat, and when to stay quiet |

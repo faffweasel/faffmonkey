@@ -72,6 +72,7 @@ revoke ([security model](docs/architecture.md#security-model)).
 | [docs/configuration.md](docs/configuration.md) | `state/config.json` key by key, providers and model routing |
 | [docs/extensions.md](docs/extensions.md) | The channel, search and voice wizards, updating extensions, writing your own |
 | [docs/skills.md](docs/skills.md) | Built-in and contrib skills, writing a skill |
+| [docs/characters.md](docs/characters.md) | Sample personas and building a character agent |
 | [docs/architecture.md](docs/architecture.md) | How it works and why, the security model |
 
 [AGENTS.md](AGENTS.md) covers working on the code: stack, code rules and file layout.
