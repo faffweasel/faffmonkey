@@ -69,4 +69,3 @@ agent-side filtering, delivery on your schedule.
   days after their last appearance, separately for each digest, in
   `skills-data/digest-engine/seen/`; delete a digest's file (or use
   `--reset`) to clear its history after config changes.
-- Composed digests land in `workspace/shared/digests/`.

@@ -88,11 +88,10 @@ When a digest cron job fires:
 1. `feed_fetch --digest NAME --json` returns the items no earlier run has judged, within the digest's `days` window; the rest are counted in `seen_filtered`. Items with no date (`date` null) pass the window; include one only if the item itself shows it is recent. `failed` lists each feed that could not be fetched or parsed, with its error. `max_items` is this digest's limit, or null for none. The output's `days` field is the window in force.
 2. Run each query in the digest's `web_search` list with the web_search tool. Pass every result URL to `feed_fetch --digest NAME --check-urls URL ...`, quoting each URL. Keep only the URLs it returns, then apply the same `days` window yourself and drop anything older. The check returns unseen URLs in input order, or `No unseen URLs.` when there are none. A query whose search fails counts as a failed source.
 3. Combine, then filter against the digest's `filter` text. Be ruthless: the filter describes what makes the cut, everything else is dropped. If more than `max_items` remain, keep the ones most worth the reader's time.
-4. Write the digest to `shared/digests/NAME-YYYY-MM-DD.md`: a heading, then one short entry per item that made the cut, with link and a one-line reason it matters.
-5. `feed_fetch --told NAME`, every run, even when nothing made the cut. It records everything this run fetched and checked, kept or dropped, so none of it comes back.
-6. Send the digest as the message: the heading and the entries, then one line per failed source: `<feed URL or search query>: failed (<error>)`. Nothing else. No item counts, no mention of filtering, nothing about what was dropped or why, no note that the file was written. The reader wants the news, not the process.
+4. `feed_fetch --told NAME`, every run, even when nothing made the cut. It records everything this run fetched and checked, kept or dropped, so none of it comes back.
+5. Write the digest as your final reply: a heading, then one short entry per item that made the cut, with link and a one-line reason it matters, then one line per failed source: `<feed URL or search query>: failed (<error>)`. Nothing else. No item counts, no mention of filtering, nothing about what was dropped or why. The reader wants the news, not the process.
 
-If nothing made the cut, do not write a digest file. If a source failed, the whole message is the failure lines; otherwise reply `NO_REPLY`.
+If nothing made the cut and a source failed, the whole message is the failure lines. If nothing made the cut and no source failed, reply `NO_REPLY`.
 
 ## Dedup behaviour
 
