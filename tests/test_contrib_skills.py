@@ -5063,3 +5063,269 @@ class TestWeatherSensor:
         assert readings_path.read_bytes() == original
         assert not (tmp_path / "skills-data" / "weather" / "watch.json").exists()
         assert list((tmp_path / "triggers").glob("*.json")) == []
+
+
+class TestVocabPractice:
+    _REVIEW = {"reps": 2, "interval": 6, "next_review": "2026-12-17"}
+
+    @staticmethod
+    def _write(path: Path, data: dict) -> None:
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    @staticmethod
+    def _state(directory: Path) -> dict:
+        return json.loads((directory / "state.json").read_text(encoding="utf-8"))
+
+    @pytest.fixture
+    def vocab(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(sys, "dont_write_bytecode", True)
+        script = _import_script("vocab-practice", "pick_word")
+        directory = tmp_path / "ja"
+        directory.mkdir()
+        self._write(directory / "words.json", {"words": [
+            {"id": "kouen", "word": "公園", "meaning": "公园"},
+            {"id": "honya", "word": "本屋", "meaning": "书店",
+             "phonetic": "ほんや", "transliteration": "honya"},
+        ]})
+        monkeypatch.setenv("WORKSPACE", str(tmp_path))
+        monkeypatch.setenv("SKILL_DATA", str(tmp_path))
+        monkeypatch.setenv("TZ", "UTC")
+
+        def run(*args, day="2026-12-18", code=0):
+            with patch.object(sys, "argv", ["pick_word.py", "--language", "ja", *args]), \
+                    patch.object(script, "datetime", wraps=datetime) as clock:
+                clock.now.return_value = datetime.fromisoformat(f"{day}T12:00:00+00:00")
+                status = script.main()
+            output = capsys.readouterr()
+            assert status == code, output.out + output.err
+            return json.loads(output.out)
+
+        return script, directory, run
+
+    def test_duplicate_answer_is_refused_without_saving(self, vocab):
+        _, directory, run = vocab
+        run("ask")
+        run("answer", "kouen", "right", "--text", "公园")
+        state = self._state(directory)
+        assert [a["id"] for a in state["history"]] == ["kouen"]
+        assert state["open"]["id"] == "honya"
+        saved = (directory / "state.json").read_bytes()
+        assert set(run("answer", "kouen", "right", "--text", "公园", code=1)) == {"error"}
+        assert (directory / "state.json").read_bytes() == saved
+
+    def test_only_the_named_open_word_can_be_answered(self, vocab):
+        _, directory, run = vocab
+        run("ask")
+        saved = (directory / "state.json").read_bytes()
+        assert set(run("answer", "honya", "right", "--text", "书店", code=1)) == {"error"}
+        assert (directory / "state.json").read_bytes() == saved
+        run("answer", "kouen", "right", "--text", "公园")
+        assert [a["id"] for a in self._state(directory)["history"]] == ["kouen"]
+
+    @pytest.mark.parametrize("grade", ["right", "skip"])
+    def test_answer_message_reveals_only_the_graded_meaning(self, vocab, grade):
+        _, _, run = vocab
+        run("ask")
+        result = run("answer", "kouen", grade, "--text", "记不清")
+        assert set(result) == {"kind", "id", "message"}
+        assert (result["kind"], result["id"]) == ("new", "honya")
+        assert all(text in result["message"] for text in ("公園", "公园", "本屋"))
+        assert "书店" not in result["message"]
+
+    @pytest.mark.parametrize("day,date,reviewed", [
+        ("2026-12-18", "2026-12-19", 0), ("2026-12-19", "2026-12-25", 1),
+    ])
+    def test_repeat_crossing_midnight_uses_a_review_slot(self, vocab, day, date, reviewed):
+        _, directory, run = vocab
+        run("ask")
+        run("answer", "kouen", "right", "--text", "公园")
+        run("answer", "honya", "know", "--text", "书店")
+        assert self._state(directory)["open"]["kind"] == "reask"
+        run("answer", "kouen", "right", "--text", "公园", day=day)
+        state = self._state(directory)
+        assert state["words"]["kouen"]["next_review"] == date
+        assert state["daily"]["reviewed"] == reviewed
+
+    def test_queue_order_and_daily_limits(self, vocab):
+        _, directory, run = vocab
+        words = json.loads((directory / "words.json").read_text())["words"]
+        self._write(directory / "words.json", {"words": [
+            {"id": wid, "word": wid, "meaning": "复习词"}
+            for wid in ("recent", "old", "overflow")
+        ] + words})
+        self._write(directory / "state.json", {"words": {
+            "recent": self._REVIEW, "old": {**self._REVIEW, "next_review": "2026-12-16"},
+            "overflow": {**self._REVIEW, "next_review": "2026-12-18"},
+        }})
+        run("settings", "--review-limit", "2", "--new-limit", "1")
+        result = run("ask")
+        for wid, kind, grade in [("old", "review", "close"), ("recent", "review", "right"),
+                                 ("kouen", "new", "right"), ("old", "reask", "right"),
+                                 ("kouen", "reask", "right")]:
+            opened = result
+            result = run("answer", wid, grade, "--text", "回答")
+            assert (opened["id"], opened["kind"]) == (wid, kind)
+        assert (result["kind"], result["id"]) == ("done", None)
+        state = self._state(directory)
+        assert state["daily"]["reviewed"] == 2
+        assert state["daily"]["introduced"] == ["kouen"]
+        assert state["words"]["overflow"]["next_review"] == "2026-12-18"
+        assert "honya" not in state["words"]
+
+    @pytest.mark.parametrize("grade,reps,interval,date", [
+        ("right", 0, 0, "2026-12-19"), ("close", 0, 0, "2026-12-19"),
+        ("right", 1, 1, "2026-12-24"), ("close", 1, 1, "2026-12-24"),
+        ("right", 2, 6, "2027-01-02"), ("close", 2, 6, "2027-01-02"),
+        ("wrong", 2, 6, "2026-12-19"),
+    ])
+    def test_grades_save_the_scheduled_date(self, vocab, grade, reps, interval, date):
+        _, directory, run = vocab
+        self._write(directory / "state.json", {"words": {
+            "kouen": {**self._REVIEW, "reps": reps, "interval": interval},
+        }})
+        run("ask")
+        run("answer", "kouen", grade, "--text", "回答")
+        state = self._state(directory)
+        assert state["history"][-1]["verdict"] == grade
+        assert state["words"]["kouen"]["next_review"] == date
+
+    @pytest.mark.parametrize("schedules,grade,new_limit", [
+        ({}, "right", 1), ({"kouen": _REVIEW}, "close", 0), ({"kouen": _REVIEW}, "wrong", 0),
+    ])
+    def test_new_and_missed_words_repeat_only_once(self, vocab, schedules, grade, new_limit):
+        _, directory, run = vocab
+        self._write(directory / "state.json", {"words": schedules})
+        run("settings", "--new-limit", str(new_limit))
+        run("ask")
+        run("answer", "kouen", grade, "--text", "回答")
+        result = run("ask")
+        assert (result["kind"], result["id"]) == ("reask", "kouen")
+        run("answer", "kouen", "wrong", "--text", "回答")
+        assert run("ask")["kind"] == "done"
+        state = self._state(directory)
+        assert [a["id"] for a in state["history"]] == ["kouen", "kouen"]
+        assert state["daily"]["reasked"] == ["kouen"]
+
+    @pytest.mark.parametrize("command,opened,grades,date", [
+        (("undo",), "honya", ["right"], None),
+        (("regrade", "wrong"), "kouen", ["right", "wrong"], "2026-12-19"),
+    ])
+    def test_repairs_touch_only_todays_last_answer(self, vocab, command, opened, grades, date):
+        _, directory, run = vocab
+        run("ask")
+        run("answer", "kouen", "right", "--text", "公园")
+        run("answer", "honya", "right", "--text", "书店")
+        before = self._state(directory)
+        saved = (directory / "state.json").read_bytes()
+        assert set(run(*command, day="2026-12-19", code=1)) == {"error"}
+        assert (directory / "state.json").read_bytes() == saved
+        result = run(*command)
+        state = self._state(directory)
+        assert state["history"][0] == before["history"][0]
+        assert state["words"]["kouen"] == before["words"]["kouen"]
+        assert [a["verdict"] for a in state["history"]] == grades
+        assert state["words"].get("honya", {}).get("next_review") == date
+        assert state["open"]["id"] == result["id"] == opened
+        assert {"kouen": "公園", "honya": "本屋"}[opened] in result["message"]
+
+    def test_requested_count_ends_the_session(self, vocab):
+        _, directory, run = vocab
+        run("ask", "--count", "2")
+        assert run("answer", "kouen", "right", "--text", "公园")["id"] == "honya"
+        assert run("answer", "honya", "skip", "--text", "跳过")["kind"] == "done"
+        assert self._state(directory)["open"] is None
+        assert run("undo")["id"] == "honya"
+        assert run("answer", "honya", "right", "--text", "书店")["kind"] == "done"
+        assert run("regrade", "wrong")["kind"] == "done"
+        assert run("ask")["id"] == "kouen"
+
+    @pytest.mark.parametrize("grade,skipped,status,next_id", [
+        ("skip", {"kouen": "2026-12-18"}, None, "kouen"),
+        ("know", {}, "known", None),
+    ])
+    def test_skip_defers_and_know_retires(self, vocab, grade, skipped, status, next_id):
+        _, directory, run = vocab
+        run("ask")
+        run("answer", "kouen", grade, "--text", "回答")
+        state = self._state(directory)
+        assert state["skipped"] == skipped
+        assert state["words"].get("kouen", {}).get("status") == status
+        run("answer", "honya", "know", "--text", "书店")
+        assert run("ask")["kind"] == "done"
+        assert run("ask", day="2026-12-19")["id"] == next_id
+
+    def test_japanese_answer_preserves_every_vietnamese_file(self, vocab):
+        _, directory, run = vocab
+        vi = directory.parent / "vi"
+        vi.mkdir()
+        self._write(vi / "words.json", {"words": [{"id": "sach", "word": "sách", "meaning": "书"}]})
+        self._write(vi / "config.json", {"new_limit": 1})
+        self._write(vi / "state.json", {"words": {}})
+        before = {p.name: p.read_bytes() for p in vi.iterdir()}
+        run("ask")
+        run("answer", "kouen", "right", "--text", "公园")
+        assert {p.name: p.read_bytes() for p in vi.iterdir()} == before
+
+    def test_hint_caps_a_right_answer_at_close(self, vocab):
+        _, directory, run = vocab
+        self._write(directory / "state.json", {"words": {"kouen": {"status": "known"}}})
+        run("settings", "--hide", "phonetic")
+        run("ask")
+        assert run("hint")["layer"] == "phonetic"
+        run("answer", "honya", "right", "--text", "书店")
+        state = self._state(directory)
+        assert state["history"][-1]["verdict"] == "close"
+        assert state["words"]["honya"]["next_review"] == "2026-12-19"
+
+    def test_partial_save_preserves_state(self, vocab):
+        script, directory, run = vocab
+        run("ask")
+        run("answer", "kouen", "right", "--text", "公园")
+        saved = (directory / "state.json").read_bytes()
+
+        def interrupted(data, stream, **kwargs):
+            stream.write('{"words":')
+            raise OSError("disk full")
+
+        with patch.object(script.json, "dump", side_effect=interrupted) as writing:
+            assert set(run("answer", "honya", "right", "--text", "书店", code=1)) == {"error"}
+        assert writing.call_count == 1
+        assert (directory / "state.json").read_bytes() == saved
+
+    @pytest.mark.parametrize("commands,expected,reps", [
+        (["ask"], ["question"], 2),
+        (["ask", "answer 公園 right --text 公园"], ["next_review", "question"], 2),
+        (["ask", "answer 公園 right --text 公园"], ["tomorrow", "question"], 0),
+        (["ask", "answer 公園 close --text 回答"], ["later_today", "example", "note"], 2),
+        (["ask", "answer 公園 wrong --text 回答"], ["later_today", "example", "note"], 2),
+        (["ask", "answer 公園 skip --text 跳过"], ["skipped", "example", "note"], 2),
+        (["ask", "answer 公園 know --text 掌握"], ["known", "question"], 2),
+        (["ask", "answer 公園 right --text 公园", "undo"], ["undone", "question"], 2),
+        (["ask", "answer 公園 right --text 公园", "regrade wrong"], ["later_today", "question"], 2),
+        (["ask", "answer 公園 know --text 掌握", "answer 本屋 know --text 掌握"], ["known", "done"], 2),
+        (["ask --count 1", "answer 公園 right --text 公园"], ["next_review", "stopped"], 2),
+    ])
+    def test_saved_phrases_supply_every_practice_message(self, vocab, commands, expected, reps):
+        _, directory, run = vocab
+        phrases = {
+            "question": "是什么意思？", "next_review": "下次复习：{date}。",
+            "tomorrow": "明天复习。", "later_today": "今天稍后再问。", "skipped": "明天再问。",
+            "known": "已掌握，不再出现。", "undone": "已撤销。{word} 重新提问。",
+            "done": "暂时没有要复习的了。", "stopped": "先到这里。", "example": "例句：", "note": "备注：", "date": "%-m月%-d日",
+        }
+        self._write(directory / "config.json", {"phrases": phrases})
+        self._write(directory / "words.json", {"words": [
+            {"id": "公園", "word": "公園", "meaning": "公园",
+             "example": {"sentence": "公園に行く。", "meaning": "去公园。"}, "notes": "一个名词。"},
+            {"id": "本屋", "word": "本屋", "meaning": "书店", "phonetic": "ほんや"},
+        ]})
+        self._write(directory / "state.json", {"words": {"公園": {
+            "reps": reps, "interval": 2, "ease": 2.0, "next_review": "2026-12-17",
+        }}})
+        for command in commands:
+            result = run(*shlex.split(command))
+            assert set(result) == {"kind", "id", "message"}
+            assert not re.search(r"[A-Za-z]", result["message"])
+        for key in expected:
+            phrase = re.escape(phrases[key]).replace(re.escape("{date}"), "12月22日")
+            assert re.search(phrase.replace(re.escape("{word}"), "公園"), result["message"])
