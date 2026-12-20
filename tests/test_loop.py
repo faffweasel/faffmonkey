@@ -2224,6 +2224,120 @@ class TestEmptyResponseRetry:
             loop._store.close()
 
 
+class TestSilentFinalReply:
+    @pytest.mark.parametrize("tool_texts,final_text", [
+        pytest.param(["Goodnight."], "(no response needed)", id="parenthesised"),
+        pytest.param(["Goodnight."], "[NO_REPLY]", id="square-brackets"),
+        pytest.param(["Goodnight."], "**NO_REPLY.**", id="markdown-full-stop"),
+        pytest.param(["Goodnight."], "NO_REPLY", id="bare"),
+        pytest.param(["Goodnight."], '"NO_REPLY"', id="quoted"),
+        pytest.param(["Goodnight."], "`NO_REPLY`", id="inline-code"),
+        pytest.param(["Goodnight."], "NO_REPLY.", id="full-stop"),
+        pytest.param(["Let me check.", "Goodnight."], "[NO_REPLY]", id="latest-tool-text"),
+    ])
+    def test_tool_text_replaces_silent_final_without_storing_it(
+        self, tmp_path: Path, tool_texts: list[str], final_text: str,
+    ) -> None:
+        """A stored chat sends only the latest tool text and never stores the silent final."""
+        from tests.fakes import inbound
+
+        (tmp_path / "note.md").write_text("Bedtime")
+        provider = FauxProvider([
+            *[faux_response(text, tool_calls=[{
+                "id": f"read-{i}", "name": "file_read", "arguments": {"path": "note.md"},
+            }]) for i, text in enumerate(tool_texts)],
+            faux_response(final_text),
+        ])
+        channel = FakeChannel(allow_all=True, inbound_queue=[inbound("Goodnight")])
+        db_path = tmp_path / "sessions.db"
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider, config=_make_config(), channel=channel,
+            db_path=db_path, tool_registry=ToolRegistry(
+                workspace=tmp_path, permissions={"file_read": "always"}, shell_preapproved=[],
+            ),
+        )
+
+        loop.run()
+
+        assert channel.sent_text == ["Goodnight."]
+        provider.assert_exhausted()
+        store = SessionStore(db_path)
+        try:
+            session = store.get_or_create_main_session("cli")
+            stored = store.get_history(session.id)
+            assert [m.content for m in stored if m.role == "assistant" and m.tool_calls] == tool_texts
+            assert final_text not in [m.content for m in stored]
+        finally:
+            store.close()
+
+    def test_substantive_final_takes_precedence_over_tool_text(self, tmp_path: Path) -> None:
+        """A substantive final is the sole chat reply even when a tool call has text."""
+        from tests.fakes import inbound
+
+        (tmp_path / "note.md").write_text("Bedtime")
+        provider = FauxProvider([
+            faux_response("Goodnight.", tool_calls=[{
+                "name": "file_read", "arguments": {"path": "note.md"},
+            }]),
+            faux_response("Sleep well."),
+        ])
+        channel = FakeChannel(allow_all=True, inbound_queue=[inbound("Goodnight")])
+        AgentLoop(
+            resolve_provider=lambda m: provider, config=_make_config(), channel=channel,
+            db_path=tmp_path / "sessions.db", tool_registry=ToolRegistry(
+                workspace=tmp_path, permissions={"file_read": "always"}, shell_preapproved=[],
+            ),
+        ).run()
+
+        assert channel.sent_text == ["Sleep well."]
+        provider.assert_exhausted()
+
+    @pytest.mark.parametrize("second_answer", ["Goodnight.", "(hugs)"])
+    def test_without_tool_text_retries_once_and_sends_second_answer(
+        self, tmp_path: Path, second_answer: str,
+    ) -> None:
+        """Without tool text, a bracketed final gets one more model answer, accepted as is."""
+        from tests.fakes import inbound
+
+        (tmp_path / "note.md").write_text("Bedtime")
+        provider = FauxProvider([
+            faux_response(tool_calls=[{
+                "name": "file_read", "arguments": {"path": "note.md"},
+            }]),
+            faux_response("(hugs)"),
+            faux_response(second_answer),
+        ])
+        channel = FakeChannel(allow_all=True, inbound_queue=[inbound("Goodnight")])
+        AgentLoop(
+            resolve_provider=lambda m: provider, config=_make_config(), channel=channel,
+            db_path=tmp_path / "sessions.db", tool_registry=ToolRegistry(
+                workspace=tmp_path, permissions={"file_read": "always"}, shell_preapproved=[],
+            ),
+        ).run()
+
+        assert len(provider.calls) == 3
+        assert channel.sent_text == [second_answer]
+
+    def test_without_database_keeps_no_reply(self, tmp_path: Path) -> None:
+        """An unstored turn preserves NO_REPLY even when a tool call has answer text."""
+        (tmp_path / "note.md").write_text("Bedtime")
+        provider = FauxProvider([
+            faux_response("Goodnight.", tool_calls=[{
+                "name": "file_read", "arguments": {"path": "note.md"},
+            }]),
+            faux_response("NO_REPLY"),
+        ])
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider, config=_make_config(), channel=NoopChannel(),
+            tool_registry=ToolRegistry(
+                workspace=tmp_path, permissions={"file_read": "always"}, shell_preapproved=[],
+            ),
+        )
+
+        assert loop.handle_message("Goodnight") == "NO_REPLY"
+        provider.assert_exhausted()
+
+
 class TestProviderTimeout:
     def test_hung_provider_raises_retryable_after_configured_timeout(self):
         provider = MagicMock()

@@ -139,6 +139,15 @@ was, so the failure is diagnosable. Some models leak thinking into the
 reply itself, ending it with `</think>`. With no `<think>` before it, the
 provider keeps only the text after the last `</think>`.
 
+**Silent replies.** In a stored conversation, a final reply that is only
+`NO_REPLY`, or one line of at most 80 characters in round or square
+brackets, such as `(no response needed)`, is not stored or sent if the
+model wrote text beside a tool call that turn: the latest such text is
+sent instead. With no such text, the model is asked once more, with the
+same added messages as for an empty reply, and a second silent reply is
+stored and sent as it is. Scheduled agent runs have no stored
+conversation, so there `NO_REPLY` still sends nothing.
+
 **Constraints for provider code.** When a turn is cut short mid-batch,
 every remaining tool call still gets an error result, since strict
 providers reject an assistant message with unanswered tool calls on

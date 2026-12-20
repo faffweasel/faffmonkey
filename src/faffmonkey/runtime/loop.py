@@ -106,6 +106,16 @@ def _handle_help() -> str:
     return "\n".join(lines)
 
 
+def _is_silent_reply(text: str) -> bool:
+    text = text.strip()
+    if text.strip("\"'`*.").casefold() == "no_reply":
+        return True
+    return len(text) <= 80 and len(text.splitlines()) == 1 and (
+        (text.startswith("(") and text.endswith(")"))
+        or (text.startswith("[") and text.endswith("]"))
+    )
+
+
 def _approval_call(call: ToolCall) -> str:
     if call.name == "shell_exec":
         display = call.arguments["command"]
@@ -997,6 +1007,9 @@ class AgentLoop:
         tool_call_count = 0
         llm_call_count = 0
         empty_response_retries = 0
+        silent_response_retried = False
+        retry_silent = False
+        latest_tool_text: str | None = None
         compacted_this_turn = False
 
         while True:
@@ -1017,7 +1030,8 @@ class AgentLoop:
             try:
                 messages = self._build_messages()
                 response = self._complete_once(
-                    model_config, messages, retry_empty=empty_response_retries > 0,
+                    model_config, messages,
+                    retry_empty=empty_response_retries > 0 or retry_silent,
                 )
                 self._mark_activity()
             except ContextLengthError:
@@ -1032,6 +1046,7 @@ class AgentLoop:
                 compacted_this_turn = True
                 continue
 
+            retry_silent = False
             tool_calls = response.tool_calls or []
 
             if not tool_calls and not response.text.strip():
@@ -1057,6 +1072,18 @@ class AgentLoop:
                 return error_text
 
             empty_response_retries = 0
+            if (
+                self._store is not None
+                and (not tool_calls or self._tools is None)
+                and _is_silent_reply(response.text)
+            ):
+                if latest_tool_text is not None:
+                    return latest_tool_text
+                if not silent_response_retried:
+                    silent_response_retried = True
+                    retry_silent = True
+                    continue
+
             loaded_skills: set[str] = set()
             skill_calls: dict[str, str] = {}
             for message in messages:
@@ -1093,6 +1120,9 @@ class AgentLoop:
                 self._persist_message(
                     "assistant", history_text or None, tool_calls=response.tool_calls,
                 )
+
+            if response.text.strip():
+                latest_tool_text = response_text
 
             for idx, tc in enumerate(tool_calls):
                 tool_call_count += 1
