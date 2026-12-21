@@ -71,7 +71,10 @@ SLASH_COMMANDS = {
     "/status": "show runtime status",
     "/new": "note this conversation in today's log, then start a new session",
     "/clear": "delete this conversation and its notes in the daily log",
-    "/retry": "replace the latest user message's final reply with a new answer",
+    "/retry": (
+        "replace the latest user message's final reply; /retry [correction] corrects how it was read. "
+        "The correction is not saved; type it again for another /retry"
+    ),
     "/approve": "run the waiting tool call and continue the conversation",
     "/decline": "decline the waiting tool call",
     "/model": "show model config, or /model <slot> [provider] <model> to switch",
@@ -841,7 +844,7 @@ class AgentLoop:
                 return i
         return len(self.history)
 
-    def _build_messages(self) -> list[Message]:
+    def _build_messages(self, *, correction: str = "") -> list[Message]:
         cutoff = self._live_image_cutoff()
         messages = with_request_images(self.history, cutoff)
         system_prompt = self.system_prompt
@@ -850,7 +853,17 @@ class AgentLoop:
                 f"{system_prompt}\n\n"
                 "This message is from a group chat; everyone in it reads your reply."
             ).strip()
-        return with_system_prompt(messages, system_prompt)
+        messages = with_system_prompt(messages, system_prompt)
+        if correction:
+            messages.append(Message(
+                role="user",
+                content=(
+                    "Correction to how you read the user's latest message. "
+                    "Answer as if you had understood it correctly the first time:\n"
+                    f"{correction}"
+                ),
+            ))
+        return messages
 
     def _turn_task(self) -> str:
         """Which routing task this turn needs.
@@ -974,8 +987,10 @@ class AgentLoop:
             self.usage_total = TokenUsage()
         self.history = self._store.get_history(session.id)
 
-    def _report_limit(self, model_config: ModelConfig, limit: str, fallback: str) -> str:
-        messages = self._build_messages()
+    def _report_limit(
+        self, model_config: ModelConfig, limit: str, fallback: str, *, correction: str = "",
+    ) -> str:
+        messages = self._build_messages(correction=correction)
         messages.append(Message(
             role="user",
             content=(
@@ -1000,7 +1015,7 @@ class AgentLoop:
             return f"[WARNING: provider response flagged: {scan_hit}]\n{response.text}"
         return response.text
 
-    def _complete(self, model_config: ModelConfig) -> str:
+    def _complete(self, model_config: ModelConfig, *, correction: str = "") -> str:
         self._turn_start = time.monotonic()
         self._last_activity = self._turn_start
         self._abandoned_threads = 0
@@ -1025,10 +1040,11 @@ class AgentLoop:
                 return self._report_limit(
                     model_config, "Model-call limit (25 per turn)",
                     (prefix or "") + "\n[Turn ended: too many LLM round-trips]",
+                    correction=correction,
                 )
 
             try:
-                messages = self._build_messages()
+                messages = self._build_messages(correction=correction)
                 response = self._complete_once(
                     model_config, messages,
                     retry_empty=empty_response_retries > 0 or retry_silent,
@@ -1217,6 +1233,7 @@ class AgentLoop:
                 return self._report_limit(
                     model_config, "Tool-call limit (50 per turn)",
                     response_text or "Tool call limit exceeded.",
+                    correction=correction,
                 )
 
     def _do_daily_note(self) -> bool:
@@ -1338,6 +1355,7 @@ class AgentLoop:
         self._refresh_system_prompt()
         self._refresh_history()
         parts = text.strip().split(None, 1)
+        correction = ""
         if parts and parts[0].lower() in ("/approve", "/decline"):
             answer = self._answer_approval(parts[0].lower() == "/approve")
             if answer is not None:
@@ -1346,6 +1364,8 @@ class AgentLoop:
             refusal = self._prepare_retry()
             if refusal is not None:
                 return refusal
+            if len(parts) > 1:
+                correction = parts[1]
         else:
             compact_fn = (
                 self._do_compact
@@ -1381,7 +1401,7 @@ class AgentLoop:
         except ConfigError as e:
             return f"Config error: {e}"
 
-        result = self._complete(model_config)
+        result = self._complete(model_config, correction=correction)
 
         self._maybe_compact()
         self._maybe_daily_note()

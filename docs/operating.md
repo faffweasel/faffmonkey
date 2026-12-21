@@ -148,7 +148,7 @@ for every door; in a group they act on that room only.
 | `/status` | Routing, the conversation model's context window and compaction threshold, session id and message count, tokens used in this session on this channel, cron health (runs in the last 24h, failures) |
 | `/new` | Note this conversation in today's log, then start a new session |
 | `/clear` | Delete this conversation and its notes in the daily log |
-| `/retry` | Replace the latest user message's final reply with a new answer |
+| `/retry [correction]` | Replace the latest user message's final reply, optionally correcting how it was read. The correction is not saved; type it again for another `/retry` |
 | `/approve` | Run the waiting tool call and continue; see [Approval](architecture.md#approval) |
 | `/decline` | Decline the waiting tool call; the agent is not asked to reply |
 | `/model` | Show slots and routing. `/model <slot> <model>` changes a slot's model, `/model <slot> <provider> <model>` its provider too; saved to `state/config.json` ([details](configuration.md#switching-models-at-runtime)) |
@@ -158,7 +158,12 @@ for every door; in a group they act on that room only.
 
 `/retry` removes the final reply from the stored conversation and asks
 for a new answer; the old reply stays visible in the chat. The turn's
-tool calls and results stay, so they do not run again. It refuses when
+tool calls and results stay, so they do not run again. Text after `/retry`
+corrects how the model read your latest message, for example
+`/retry I meant the stone bridge`. The correction is sent only in
+requests for that retried turn and is never saved in the conversation.
+Type it again if another `/retry` needs it. Bare `/retry` sends no
+correction. It refuses when
 a message has arrived since the turn, such as a scheduled delivery.
 After a `session: "main"` cron job it redoes that job's reply. A daily-log
 note already made of the old reply stays.

@@ -316,7 +316,10 @@ class TestRetryCommand:
         finally:
             loop._store.close()
 
-    def test_replaces_only_the_final_reply(self, retry_turn: tuple[AgentLoop, MagicMock]) -> None:
+    @pytest.mark.parametrize("command", ["/retry", "/retry \t\n"])
+    def test_replaces_only_the_final_reply(
+        self, retry_turn: tuple[AgentLoop, MagicMock], command: str,
+    ) -> None:
         """Retry replaces the stored final reply without duplicating the user or its images."""
         loop, provider = retry_turn
         loop._store.append_message(loop._session_id, "user", "Earlier question")
@@ -328,7 +331,7 @@ class TestRetryCommand:
         provider.complete.reset_mock()
         provider.complete.return_value = CompletionResponse(text="Better answer", model="llama3")
 
-        assert loop.handle_message("/retry", images=["ignored.png"]) == "Better answer"
+        assert loop.handle_message(command, images=["ignored.png"]) == "Better answer"
 
         stored = loop._store.get_history(loop._session_id)
         expected = ["Earlier question", "Earlier answer", "Describe this", "Better answer"]
@@ -342,6 +345,55 @@ class TestRetryCommand:
         assert request.messages == before[:-1]
         assert provider.complete.call_count == 1
         assert [m.content for m in loop.history] == expected
+
+    def test_correction_is_request_only_across_tool_calls_and_turns(self, tmp_path: Path) -> None:
+        """A correction steers every retry request without entering history or the next turn."""
+        (tmp_path / "story.md").write_text("The stone bridge crosses the river.")
+        provider = FauxProvider([
+            faux_response("Wrong answer"),
+            faux_response(tool_calls=[{
+                "id": "read", "name": "file_read", "arguments": {"path": "story.md"},
+            }]),
+            faux_response("Better answer"),
+            faux_response("Next answer"),
+        ])
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider, config=_make_config(), channel=FakeChannel(),
+            db_path=tmp_path / "sessions.db",
+            tool_registry=ToolRegistry(tmp_path, {"file_read": "always"}, []),
+        )
+        question = "Describe the old bridge in the story"
+        correction = "I meant the Stone Bridge.\nKeep  the river."
+        try:
+            assert loop.handle_message(question) == "Wrong answer"
+            assert loop.handle_message(f"/retry {correction}") == "Better answer"
+            assert len(provider.calls) == 3
+            first, after_tool = provider.calls[1:]
+            for request in (first, after_tool):
+                notices = [m for m in request.messages if correction in (m.content or "")]
+                assert len(notices) == 1
+                assert "correct" in notices[0].content.lower()
+                assert "latest message" in notices[0].content
+                assert ("user", question) in [(m.role, m.content) for m in request.messages]
+                assert "Wrong answer" not in [m.content for m in request.messages]
+            results = [m for m in after_tool.messages if m.role == "tool"]
+            assert len(results) == 1
+            assert results[0].tool_call_id == "read"
+            assert "The stone bridge crosses the river." in results[0].content
+
+            stored = loop._store.get_history(loop._session_id)
+            assert [m.role for m in stored] == ["user", "assistant", "tool", "assistant"]
+            assert stored[0].content == question
+            assert stored[-1].content == "Better answer"
+            assert all(correction not in (m.content or "") for m in stored)
+            assert [m.content for m in loop.history] == [m.content for m in stored]
+
+            assert loop.handle_message("Continue the story") == "Next answer"
+            assert len(provider.calls) == 4
+            assert all(correction not in (m.content or "") for m in provider.calls[-1].messages)
+            provider.assert_exhausted()
+        finally:
+            loop._store.close()
 
     @pytest.mark.parametrize("has_reply", [False, True])
     def test_tool_exchanges_stay_without_replaying_tools(
@@ -435,7 +487,7 @@ class TestRetryCommand:
         before = store.get_history(session)
 
         with patch.object(store, "delete_messages", wraps=store.delete_messages) as delete:
-            result = loop.handle_message("/retry")
+            result = loop.handle_message("/retry I meant the stone bridge")
 
         assert result == "Cannot retry: the latest user turn contains other messages."
         delete.assert_not_called()
@@ -453,7 +505,7 @@ class TestRetryCommand:
             loop._store.append_message(loop._session_id, "assistant", "A delivery")
         before = loop._store.get_history(loop._session_id)
         with patch.object(loop._store, "delete_messages", wraps=loop._store.delete_messages) as delete:
-            result = loop.handle_message("/retry")
+            result = loop.handle_message("/retry I meant the stone bridge")
 
         assert result == "Cannot retry: this conversation has no user message."
         delete.assert_not_called()
@@ -4049,7 +4101,9 @@ class TestConversationApprovals:
         loop.handle_message("run")
         before = loop._store.get_history(loop._session_id)
         request = loop._store.get_approval(loop._session_id)
-        assert loop.handle_message("/retry") == "Answer the approval request first: /approve or /decline."
+        assert loop.handle_message("/retry I meant the stone bridge") == (
+            "Answer the approval request first: /approve or /decline."
+        )
         assert loop._store.get_history(loop._session_id) == before
         assert loop._store.get_approval(loop._session_id).call.arguments == request.call.arguments
         assert provider.complete.call_count == 1
