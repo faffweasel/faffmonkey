@@ -887,6 +887,7 @@ class TestMemoryConfig:
         } == {
             "MEMORY.md": (50, 150), "WORLD.md": (50, 150),
             "NOW.md": (10, 160), "CORE.md": (30, 150),
+            "USER.md": (150, 150),
         }
 
     def test_all_limits_can_be_configured(self, tmp_path):
@@ -896,6 +897,7 @@ class TestMemoryConfig:
             for filename, lines, chars in (
                 ("MEMORY.md", 7, 80), ("WORLD.md", 12, 99),
                 ("NOW.md", 15, 200), ("CORE.md", 40, 220),
+                ("USER.md", 100, 120),
             )
         }
         config = load_config(_write_config(tmp_path, memory={

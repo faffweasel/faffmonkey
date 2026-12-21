@@ -9,7 +9,7 @@ from pathlib import Path
 from threading import Event
 from zoneinfo import ZoneInfo
 
-from faffmonkey.config import Config, ModelConfig
+from faffmonkey.config import Config, MemoryFileLimit, ModelConfig
 from faffmonkey.runtime.bootstrap import strip_html_comments
 from faffmonkey.runtime.compaction import load_rules, read_name
 from faffmonkey.runtime.ingest import flag_response, ingest
@@ -183,7 +183,7 @@ def run_rollover(
         lock.release()
 
 
-def _system_prompt(date: str, daily_log_kb: int, agent_name: str) -> str:
+def _system_prompt(date: str, daily_log_kb: int, agent_name: str, user_limit: MemoryFileLimit) -> str:
     agent_clause = f" or for the agent, {redact(agent_name)}" if agent_name else ""
     return (
         f"Below are USER.md, messages between the user and the agent from {date}, "
@@ -191,20 +191,28 @@ def _system_prompt(date: str, daily_log_kb: int, agent_name: str) -> str:
         "and project files, and the person and project templates. Rewrite the log as the "
         f"record of {date}, following the memory rules below: "
         "merge, dedupe and fix the notes already there and add what the messages show, "
-        f"using up to {daily_log_kb} KB: a full day comes close to it, a quiet day uses less. Then update the person and project files the user talked about. "
+        f"using up to {daily_log_kb} KB: a full day comes close to it, a quiet day uses less. Then update the person and project files the user talked about, and USER.md if the user stated a lasting fact about themselves. "
         "Write in a file only what the user said, or results they asked for. "
         "What the agent did, guessed or made up on its own is not a source. "
         "If the user objected to something, leave it out. "
         "Person and project files hold what stays true. "
         "Something true for days (a trip, this week's plans) goes in the log, not the file. "
         f"Person files are for other people. Never create or edit one for the user{agent_clause}; "
-        "the user is in USER.md, which you do not edit. "
+        "facts about the user go in USER.md. "
         "Read a file before editing it, and keep its sections. "
         "Create a new file from the matching template. "
         "Put each event in the file's dated list as `- YYYY-MM-DD: what happened`. "
         "When a line stops being true, move it unchanged to `## Past` as "
         "`- until YYYY-MM-DD: <the line>`, and write what is true now in its place. "
         "Never delete a line. "
+        "USER.md works differently: no dated lists and no `## Past`. "
+        "It holds lasting facts the user stated about themselves, such as work, home, health, "
+        "family, tastes and habits. What happened today, a passing mood or a plan is not one. "
+        "Most days add nothing. Write each fact as one short line under the section it fits, "
+        "in the style of the lines around it. When a fact changes, replace its line. "
+        "Leave every other line as it is. "
+        f"USER.md holds at most {user_limit.max_lines} lines of {user_limit.max_line_chars} characters; "
+        "when it is full, merge related lines to make room. "
         "Also maintain memory/issues.md for issues defined by the memory rules. "
         "Read it first. To add an issue, use edit_file with one edit whose old_text is empty "
         "and the new line as new_text; this also creates the file. "
@@ -231,6 +239,8 @@ def _allowed_path(path: object, edit: bool) -> bool:
         return False
     if path == "MEMORY.md":
         return not edit
+    if path == "USER.md":
+        return True
     if path == _ISSUES_PATH:
         return True
     if not edit:
@@ -290,6 +300,30 @@ def _recover_chunk(workspace: Path, state_dir: Path) -> None:
     _restore_chunk_files(workspace, directory / "working")
     if directory.exists():
         shutil.rmtree(directory)
+
+
+def _archive_user_lines(
+    workspace: Path, backup_dir: Path, working_dir: Path, chunk_date: str,
+) -> None:
+    original = (working_dir / "USER.md").read_text(encoding="utf-8").splitlines()
+    current = set((workspace / "USER.md").read_text(encoding="utf-8").splitlines())
+    missing = [line for line in original if line.strip() and line not in current]
+    if not missing:
+        return
+    relative = "memory/user-archive.md"
+    path = validate_workspace_path(workspace, relative)
+    if path is None or path.relative_to(workspace.resolve()).as_posix() != relative:
+        raise ValueError(f"rollover archive path rejected: {relative}")
+    content = path.read_bytes() if path.exists() else b""
+    if content and not content.endswith(b"\n"):
+        content += b"\n"
+    content += "".join(
+        f"- until {chunk_date}: {line.removeprefix('- ')}\n" for line in missing
+    ).encode("utf-8")
+    backup_memory_file(backup_dir, workspace, relative)
+    backup_memory_file(working_dir, workspace, relative, atomic=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _safe_write_bytes(path, content)
 
 
 def _normalise_memory_line(line: str) -> str:
@@ -478,6 +512,11 @@ def _run_tool(
         return ToolResult(call.id, "resolved path is outside this rollover tool's scope", is_error=True), None
     try:
         before = resolved.read_bytes() if tool != "file_read" and resolved.is_file() else None
+        if call.name == "edit_file" and relative == "USER.md" and before is None:
+            return ToolResult(
+                call.id, "USER.md does not exist, so it cannot be edited; carry on without it",
+                is_error=True,
+            ), None
         if call.name == "edit_file" and relative == _ISSUES_PATH:
             try:
                 (before or b"").decode("utf-8")
@@ -579,14 +618,14 @@ def settle_chunk(
     working_dir = state_dir / "rollover/working"
     registry = ToolRegistry(
         workspace, {"file_read": "always", "file_edit": "always", "file_write": "always"},
-        shell_preapproved=[], tz=str(config.timezone),
+        shell_preapproved=[], tz=str(config.timezone), memory_limits=config.memory.limits,
     )
     schemas: list[dict] = []
     for schema in registry.schemas():
         function = schema["function"]
         if function["name"] == "file_read":
             function = function | {
-                "name": "read_file", "description": "Read MEMORY.md or a file under memory/.",
+                "name": "read_file", "description": "Read MEMORY.md, USER.md or a file under memory/.",
                 "parameters": {
                     "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"],
                 },
@@ -594,7 +633,7 @@ def settle_chunk(
         elif function["name"] == "file_edit":
             function = function | {
                 "name": "edit_file", "description": (
-                    "Edit memory/issues.md or a .md file directly in "
+                    "Edit USER.md, memory/issues.md or a .md file directly in "
                     "memory/people/ or memory/projects/. Each old_text must match exactly once. "
                     "Read it first. One edit with empty old_text adds new_text at the end of "
                     "memory/issues.md, creating it if needed, or creates a new person or project "
@@ -611,7 +650,10 @@ def settle_chunk(
         },
     }})
     system = (
-        _system_prompt(chunk.date, config.memory.daily_log_kb, read_name(workspace / "IDENTITY.md"))
+        _system_prompt(
+            chunk.date, config.memory.daily_log_kb, read_name(workspace / "IDENTITY.md"),
+            config.memory.limits["USER.md"],
+        )
         + "\n\nMemory rules:\n" + load_rules(state_dir, "memory-rules.md")
     )
     log_path = f"memory/daily/{chunk.date}.md"
@@ -722,6 +764,8 @@ def settle_chunk(
                         "log-size", log_path,
                         f"log file is {size / 1024:.3f} KB, over {config.memory.daily_log_kb} KB",
                     ), "left as it is")
+                if "USER.md" in changed:
+                    _archive_user_lines(workspace, backup_dir, working_dir, chunk.date)
                 if working_dir.exists():
                     working_dir.rename(state_dir / "rollover/settled")
                 return changed

@@ -412,7 +412,7 @@ files start from `workspace/config/templates/person.md` and
 Group conversations get your private memory in their system prompt
 ([Channels](#channels)) and are not captured into the daily log.
 
-`MEMORY.md`, `WORLD.md`, `NOW.md` and `CORE.md` have line limits, set
+`MEMORY.md`, `WORLD.md`, `NOW.md`, `CORE.md` and `USER.md` have line limits, set
 in [`memory.limits`](configuration.md#memory) with their defaults. The
 agent's file tools refuse a change that takes one of them over, and
 when it hits CORE.md's line limit it asks you which line to retire.
@@ -428,7 +428,8 @@ in today's log. Idle conversations make no calls.
 
 Nightly rollover, at [`memory.rollover_at`](configuration.md#memory),
 settles the day: it rewrites the daily logs into
-their final form, updates the person and project files, maintains
+their final form, updates the person and project files and `USER.md`,
+moves old `USER.md` lines to `memory/user-archive.md`, maintains
 `memory/issues.md`, starts a new main session, and keeps `MEMORY.md`'s
 `## Active projects` and `## Key people` in step with the files: it adds
 a line for an unlisted file changed within `memory.list_cleanup_days`

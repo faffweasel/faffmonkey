@@ -396,14 +396,14 @@ cutting a single message that is too big in the middle. Each chunk goes
 to the model with USER.md, the dated daily log and its size, the person and project
 file names, the person and project templates from
 `workspace/config/templates/`, and the operator's rules from
-`state/memory-rules.md`. The model can read MEMORY.md and memory/, edit
-`memory/issues.md` and person and project files by exact match, and
-replace the chunk's daily log. One
+`state/memory-rules.md`. The model can read MEMORY.md, USER.md and
+memory/, edit USER.md, `memory/issues.md` and person and project files by
+exact match, and replace the chunk's daily log. One
 edit with empty `old_text` and non-empty `new_text` appends to
 `memory/issues.md` on its own line, creating it if needed, or creates a
 missing `.md` file directly in `memory/people/` or `memory/projects/`
 with `new_text` as its content. Person files are for other people; the
-prompt forbids creating or editing one for the user, who is in USER.md, or
+prompt forbids creating or editing one for the user, whose facts go in USER.md, or
 for the agent, named by the `Name:` line of IDENTITY.md when it has one. The
 rules ask it to merge and correct the log, using up to `memory.daily_log_kb` KB.
 The prompt asks it to write person and project files only from what the
@@ -412,7 +412,9 @@ sections, keep in person and project files only what stays true, with
 what is true for days in the log, start a new file from the matching
 template, add each event as
 `- YYYY-MM-DD: what happened`, and move a line that stops being true
-unchanged to `## Past` as `- until YYYY-MM-DD: <the line>`. A write matching an injection pattern is stored with
+unchanged to `## Past` as `- until YYYY-MM-DD: <the line>`. In an existing
+USER.md it adds lasting facts the user stated about themselves and
+replaces a line that stops being true; it cannot create the file. A write matching an injection pattern is stored with
 the match redacted and a `[WARNING: rollover write flagged: <reason>]`
 line. The model ends with `ROLLOVER_DONE`, within 25 model calls per
 chunk. Each finished chunk is saved at once, so a retry starts after the
@@ -426,6 +428,11 @@ last reply, redacted.
 and `faff update` copy `person.md` and `project.md` to
 `workspace/config/templates/` when missing; an existing copy is never
 replaced.
+
+**Old USER.md lines.** When a chunk settles, the runtime adds each
+non-blank line that has left USER.md to `memory/user-archive.md` as
+`- until YYYY-MM-DD: <the line>`, creating the file if needed. The
+archive is not loaded, but memory-search finds it.
 
 **Checks.** After a chunk, the runtime checks every person and project
 file it edited or created: every non-blank line from before the chunk
@@ -462,8 +469,8 @@ is restored at the next run, before model work.
   `memory.list_cleanup_days` days that MEMORY.md does not list, when that
   heading exists, and removes lines there whose every named file is
   missing or unchanged for longer;
-- checks MEMORY.md, WORLD.md, NOW.md and CORE.md against `memory.limits`
-  and raises `memory-budget.json` for a file over them, at most once per
+- checks MEMORY.md, WORLD.md, NOW.md, CORE.md and USER.md against
+  `memory.limits` and raises `memory-budget.json` for a file over them, at most once per
   `memory.warn_every_days`; nothing is trimmed,
   and rollover never writes the character files or sends them to its
   model;
@@ -1084,13 +1091,14 @@ even without `current`; bootstrap still names only `current.city`.
 #### Memory limits
 
 The agent's `file_write` and `file_edit` check MEMORY.md, WORLD.md,
-NOW.md and CORE.md against [`memory.limits`](configuration.md#memory)
+NOW.md, CORE.md and USER.md against [`memory.limits`](configuration.md#memory)
 before saving. A write is refused only if it makes a file worse: more lines while over
 `max_lines`, or more lines over `max_line_chars`. A file already over
 can be trimmed or left no worse. A refusal saves nothing and says what
 to shorten; for CORE.md it asks which line the user wants to retire to
-`memory/core-archive.md`. Rollover's own edits are exempt, since
-unattended settlement must save its index changes, and so are
+`memory/core-archive.md`. Rollover's edits to USER.md are checked
+the same way. Its MEMORY.md index changes are exempt, since
+unattended settlement must save them, and so are
 file_copy, file_move and archive_extract; the nightly check reports
 what they leave.
 

@@ -189,7 +189,8 @@ Missing keys take their defaults.
       "MEMORY.md": { "max_lines": 50, "max_line_chars": 150 },
       "WORLD.md": { "max_lines": 50, "max_line_chars": 150 },
       "NOW.md": { "max_lines": 10, "max_line_chars": 160 },
-      "CORE.md": { "max_lines": 30, "max_line_chars": 150 }
+      "CORE.md": { "max_lines": 30, "max_line_chars": 150 },
+      "USER.md": { "max_lines": 150, "max_line_chars": 150 }
     },
     "daily_log_kb": 10,
     "list_cleanup_days": 30,
@@ -343,7 +344,7 @@ conversation makes no calls.
 |---|---|---|
 | `rollover_at` | `"04:00"` | When nightly rollover runs, `HH:MM` in `timezone` |
 | `retain_days` | `7` | Days to keep retired sessions, compacted messages and memory backups; `0` keeps them |
-| `limits` | below | Line limits for `MEMORY.md`, `WORLD.md`, `NOW.md` and `CORE.md`; no other file is accepted |
+| `limits` | below | Line limits for `MEMORY.md`, `WORLD.md`, `NOW.md`, `CORE.md` and `USER.md`; no other file is accepted |
 | `limits.<file>.max_lines` | below | Most non-blank lines, not counting `<!-- -->` comments |
 | `limits.<file>.max_line_chars` | below | Most characters in any of those lines |
 | `warn_every_days` | `1` | Fewest days between size warnings for each file; `0` turns them off |
@@ -357,12 +358,13 @@ conversation makes no calls.
 | `WORLD.md` | `50` | `150` |
 | `NOW.md` | `10` | `160` |
 | `CORE.md` | `30` | `150` |
+| `USER.md` | `150` | `150` |
 
 A file entry that sets one limit keeps the other's default. A file at
 its limit is allowed. Over it, the heartbeat warns; nothing is trimmed.
 The agent's `file_write` and `file_edit` refuse a change that takes one
-of these files over its limits, or further over; rollover's own edits
-are not limited. See
+of these files over its limits, or further over; the same goes for
+rollover's edits to `USER.md`. Its `MEMORY.md` index changes are not limited. See
 [Identity files and memory](operating.md#identity-files-and-memory).
 
 For embedding setup, see the [memory-search guide](../templates/workspace/skills/memory-search/HUMAN.md#embedding-setup).

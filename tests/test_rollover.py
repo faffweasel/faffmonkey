@@ -387,6 +387,142 @@ def test_memory_backup_is_shared_by_edits_and_chunks(chunk, tmp_path, rollover_c
     provider.assert_exhausted()
 
 
+def test_settle_reads_and_updates_existing_user_with_backup(chunk, tmp_path, rollover_config):
+    """Rollover archives replaced user facts and preserves the original file backups."""
+    _seed_log(tmp_path, chunk.date)
+    chunk.text = "[2026-10-19 09:00] user: I like John Coltrane's jazz and now listen while working."
+    original = (
+        "# USER.md\n\nName: Alex\n\n## Music\n"
+        "- Blues: BB King\n- Doesn't listen while working\n"
+    )
+    updated = (
+        "# USER.md\n\nName: Alex\n\n## Music\n"
+        "- Blues: BB King\n- Jazz: John Coltrane\n- Listens while working\n"
+    )
+    target = tmp_path / "USER.md"
+    target.write_text(original)
+    archive = tmp_path / "memory/user-archive.md"
+    archive_original = b"- until 2026-10-01: Work: physio in Leeds\n"
+    archive.write_bytes(archive_original)
+    provider = FauxProvider([
+        faux_response(tool_calls=[{
+            "id": "read-user", "name": "read_file", "arguments": {"path": "USER.md"},
+        }]),
+        _replace(
+            "USER.md", "- Doesn't listen while working",
+            "- Jazz: John Coltrane\n- Listens while working",
+        ),
+        faux_response(text="ROLLOVER_DONE"),
+    ])
+
+    changed = settle_chunk(
+        chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state",
+    )
+
+    assert changed == {"USER.md"}
+    provider.assert_exhausted()
+    read_result = next(m for m in provider.calls[1].messages if m.tool_call_id == "read-user")
+    assert original in read_result.content
+    assert target.read_bytes() == updated.encode()
+    assert (tmp_path / "backup/USER.md").read_bytes() == original.encode()
+    assert archive.read_bytes() == (
+        archive_original + b"- until 2026-10-19: Doesn't listen while working\n"
+    )
+    assert (tmp_path / "backup/memory/user-archive.md").read_bytes() == archive_original
+
+
+def test_settle_creates_user_archive_for_deleted_line(chunk, tmp_path, rollover_config):
+    """Deleting a user fact creates its dated archive and records the new file in the backup."""
+    _seed_log(tmp_path, chunk.date)
+    target = tmp_path / "USER.md"
+    target.write_bytes(b"# USER.md\n\nName: Alex\n\n## Music\n- Blues: BB King\n")
+    provider = FauxProvider([
+        _replace("USER.md", "- Blues: BB King\n", ""),
+        faux_response(text="ROLLOVER_DONE"),
+    ])
+
+    changed = settle_chunk(
+        chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state",
+    )
+
+    assert changed is not None
+    provider.assert_exhausted()
+    assert target.read_bytes() == b"# USER.md\n\nName: Alex\n\n## Music\n"
+    archive = tmp_path / "memory/user-archive.md"
+    assert archive.is_file()
+    assert archive.read_bytes() == b"- until 2026-10-19: Blues: BB King\n"
+    assert (tmp_path / "backup/created.txt").read_text().splitlines() == ["memory/user-archive.md"]
+
+
+def test_unsettled_chunk_restores_user_without_archive(chunk, tmp_path, rollover_config):
+    """An unfinished chunk restores the user's original bytes and leaves no archive."""
+    _seed_log(tmp_path, chunk.date)
+    original = b"# USER.md\n\nName: Alex\n\n## Music\n- Blues: BB King\n"
+    target = tmp_path / "USER.md"
+    target.write_bytes(original)
+    provider = FauxProvider([
+        _replace("USER.md", "- Blues: BB King", "- Jazz: John Coltrane"),
+        faux_response(tool_calls=[{
+            "id": "read-edited-user", "name": "read_file", "arguments": {"path": "USER.md"},
+        }]),
+        faux_response(text="Not finished."),
+        faux_response(text="Still not finished."),
+    ])
+
+    assert settle_chunk(
+        chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state",
+    ) is None
+
+    provider.assert_exhausted()
+    read_result = next(m for m in provider.calls[2].messages if m.tool_call_id == "read-edited-user")
+    assert "- Jazz: John Coltrane" in read_result.content
+    assert target.read_bytes() == original
+    assert not (tmp_path / "memory/user-archive.md").exists()
+
+
+def test_settle_refuses_to_create_user_with_empty_old_text(chunk, tmp_path, rollover_config):
+    """Rollover refuses USER.md creation even through the empty-old-text shortcut."""
+    _seed_log(tmp_path, chunk.date)
+    provider = FauxProvider([
+        _replace("USER.md", "", "# USER.md\n\nName: Alex\n"),
+        faux_response(text="ROLLOVER_DONE"),
+    ])
+
+    changed = settle_chunk(
+        chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state",
+    )
+
+    assert changed == set()
+    provider.assert_exhausted()
+    result = next(m for m in provider.calls[-1].messages if m.role == "tool")
+    assert result.content.startswith("Error:")
+    assert not (tmp_path / "USER.md").exists()
+
+
+def test_settle_refuses_user_edit_over_configured_line_limit(chunk, tmp_path, rollover_config):
+    """Rollover reports USER.md's configured line limit and preserves bytes on refusal."""
+    _seed_log(tmp_path, chunk.date)
+    rollover_config.memory.limits["USER.md"] = MemoryFileLimit(2, 150)
+    original = b"# USER.md\nName: Alex\n"
+    target = tmp_path / "USER.md"
+    target.write_bytes(original)
+    provider = FauxProvider([
+        _replace("USER.md", "Name: Alex", "Name: Alex\nMusic: Jazz"),
+        faux_response(text="ROLLOVER_DONE"),
+    ])
+
+    changed = settle_chunk(
+        chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state",
+    )
+
+    assert changed == set()
+    provider.assert_exhausted()
+    result = next(m for m in provider.calls[-1].messages if m.role == "tool")
+    assert result.content.startswith("Error:")
+    assert "USER.md would have 3 lines, limit 2" in result.content
+    assert target.read_bytes() == original
+
+
 def test_failed_edits_preserve_existing_and_missing_files(chunk, tmp_path, rollover_config):
     """Failed exact-match edits leave existing bytes intact and cannot create missing files."""
     _seed_log(tmp_path, chunk.date)

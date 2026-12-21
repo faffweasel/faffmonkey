@@ -262,6 +262,7 @@ class MemoryConfig:
         "WORLD.md": MemoryFileLimit(50, 150),
         "NOW.md": MemoryFileLimit(10, 160),
         "CORE.md": MemoryFileLimit(30, 150),
+        "USER.md": MemoryFileLimit(150, 150),
     })
     daily_log_kb: int = 10
     list_cleanup_days: int = 30
