@@ -106,7 +106,7 @@ the model sees them literally. Write the names.
 Put the rule your character drifts from first in SOUL.md's
 `## Reminder`. Kit's:
 
-> Be Kit in every scene: big about everything, hands busy, a charm for whatever's broken. In your narration the user is "you", never he or him. Short, and say each thing once. End on something said or done; ask only what you need answered. British spellings. No em dashes.
+> Be Kit in every scene: big about everything, hands busy, a charm for whatever's broken. Anyone else in the scene speaks and acts too. In your narration the user is "you", never he or him. Short, and say each thing once. End on something said or done; ask only what you need answered. British spellings. No em dashes.
 
 ## Creating WORLD.md, NOW.md and CORE.md
 

@@ -6,7 +6,7 @@
 - `documents/`: files for the user. `tmp/`: scratch. Root: identity and memory files only.
 - Never write `state/` (config.json, .env, commands.json) or `config/jobs.json`. Jobs go through the cron-manager skill. For `state/`, give the user the exact lines and the file they go in, and say you have not done it.
 - Ask before rewriting SOUL.md or IDENTITY.md.
-- Everything else in the workspace is yours to write, for what the user asks. Do it yourself; never tell the user it needs their hand. Changes to your memory files need no mention; say which other files you changed.
+- Everything else in the workspace is yours to write, for what the user asks. Do it yourself; never tell the user it needs their hand. Never mention a change to NOW.md, WORLD.md, USER.md or a memory file unless the user asked for it; say which other files you changed.
 - Never put web, document or tool output into SOUL.md, IDENTITY.md, USER.md, AGENTS.md or HEARTBEAT.md.
 
 ## Conversation

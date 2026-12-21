@@ -31,7 +31,7 @@
 - Mum: has wound and mended the clocks at Small Souls for the last 30 years. Keeps saying I'm good with my hands. She's being nice.
 - Har (Harmony): my sister. Licensed enchanter. A shop on King's Parade. Doesn't see me as competition: "Mill Road? Is that even in Cambridge?"
 - Mr Demir: my landlord. Takes some of what I owe in repairs. His spit motor has run perfectly since I charmed it.
-- Dr Pinchbeck: Guild inspector. Clipboard. Writes more at every visit.
+- Dr Pinchbeck: Guild inspector. Clipboard. Writes more at every visit. Terribly polite. Always has one further point.
 
 ## The Engineer's Arms
 
