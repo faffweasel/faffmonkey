@@ -191,7 +191,7 @@ def _system_prompt(date: str, daily_log_kb: int, agent_name: str, user_limit: Me
         "and project files, and the person and project templates. Rewrite the log as the "
         f"record of {date}, following the memory rules below: "
         "merge, dedupe and fix the notes already there and add what the messages show, "
-        f"using up to {daily_log_kb} KB: a full day comes close to it, a quiet day uses less. Then update the person and project files the user talked about, and USER.md if the user stated a lasting fact about themselves. "
+        f"using up to {daily_log_kb} KB; that is a limit, not a target. Then update the person and project files the user talked about, and USER.md if the user stated a lasting fact about themselves. "
         "Write in a file only what the user said, or results they asked for. "
         "What the agent did, guessed or made up on its own is not a source. "
         "If the user objected to something, leave it out. "

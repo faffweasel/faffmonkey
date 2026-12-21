@@ -25,6 +25,8 @@ Leave out:
   unless the user acted on one.
 - Greetings and small talk with nothing in them.
 - A job that ran with nothing in it.
+- What a job or skill produced, beyond one short line. Keep what the
+  user said, decided or objected to about it.
 - My own lines, habits, warnings and promises about myself. Keep what
   the user said and did, and what happened in the scene.
 

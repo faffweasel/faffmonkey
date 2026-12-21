@@ -25,6 +25,8 @@ Leave out:
   unless the user acted on one.
 - Greetings and small talk with nothing in them.
 - A job that ran with nothing in it.
+- What a job or skill produced, beyond one short line. Keep what the
+  user said, decided or objected to about it.
 
 ## Issues
 
