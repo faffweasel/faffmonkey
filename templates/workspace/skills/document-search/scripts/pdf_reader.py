@@ -27,7 +27,7 @@ from math import hypot, isfinite
 from pathlib import Path
 from time import monotonic
 
-from pdf_glyphs import ENCODINGS, GLYPHS
+from pdf_glyphs import GLYPHS
 
 _SPACE = b"\x00\t\n\f\r "
 _SKIP = re.compile(rb"(?:[\x00\t\n\f\r ]|%[^\r\n]*)*")
@@ -43,6 +43,13 @@ _LIGATURES = str.maketrans({
     0xFB00: "ff", 0xFB01: "fi", 0xFB02: "fl", 0xFB03: "ffi",
     0xFB04: "ffl", 0xFB05: "st", 0xFB06: "st",
 })
+_ALL_CODES = bytes(range(256))
+# The added entries are where ISO 32000-1 Annex D differs from the codec.
+_ENCODINGS = {
+    "WinAnsiEncoding": dict(enumerate(_ALL_CODES.decode("cp1252", "replace")))
+    | dict.fromkeys((0x7F, 0x81, 0x8D, 0x8F, 0x90, 0x9D), "•") | {0xA0: " ", 0xAD: "-"},
+    "MacRomanEncoding": dict(enumerate(_ALL_CODES.decode("mac_roman"))) | {0xCA: " ", 0xDB: "¤"},
+}
 
 
 class PdfLimitError(ValueError):
@@ -362,7 +369,7 @@ class _Font:
     def decode(self, raw: bytes) -> str:
         value = self.unicode.decode(raw)
         if value is None:
-            value = GLYPHS.get(self.encoding.get(int.from_bytes(raw, "big"), ""))
+            value = self.encoding.get(int.from_bytes(raw, "big"))
         if value is None:
             value = raw.decode("latin-1")
         return value.translate(_LIGATURES)
@@ -549,7 +556,7 @@ class _Reader:
             entries = self.dictionary(encoding)
             base = self.resolve(entries.get("BaseEncoding")) if entries else encoding
             if isinstance(base, _Name):
-                font.encoding = dict(ENCODINGS.get(base.value, {}))
+                font.encoding = dict(_ENCODINGS.get(base.value, {}))
             overrides: dict[int, str] = {}
             try:
                 differences = self.resolve(entries.get("Differences"))
@@ -560,7 +567,8 @@ class _Reader:
                         if type(item) is int and 0 <= item <= 255:
                             code = item
                         elif isinstance(item, _Name) and 0 <= code <= 255:
-                            overrides[code] = item.value
+                            # An unknown name reads as Latin-1, not as the base encoding.
+                            overrides[code] = GLYPHS.get(item.value, chr(code))
                             code += 1
                         else:
                             raise ValueError("invalid PDF encoding Differences")

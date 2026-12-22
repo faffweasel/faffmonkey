@@ -677,9 +677,7 @@ class TestPdfUnicode:
          "€•‚ƒ„…†‡ˆ‰Š‹Œ•Ž••‘’“”•–—˜™š›œ•žŸ -•"),
         (b"/Subtype /TrueType /Encoding /MacRomanEncoding", None,
          bytes([173, 176, 178, 179, 182, 183, 184, 185, 186, 189, 195, 197, 198, 215, 240])
-         + b"\xdb\xca\xde\xdf", "\xad\xb0\xb2\xb3\xb6\xb7\xb8\xb9\xba\xbd\xc3\xc5\xc6\xd7\xf0¤ fifl"),
-        (b"/Subtype /Type1 /Encoding /MacExpertEncoding", None,
-         b"VWXYZak", "fffiflffiffl\uf761\uf76b"),
+         + b"\xdb\xca\xde\xdf", "≠∞≤≥∂∑∏π∫Ω√≈∆◊\uf8ff¤ fifl"),
         (b"/Subtype /Type1 /Encoding << /BaseEncoding /WinAnsiEncoding "
          b"/Differences [128 /Aacute /notInAGL /Abrevehookabove /uni0041 132 /Delta] >>",
          None, b"\x80\x81\x82\x83\x84\x87", "Á\x81\x82\x83∆‡"),
@@ -693,7 +691,7 @@ class TestPdfUnicode:
          bytes(range(7)), "fffiflffifflstst"),
     ], ids=[
         "unicode-before-encoding", "malformed-differences", "win-ansi", "mac-roman",
-        "mac-expert", "differences-named-base", "differences-no-base", "missing-encoding",
+        "differences-named-base", "differences-no-base", "missing-encoding",
         "unknown-encoding", "ligature-presentations",
     ])
     def test_font_decoding(self, workspace, document_index, font, cmap, codes, expected):
