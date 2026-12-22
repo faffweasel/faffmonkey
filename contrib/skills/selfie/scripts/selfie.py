@@ -111,7 +111,8 @@ def sanitize_prompt(prompt: str) -> str:
 def extract_clothing_from_prompt(prompt: str) -> str | None:
     patterns = [
         r"wearing\s+([^,.]+)",
-        r"in\s+(?:a|the)\s+([^,.]+(?:dress|shirt|jacket|sweater|top|jeans|pants|shorts|skirt|outfit)[^,.]*)",
+        r"in\s+(?:a|the)\s+([^,.]+"
+        r"(?:dress|shirt|jacket|sweater|\btops?\b(?!\s+of\b)|jeans|pants|shorts|skirt|outfit)[^,.]*)",
         r"\b([^,.]*(?:dungarees|overalls|kimono|yukata|hoodie|cardigan|blazer)[^,.]*)",
     ]
     for pattern in patterns:

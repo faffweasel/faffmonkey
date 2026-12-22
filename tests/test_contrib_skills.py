@@ -360,6 +360,25 @@ class TestSelfie:
             )
             assert "since breakfast" not in edit
 
+    @pytest.mark.parametrize("prompt,clothing", [
+        ("in a cafe with my laptop", "a moss-green cardigan"),
+        ("in a park on top of a hill", "a moss-green cardigan"),
+        ("in a red top", "red top"),
+        ("in the matching tops", "matching tops"),
+        ("in a sundress", "sundress"),
+    ], ids=["laptop", "top-of", "top", "tops", "sundress"])
+    def test_scene_clothing_overrides_only_for_garments(self, tmp_path, selfie_env, prompt, clothing):
+        """Scenes keep the current outfit unless they describe clothing."""
+        (Path(selfie_env["WORKSPACE"]) / "NOW.md").write_text("Wearing: a moss-green cardigan\n")
+        result = _run("selfie", "selfie.py", ["--prompt", prompt], selfie_env)
+        assert result.returncode == 0, result.stderr
+        edit = json.loads((tmp_path / "edit-args.json").read_text())["prompt"]
+        assert edit == (
+            "same face with round glasses. same broad build and proportions. "
+            f"{clothing}. {prompt}, relaxed, natural smile. "
+            "close-up, head and shoulders. Only one person"
+        )
+
     @pytest.mark.parametrize("content,scene", [
         ("Wearing: a red scarf (since dawn)\n", "a red scarf. at a desk, relaxed, natural smile"),
         ("", "casual everyday clothes. at a desk, relaxed, natural smile"),
