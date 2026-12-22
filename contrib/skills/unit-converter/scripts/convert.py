@@ -200,6 +200,8 @@ def format_result(result: float) -> str:
         return f"{result:,.1f}"
     if abs(result) >= 1:
         return f"{result:.2f}"
+    if 0 < abs(result) < 0.0001:
+        return f"{result:.4g}"
     return f"{result:.4f}"
 
 

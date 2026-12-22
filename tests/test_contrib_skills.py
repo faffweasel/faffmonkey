@@ -4350,8 +4350,9 @@ class TestUnitConverter:
         (["72", "f", "c"], "72 f = 22.22 c\n"),
         (["1000", "gb", "tb"], "1000 gb (decimal) = 1.00 tb (decimal)\n"),
         (["1", "g", "oz"], "1 g = 0.0353 oz\n"),
+        (["40", "mg", "kg"], "40 mg = 4e-05 kg\n"),
         (["-40", "c", "f"], "-40 c = -40.00 f\n"),
-    ], ids=["thousands", "exactly-100", "between-1-and-100", "exactly-1", "below-1", "negative"])
+    ], ids=["thousands", "exactly-100", "between-1-and-100", "exactly-1", "below-1", "small-nonzero", "negative"])
     def test_standard_result_formatting(self, args, expected):
         """Standard output chooses precision and separators by result magnitude."""
         result = _run("unit-converter", "convert.py", args, {})
