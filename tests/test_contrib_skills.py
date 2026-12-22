@@ -2682,6 +2682,27 @@ class TestReminders:
         )
         assert reminders_path.read_bytes() == original
 
+    @pytest.mark.parametrize("contents", [
+        '{"reminders": [{"id": "rem_001", "text": "keep me",'
+        ' "fire_at": "2020-01-01T09:00:00+00:00"},]}',
+        '[{"id": "rem_001", "text": "keep me", "fire_at": "2020-01-01T09:00:00+00:00"}]',
+        '{"reminders": [{"id": "rem_001", "text": "keep me",'
+        ' "fire_at": "2020-01-01T09:00:00+00:00"}, "buy milk"]}',
+    ], ids=["invalid-json", "bare-list", "non-object-entry"])
+    def test_invalid_file_preserves_reminders(self, tmp_path, contents):
+        """Check refuses malformed reminders without output or changes to the file."""
+        reminders_path = tmp_path / "skills-data" / "reminders" / "reminders.json"
+        reminders_path.parent.mkdir(parents=True)
+        original = contents.encode("utf-8")
+        reminders_path.write_bytes(original)
+
+        result = _run("reminders", "remind.py", ["check"], {"WORKSPACE": str(tmp_path)})
+
+        assert result.returncode == 1
+        assert result.stdout == ""
+        assert str(reminders_path) in result.stderr
+        assert reminders_path.read_bytes() == original
+
     def test_timezone_from_location_json(self, monkeypatch, tmp_path):
         (tmp_path / "config").mkdir(exist_ok=True)
         (tmp_path / "config" / "location.json").write_text(json.dumps(

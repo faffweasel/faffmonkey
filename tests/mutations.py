@@ -426,9 +426,9 @@ MUTATIONS: list[Mutation] = [
     Mutation(
         name="reminders-read-error-overwrites-file",
         path="contrib/skills/reminders/scripts/remind.py",
-        old='    except OSError as e:\n        print(f"Cannot read {REMINDERS_FILE}: {e}", file=sys.stderr)\n        sys.exit(1)\n',
-        new='    except OSError as e:\n        return {"reminders": []}\n',
-        why="An unreadable reminders.json is saved over with an empty list, losing every reminder.",
+        old='    except (OSError, json.JSONDecodeError) as e:\n        print(f"Cannot read {REMINDERS_FILE}: {e}", file=sys.stderr)\n        sys.exit(1)\n',
+        new='    except (OSError, json.JSONDecodeError) as e:\n        return {"reminders": []}\n',
+        why="Unreadable or invalid JSON in reminders.json is saved over with an empty list, losing every reminder.",
         tests="tests/test_contrib_skills.py",
     ),
     Mutation(
@@ -436,7 +436,7 @@ MUTATIONS: list[Mutation] = [
         path="contrib/skills/reminders/scripts/remind.py",
         old='    tmp.write_text(json.dumps(data, indent=2) + "\\n", encoding="utf-8")\n    os.replace(tmp, REMINDERS_FILE)\n',
         new='    REMINDERS_FILE.write_text(json.dumps(data, indent=2) + "\\n", encoding="utf-8")\n',
-        why="A full disk mid-save leaves reminders.json cut short, and the next check empties it.",
+        why="A full disk mid-save truncates reminders.json, losing saved reminders.",
         tests="tests/test_contrib_skills.py",
     ),
     Mutation(

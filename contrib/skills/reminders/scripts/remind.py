@@ -281,26 +281,22 @@ def load_reminders() -> dict:
 
     Callers index ["reminders"] and expect dicts. The file is hand-editable,
     so validate the shape here and name the file, rather than let a
-    TypeError surface downstream. A file that exists but cannot be read
-    stops the script, so no caller saves over the reminders in it.
+    TypeError surface downstream. An unreadable or malformed file stops
+    the script, so no caller saves over the reminders in it.
     """
     if not REMINDERS_FILE.is_file():
         return {"reminders": []}
     try:
         data = json.loads(REMINDERS_FILE.read_text(encoding="utf-8"))
-    except OSError as e:
+    except (OSError, json.JSONDecodeError) as e:
         print(f"Cannot read {REMINDERS_FILE}: {e}", file=sys.stderr)
         sys.exit(1)
-    except json.JSONDecodeError as e:
-        print(f"Cannot read {REMINDERS_FILE}: {e}", file=sys.stderr)
-        return {"reminders": []}
     if not isinstance(data, dict) or not isinstance(data.get("reminders"), list):
-        print(f"Ignoring malformed {REMINDERS_FILE}", file=sys.stderr)
-        return {"reminders": []}
-    entries = [r for r in data["reminders"] if isinstance(r, dict)]
-    if len(entries) != len(data["reminders"]):
-        print(f"Ignoring non-object entries in {REMINDERS_FILE}", file=sys.stderr)
-    data["reminders"] = entries
+        print(f"Cannot read {REMINDERS_FILE}: expected an object with a reminders list", file=sys.stderr)
+        sys.exit(1)
+    if any(not isinstance(r, dict) for r in data["reminders"]):
+        print(f"Cannot read {REMINDERS_FILE}: reminders must contain only objects", file=sys.stderr)
+        sys.exit(1)
     return data
 
 
