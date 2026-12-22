@@ -147,10 +147,12 @@ def parse_ics(text: str, default_tz: ZoneInfo) -> list[dict]:
     """Parse VEVENT blocks. Returns raw event dicts (pre-expansion)."""
     events: list[dict] = []
     current: dict | None = None
+    in_alarm = False
     for line in unfold_lines(text):
         stripped = line.strip()
         if stripped == "BEGIN:VEVENT":
             current = {}
+            in_alarm = False
             continue
         if stripped == "END:VEVENT":
             if current is not None and "DTSTART" in current:
@@ -158,6 +160,14 @@ def parse_ics(text: str, default_tz: ZoneInfo) -> list[dict]:
             current = None
             continue
         if current is None:
+            continue
+        if stripped == "BEGIN:VALARM":
+            in_alarm = True
+            continue
+        if stripped == "END:VALARM":
+            in_alarm = False
+            continue
+        if in_alarm:
             continue
         prop = _parse_property(line)
         if prop is None:

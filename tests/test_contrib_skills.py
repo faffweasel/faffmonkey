@@ -2755,6 +2755,33 @@ class TestCalendar:
         ):
             return cal.events_in_window(*self._window(day))
 
+    def test_email_alarm_properties_do_not_replace_event(self, monkeypatch, tmp_path):
+        """Alarm properties stay separate and event parsing resumes after the alarm."""
+        cal = self._import(monkeypatch, tmp_path)
+        text = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+DTSTART:20260805T090000Z
+DTEND:20260805T100000Z
+SUMMARY:Dentist
+BEGIN:VALARM
+ACTION:EMAIL
+TRIGGER:-PT15M
+SUMMARY:Alarm notification
+DESCRIPTION:This is an event reminder
+ATTENDEE:mailto:owner@example.test
+END:VALARM
+LOCATION:Leeds
+END:VEVENT
+END:VCALENDAR
+"""
+        events = self._events_for_ics(cal, text, "2026-08-05")
+        assert len(events) == 1
+        event = events[0]
+        assert (event["summary"], event["location"], event["description"]) == (
+            "Dentist", "Leeds", "",
+        )
+
     @pytest.mark.parametrize(("start", "exception", "tz", "hour", "all_day"), [
         pytest.param(";TZID=Europe/London:20260803T100000",
                      ";TZID=Europe/London:20260804T100000", "UTC", 9, False, id="tzid"),
