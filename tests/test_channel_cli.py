@@ -98,7 +98,7 @@ class ChatClient:
         env.update(FAFF_HOME=str(home), HOME=str(home), PYTHONDONTWRITEBYTECODE="1")
         try:
             self.process = subprocess.Popen(
-                [sys.executable, "-m", "faffmonkey.cli", "chat", "--state-dir", str(home / "state")],
+                [sys.executable, "-m", "faffmonkey.cli", "chat"],
                 stdin=self.slave, stdout=self.slave, stderr=self.slave,
                 cwd=Path(__file__).parents[1] / "src", env=env,
                 start_new_session=True,

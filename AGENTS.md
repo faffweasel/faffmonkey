@@ -193,7 +193,7 @@ Do not report tests pass without showing the output.
 
 ## Testing Safety
 
-Never point any faff command at the repo directory (`--path .`, `--base-dir .`, or `FAFF_HOME` set to the repo). Data defaults to `$FAFF_HOME` (`~/.faffmonkey`); for manual testing use a throwaway data root, e.g. `FAFF_HOME=/tmp/test-faff .venv/bin/python bin/faff init`.
+Never set `FAFF_HOME` to the repo directory. It defaults to `~/.faffmonkey`; for manual testing use a throwaway data root, e.g. `FAFF_HOME=/tmp/test-faff .venv/bin/python bin/faff init`.
 
 ## Context
 

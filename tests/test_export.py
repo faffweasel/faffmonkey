@@ -282,7 +282,7 @@ class TestExportOutput:
         assert captured.err == f"Exported 1 messages to {out_file}\n"
 
 
-def test_list_sessions_with_config_timezone_and_retention(tmp_path, capsys):
+def test_list_sessions_with_config_timezone_and_retention(tmp_path, monkeypatch, capsys):
     """All sessions and messages appear in creation order, including compacted rows."""
     state_dir = tmp_path / "state"
     state_dir.mkdir()
@@ -316,7 +316,8 @@ def test_list_sessions_with_config_timezone_and_retention(tmp_path, capsys):
     ])
     conn.close()
 
-    args = build_parser().parse_args(["export", "--list", "--state-dir", str(state_dir)])
+    monkeypatch.setenv("FAFF_HOME", str(tmp_path))
+    args = build_parser().parse_args(["export", "--list"])
     with pytest.raises(SystemExit) as exc:
         cmd_export(args)
     assert exc.value.code == 0
@@ -400,17 +401,20 @@ def test_export_includes_compacted_messages(tmp_path, capsys, fmt, compacted_fla
     assert [type(msg["compacted"]) for msg in data if "compacted" in msg] == [bool] * len(compacted_flags)
 
 
-def test_plain_export_needs_no_config(tmp_path, capsys):
+def test_plain_export_needs_no_config(tmp_path, monkeypatch, capsys):
     """The CLI can export the active session without a config file."""
-    conn = _init_db(tmp_path / "sessions.db")
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    conn = _init_db(state_dir / "sessions.db")
     _seed_session(conn)
     _seed_messages(conn, "sess-1", [{"role": "user", "content": "hello"}])
     conn.close()
 
-    args = build_parser().parse_args(["export", "--state-dir", str(tmp_path)])
+    monkeypatch.setenv("FAFF_HOME", str(tmp_path))
+    args = build_parser().parse_args(["export"])
     with pytest.raises(SystemExit) as exc:
         cmd_export(args)
 
     assert exc.value.code == 0
     assert json.loads(capsys.readouterr().out) == [{"role": "user", "content": "hello"}]
-    assert not (tmp_path / "config.json").exists()
+    assert not (state_dir / "config.json").exists()

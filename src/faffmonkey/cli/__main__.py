@@ -35,18 +35,6 @@ if TYPE_CHECKING:
     from faffmonkey.wiring import Runtime
 
 
-def _state_dir_arg(value: str | None) -> Path:
-    return Path(value).resolve() if value else data_root() / "state"
-
-
-def _workspace_dir_arg(value: str | None) -> Path:
-    return Path(value).resolve() if value else data_root() / "workspace"
-
-
-def _base_dir_arg(value: str | None) -> Path:
-    return Path(value).resolve() if value else data_root()
-
-
 def _check_provider_configured(state_dir: Path) -> bool:
     config_path = state_dir / "config.json"
     try:
@@ -76,12 +64,11 @@ def _require_config(state_dir: Path) -> bool:
 
 
 def cmd_init(args: argparse.Namespace) -> None:
-    base_path = _base_dir_arg(args.path)
-    run_init(base_path)
+    run_init(data_root())
 
 
 def cmd_setup(args: argparse.Namespace) -> None:
-    state_dir = _state_dir_arg(args.state_dir)
+    state_dir = data_root() / "state"
     if not (state_dir / "config.json").exists():
         print('No config found. Run "faff init" first.')
         sys.exit(1)
@@ -166,7 +153,7 @@ def _build_agent_loop(
 def cmd_chat(args: argparse.Namespace) -> None:
     from faffmonkey.seams.channel_cli import run_chat
 
-    sys.exit(run_chat(_state_dir_arg(args.state_dir)))
+    sys.exit(run_chat(data_root() / "state"))
 
 
 @dataclass
@@ -267,8 +254,9 @@ class _RunChannel:
 
 
 def cmd_run(args: argparse.Namespace) -> None:
-    state_dir = _state_dir_arg(args.state_dir)
-    workspace_dir = _workspace_dir_arg(args.workspace_dir)
+    base_dir = data_root()
+    state_dir = base_dir / "state"
+    workspace_dir = base_dir / "workspace"
     if not (state_dir / "config.json").exists():
         print(
             "No config found. Run: "
@@ -280,7 +268,6 @@ def cmd_run(args: argparse.Namespace) -> None:
 
     from faffmonkey.wiring import _build_channels, wire
 
-    base_dir = state_dir.parent
     runtime = wire(state_dir, workspace=base_dir)
     logging.basicConfig(
         level=runtime.config.log_level,
@@ -384,7 +371,7 @@ def cmd_run(args: argparse.Namespace) -> None:
 
 
 def cmd_status(args: argparse.Namespace) -> None:
-    state_dir = _state_dir_arg(args.state_dir)
+    state_dir = data_root() / "state"
     # A fresh init writes a config with an empty models block, so check
     # the provider too, not only that the file exists.
     if not _require_config(state_dir):
@@ -394,14 +381,13 @@ def cmd_status(args: argparse.Namespace) -> None:
 
 
 def cmd_doctor(args: argparse.Namespace) -> None:
-    base = _base_dir_arg(args.base_dir)
     from faffmonkey.cli.doctor import run_doctor
-    sys.exit(run_doctor(base))
+    sys.exit(run_doctor(data_root()))
 
 
 def cmd_cron(args: argparse.Namespace) -> None:
-    state_dir = _state_dir_arg(args.state_dir)
-    workspace_dir = _workspace_dir_arg(args.workspace_dir)
+    state_dir = data_root() / "state"
+    workspace_dir = data_root() / "workspace"
 
     if not _require_config(state_dir):
         sys.exit(1)
@@ -428,7 +414,7 @@ def cmd_cron(args: argparse.Namespace) -> None:
 
 
 def cmd_export(args: argparse.Namespace) -> None:
-    state_dir = _state_dir_arg(args.state_dir)
+    state_dir = data_root() / "state"
     if args.list:
         from faffmonkey.cli.export import run_export_list
         from faffmonkey.config import load_config
@@ -440,7 +426,7 @@ def cmd_export(args: argparse.Namespace) -> None:
 
 
 def cmd_skill(args: argparse.Namespace) -> None:
-    workspace_dir = _workspace_dir_arg(args.workspace_dir)
+    workspace_dir = data_root() / "workspace"
 
     if args.skill_command == "install":
         from faffmonkey.cli.skill import run_skill_install
@@ -454,27 +440,23 @@ def cmd_skill(args: argparse.Namespace) -> None:
 
 
 def cmd_backup(args: argparse.Namespace) -> None:
-    base = _base_dir_arg(args.base_dir)
     from faffmonkey.cli.backup import run_backup
-    sys.exit(run_backup(base))
+    sys.exit(run_backup(data_root()))
 
 
 def cmd_restore(args: argparse.Namespace) -> None:
-    base = _base_dir_arg(args.base_dir)
     from faffmonkey.cli.backup import run_restore
-    sys.exit(run_restore(base, args.snapshot, force=args.force))
+    sys.exit(run_restore(data_root(), args.snapshot, force=args.force))
 
 
 def cmd_update(args: argparse.Namespace) -> None:
-    base = _base_dir_arg(args.base_dir)
     from faffmonkey.cli.update import run_update
-    sys.exit(run_update(base))
+    sys.exit(run_update(data_root()))
 
 
 def cmd_update_extension(args: argparse.Namespace) -> None:
-    base = _base_dir_arg(args.base_dir)
     from faffmonkey.cli.update import run_update_extension
-    sys.exit(run_update_extension(base, args.name))
+    sys.exit(run_update_extension(data_root(), args.name))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -488,55 +470,26 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command")
 
-    init_parser = sub.add_parser("init", help="initialise project structure")
-    init_parser.add_argument(
-        "--path", default=None, help="data root (default: $FAFF_HOME, i.e. ~/.faffmonkey)"
-    )
+    sub.add_parser("init", help="initialise project structure")
 
     setup_parser = sub.add_parser("setup", help="configure components")
     setup_parser.add_argument(
         "setup_command",
         help="component to set up (provider, search, telegram, discord, voice)",
     )
-    setup_parser.add_argument(
-        "--state-dir", default=None, help="state directory (default: $FAFF_HOME/state)"
-    )
 
-    chat_parser = sub.add_parser("chat", help="interactive chat session")
-    chat_parser.add_argument(
-        "--state-dir", default=None, help="state directory (default: $FAFF_HOME/state)"
-    )
+    sub.add_parser("chat", help="interactive chat session")
     run_parser = sub.add_parser("run", help="start all channels, cron, and heartbeat")
-    run_parser.add_argument(
-        "--state-dir", default=None, help="state directory (default: $FAFF_HOME/state)"
-    )
-    run_parser.add_argument(
-        "--workspace-dir", default=None,
-        help="workspace directory (default: $FAFF_HOME/workspace)",
-    )
     run_parser.add_argument(
         "--allow-overflow", action="store_true", default=False,
         help="skip bootstrap context budget check",
     )
 
-    status_parser = sub.add_parser("status", help="runtime status and recent activity")
-    status_parser.add_argument(
-        "--state-dir", default=None, help="state directory (default: $FAFF_HOME/state)"
-    )
+    sub.add_parser("status", help="runtime status and recent activity")
 
-    doctor_parser = sub.add_parser("doctor", help="diagnose misconfigurations")
-    doctor_parser.add_argument(
-        "--base-dir", default=None, help="data root (default: $FAFF_HOME, i.e. ~/.faffmonkey)"
-    )
+    sub.add_parser("doctor", help="diagnose misconfigurations")
 
     cron_parser = sub.add_parser("cron", help="cron job management")
-    cron_parser.add_argument(
-        "--state-dir", default=None, help="state directory (default: $FAFF_HOME/state)"
-    )
-    cron_parser.add_argument(
-        "--workspace-dir", default=None,
-        help="workspace directory (default: $FAFF_HOME/workspace)",
-    )
     cron_sub = cron_parser.add_subparsers(dest="cron_command")
     cron_sub.add_parser("list", help="list all cron jobs")
     run_cron = cron_sub.add_parser("run", help="manually trigger a cron job")
@@ -557,15 +510,8 @@ def build_parser() -> argparse.ArgumentParser:
     export_parser.add_argument(
         "--output", default=None, help="output file path (default: stdout)"
     )
-    export_parser.add_argument(
-        "--state-dir", default=None, help="state directory (default: $FAFF_HOME/state)"
-    )
 
     skill_parser = sub.add_parser("skill", help="install and list contrib skills")
-    skill_parser.add_argument(
-        "--workspace-dir", default=None,
-        help="workspace directory (default: $FAFF_HOME/workspace)",
-    )
     skill_sub = skill_parser.add_subparsers(dest="skill_command")
     skill_install = skill_sub.add_parser("install", help="install a contrib skill")
     skill_install.add_argument("name", help="skill name from contrib/skills/")
@@ -575,35 +521,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     skill_sub.add_parser("list", help="list installed and available skills")
 
-    backup_parser = sub.add_parser("backup", help="backup state to tarball")
-    backup_parser.add_argument(
-        "--base-dir", default=None, help="data root (default: $FAFF_HOME, i.e. ~/.faffmonkey)"
-    )
+    sub.add_parser("backup", help="backup state to tarball")
 
     restore_parser = sub.add_parser("restore", help="restore state from a backup tarball")
     restore_parser.add_argument(
         "snapshot", help="snapshot filename in backups/ under the data root, or an absolute path"
     )
     restore_parser.add_argument(
-        "--base-dir", default=None, help="data root (default: $FAFF_HOME, i.e. ~/.faffmonkey)"
-    )
-    restore_parser.add_argument(
         "--force", action="store_true",
         help="skip snapshotting the current state before overwriting it",
     )
 
-    update_parser = sub.add_parser("update", help="run pre-upgrade migrations")
-    update_parser.add_argument(
-        "--base-dir", default=None, help="data root (default: $FAFF_HOME, i.e. ~/.faffmonkey)"
-    )
+    sub.add_parser("update", help="run pre-upgrade migrations")
 
     update_ext_parser = sub.add_parser(
         "update-extension", help="update a contrib extension"
     )
     update_ext_parser.add_argument("name", help="extension name to update")
-    update_ext_parser.add_argument(
-        "--base-dir", default=None, help="data root (default: $FAFF_HOME, i.e. ~/.faffmonkey)"
-    )
 
     return parser
 

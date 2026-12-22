@@ -109,7 +109,7 @@ class TestCronList:
 
 
 class TestCronHistory:
-    def test_shows_last_20(self, tmp_path, capsys):
+    def test_shows_last_20(self, tmp_path, monkeypatch, capsys):
         state_dir = tmp_path / "state"
         log_dir = state_dir / "logs" / "cron"
         log_dir.mkdir(parents=True)
@@ -125,10 +125,8 @@ class TestCronHistory:
             }))
         log_path.write_text("\n".join(lines) + "\n")
 
-        args = build_parser().parse_args([
-            "cron", "--state-dir", str(state_dir),
-            "--workspace-dir", str(tmp_path / "workspace"), "history", "test-job",
-        ])
+        monkeypatch.setenv("FAFF_HOME", str(tmp_path))
+        args = build_parser().parse_args(["cron", "history", "test-job"])
         cmd_cron(args)
         out = capsys.readouterr().out
         assert out.splitlines() == [

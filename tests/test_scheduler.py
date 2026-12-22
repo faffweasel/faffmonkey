@@ -3074,7 +3074,7 @@ class TestNightlyRollover:
         finally:
             store.close()
 
-    def test_run_saves_rollover_cursor_before_starting_threads(self, tmp_path):
+    def test_run_saves_rollover_cursor_before_starting_threads(self, tmp_path, monkeypatch):
         """Run persists the starting cursor before background work can retire a conversation."""
         from argparse import Namespace
 
@@ -3086,6 +3086,7 @@ class TestNightlyRollover:
                 "provider": "ollama-local", "model": "test", "base_url": "http://localhost:11434/v1",
             }},
         }))
+        monkeypatch.setenv("FAFF_HOME", str(scheduler.state_dir.parent))
         cursors = []
 
         def start_thread():
@@ -3098,9 +3099,7 @@ class TestNightlyRollover:
                 "threading.Thread",
             ) as thread, patch("signal.signal"), patch("threading.Event.wait", return_value=True):
                 thread.return_value.start.side_effect = start_thread
-                cmd_run(Namespace(
-                    state_dir=str(scheduler.state_dir), workspace_dir=str(scheduler.workspace), allow_overflow=False,
-                ))
+                cmd_run(Namespace(allow_overflow=False))
             assert cursors == ["2026-10-19T19:59:59.999999+00:00"] * 2
         finally:
             store.close()

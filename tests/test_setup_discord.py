@@ -186,7 +186,7 @@ class TestSetupDiscordExtensionExists:
 
 
 class TestSetupDiscordDispatcher:
-    def test_cmd_setup_dispatches_discord(self, tmp_path: Path) -> None:
+    def test_cmd_setup_dispatches_discord(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         from faffmonkey.cli.__main__ import build_parser, cmd_setup
 
         state_dir = tmp_path / "state"
@@ -194,7 +194,8 @@ class TestSetupDiscordDispatcher:
         (state_dir / "config.json").write_text("{}")
 
         parser = build_parser()
-        args = parser.parse_args(["setup", "discord", "--state-dir", str(state_dir)])
+        args = parser.parse_args(["setup", "discord"])
+        monkeypatch.setenv("FAFF_HOME", str(tmp_path))
         with patch("faffmonkey.cli.setup_discord.run_setup_discord") as mock_run:
             cmd_setup(args)
             mock_run.assert_called_once_with(state_dir)

@@ -46,7 +46,7 @@ class TestFirstRunDetection:
 class TestStatusOnAFreshInit:
     """faff status must not crash before the user has done anything."""
 
-    def test_status_refuses_cleanly_with_no_provider(self, tmp_path, capsys):
+    def test_status_refuses_cleanly_with_no_provider(self, tmp_path, monkeypatch, capsys):
         import argparse
         import pytest as _pytest
         from faffmonkey.cli.__main__ import cmd_status
@@ -57,11 +57,9 @@ class TestStatusOnAFreshInit:
             "timezone": "UTC", "models": {},
         }))
 
-        args = argparse.Namespace(
-            state_dir=str(state_dir), workspace_dir=str(tmp_path / "workspace"),
-        )
+        monkeypatch.setenv("FAFF_HOME", str(tmp_path))
         with _pytest.raises(SystemExit) as exc:
-            cmd_status(args)
+            cmd_status(argparse.Namespace())
 
         assert exc.value.code == 1
         assert "faff setup provider" in capsys.readouterr().out

@@ -87,7 +87,7 @@ class TestSetupTelegramRun:
 
 
 class TestSetupTelegramDispatcher:
-    def test_cmd_setup_dispatches_telegram(self, tmp_path: Path) -> None:
+    def test_cmd_setup_dispatches_telegram(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         from faffmonkey.cli.__main__ import build_parser, cmd_setup
 
         state_dir = tmp_path / "state"
@@ -95,7 +95,8 @@ class TestSetupTelegramDispatcher:
         (state_dir / "config.json").write_text("{}")
 
         parser = build_parser()
-        args = parser.parse_args(["setup", "telegram", "--state-dir", str(state_dir)])
+        args = parser.parse_args(["setup", "telegram"])
+        monkeypatch.setenv("FAFF_HOME", str(tmp_path))
         with patch("faffmonkey.cli.setup_telegram.run_setup_telegram") as mock_run:
             cmd_setup(args)
             mock_run.assert_called_once_with(state_dir)

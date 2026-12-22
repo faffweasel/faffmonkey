@@ -11,13 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
-from faffmonkey.cli.__main__ import (
-    _base_dir_arg,
-    _state_dir_arg,
-    _workspace_dir_arg,
-    build_parser,
-    cmd_run,
-)
+from faffmonkey.cli.__main__ import build_parser, cmd_run
 from faffmonkey.config import apply_compose_env, data_root, load_config
 from faffmonkey.runtime.scheduler import main_session_lock
 from faffmonkey.runtime.session import MAIN_SESSION_KEY
@@ -115,20 +109,6 @@ class TestComposeEnv:
         assert data_root() == (tmp_path / ".faffmonkey").resolve()
 
 
-class TestArgResolution:
-    def test_explicit_values_win(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("FAFF_HOME", str(tmp_path / "ignored"))
-        assert _state_dir_arg(str(tmp_path / "s")) == (tmp_path / "s").resolve()
-        assert _workspace_dir_arg(str(tmp_path / "w")) == (tmp_path / "w").resolve()
-        assert _base_dir_arg(str(tmp_path / "b")) == (tmp_path / "b").resolve()
-
-    def test_none_resolves_under_data_root(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("FAFF_HOME", str(tmp_path))
-        assert _state_dir_arg(None) == tmp_path.resolve() / "state"
-        assert _workspace_dir_arg(None) == tmp_path.resolve() / "workspace"
-        assert _base_dir_arg(None) == tmp_path.resolve()
-
-
 @pytest.mark.parametrize(("argv", "debug"), [
     (["--debug", "chat"], True),
     (["chat"], False),
@@ -140,7 +120,7 @@ def test_parser_preserves_debug(argv: list[str], debug: bool) -> None:
     assert args.debug is debug
 
 
-def test_channels_enforce_configured_memory_limits(tmp_path):
+def test_channels_enforce_configured_memory_limits(tmp_path, monkeypatch):
     """Every hosted channel enforces the operator's memory limits."""
     state = tmp_path / "state"
     workspace = tmp_path / "workspace"
@@ -153,7 +133,8 @@ def test_channels_enforce_configured_memory_limits(tmp_path):
         "memory": {"limits": {"MEMORY.md": {"max_lines": 1, "max_line_chars": 4}}},
     }))
     (workspace / "MEMORY.md").write_bytes(b"old\r\n")
-    args = argparse.Namespace(state_dir=str(state), workspace_dir=str(workspace), allow_overflow=False, debug=False)
+    monkeypatch.setenv("FAFF_HOME", str(tmp_path))
+    args = argparse.Namespace(allow_overflow=False)
     channels = [("telegram", FakeChannel()), ("discord", FakeChannel())]
     with patch("faffmonkey.runtime.loop.AgentLoop") as loops, patch(
         "faffmonkey.wiring._build_channels", return_value=channels,
@@ -173,7 +154,8 @@ def test_channels_enforce_configured_memory_limits(tmp_path):
 
 
 @pytest.fixture
-def conversation_runtime(tmp_path: Path) -> Runtime:
+def conversation_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Runtime:
+    monkeypatch.setenv("FAFF_HOME", str(tmp_path))
     state = tmp_path / "state"
     workspace = tmp_path / "workspace"
     state.mkdir()
@@ -210,7 +192,7 @@ def test_run_reports_when_every_enabled_channel_fails_to_build(
     raw = json.loads(path.read_text())
     raw["channels"] = {"telegram": {"enabled": True}}
     path.write_text(json.dumps(raw))
-    args = argparse.Namespace(state_dir=str(state), workspace_dir=str(tmp_path / "workspace"), allow_overflow=False)
+    args = argparse.Namespace(allow_overflow=False)
     logging.getLogger().handlers.clear()
     def inspect_live(timeout=None):
         assert scheduler.return_value.start in [call.kwargs["target"] for call in thread.call_args_list]
@@ -260,7 +242,7 @@ def test_run_restarts_a_channel_beside_an_open_channel(
     deliveries = Queue()
     delays = []
     scheduler_instances = []
-    args = argparse.Namespace(state_dir=str(state), workspace_dir=str(workspace), allow_overflow=False)
+    args = argparse.Namespace(allow_overflow=False)
     jobs_path = workspace / "config/jobs.json"
     jobs_path.parent.mkdir()
     jobs_path.write_text(json.dumps([{
@@ -328,6 +310,7 @@ def test_run_restarts_a_channel_beside_an_open_channel(
 
 def test_run_hosts_cli_and_delivers_a_job_when_no_configured_channel_is_enabled(
     tmp_path: Path, conversation_runtime: Runtime, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A terminal-only host exposes cli in status and delivers scheduled output to its client."""
     from faffmonkey.cli.status import run_status
@@ -347,7 +330,8 @@ def test_run_hosts_cli_and_delivers_a_job_when_no_configured_channel_is_enabled(
             "id": "reminder", "at": "2030-01-01 07:00", "prompt": "Remind me",
             "session": "isolated", "deliver": {"mode": "announce", "channel": "cli"},
         }]))
-        args = argparse.Namespace(state_dir=str(state), workspace_dir=str(workspace), allow_overflow=False)
+        monkeypatch.setenv("FAFF_HOME", str(home))
+        args = argparse.Namespace(allow_overflow=False)
 
         def inspect_live(timeout=None):
             scheduler = schedulers.get(timeout=3)
@@ -389,7 +373,7 @@ def _wait_for_cli_up(state: Path) -> None:
     pytest.fail("cli never became up in live state")
 
 
-def test_run_retries_cli_after_start_fails(tmp_path, conversation_runtime):
+def test_run_retries_cli_after_start_fails(tmp_path, conversation_runtime, monkeypatch):
     """A CLI start failure is retried until a listener can serve a terminal client."""
     from faffmonkey.runtime.scheduler import Scheduler
     from faffmonkey.seams.channel_cli import CLIChannel
@@ -405,9 +389,10 @@ def test_run_retries_cli_after_start_fails(tmp_path, conversation_runtime):
     attempts = iter([unavailable, real_start])
     provider = FauxProvider([faux_response(text="started reply")])
     with cli_home() as home:
-        state, workspace = home / "state", home / "workspace"
+        state = home / "state"
         (state / "config.json").write_text(json.dumps(raw))
-        args = argparse.Namespace(state_dir=str(state), workspace_dir=str(workspace), allow_overflow=False)
+        monkeypatch.setenv("FAFF_HOME", str(home))
+        args = argparse.Namespace(allow_overflow=False)
 
         def start(channel):
             next(attempts)(channel)
@@ -450,10 +435,7 @@ def test_run_caps_retry_wait_and_resets_after_five_minutes_up(
     tmp_path, conversation_runtime, uptime, last_delay,
 ):
     """Consecutive failures back off to five minutes; five minutes up restores ten seconds."""
-    args = argparse.Namespace(
-        state_dir=str(tmp_path / "state"), workspace_dir=str(tmp_path / "workspace"),
-        allow_overflow=False,
-    )
+    args = argparse.Namespace(allow_overflow=False)
     clock = [0]
     stable = FakeChannel(inbound_queue=[None])
     stopping = Event()
@@ -493,10 +475,7 @@ def test_run_caps_retry_wait_and_resets_after_five_minutes_up(
 
 def test_sigterm_interrupts_channel_retry_wait(tmp_path, conversation_runtime):
     """SIGTERM wakes a retry wait and shuts the scheduler down without another start."""
-    args = argparse.Namespace(
-        state_dir=str(tmp_path / "state"), workspace_dir=str(tmp_path / "workspace"),
-        allow_overflow=False,
-    )
+    args = argparse.Namespace(allow_overflow=False)
     stopping = Event()
     actual_wait = stopping.wait
     waiting = Event()
@@ -552,9 +531,7 @@ def test_run_logs_startup_and_channel_warnings_to_stderr(
         {"id": "active", "schedule": "0 7 * * *", "prompt": "hello"},
         {"id": "disabled", "schedule": "0 8 * * *", "prompt": "later", "enabled": False},
     ]))
-    args = argparse.Namespace(
-        state_dir=str(state), workspace_dir=str(tmp_path / "workspace"), allow_overflow=False,
-    )
+    args = argparse.Namespace(allow_overflow=False)
     root = logging.getLogger()
     root.handlers.clear()
     http_logger = logging.getLogger("httpx")
@@ -600,10 +577,7 @@ def test_run_bootstrap_uses_each_channels_own_live_registry(
     tmp_path: Path, conversation_runtime: Runtime,
 ) -> None:
     """Channel registries are separate and each prompt reflects its own current tools."""
-    args = argparse.Namespace(
-        state_dir=str(tmp_path / "state"), workspace_dir=str(tmp_path / "workspace"),
-        allow_overflow=False,
-    )
+    args = argparse.Namespace(allow_overflow=False)
     channels = [("telegram", FakeChannel()), ("discord", FakeChannel())]
     with (
         patch("faffmonkey.wiring.wire", return_value=conversation_runtime),
