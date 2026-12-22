@@ -1269,21 +1269,22 @@ class TestEmbeddingDiagnostics:
 
         assert "Private visa appointment" in capsys.readouterr().out
 
-    @pytest.mark.parametrize("configured", [False, True])
+    @pytest.mark.parametrize("configured, mode_args", [
+        (False, []), (True, ["--mode", "fts"]), (False, ["--mode", "vector"]),
+    ], ids=["unconfigured-default", "configured-fts", "unconfigured-vector-cached"])
     def test_keyword_search_has_no_semantic_availability_message(
         self, install, configured_embedding, embedding_server, monkeypatch,
-        capsys, configured,
+        capsys, configured, mode_args,
     ) -> None:
         """Unconfigured and explicitly keyword-only searches retain their output."""
         workspace, skill_data, state_config = install
         run_index(workspace, skill_data)
+        with sqlite3.connect(skill_data / "index.sqlite") as conn:
+            assert conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0] > 0
         if not configured:
             state_config.unlink()
         embedding_server.reset_mock()
-        args = ["search.py", "visa"]
-        if configured:
-            args += ["--mode", "fts"]
-        monkeypatch.setattr(sys, "argv", args)
+        monkeypatch.setattr(sys, "argv", ["search.py", "visa", *mode_args])
         search_main()
         captured = capsys.readouterr()
         embedding_server.assert_not_called()

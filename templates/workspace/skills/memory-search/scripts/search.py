@@ -287,7 +287,7 @@ def main() -> None:
             f"Semantic search unavailable: {embedding_error}; results are keyword results only.",
             file=sys.stderr if as_json else sys.stdout,
         )
-    elif query_vec is None and embedding_config is not None:
+    elif query_vec is None:
         effective_mode = "fts"
 
     if effective_mode in ("fts", "hybrid"):
