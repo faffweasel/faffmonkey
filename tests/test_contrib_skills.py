@@ -431,6 +431,21 @@ def _write_location(workspace: Path, lat: float, lng: float) -> None:
 
 
 class TestAqi:
+    @pytest.mark.parametrize(("args", "address"), [
+        (["Ho", "Chi", "Minh", "City"], "/feed/Ho%20Chi%20Minh%20City/?token=test-key"),
+        (["Ho", "Chi", "Minh", "City", "forecast"], "/feed/Ho%20Chi%20Minh%20City/?token=test-key"),
+        (["search", "Ho", "Chi", "Minh"], "/search/?keyword=Ho%20Chi%20Minh&token=test-key"),
+    ])
+    def test_multiword_name_request(self, monkeypatch, args, address):
+        """City, forecast and search requests include every word of the name."""
+        monkeypatch.setenv("AQICN_API_KEY", "test-key")
+        monkeypatch.setattr(sys, "argv", ["aqi.py", *args])
+        with patch("urllib.request.urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = b'{"status":"error","data":"unavailable"}'
+            runpy.run_path(str(_CONTRIB_SKILLS / "aqi" / "scripts" / "aqi.py"), run_name="__main__")
+        urlopen.assert_called_once()
+        assert urlopen.call_args.args[0].full_url == f"https://api.waqi.info{address}"
+
     def test_search_requires_a_keyword(self):
         """Station searches must not silently choose a city."""
         result = _run("aqi", "aqi.py", ["search"], {"AQICN_API_KEY": ""})

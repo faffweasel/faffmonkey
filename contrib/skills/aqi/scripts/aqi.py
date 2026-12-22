@@ -402,7 +402,7 @@ if __name__ == "__main__":
         if len(sys.argv) < 3:
             print("Usage: aqi.py search <keyword>")
             sys.exit(1)
-        keyword = sys.argv[2]
+        keyword = " ".join(sys.argv[2:])
         results = search_stations(keyword)
         if isinstance(results, dict) and "error" in results:
             print(f"Error: {results['error']}")
@@ -438,8 +438,8 @@ if __name__ == "__main__":
     elif cmd == "multi":
         _print_multi(get_local_multi())
 
-    elif len(sys.argv) > 2 and sys.argv[2] == "forecast":
-        city = sys.argv[1]
+    elif len(sys.argv) > 2 and sys.argv[-1] == "forecast":
+        city = " ".join(sys.argv[1:-1])
         result = get_forecast(city)
         if isinstance(result, dict) and "error" in result:
             print(f"Error: {result['error']}")
@@ -451,7 +451,7 @@ if __name__ == "__main__":
                     print(f"  {day['date']}: avg {day['avg']} (range {day['min']}-{day['max']}) — {aqi_description(day['avg'])}")
 
     else:
-        city = sys.argv[1]
+        city = " ".join(sys.argv[1:])
         result = get_aqi(city)
         if "error" in result:
             print(f"Error: {result['error']}")
