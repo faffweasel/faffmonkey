@@ -274,7 +274,7 @@ MUTATIONS: list[Mutation] = [
     Mutation(
         name="protected-paths-writable",
         path="src/faffmonkey/runtime/tools.py",
-        old="    return _path_parts(relative_path) in _PROTECTED_PATHS\n",
+        old="    return _path_parts(relative_path) == _JOBS_PATH\n",
         new="    return False\n",
         why="The file tools can write, edit and delete config/jobs.json, the cron schedule; state/ is still refused by its own check.",
     ),

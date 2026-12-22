@@ -84,41 +84,21 @@ _GLOB_CHARS = frozenset('*?[')
 # Not a possible sha256, so it cannot collide with a real hash.
 _ABSENT = "absent"
 
-# Secrets, tool permissions and the cron schedule: the files that change
-# what the agent is allowed to do. The identity files (SOUL.md, IDENTITY.md,
-# USER.md, AGENTS.md, HEARTBEAT.md) and skills/ are deliberately not here;
-# they are the agent's own. AGENTS.md carries the rule about asking before
-# rewriting SOUL.md or IDENTITY.md, and chmod 444 is the opt-in for a file
-# the operator wants frozen.
-_PROTECTED_PATHS = frozenset({
-    ("state", ".env"),
-    ("state", "config.json"),
-    ("config", "jobs.json"),
-})
+# The cron schedule changes what the agent does unattended, so file tools
+# never write it; _writable refuses state/ separately. The identity files
+# (SOUL.md, IDENTITY.md, USER.md, AGENTS.md, HEARTBEAT.md) and skills/ are
+# deliberately not protected; they are the agent's own. AGENTS.md carries
+# the rule about asking before rewriting SOUL.md or IDENTITY.md, and
+# chmod 444 is the opt-in for a file the operator wants frozen.
+_JOBS_PATH = ("config", "jobs.json")
 
 
 def _path_parts(relative_path: str) -> tuple[str, ...]:
     return tuple(part.casefold() for part in Path(relative_path).parts)
 
 
-def _protected_hint(relative_path: str) -> str:
-    """What the agent should do instead. Say plainly that no approval
-    unlocks the file: a hint that implies one sends the agent to ask,
-    retry, and fail again."""
-    if _path_parts(relative_path) == ("config", "jobs.json"):
-        return (
-            "Cron jobs are managed with the cron-manager skill: "
-            "update <id> '<json patch>', add, remove, enable, disable. "
-            "File tools never write this file and no approval changes that."
-        )
-    return (
-        "The operator edits this file by hand; ask them to make the "
-        "change. No approval unlocks it for file tools."
-    )
-
-
 def _is_protected(relative_path: str) -> bool:
-    return _path_parts(relative_path) in _PROTECTED_PATHS
+    return _path_parts(relative_path) == _JOBS_PATH
 
 
 _SMART_QUOTES = str.maketrans({
@@ -437,11 +417,6 @@ def _safe_write_bytes(path: Path, content: bytes) -> None:
 
 def _ignore_symlinks(directory: str, names: list[str]) -> list[str]:
     return [n for n in names if (Path(directory) / n).is_symlink()]
-
-
-def _contains_protected(relative_dir: str) -> bool:
-    parts = _path_parts(relative_dir)
-    return any(len(p) > len(parts) and p[:len(parts)] == parts for p in _PROTECTED_PATHS)
 
 
 def _hash_workspace_path(p: Path) -> str:
@@ -1253,11 +1228,15 @@ class ToolRegistry:
                 is_error=True,
             )
         if _is_protected(rel_resolved):
+            # Say that no approval unlocks the file: a hint that implies one
+            # sends the agent to ask, retry, and fail again.
             return ToolResult(
                 id=call_id,
                 content=(
                     f"protected file: {self._wrap_output(path_str)}. "
-                    f"{_protected_hint(rel_resolved)}"
+                    "Cron jobs are managed with the cron-manager skill: "
+                    "update <id> '<json patch>', add, remove, enable, disable. "
+                    "File tools never write this file and no approval changes that."
                 ),
                 is_error=True,
             )
@@ -1274,7 +1253,7 @@ class ToolRegistry:
         if not resolved.exists():
             return ToolResult(id=call_id, content=f"not found: {self._wrap_output(path_str)}", is_error=True)
         rel_resolved = str(resolved.relative_to(self._workspace.resolve()))
-        if resolved.is_dir() and _contains_protected(rel_resolved):
+        if resolved.is_dir() and _path_parts(rel_resolved) == _JOBS_PATH[:1]:
             return ToolResult(
                 id=call_id,
                 content=f"path rejected: {self._wrap_output(path_str)} contains a protected file",
