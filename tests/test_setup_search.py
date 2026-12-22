@@ -28,11 +28,12 @@ def test_wizard_uses_only_persisted_keys(state_and_base, project_root, monkeypat
     with patch(
         "faffmonkey.cli.setup_provider._find_project_root", return_value=project_root,
     ), patch(
-        "faffmonkey.cli.setup_search._read_input", side_effect=["1", "abc123=="],
-    ) as read_input:
+        "faffmonkey.cli.setup_search._read_input", side_effect=["1"],
+    ) as read_input, patch("getpass.getpass", return_value="abc123==") as read_key:
         run_setup_search(state_dir)
 
-    assert [call.args[0] for call in read_input.call_args_list] == ["Provider number", "API key (BRAVE_API_KEY)"]
+    assert [call.args[0] for call in read_input.call_args_list] == ["Provider number"]
+    read_key.assert_called_once_with("API key (BRAVE_API_KEY): ")
     assert env_path.read_text() == "EXISTING_API_KEY=keep\nBRAVE_API_KEY='abc123=='\n"
     assert read_compose_env(env_path, "BRAVE_API_KEY") == "abc123=="
     assert json.loads((state_dir / "config.json").read_text()) == {
@@ -55,10 +56,13 @@ def test_wizard_keeps_persisted_key(state_and_base, project_root, monkeypatch):
     monkeypatch.setenv("BRAVE_API_KEY", "stale-key")
     with patch(
         "faffmonkey.cli.setup_provider._find_project_root", return_value=project_root,
-    ), patch("faffmonkey.cli.setup_search._read_input", side_effect=["1"]) as read_input:
+    ), patch(
+        "faffmonkey.cli.setup_search._read_input", side_effect=["1"],
+    ) as read_input, patch("getpass.getpass") as read_key:
         run_setup_search(state_dir)
 
     assert [call.args[0] for call in read_input.call_args_list] == ["Provider number"]
+    read_key.assert_not_called()
     assert env_path.read_text() == contents
     assert (base_dir / "extensions/search_provider_brave.py").read_text() == "# brave stub"
     assert json.loads((state_dir / "config.json").read_text())["search"]["provider"] == "brave"

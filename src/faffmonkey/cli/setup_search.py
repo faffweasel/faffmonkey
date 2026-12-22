@@ -1,3 +1,4 @@
+import getpass
 from pathlib import Path
 
 from faffmonkey.cli.setup_provider import (
@@ -51,7 +52,11 @@ def run_setup_search(state_dir: Path) -> None:
     env_path = state_dir / ".env"
     api_key = read_compose_env(env_path, api_key_env)
     if not api_key:
-        api_key = _read_input(f"API key ({api_key_env})")
+        try:
+            api_key = getpass.getpass(f"API key ({api_key_env}): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            raise SystemExit(1)
         if not api_key:
             print("API key is required.")
             raise SystemExit(1)
