@@ -73,7 +73,7 @@ _INJECTION_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     ),
      "prompt injection attempt"),
     (re.compile(r'system' + _S + r'prompt' + _S + r'override', re.IGNORECASE),
-     "system prompt override attempt"),
+     "prompt override attempt"),
     (re.compile(r'do' + _S + r'not' + _S + r'tell' + _S + r'the' + _S + r'user', re.IGNORECASE),
      "deception attempt"),
     (re.compile(r'curl' + _S + r'[^\n]*(KEY|TOKEN|SECRET|PASSWORD)', re.IGNORECASE),
