@@ -983,12 +983,12 @@ def _run_main(
     return text, usage
 
 
-def _condense_prompt(prompt: str | None, limit: int = MAX_RECORDED_PROMPT_CHARS) -> str:
+def _condense_prompt(prompt: str | None) -> str:
     if not prompt:
         return ""
     collapsed = " ".join(prompt.split())
-    if len(collapsed) > limit:
-        collapsed = collapsed[:limit].rstrip() + "..."
+    if len(collapsed) > MAX_RECORDED_PROMPT_CHARS:
+        collapsed = collapsed[:MAX_RECORDED_PROMPT_CHARS].rstrip() + "..."
     return collapsed
 
 
@@ -1095,12 +1095,9 @@ def _format_recent(recent: list[dict], config: Config) -> str:
 
 
 def _age(at: str, now: datetime) -> str:
-    try:
-        then = datetime.fromisoformat(at)
-    except ValueError:
+    then = parse_timestamp(at, now.tzinfo)
+    if then is None:
         return "unknown age"
-    if then.tzinfo is None:
-        then = then.replace(tzinfo=now.tzinfo)
     minutes = int((now - then).total_seconds() // 60)
     if minutes < 1:
         return "just now"
@@ -1530,7 +1527,6 @@ class Scheduler:
     # Per job, the last few delivered messages: what a heartbeat wake is
     # told it already said.
     _recent: dict[str, list[dict]] = field(default_factory=dict)
-    _running: bool = False
     _stop_event: threading.Event = field(default_factory=threading.Event)
     _run_lock: threading.Lock = field(default_factory=threading.Lock)
     _jobs_hash: str | None = field(default=None, init=False, repr=False)
@@ -1871,26 +1867,23 @@ class Scheduler:
                     self.workspace,
                 )
             elif job.session == "main":
-                with main_session_lock(self.state_dir):
-                    text, usage = _run_main(
-                        execution_job, self.config, self.resolve_provider,
-                        self.workspace, self.state_dir,
-                    )
+                text, usage = _run_main(
+                    execution_job, self.config, self.resolve_provider,
+                    self.workspace, self.state_dir,
+                )
             elif job.session == "none":
                 text, usage = _run_none(
                     job, self.workspace, state_dir=self.state_dir, attachments=attachments,
                     max_attachment_mib=self.config.max_attachment_mib,
                     tz=str(self.config.timezone),
                 )
-            elif job.session == "agent":
+            else:
                 text, usage = _run_agent(
                     execution_job, self.config, self.resolve_provider,
                     self.workspace, self.state_dir,
                     search_provider=self.search_provider,
                     attachments=attachments,
                 )
-            else:
-                raise ValueError(f"unknown session mode: {job.session}")
         except Exception as e:
             duration = int((time.monotonic() - start) * 1000)
             backoff.record_failure()
@@ -2225,11 +2218,10 @@ class Scheduler:
         return results
 
     def start(self) -> None:
-        self._running = True
         self._stop_event.clear()
         prune_cron_logs(self.state_dir, {j.id for j in load_jobs(self.workspace)})
         logger.info("cron scheduler started")
-        while self._running:
+        while not self._stop_event.is_set():
             try:
                 self.tick()
             except Exception:
@@ -2237,7 +2229,6 @@ class Scheduler:
             self._stop_event.wait(30)
 
     def stop(self) -> None:
-        self._running = False
         self._stop_event.set()
         logger.info("cron scheduler stopped")
 

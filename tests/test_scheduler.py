@@ -1776,7 +1776,7 @@ class TestShutdownWaitsForJob:
         stop_thread.join(timeout=5)
 
         assert result_holder[0] is True
-        assert not scheduler._running
+        assert scheduler._stop_event.is_set()
 
 
 class TestAgentSession:

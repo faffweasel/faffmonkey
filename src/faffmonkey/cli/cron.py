@@ -155,11 +155,6 @@ def run_cron_run(state_dir: Path, workspace_dir: Path, job_id: str) -> int:
                 f"  Not delivered: a manual run prints the output here. The"
                 f" scheduler inside faff run delivers this job to {where}."
             )
-    elif result.status == "success":
-        print(
-            "  Output: none. The run had nothing to say (NO_REPLY, or an empty"
-            " model response); the log lines above say which."
-        )
     if job.at is not None:
         print(f"  One-shot job {job_id} kept; it will still fire at {job.at}")
     if result.error:
