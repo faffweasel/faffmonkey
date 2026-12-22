@@ -698,7 +698,6 @@ class TestVoiceConfig:
         assert config.voice.synthesiser_voice == "alloy"
         assert config.voice.api_key_env == ""
         assert config.voice.base_url == "https://api.openai.com/v1"
-        assert config.voice.allow_insecure is False
 
     def test_parses_voice_section(self, tmp_path):
         path = _write_config(tmp_path, voice={
@@ -756,7 +755,6 @@ class TestVoiceConfig:
         config = load_config(path)
 
         assert config.voice.base_url == base_url
-        assert config.voice.allow_insecure is True
 
     @pytest.mark.parametrize("value", ["true", "false", ""])
     def test_string_allow_insecure_rejected(self, tmp_path, value):

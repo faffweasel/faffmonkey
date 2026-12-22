@@ -78,7 +78,7 @@ class TestSetupTelegramRun:
         requirements_path.write_text("somepkg==1")
         mock_input.side_effect = ["", "111222333"]
 
-        run_setup_telegram(state_dir, base_dir=base_dir)
+        run_setup_telegram(state_dir)
 
         assert (base_dir / "extensions" / "channel_telegram.py").read_text() == "# contrib"
         assert requirements_path.read_text() == "somepkg==1\npython-telegram-bot>=21,<22\n"

@@ -304,13 +304,12 @@ def classify_origin(base: Path, origin: dict) -> dict[str, list]:
         if deployed_hash != install_hash:
             result["tampered"].append(filename)
 
-        if contrib_path.exists():
-            current_contrib_hash = hashlib.sha256(contrib_path.read_bytes()).hexdigest()[:12]
-            if current_contrib_hash != install_hash:
-                short = _ext_short_name(filename)
-                if sum(1 for f in origin if _ext_short_name(f) == short) > 1:
-                    short = filename
-                result["stale"].append((filename, short))
+        current_contrib_hash = hashlib.sha256(contrib_path.read_bytes()).hexdigest()[:12]
+        if current_contrib_hash != install_hash:
+            short = _ext_short_name(filename)
+            if sum(1 for f in origin if _ext_short_name(f) == short) > 1:
+                short = filename
+            result["stale"].append((filename, short))
     return result
 
 
@@ -536,9 +535,6 @@ def run_update_extension(base: Path, name: str) -> int:
                 f"  too many backups of {target_file}; "
                 f"remove some {ext_path.name}.bak* files and retry"
             )
-            return 1
-        if bak_path.is_symlink():
-            print(f"  skipped (symlink): {bak_path.name}")
             return 1
         shutil.copy2(ext_path, bak_path)
         print(f"  backed up: {target_file} -> {bak_path.name}")

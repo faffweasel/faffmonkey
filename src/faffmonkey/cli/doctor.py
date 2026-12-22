@@ -70,8 +70,7 @@ def _check_config(state_dir: Path) -> tuple[str, Config | None]:
 def _check_provider(config: Config) -> str:
     main = config.models["main"]
 
-    from faffmonkey.runtime.scheduler import provider_preflight, clear_preflight_cache
-    clear_preflight_cache()
+    from faffmonkey.runtime.scheduler import provider_preflight
     if provider_preflight(main.base_url):
         _print_check(
             "LLM provider", GREEN,
@@ -355,14 +354,6 @@ def _check_heartbeat(workspace_dir: Path) -> str:
             "Every heartbeat job is disabled",
         )
         return YELLOW
-    stale = [j for j in active if j.session != "agent"]
-    if stale:
-        _print_check(
-            "Heartbeat", YELLOW,
-            f"Job {stale[0].id!r} runs as {stale[0].session!r}; a heartbeat wake is an agent turn",
-            'Run "faff update" to rewrite the job, or set "session": "agent" on it',
-        )
-        return YELLOW
     schedules = ", ".join(j.schedule or f"at {j.at}" for j in active)
     _print_check(
         "Heartbeat", GREEN,
@@ -437,11 +428,6 @@ def _check_database(state_dir: Path) -> str:
     except Exception as e:
         _print_check("Database", RED, f"error reading database: {e}")
         return RED
-
-
-def _check_timezone(config: Config) -> str:
-    _print_check("Timezone", GREEN, str(config.timezone))
-    return GREEN
 
 
 def _check_skills(workspace: Path) -> str:
@@ -601,7 +587,7 @@ def run_doctor(base: Path) -> int:
         _check_location(workspace_dir)
 
     if config is not None:
-        _check_timezone(config)
+        _print_check("Timezone", GREEN, str(config.timezone))
 
     print()
     if not (state_dir / "config.json").exists():

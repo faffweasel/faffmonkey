@@ -16,12 +16,8 @@ TRANSCRIBER_CONTRIB = "transcriber_openai.py"
 SYNTHESISER_CONTRIB = "synthesiser_openai.py"
 
 
-def run_setup_voice(
-    state_dir: Path,
-    base_dir: Path | None = None,
-) -> None:
-    if base_dir is None:
-        base_dir = state_dir.parent
+def run_setup_voice(state_dir: Path) -> None:
+    base_dir = state_dir.parent
 
     print("Voice Setup (OpenAI-compatible STT/TTS)")
     print("=" * 40)

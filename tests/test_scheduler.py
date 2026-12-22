@@ -38,7 +38,7 @@ from faffmonkey.runtime.scheduler import (
     provider_preflight,
     render_timestamp,
     utc_now_iso,
-    clear_preflight_cache,
+    _preflight_cache,
     _log_run,
     recent_cron_runs,
     RunLog,
@@ -916,7 +916,7 @@ class TestPreflightNegativeCache:
         """A failed probe retries at one minute, then caches its recovered result."""
         import urllib.error
 
-        clear_preflight_cache()
+        _preflight_cache.clear()
         with patch("faffmonkey.runtime.scheduler.time.monotonic", return_value=1000) as clock, patch(
             "urllib.request.urlopen", side_effect=[urllib.error.URLError("refused"), MagicMock()],
         ) as probe:
@@ -2215,13 +2215,13 @@ class TestPreflightScope:
     """The preflight does not probe remote providers; unauthenticated, a 401 reads as an outage."""
 
     def test_remote_endpoint_is_not_probed(self):
-        clear_preflight_cache()
+        _preflight_cache.clear()
         with patch("urllib.request.urlopen") as mock_open:
             assert provider_preflight("https://openrouter.ai/api/v1") is True
             mock_open.assert_not_called()
 
     def test_http_status_counts_as_reachable(self):
-        clear_preflight_cache()
+        _preflight_cache.clear()
         import urllib.error
         err = urllib.error.HTTPError(
             "http://localhost:11510/v1/models", 401, "Unauthorized", {}, None,

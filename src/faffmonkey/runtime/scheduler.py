@@ -736,11 +736,6 @@ def provider_preflight(base_url: str) -> bool:
         return False
 
 
-def clear_preflight_cache() -> None:
-    with _preflight_lock:
-        _preflight_cache.clear()
-
-
 # -- stale ack detection --
 
 def _is_stale_ack(text: str) -> bool:

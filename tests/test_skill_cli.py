@@ -391,15 +391,6 @@ class TestInstallSetupChecklist:
         assert ("command skill-command" in out) is not available
         assert ("Declared dependencies are satisfied" in out) is available
 
-    def test_command_seam_wiring_is_pointed_out(self, project_root, workspace, capsys):
-        self._make_skill(
-            project_root, "imagey",
-            human="# setup\nAdd to `state/commands.json`:\n",
-        )
-        assert _install(project_root, workspace, "imagey") == 0
-        out = capsys.readouterr().out
-        assert "state/commands.json" in out
-
     def test_setup_steps_are_visible_without_dumping_the_manual(
         self, project_root, workspace, capsys,
     ):
@@ -424,7 +415,6 @@ class TestInstallSetupChecklist:
         assert "Ask your agent to schedule it, or follow HUMAN.md yourself" in out
         assert "Configure state/commands.json if wanted" in out
         assert "Detailed instructions omitted" not in out
-        assert "Optional: can back command seams" not in out
         assert str(workspace / "skills" / "scheduled" / "HUMAN.md") in out
 
     @pytest.mark.parametrize(("name", "expected"), [

@@ -38,7 +38,7 @@ def test_wizard_uses_only_persisted_keys(
     base_url: str, key_name: str, expected: str, hidden_calls: list,
 ) -> None:
     """Voice prompts and persists a key unless the env file already supplies one."""
-    state_dir, base_dir = state_and_base
+    state_dir, _ = state_and_base
     env_path = state_dir / ".env"
     env_path.write_text("EXISTING_API_KEY=keep\n" + contents)
     monkeypatch.setenv("OPENAI_API_KEY", process_value)
@@ -49,7 +49,7 @@ def test_wizard_uses_only_persisted_keys(
     ), patch("builtins.input", side_effect=["", "", base_url, key_name, "", "", ""]), patch(
         "faffmonkey.cli.setup_voice.getpass.getpass", return_value="entered-key",
     ) as hidden:
-        run_setup_voice(state_dir, base_dir=base_dir)
+        run_setup_voice(state_dir)
 
     assert hidden.call_args_list == hidden_calls
     assert env_path.read_text() == f"EXISTING_API_KEY=keep\n{key_name or 'OPENAI_API_KEY'}={expected}\n"
@@ -75,7 +75,7 @@ class TestSetupVoice:
         with patch(
             "faffmonkey.cli.setup_voice.getpass.getpass", return_value="sk-test-123",
         ) as hidden:
-            run_setup_voice(state_dir, base_dir=base_dir)
+            run_setup_voice(state_dir)
 
         hidden.assert_called_once_with("API key (OPENAI_API_KEY): ")
         ext_dir = base_dir / "extensions"
@@ -109,14 +109,14 @@ class TestSetupVoice:
     ) -> None:
         """Blank key names on other hosts omit authentication and preserve secrets."""
         mock_root.return_value = project_root
-        state_dir, base_dir = state_and_base
+        state_dir, _ = state_and_base
         env_path = state_dir / ".env"
         env_contents = "EXISTING_API_KEY=keep\nOPENAI_API_KEY=saved\n"
         env_path.write_text(env_contents)
         mock_input.side_effect = ["y", "y", base_url, "", "whisper-1", "tts-1", "alloy"]
 
         with patch("faffmonkey.cli.setup_voice.getpass.getpass") as hidden:
-            run_setup_voice(state_dir, base_dir=base_dir)
+            run_setup_voice(state_dir)
 
         hidden.assert_not_called()
         assert env_path.read_text() == env_contents
@@ -151,7 +151,7 @@ class TestSetupVoice:
         mock_input.side_effect = ["y", "y", base_url, "yes", "", "", "", ""]
 
         with patch("faffmonkey.cli.setup_voice.getpass.getpass") as hidden:
-            run_setup_voice(state_dir, base_dir=base_dir)
+            run_setup_voice(state_dir)
 
         hidden.assert_not_called()
         saved = json.loads(config_path.read_text())
@@ -188,7 +188,7 @@ class TestSetupVoice:
 
         with patch("faffmonkey.cli.setup_voice.getpass.getpass") as hidden:
             with pytest.raises(SystemExit) as exc:
-                run_setup_voice(state_dir, base_dir=base_dir)
+                run_setup_voice(state_dir)
 
         assert exc.value.code == 1
         hidden.assert_not_called()
@@ -219,7 +219,7 @@ class TestSetupVoice:
         (state_dir / ".env").write_text("OPENAI_API_KEY=already-set\n")
         mock_input.side_effect = [*enable, "", "", *models]
 
-        run_setup_voice(state_dir, base_dir=base_dir)
+        run_setup_voice(state_dir)
 
         ext_dir = base_dir / "extensions"
         assert {path.name for path in ext_dir.iterdir()} == {filename, ".origin.json"}
@@ -237,7 +237,7 @@ class TestSetupVoice:
         before = (state_dir / "config.json").read_bytes()
         mock_input.side_effect = ["n", "n"]
 
-        run_setup_voice(state_dir, base_dir=base_dir)
+        run_setup_voice(state_dir)
 
         assert not (base_dir / "extensions").exists()
         assert not (state_dir / ".env").exists()
@@ -250,7 +250,7 @@ class TestSetupVoice:
         """Invalid environment variable names prompt a retry without echoing
         input that may contain a secret."""
         mock_root.return_value = project_root
-        state_dir, base_dir = state_and_base
+        state_dir, _ = state_and_base
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         mock_input.side_effect = [
             "y", "y", "https://api.openai.com/v1", "sk-proj-r4SECRET", "OPENAI_API_KEY",
@@ -258,7 +258,7 @@ class TestSetupVoice:
         ]
 
         with patch("faffmonkey.cli.setup_voice.getpass.getpass", return_value="sk-proj-r4SECRET"):
-            run_setup_voice(state_dir, base_dir=base_dir)
+            run_setup_voice(state_dir)
 
         out = capsys.readouterr().out
         assert "sk-proj-r4SECRET" not in out
@@ -284,7 +284,7 @@ class TestSetupVoice:
             for path in base_dir.rglob("*") if path.is_file()
         }
         with pytest.raises(SystemExit) as exc:
-            run_setup_voice(state_dir, base_dir=base_dir)
+            run_setup_voice(state_dir)
         assert exc.value.code == 1
         assert {
             path.relative_to(base_dir): path.read_bytes()

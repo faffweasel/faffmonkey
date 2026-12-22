@@ -47,14 +47,6 @@ def _base_dir_arg(value: str | None) -> Path:
     return Path(value).resolve() if value else data_root()
 
 
-def _check_config_exists(state_dir: Path) -> bool:
-    config_path = state_dir / "config.json"
-    if not config_path.exists():
-        print('No config found. Run "faff init" to get started.')
-        return False
-    return True
-
-
 def _check_provider_configured(state_dir: Path) -> bool:
     config_path = state_dir / "config.json"
     try:
@@ -77,11 +69,10 @@ def _check_provider_configured(state_dir: Path) -> bool:
 
 
 def _require_config(state_dir: Path) -> bool:
-    if not _check_config_exists(state_dir):
+    if not (state_dir / "config.json").exists():
+        print('No config found. Run "faff init" to get started.')
         return False
-    if not _check_provider_configured(state_dir):
-        return False
-    return True
+    return _check_provider_configured(state_dir)
 
 
 def cmd_init(args: argparse.Namespace) -> None:
@@ -394,13 +385,12 @@ def cmd_run(args: argparse.Namespace) -> None:
 
 def cmd_status(args: argparse.Namespace) -> None:
     state_dir = _state_dir_arg(args.state_dir)
-    workspace_dir = _workspace_dir_arg(args.workspace_dir)
     # A fresh init writes a config with an empty models block, so check
     # the provider too, not only that the file exists.
     if not _require_config(state_dir):
         sys.exit(1)
     from faffmonkey.cli.status import run_status
-    run_status(state_dir, workspace_dir)
+    run_status(state_dir)
 
 
 def cmd_doctor(args: argparse.Namespace) -> None:
@@ -532,10 +522,6 @@ def build_parser() -> argparse.ArgumentParser:
     status_parser = sub.add_parser("status", help="runtime status and recent activity")
     status_parser.add_argument(
         "--state-dir", default=None, help="state directory (default: $FAFF_HOME/state)"
-    )
-    status_parser.add_argument(
-        "--workspace-dir", default=None,
-        help="workspace directory (default: $FAFF_HOME/workspace)",
     )
 
     doctor_parser = sub.add_parser("doctor", help="diagnose misconfigurations")

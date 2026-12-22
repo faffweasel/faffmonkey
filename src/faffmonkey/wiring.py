@@ -382,9 +382,7 @@ def _wire_search_provider(config: Config, workspace: Path | None = None) -> Sear
         except WiringError as e:
             last_error = e
     if cls is None:
-        raise last_error or WiringError(
-            f"search({config.search.provider}) has no importable module"
-        )
+        raise last_error
 
     try:
         instance = cls(api_key=api_key)

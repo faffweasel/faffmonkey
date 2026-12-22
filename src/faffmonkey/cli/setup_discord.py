@@ -39,12 +39,8 @@ def _validate_token(token: str) -> bool:
         return False
 
 
-def run_setup_discord(
-    state_dir: Path,
-    base_dir: Path | None = None,
-) -> None:
-    if base_dir is None:
-        base_dir = state_dir.parent
+def run_setup_discord(state_dir: Path) -> None:
+    base_dir = state_dir.parent
 
     install_extension(
         base_dir,

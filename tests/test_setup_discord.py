@@ -41,7 +41,7 @@ class TestSetupDiscordAbort:
         (state_dir / "config.json").write_text("{}")
 
         with pytest.raises(SystemExit) as exc:
-            run_setup_discord(state_dir, base_dir=tmp_path)
+            run_setup_discord(state_dir)
         assert exc.value.code == 0
         assert (state_dir / "config.json").read_text() == "{}"
         assert not (tmp_path / "extensions").exists()
@@ -65,16 +65,15 @@ class TestSetupDiscordEmptyToken:
         (project_root / "contrib" / "channel_discord.py").write_text("# stub")
         mock_root.return_value = project_root
 
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
+        base_dir = tmp_path / "base"
+        state_dir = base_dir / "state"
+        state_dir.mkdir(parents=True)
         (state_dir / "config.json").write_text("{}")
 
-        base_dir = tmp_path / "base"
-        base_dir.mkdir()
         (base_dir / "extensions").mkdir()
 
         with pytest.raises(SystemExit) as exc:
-            run_setup_discord(state_dir, base_dir=base_dir)
+            run_setup_discord(state_dir)
 
         assert exc.value.code == 1
         assert not (state_dir / ".env").exists()
@@ -101,14 +100,13 @@ class TestSetupDiscordExtensionExists:
         (project_root / "contrib" / "channel_discord.py").write_text("# contrib version")
         mock_root.return_value = project_root
 
-        state_dir = tmp_path / "state"
-        state_dir.mkdir()
+        base_dir = tmp_path / "base"
+        state_dir = base_dir / "state"
+        state_dir.mkdir(parents=True)
         (state_dir / "config.json").write_text(json.dumps(
             {"models": {"main": {"provider": "t", "model": "m", "base_url": "http://x"}}}
         ))
 
-        base_dir = tmp_path / "base"
-        base_dir.mkdir()
         extensions_dir = base_dir / "extensions"
         extensions_dir.mkdir()
         existing = extensions_dir / "channel_discord.py"
@@ -117,7 +115,7 @@ class TestSetupDiscordExtensionExists:
         mock_input.side_effect = ["111222333"]
 
         with pytest.raises(SystemExit):
-            run_setup_discord(state_dir, base_dir=base_dir)
+            run_setup_discord(state_dir)
 
         assert "did not come from contrib" in capsys.readouterr().out
         assert existing.read_text() == "# hand-written version"
@@ -162,14 +160,14 @@ class TestSetupDiscordExtensionExists:
 
         mock_input.side_effect = ["111222333"]
 
-        run_setup_discord(state_dir, base_dir=base_dir)
+        run_setup_discord(state_dir)
 
         assert existing.read_text() == "# new contrib version"
 
         contrib_src.write_text("# newest contrib version")
         mock_input.side_effect = ["111222333"]
 
-        run_setup_discord(state_dir, base_dir=base_dir)
+        run_setup_discord(state_dir)
 
         assert existing.read_text() == "# newest contrib version"
 
@@ -177,7 +175,7 @@ class TestSetupDiscordExtensionExists:
         capsys.readouterr()
 
         with pytest.raises(SystemExit) as exc:
-            run_setup_discord(state_dir, base_dir=base_dir)
+            run_setup_discord(state_dir)
 
         assert exc.value.code == 1
         assert capsys.readouterr().out == (

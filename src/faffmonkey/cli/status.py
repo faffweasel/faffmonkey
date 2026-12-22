@@ -57,7 +57,7 @@ def read_channel_state(state_dir: Path) -> dict[str, ChannelState] | None:
     return None
 
 
-def run_status(state_dir: Path, workspace_dir: Path) -> None:
+def run_status(state_dir: Path) -> None:
     config_path = state_dir / "config.json"
     if not config_path.exists():
         print('No config found. Run "faff init" to get started.')

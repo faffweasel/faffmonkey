@@ -854,21 +854,3 @@ class TestCommandPathsAreWorkspaceRelative:
         result = _check_commands(state_dir, tmp_path)
         assert result == YELLOW
         assert "script not found" in capsys.readouterr().out
-
-
-class TestCheckHeartbeatSession:
-    """A heartbeat job not on session "agent" is flagged, because it runs
-    as a completion with no tools."""
-
-    def test_isolated_heartbeat_job_is_flagged(self, tmp_path, capsys):
-        workspace = tmp_path / "workspace"
-        (workspace / "config").mkdir(parents=True)
-        (workspace / "config" / "jobs.json").write_text(json.dumps([
-            {"id": "heartbeat", "schedule": "0 * * * *", "context": "heartbeat",
-             "session": "isolated", "prompt": "check"},
-        ]))
-
-        assert _check_heartbeat(workspace) == "--"
-
-        out = capsys.readouterr().out
-        assert "agent turn" in out and "faff update" in out

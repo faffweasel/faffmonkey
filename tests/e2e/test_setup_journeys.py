@@ -72,7 +72,7 @@ class TestSearchWizard:
             side_effect=lambda prompt, default="": default or "1",
         ):
             from faffmonkey.cli.setup_search import run_setup_search
-            run_setup_search(install.state, base_dir=install.base)
+            run_setup_search(install.state)
 
         # Compose loads the saved key when creating the runtime container.
         monkeypatch.setenv(
@@ -93,7 +93,7 @@ class TestVoiceWizard:
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         with patch("builtins.input", return_value=""):
             from faffmonkey.cli.setup_voice import run_setup_voice
-            run_setup_voice(install.state, base_dir=install.base)
+            run_setup_voice(install.state)
 
         # Compose loads the saved key when creating the runtime container.
         monkeypatch.setenv(
@@ -117,7 +117,7 @@ class TestChannelWizards:
             run = getattr(
                 __import__(module, fromlist=["run"]), f"run_setup_{channel}",
             )
-            run(install.state, base_dir=install.base)
+            run(install.state)
 
     def test_the_channel_resolves_to_a_real_class(self, channel, install, monkeypatch):
         """A wizard's installed extension builds a channel accepted by startup."""
@@ -168,7 +168,7 @@ class TestChannelWizards:
             run = getattr(
                 __import__(module, fromlist=["run"]), f"run_setup_{channel}",
             )
-            run(install.state, base_dir=install.base)
+            run(install.state)
 
         config = load_config(install.config_path)
         assert config.channels[channel].allowed_users == ["999"]
@@ -189,7 +189,7 @@ class TestChannelWizards:
                 __import__(module, fromlist=["run"]), f"run_setup_{channel}",
             )
             with pytest.raises(SystemExit):
-                run(install.state, base_dir=install.base)
+                run(install.state)
 
         assert json.loads(install.config_path.read_text()) == before
         # The token must not reach .env, and what was there must survive.

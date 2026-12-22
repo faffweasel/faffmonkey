@@ -30,7 +30,7 @@ def test_wizard_uses_only_persisted_keys(state_and_base, project_root, monkeypat
     ), patch(
         "faffmonkey.cli.setup_search._read_input", side_effect=["1", "abc123=="],
     ) as read_input:
-        run_setup_search(state_dir, base_dir=base_dir)
+        run_setup_search(state_dir)
 
     assert [call.args[0] for call in read_input.call_args_list] == ["Provider number", "API key (BRAVE_API_KEY)"]
     assert env_path.read_text() == "EXISTING_API_KEY=keep\nBRAVE_API_KEY='abc123=='\n"

@@ -214,7 +214,7 @@ def test_run_reports_when_every_enabled_channel_fails_to_build(
     logging.getLogger().handlers.clear()
     def inspect_live(timeout=None):
         assert scheduler.return_value.start in [call.kwargs["target"] for call in thread.call_args_list]
-        run_status(state, tmp_path / "workspace")
+        run_status(state)
         return True
 
     with (
@@ -352,7 +352,7 @@ def test_run_hosts_cli_and_delivers_a_job_when_no_configured_channel_is_enabled(
         def inspect_live(timeout=None):
             scheduler = schedulers.get(timeout=3)
             _wait_for_cli_up(state)
-            run_status(state, workspace)
+            run_status(state)
             with ChatClient(home) as client:
                 client.expect("you> ")
                 client.type("hello\r")

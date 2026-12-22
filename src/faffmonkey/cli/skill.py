@@ -191,11 +191,6 @@ def _print_setup_checklist(dest: Path, workspace_dir: Path) -> None:
             print("  Installation does not configure jobs or skill settings.")
             for line in next_steps.splitlines():
                 print(f"    {line}" if line else "")
-        elif "commands.json" in human_text:
-            print(
-                "  Optional: can back command seams (IMAGE_GEN_CMD and "
-                "friends); see HUMAN.md for state/commands.json wiring."
-            )
         print(f"  Setup notes: {human_md}")
 
 

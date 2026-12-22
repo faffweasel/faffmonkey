@@ -298,7 +298,6 @@ class VoiceConfig:
     synthesiser_voice: str = "alloy"
     api_key_env: str = ""
     base_url: str = "https://api.openai.com/v1"
-    allow_insecure: bool = False
 
 
 @dataclass
@@ -508,7 +507,6 @@ def _parse_voice(raw: dict | None) -> VoiceConfig:
         synthesiser_voice=raw.get("synthesiser_voice", defaults.synthesiser_voice),
         api_key_env=api_key_env,
         base_url=base_url,
-        allow_insecure=allow_insecure,
     )
 
 
