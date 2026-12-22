@@ -201,279 +201,125 @@ class _ArchiveMember:
     size: int
 
 
+def _tool(name: str, description: str, properties: dict[str, dict], required: list[str] | None = None) -> dict:
+    parameters: dict = {"type": "object", "properties": properties}
+    if required:
+        parameters["required"] = required
+    return {
+        "type": "function",
+        "function": {"name": name, "description": description, "parameters": parameters},
+    }
+
+
 TOOL_SCHEMAS: list[dict] = [
-    {
-        "type": "function",
-        "function": {
-            "name": "image_view",
-            "description": "Answer a question about an image within workspace/ using the configured image understanding model. Returns text.",
-            "parameters": {
+    _tool("image_view", "Answer a question about an image within workspace/ using the configured image understanding model. Returns text.", {
+        "path": {"type": "string", "description": "Image path relative to the workspace root."},
+        "question": {"type": "string", "description": "Question to answer about the image."},
+    }, required=["path", "question"]),
+    _tool("file_read", "Read a file within workspace/. Returns up to `limit` lines starting from `offset`.", {
+        "path": {"type": "string", "description": "Relative path within workspace."},
+        "offset": {"type": "integer", "description": "Line offset to start reading from (0-based). A negative value counts back from the end.", "default": 0},
+        "limit": {"type": "integer", "description": "Maximum number of lines to return.", "default": MAX_LINES},
+    }, required=["path"]),
+    _tool("file_send", "Send an existing workspace file to the user as an attachment with the reply. Files are sent as they are, within max_attachment_mib.", {
+        "path": {"type": "string", "description": "File path relative to the workspace root."},
+    }, required=["path"]),
+    _tool("file_list", "List a directory or directory tree within the workspace: relative paths, with / after directories, sizes after files, and modified time in the agent's timezone. Recursive listings collect at most 5000 entries; all listings display at most 500 entries. Use \".\" for the workspace root. Use instead of ls.", {
+        "path": {"type": "string", "description": "Directory path relative to the workspace root.", "default": "."},
+        "recursive": {"type": "boolean", "description": "List the tree below the directory, without following symlinks.", "default": False},
+        "glob": {"type": "string", "description": "Only list files whose name matches, e.g. *.md; omit directories.", "default": ""},
+        "sort": {"type": "string", "enum": ["name", "modified"], "description": "Sort by relative path (default) or modified time, newest first with ties by relative path. If the walk stops at the cap, newest means newest among entries reached.", "default": "name"},
+    }),
+    _tool("file_write", "Write a file, creating directories as needed. Paths are relative to the workspace root (no workspace/ prefix); files for the user go in documents/. To change part of an existing file, use file_edit: overwrite replaces the whole file with the content you send, so every other line is retyped. Post-write lint checks syntax.", {
+        "path": {"type": "string", "description": "Path relative to the workspace root."},
+        "content": {"type": "string", "description": "File content to write."},
+        "mode": {"type": "string", "enum": ["overwrite", "append"], "description": "overwrite (default) replaces the file; append adds the content at the end, creating the file if missing.", "default": "overwrite"},
+    }, required=["path", "content"]),
+    _tool("file_search", "Search workspace files recursively for a literal, case-insensitive substring. Returns path:line: text for each match.", {
+        "pattern": {"type": "string", "description": "Substring to find."},
+        "path": {"type": "string", "description": "Directory to search, relative to the workspace root.", "default": "."},
+        "glob": {"type": "string", "description": "Only search files whose name matches, e.g. *.md.", "default": ""},
+        "max_results": {"type": "integer", "description": "Maximum matches to return.", "default": _MAX_SEARCH_RESULTS},
+    }, required=["pattern"]),
+    _tool("file_copy", "Copy a file or directory within the workspace. The destination must not exist. Use instead of cp.", {
+        "source": {"type": "string", "description": "Path relative to the workspace root."},
+        "destination": {"type": "string", "description": "New path relative to the workspace root; parent directories are created."},
+    }, required=["source", "destination"]),
+    _tool("archive_extract", "Unpack a zip or tar archive (gz, bz2, xz) into a new workspace directory, or list it with list=true. The destination must not exist. Files and directories only; links are skipped. Limits: 5000 entries, 100 MB. Use instead of unzip or tar.", {
+        "path": {"type": "string", "description": "Archive path relative to the workspace root."},
+        "destination": {"type": "string", "description": "New directory relative to the workspace root; required unless listing."},
+        "list": {"type": "boolean", "description": "List members without extracting.", "default": False},
+    }, required=["path"]),
+    _tool("file_move", "Move or rename a file or directory within the workspace. The destination must not exist. Use instead of mv.", {
+        "source": {"type": "string", "description": "Path relative to the workspace root."},
+        "destination": {"type": "string", "description": "New path relative to the workspace root; parent directories are created."},
+    }, required=["source", "destination"]),
+    _tool("file_delete", "Delete a file or directory within the workspace. A non-empty directory needs recursive=true. Use instead of rm.", {
+        "path": {"type": "string", "description": "Path relative to the workspace root."},
+        "recursive": {"type": "boolean", "description": "Delete a directory and everything in it.", "default": False},
+    }, required=["path"]),
+    _tool("file_edit", "Apply surgical edits to a file within workspace/. Each edit replaces old_text with new_text. Post-write lint checks syntax. Returns unified diff.", {
+        "path": {"type": "string", "description": "Relative path within workspace."},
+        "edits": {
+            "type": "array",
+            "description": "List of {old_text, new_text} replacements.",
+            "items": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "Image path relative to the workspace root."},
-                    "question": {"type": "string", "description": "Question to answer about the image."},
+                    "old_text": {"type": "string", "description": "Text to find (must match exactly once)."},
+                    "new_text": {"type": "string", "description": "Replacement text."},
                 },
-                "required": ["path", "question"],
+                "required": ["old_text", "new_text"],
             },
         },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "file_read",
-            "description": "Read a file within workspace/. Returns up to `limit` lines starting from `offset`.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Relative path within workspace."},
-                    "offset": {"type": "integer", "description": "Line offset to start reading from (0-based). A negative value counts back from the end.", "default": 0},
-                    "limit": {"type": "integer", "description": "Maximum number of lines to return.", "default": MAX_LINES},
-                },
-                "required": ["path"],
-            },
+    }, required=["path", "edits"]),
+    _tool("web_search", "Search the web via the configured search provider.", {
+        "query": {"type": "string", "description": "Search query."},
+        "max_results": {"type": "integer", "description": "Max results.", "default": 5},
+    }, required=["query"]),
+    _tool("web_fetch", "Fetch a URL: follows up to 5 redirects; extracts readable HTML (5 MiB download cap), returning up to 50 KiB of text, or use save_to to save the raw response (30s timeout).", {
+        "url": {"type": "string", "description": "URL to fetch."},
+        "save_to": {
+            "type": "string",
+            "description": "Workspace path to save the raw response (100 MB cap). Creates parent directories and overwrites an existing file.",
         },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "file_send",
-            "description": "Send an existing workspace file to the user as an attachment with the reply. Files are sent as they are, within max_attachment_mib.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "File path relative to the workspace root."},
-                },
-                "required": ["path"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "file_list",
-            "description": "List a directory or directory tree within the workspace: relative paths, with / after directories, sizes after files, and modified time in the agent's timezone. Recursive listings collect at most 5000 entries; all listings display at most 500 entries. Use \".\" for the workspace root. Use instead of ls.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Directory path relative to the workspace root.", "default": "."},
-                    "recursive": {"type": "boolean", "description": "List the tree below the directory, without following symlinks.", "default": False},
-                    "glob": {"type": "string", "description": "Only list files whose name matches, e.g. *.md; omit directories.", "default": ""},
-                    "sort": {"type": "string", "enum": ["name", "modified"], "description": "Sort by relative path (default) or modified time, newest first with ties by relative path. If the walk stops at the cap, newest means newest among entries reached.", "default": "name"},
-                },
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "file_write",
-            "description": "Write a file, creating directories as needed. Paths are relative to the workspace root (no workspace/ prefix); files for the user go in documents/. To change part of an existing file, use file_edit: overwrite replaces the whole file with the content you send, so every other line is retyped. Post-write lint checks syntax.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Path relative to the workspace root."},
-                    "content": {"type": "string", "description": "File content to write."},
-                    "mode": {"type": "string", "enum": ["overwrite", "append"], "description": "overwrite (default) replaces the file; append adds the content at the end, creating the file if missing.", "default": "overwrite"},
-                },
-                "required": ["path", "content"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "file_search",
-            "description": "Search workspace files recursively for a literal, case-insensitive substring. Returns path:line: text for each match.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "pattern": {"type": "string", "description": "Substring to find."},
-                    "path": {"type": "string", "description": "Directory to search, relative to the workspace root.", "default": "."},
-                    "glob": {"type": "string", "description": "Only search files whose name matches, e.g. *.md.", "default": ""},
-                    "max_results": {"type": "integer", "description": "Maximum matches to return.", "default": _MAX_SEARCH_RESULTS},
-                },
-                "required": ["pattern"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "file_copy",
-            "description": "Copy a file or directory within the workspace. The destination must not exist. Use instead of cp.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "source": {"type": "string", "description": "Path relative to the workspace root."},
-                    "destination": {"type": "string", "description": "New path relative to the workspace root; parent directories are created."},
-                },
-                "required": ["source", "destination"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "archive_extract",
-            "description": "Unpack a zip or tar archive (gz, bz2, xz) into a new workspace directory, or list it with list=true. The destination must not exist. Files and directories only; links are skipped. Limits: 5000 entries, 100 MB. Use instead of unzip or tar.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Archive path relative to the workspace root."},
-                    "destination": {"type": "string", "description": "New directory relative to the workspace root; required unless listing."},
-                    "list": {"type": "boolean", "description": "List members without extracting.", "default": False},
-                },
-                "required": ["path"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "file_move",
-            "description": "Move or rename a file or directory within the workspace. The destination must not exist. Use instead of mv.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "source": {"type": "string", "description": "Path relative to the workspace root."},
-                    "destination": {"type": "string", "description": "New path relative to the workspace root; parent directories are created."},
-                },
-                "required": ["source", "destination"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "file_delete",
-            "description": "Delete a file or directory within the workspace. A non-empty directory needs recursive=true. Use instead of rm.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Path relative to the workspace root."},
-                    "recursive": {"type": "boolean", "description": "Delete a directory and everything in it.", "default": False},
-                },
-                "required": ["path"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "file_edit",
-            "description": "Apply surgical edits to a file within workspace/. Each edit replaces old_text with new_text. Post-write lint checks syntax. Returns unified diff.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Relative path within workspace."},
-                    "edits": {
-                        "type": "array",
-                        "description": "List of {old_text, new_text} replacements.",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "old_text": {"type": "string", "description": "Text to find (must match exactly once)."},
-                                "new_text": {"type": "string", "description": "Replacement text."},
-                            },
-                            "required": ["old_text", "new_text"],
-                        },
-                    },
-                },
-                "required": ["path", "edits"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "web_search",
-            "description": "Search the web via the configured search provider.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "Search query."},
-                    "max_results": {"type": "integer", "description": "Max results.", "default": 5},
-                },
-                "required": ["query"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "web_fetch",
-            "description": "Fetch a URL: follows up to 5 redirects; extracts readable HTML (5 MiB download cap), returning up to 50 KiB of text, or use save_to to save the raw response (30s timeout).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "url": {"type": "string", "description": "URL to fetch."},
-                    "save_to": {
-                        "type": "string",
-                        "description": "Workspace path to save the raw response (100 MB cap). Creates parent directories and overwrites an existing file.",
-                    },
-                },
-                "required": ["url"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "shell_exec",
-            "description": "Execute a shell command in the workspace root (600s timeout). Paths are relative to the workspace root (no workspace/ prefix). Use only when no other tool can do the job; run a skill's scripts with skill_invoke.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "command": {"type": "string", "description": "Shell command to execute."},
-                },
-                "required": ["command"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "skill_invoke",
+    }, required=["url"]),
+    _tool("shell_exec", "Execute a shell command in the workspace root (600s timeout). Paths are relative to the workspace root (no workspace/ prefix). Use only when no other tool can do the job; run a skill's scripts with skill_invoke.", {
+        "command": {"type": "string", "description": "Shell command to execute."},
+    }, required=["command"]),
+    _tool("skill_invoke", (
+        "Run a command from a skill's SKILL.md. Call skill_invoke with "
+        "only the skill's name to load its SKILL.md before running any "
+        "of its commands, unless that SKILL.md is already in your "
+        "current context as a skill_invoke result. This is the only way "
+        "to run a skill's scripts; never run them through shell_exec. "
+        "Example: name=\"carry-over\", "
+        "input=\"done 1 3\". When an argument "
+        "contains quotes or JSON, send 'args' instead of 'input'."
+    ), {
+        "name": {"type": "string", "description": "Skill name."},
+        "input": {
+            "type": "string",
             "description": (
-                "Run a command from a skill's SKILL.md. Call skill_invoke with "
-                "only the skill's name to load its SKILL.md before running any "
-                "of its commands, unless that SKILL.md is already in your "
-                "current context as a skill_invoke result. This is the only way "
-                "to run a skill's scripts; never run them through shell_exec. "
-                "Example: name=\"carry-over\", "
-                "input=\"done 1 3\". When an argument "
-                "contains quotes or JSON, send 'args' instead of 'input'."
+                "The command line exactly as SKILL.md documents it: "
+                "the first word is the action, the rest go to its script. "
+                "Parsed with shell quoting rules, so an argument "
+                "containing a quote character needs 'args'."
             ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string", "description": "Skill name."},
-                    "input": {
-                        "type": "string",
-                        "description": (
-                            "The command line exactly as SKILL.md documents it: "
-                            "the first word is the action, the rest go to its script. "
-                            "Parsed with shell quoting rules, so an argument "
-                            "containing a quote character needs 'args'."
-                        ),
-                        "default": "",
-                    },
-                    "args": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": (
-                            "The same command already split, action first: "
-                            "[\"add\", \"{\\\"id\\\": \\\"x\\\"}\"]. Passed to "
-                            "the script untouched, so use this for any "
-                            "argument holding JSON, quotes or apostrophes. "
-                            "Send either 'input' or 'args', never both."
-                        ),
-                    },
-                },
-                "required": ["name"],
-            },
+            "default": "",
         },
-    },
+        "args": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "The same command already split, action first: "
+                "[\"add\", \"{\\\"id\\\": \\\"x\\\"}\"]. Passed to "
+                "the script untouched, so use this for any "
+                "argument holding JSON, quotes or apostrophes. "
+                "Send either 'input' or 'args', never both."
+            ),
+        },
+    }, required=["name"]),
 ]
 
 
