@@ -237,7 +237,19 @@ def _open_fetch(
 ) -> tuple[http.client.HTTPResponse, str, bool] | ToolResult:
     redirects = 0
     while True:
-        blocked_reason, resolved_ips = _validate_fetch_url(url)
+        url = url.strip()
+        try:
+            parsed = urllib.parse.urlsplit(url)
+            if parsed.hostname and not parsed.hostname.isascii():
+                userinfo, at, hostport = parsed.netloc.rpartition("@")
+                host, colon, port = hostport.partition(":")
+                authority = f"{userinfo}{at}{host.encode('idna').decode('ascii')}{colon}{port}"
+                url = urllib.parse.urlunsplit(parsed._replace(netloc=authority))
+            url = urllib.parse.quote(url, safe=":/?#[]@!$&'()*+,;=%")
+        except ValueError:
+            blocked_reason, resolved_ips = "invalid URL", []
+        else:
+            blocked_reason, resolved_ips = _validate_fetch_url(url)
         if blocked_reason is not None:
             target = f"redirect to {wrap_output(url)}: " if redirects else ""
             return ToolResult(
@@ -276,6 +288,11 @@ def _open_fetch(
                         content=f"too many redirects (more than {MAX_REDIRECTS})",
                         is_error=True,
                     )
+                # HTTP headers are decoded as Latin-1, even when servers send UTF-8.
+                try:
+                    location = location.encode("latin-1").decode("utf-8")
+                except UnicodeError:
+                    pass
                 url = urllib.parse.urljoin(url, location)
                 redirects += 1
 

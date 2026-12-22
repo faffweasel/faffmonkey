@@ -1373,7 +1373,8 @@ def fetch_server():
               content_length: int | None = None, status: int = 200,
               chunked: bool = False,
               routes: dict[str, tuple[int, dict[str, str], bytes]] | None = None,
-              request_headers: list[dict[str, str]] | None = None):
+              request_headers: list[dict[str, str]] | None = None,
+              checked_urls: list[str] | None = None):
         requests: list[str] = []
 
         class Handler(BaseHTTPRequestHandler):
@@ -1404,6 +1405,8 @@ def fetch_server():
                 pass
 
         def validate_url(url: str) -> tuple[str | None, list[str]]:
+            if checked_urls is not None:
+                checked_urls.append(url)
             if routes is None:
                 return None, ["127.0.0.1"]
             hostname = urllib.parse.urlparse(url).hostname
@@ -1426,6 +1429,62 @@ def fetch_server():
             thread.join(timeout=5)
 
     return serve
+
+
+class TestWebFetchAddresses:
+    def test_request_trims_surrounding_whitespace(self, ws, fetch_server):
+        """Surrounding whitespace is excluded from the checked URL and requested path."""
+        checked = []
+        registry = _registry(ws, {"web_fetch": "always"}, wrap=False)
+        with fetch_server(b"page", "text/plain", checked_urls=checked) as (url, requests):
+            target = url.removesuffix("/response") + "/a"
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={
+                "url": f" {target}\n",
+            }))
+        assert requests == ["/a"]
+        assert checked == [target]
+        assert not result.is_error
+        assert result.content == "page"
+
+    @pytest.mark.parametrize("address, expected", [
+        ("/wiki/Café", "/wiki/Caf%C3%A9"),
+        ("/s?q=日本", "/s?q=%E6%97%A5%E6%9C%AC"),
+        ("/a%2Fb?x=1&y=2", "/a%2Fb?x=1&y=2"),
+    ])
+    def test_request_uses_ascii_address(self, ws, fetch_server, address, expected):
+        """The server receives UTF-8 escapes without changing existing escapes or separators."""
+        checked = []
+        registry = _registry(ws, {"web_fetch": "always"}, wrap=False)
+        with fetch_server(b"page", "text/plain", checked_urls=checked) as (url, requests):
+            base = url.removesuffix("/response")
+            result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={"url": base + address}))
+        assert requests == [expected]
+        assert checked == [base + expected]
+        assert not result.is_error
+        assert result.content == "page"
+
+    @pytest.mark.parametrize("authority, expected", [
+        ("日本.test", "xn--wgv71a.test"),
+        ("münchen.test:8080", "xn--mnchen-3ya.test:8080"),
+    ])
+    def test_request_uses_idna_host(self, ws, fetch_server, authority, expected):
+        """The checked authority reaches the server as an IDNA Host header, retaining its port."""
+        headers = []
+        checked = []
+        connect = socket.create_connection
+        registry = _registry(ws, {"web_fetch": "always"}, wrap=False)
+        with fetch_server(b"page", "text/plain", request_headers=headers, checked_urls=checked) as (url, requests):
+            port = urllib.parse.urlsplit(url).port
+            with patch("faffmonkey.runtime.web_fetch.socket.create_connection",
+                       side_effect=lambda address, timeout: connect(("127.0.0.1", port), timeout)):
+                result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={
+                    "url": f"http://{authority}/",
+                }))
+        assert requests == ["/"]
+        assert [entry["Host"] for entry in headers] == [expected]
+        assert checked == [f"http://{expected}/"]
+        assert not result.is_error
+        assert result.content == "page"
 
 
 class TestWebFetchSecrets:
@@ -1661,6 +1720,7 @@ class TestWebFetchRedirects:
         ("/next", "/next"),
         ("next", "/folder/next"),
         ("../next", "/next"),
+        ("/wiki/Café".encode("utf-8").decode("latin-1"), "/wiki/Caf%C3%A9"),
     ])
     def test_relative_location_uses_current_url(self, ws, fetch_server, location, destination):
         """Relative targets resolve against the sending hop, including after a redirect."""
@@ -1670,12 +1730,14 @@ class TestWebFetchRedirects:
             destination: (200, {"Content-Type": "text/plain"}, b"relative body"),
         }
         registry = _registry(ws, {"web_fetch": "always"}, wrap=False)
-        with fetch_server(routes=routes) as (url, requests):
+        checked = []
+        with fetch_server(routes=routes, checked_urls=checked) as (url, requests):
             result = registry.dispatch(ToolCall(id="t1", name="web_fetch", arguments={"url": url}))
         final_url = urllib.parse.urljoin(url, destination)
         assert not result.is_error
         assert result.content == f"relative body\n\n[Redirected to {final_url}]"
         assert requests == ["/response", "/folder/current", destination]
+        assert checked == [url, urllib.parse.urljoin(url, "/folder/current"), final_url]
 
     @pytest.mark.parametrize("target, reason", [
         ("http://internal.test/blocked", "resolved IP 10.0.0.1 is in blocked range 10.0.0.0/8"),
