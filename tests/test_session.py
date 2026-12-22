@@ -323,6 +323,37 @@ class TestMessagePersistence:
         assert contents == ["first", "second", "third"]
 
 
+def test_interrupted_calls_are_answered_beside_the_call(store):
+    """Each unanswered call gets one result before the next message, though ids repeat between turns."""
+    session = store.get_or_create_main_session("main").id
+    room = store.get_or_create_main_session("telegram:room").id
+    retired = store.get_or_create_main_session("discord:room").id
+    call_a, call_b = ToolCall("a", "file_read", {}), ToolCall("b", "shell_exec", {})
+    store.append_message(session, "assistant", tool_calls=[call_a, call_b])
+    store.append_message(session, "tool", "Read.", tool_call_id="a")
+    store.append_message(session, "user", "Still there?")
+    store.append_message(session, "assistant", tool_calls=[call_b])
+    store.append_message(session, "tool", "Ran.", tool_call_id="b")
+    store.append_message(room, "assistant", tool_calls=[call_a])
+    store.append_message(retired, "assistant", tool_calls=[call_a])
+    store.deactivate_session(retired)
+
+    store.answer_interrupted_calls()
+    store.answer_interrupted_calls()
+
+    interrupted = "[error: faffmonkey stopped before this result was saved; the tool may have run]"
+    assert [(m.role, m.tool_call_id, m.content) for m in store.get_history(session)] == [
+        ("assistant", None, ""),
+        ("tool", "b", interrupted),
+        ("tool", "a", "Read."),
+        ("user", None, "Still there?"),
+        ("assistant", None, ""),
+        ("tool", "b", "Ran."),
+    ]
+    assert [(m.role, m.tool_call_id) for m in store.get_history(room)] == [("assistant", None), ("tool", "a")]
+    assert [m.role for m in store.get_history(retired)] == ["assistant"]
+
+
 class TestRetiredSessions:
     def test_messages_since_span_sessions_and_preserve_all_rows(self, store):
         """A key's unsettled history includes retired and compacted rows in time order."""

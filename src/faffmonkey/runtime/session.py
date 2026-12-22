@@ -5,7 +5,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from faffmonkey.types import Message, ToolCall, dict_to_message
@@ -59,6 +59,21 @@ CREATE TABLE IF NOT EXISTS approval_requests (
 
 
 MAIN_SESSION_KEY = "main"
+
+
+def _just_after(timestamp: str | None) -> str:
+    """One microsecond after a stored timestamp.
+
+    get_history orders by timestamp, so a stub result with no timestamp
+    would take the current wall clock on insert and land at the end of
+    the conversation, detached from the call it answers; strict providers
+    reject that sequence on every subsequent turn.
+    """
+    try:
+        dt = datetime.fromisoformat(timestamp)
+    except ValueError:
+        return timestamp
+    return (dt + timedelta(microseconds=1)).isoformat()
 
 
 @dataclass
@@ -225,6 +240,40 @@ class SessionStore:
             )
             self._touch_session(session_id)
         return msg_id
+
+    def answer_interrupted_calls(self) -> None:
+        """Give each unanswered tool call in an active session an error result.
+
+        A call is stored before its tool runs, so a process that stops in
+        between leaves it unanswered, and strict providers reject that
+        history on every later turn. A call still running looks the same,
+        so this is for start-up, before any turn.
+        """
+        with self._transaction():
+            sessions = self._conn.execute("SELECT id FROM sessions WHERE active = 1").fetchall()
+            for row in sessions:
+                # Some providers reuse call ids, so a repeated id means the
+                # earlier call was never answered.
+                waiting: dict[str, str | None] = {}
+                unanswered: list[tuple[str, str | None]] = []
+                for message in self.get_history(row["id"]):
+                    if message.tool_call_id is not None:
+                        waiting.pop(message.tool_call_id, None)
+                    for call_id in {call.id for call in message.tool_calls or []}:
+                        if call_id in waiting:
+                            unanswered.append((call_id, waiting[call_id]))
+                        waiting[call_id] = message.timestamp
+                unanswered.extend(waiting.items())
+                for call_id, timestamp in unanswered:
+                    self.append_message(
+                        row["id"], "tool",
+                        "[error: faffmonkey stopped before this result was saved; the tool may have run]",
+                        tool_call_id=call_id, timestamp=_just_after(timestamp),
+                    )
+                if unanswered:
+                    logger.warning(
+                        "answered %d interrupted tool call(s) in session %s", len(unanswered), row["id"],
+                    )
 
     def get_history(
         self, session_id: str, *, include_compacted: bool = False,

@@ -4,6 +4,7 @@ import logging
 import re
 import signal
 import time
+from contextlib import closing
 from pathlib import Path
 from queue import Queue
 from threading import Event
@@ -14,7 +15,7 @@ import pytest
 from faffmonkey.cli.__main__ import build_parser, cmd_run
 from faffmonkey.config import apply_compose_env, data_root, load_config
 from faffmonkey.runtime.scheduler import main_session_lock
-from faffmonkey.runtime.session import MAIN_SESSION_KEY
+from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 from faffmonkey.types import ToolCall
 from faffmonkey.wiring import Runtime
 from tests.fakes import FakeChannel, FakeSearchProvider, FakeSynthesiser, FakeTranscriber
@@ -506,9 +507,9 @@ def test_sigterm_interrupts_channel_retry_wait(tmp_path, conversation_runtime):
 
 
 @pytest.mark.parametrize(("log_config", "info_count", "debug_messages"), [
-    ({}, 3, []),
-    ({"log_level": "INFO"}, 3, []),
-    ({"log_level": "DEBUG"}, 3, ["debug enabled"]),
+    ({}, 4, []),
+    ({"log_level": "INFO"}, 4, []),
+    ({"log_level": "DEBUG"}, 4, ["debug enabled"]),
     ({"log_level": "WARNING"}, 0, []),
 ], ids=["default", "info", "debug", "warning"])
 def test_run_logs_startup_and_channel_warnings_to_stderr(
@@ -563,6 +564,7 @@ def test_run_logs_startup_and_channel_warnings_to_stderr(
         "faffmonkey.cli.__main__: Cron scheduler: 1 active job(s)",
         "faffmonkey.cli.__main__: Starting channel: cli",
         "faffmonkey.cli.__main__: Starting channel: telegram",
+        "faffmonkey.runtime.session: initialised session database at schema v1",
     ][:info_count])
     assert [line.split(": ", 1)[1] for line in lines if " DEBUG " in line] == debug_messages
     warnings = [line for line in lines if " WARNING " in line]
@@ -571,6 +573,28 @@ def test_run_logs_startup_and_channel_warnings_to_stderr(
     assert warnings[1].endswith("WARNING faffmonkey.wiring: no module for channel 'unknown', skipping")
     assert warnings[2].endswith("WARNING httpx: HTTP warning")
     assert "polling" not in captured.err
+
+
+def test_run_answers_interrupted_calls_before_any_thread_starts(
+    tmp_path: Path, conversation_runtime: Runtime,
+) -> None:
+    """The scheduler and channels never see a tool call the last run left unanswered."""
+    seen = []
+    with closing(SessionStore(tmp_path / "state/sessions.db")) as store:
+        session = store.get_or_create_main_session(MAIN_SESSION_KEY).id
+        store.append_message(session, "assistant", tool_calls=[ToolCall("cut-off", "file_read", {})])
+        with (
+            patch("faffmonkey.wiring.wire", return_value=conversation_runtime),
+            patch("faffmonkey.wiring._build_channels", return_value=[("telegram", FakeChannel())]),
+            patch("faffmonkey.runtime.scheduler.Scheduler"),
+            patch("threading.Thread") as thread, patch("signal.signal"),
+            patch("threading.Event.wait", return_value=True),
+        ):
+            thread.return_value.start.side_effect = lambda: seen.append(
+                [m.tool_call_id for m in store.get_history(session)]
+            )
+            cmd_run(argparse.Namespace(allow_overflow=False))
+    assert seen == [[None, "cut-off"], [None, "cut-off"]]
 
 
 def test_run_bootstrap_uses_each_channels_own_live_registry(

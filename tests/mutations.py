@@ -487,24 +487,15 @@ MUTATIONS: list[Mutation] = [
         why="selfie writes or overwrites a file outside the workspace.",
         tests="tests/test_contrib_skills.py",
     ),
-]
-
-
-# Mutations that survived and were then shown NOT to be defects. Kept so
-# nobody re-derives them, and so a later change to the reasoning is visible.
-RETIRED: dict[str, str] = {
-    "history-not-time-ordered": (
-        "session.py ORDER BY timestamp -> ORDER BY rowid. Survives, and "
-        "correctly. The invariant that matters is that a repair stub reads "
-        "back adjacent to the call it answers, and insertion order satisfies "
-        "it: _strip_orphaned_tool_messages puts the stub in list position and "
-        "compaction re-appends the list in order. Only two call sites pass "
-        "an explicit timestamp, all in compaction, all ascending. Removing "
-        "BOTH this and _just_after() leaves the suite green, which shows the "
-        "asymmetry: ORDER BY timestamp is what makes the stub's timestamp "
-        "matter at all, not a guard on top of it."
+    Mutation(
+        name="history-not-time-ordered",
+        path="src/faffmonkey/runtime/session.py",
+        old='            f"WHERE session_id = ?{compacted_filter} ORDER BY timestamp ASC",',
+        new='            f"WHERE session_id = ?{compacted_filter} ORDER BY rowid ASC",',
+        why="The start-up answer to an interrupted tool call reads back after later messages, not beside its call.",
+        tests="tests/test_session.py",
     ),
-}
+]
 
 
 def _apply(mutation: Mutation) -> str:
@@ -560,10 +551,6 @@ def main() -> int:
     if args.list:
         for m in selected:
             print(f"  {m.name:38s} {m.path}")
-        if RETIRED:
-            print("\nRetired (survived, then shown not to be defects):")
-            for name, reason in RETIRED.items():
-                print(f"  {name}\n    {reason}\n")
         return 0
     if not selected:
         print(f"no mutations match {args.filter!r}")

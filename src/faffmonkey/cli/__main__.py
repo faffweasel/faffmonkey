@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from threading import Event
@@ -278,6 +279,7 @@ def cmd_run(args: argparse.Namespace) -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
     from faffmonkey.runtime.scheduler import Scheduler, load_jobs
+    from faffmonkey.runtime.session import SessionStore
 
     with (state_dir / "run.lock").open("a+") as run_lock:
         try:
@@ -289,6 +291,8 @@ def cmd_run(args: argparse.Namespace) -> None:
         run_lock.truncate()
         run_lock.write(run_id)
         run_lock.flush()
+        with closing(SessionStore(state_dir / "sessions.db")) as store:
+            store.answer_interrupted_calls()
         states = {
             name: ChannelState("starting")
             for name, channel in runtime.config.channels.items() if channel.enabled

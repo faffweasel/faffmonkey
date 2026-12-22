@@ -151,8 +151,9 @@ conversation, so there `NO_REPLY` still sends nothing.
 **Constraints for provider code.** When a turn is cut short mid-batch,
 every remaining tool call still gets an error result, since strict
 providers reject an assistant message with unanswered tool calls on
-every later turn. A message without images carries a `content` string,
-empty if need be, except an assistant message with tool calls and no
+every later turn. A call cut off by a crash or restart gets one when
+`faff run` next starts, before the scheduler and channels. A message
+without images carries a `content` string, empty if need be, except an assistant message with tool calls and no
 text, which omits it: an empty string is valid on every OpenAI-compatible
 endpoint and a missing key is rejected by Ollama's compat layer. A
 message with images carries a list of text and image parts.

@@ -13,7 +13,7 @@ from faffmonkey.runtime.bootstrap import _find_template_dir, strip_html_comments
 from faffmonkey.runtime.ingest import flag_response
 from faffmonkey.runtime.redaction import redact
 from faffmonkey.runtime.retry import provider_complete_with_timeout
-from faffmonkey.runtime.session import SessionStore
+from faffmonkey.runtime.session import SessionStore, _just_after
 from faffmonkey.runtime.tokens import count_tokens, cut_to_budget
 from faffmonkey.runtime.tools import _safe_write_text, memory_lines
 from faffmonkey.runtime.trust import read_and_check_trust
@@ -495,21 +495,6 @@ def _determine_protected_tail(
             break
 
     return list(messages[tail_start:])
-
-
-def _just_after(timestamp: str | None) -> str:
-    """One microsecond after a stored timestamp.
-
-    get_history orders by timestamp, so a stub result with no timestamp
-    would take the current wall clock on insert and land at the end of
-    the conversation, detached from the call it answers; strict providers
-    reject that sequence on every subsequent turn.
-    """
-    try:
-        dt = datetime.fromisoformat(timestamp)
-    except ValueError:
-        return timestamp
-    return (dt + timedelta(microseconds=1)).isoformat()
 
 
 def _strip_orphaned_tool_messages(tail: list[Message]) -> list[Message]:
