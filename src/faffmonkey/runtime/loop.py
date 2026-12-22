@@ -937,6 +937,7 @@ class AgentLoop:
             self._turn_fallback_model = self.config.fallback_models[index].model
             logger.warning("answered by fallback model %s", self._turn_fallback_model)
 
+        self._turn_fallback_model = None
         response = retry_with_fallback(
             lambda: complete(model_config),
             [

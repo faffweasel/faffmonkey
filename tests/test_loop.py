@@ -1391,6 +1391,29 @@ def test_fallback_notice_follows_reply_without_entering_history(
         loop._store.close()
 
 
+def test_no_fallback_notice_when_the_main_model_writes_the_reply(tmp_path: Path) -> None:
+    """A fallback that only made a tool call is not credited with the reply."""
+    from tests.fakes import inbound
+
+    (tmp_path / "notes.md").write_text("Buy milk.")
+    config = _make_config()
+    config.fallback_models = [dataclasses.replace(config.models["main"], model="fallback")]
+    primary = FauxProvider([AuthError("Unavailable"), faux_response("Done")])
+    fallback = FauxProvider([
+        faux_response(tool_calls=[{"name": "file_read", "arguments": {"path": "notes.md"}}]),
+    ])
+    channel = FakeChannel()
+    loop = AgentLoop(
+        resolve_provider=lambda model: fallback if model.model == "fallback" else primary,
+        config=config, channel=channel,
+        tool_registry=ToolRegistry(tmp_path, {"file_read": "always"}, []),
+    )
+    loop._turn(inbound("Hello"))
+    primary.assert_exhausted()
+    fallback.assert_exhausted()
+    assert channel.sent_text == ["Done"]
+
+
 def test_reminder_refreshes_with_bootstrap_each_turn(tmp_path: Path) -> None:
     """An absent reminder needs no probe; edits reuse the model result and removals stop guidance."""
     config = _make_config()
