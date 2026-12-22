@@ -1003,8 +1003,10 @@ Cron agent jobs and the heartbeat cannot ask. There `ask` tools are not
 offered, except shell_exec when `tools.shell_preapproved` has patterns,
 limited to them. A command matching a pre-approval glob
 runs without approval everywhere, unless it contains `;`, `&`, `|`, a
-backtick, `$(`, `>`, `<` or a newline once every character other than
-printable ASCII, tab and newline is removed. The hardline blocklist is checked first, with no override.
+backtick, `$(`, `>`, `<` or a newline once control characters (except tab
+and newline) and the invisible characters defined by `runtime/ingest.py`
+are removed. All other characters are preserved. The hardline blocklist
+checks the sanitised command before permission checking, with no override.
 
 When `tools.shell_commands` is not empty, shell_exec runs a command only
 if the first word of each part is on it. Parts are split on `;`, `&&`,

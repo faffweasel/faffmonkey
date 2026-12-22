@@ -29,6 +29,7 @@ from faffmonkey.config import DEFAULT_MAX_ATTACHMENT_MIB, Config, ConfigError, M
 from faffmonkey.runtime.blocklist import check_blocklist
 from faffmonkey.runtime.bootstrap import coordinate_problem, strip_html_comments
 from faffmonkey.runtime.ingest import ingest as ingest_content
+from faffmonkey.runtime.ingest import strip_invisible
 from faffmonkey.runtime.redaction import contains_secret
 from faffmonkey.runtime.retry import (
     MAX_DELAY,
@@ -354,11 +355,11 @@ def _approval_key(command: str, cwd: str) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-_CONTROL_CHAR_RE = re.compile(r"[^\x20-\x7e\n\t]")
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
 def _sanitise_command(command: str) -> str:
-    return _CONTROL_CHAR_RE.sub("", command)
+    return strip_invisible(_CONTROL_CHAR_RE.sub("", command))
 
 
 def _read_file_with_timeout(path: Path, timeout: float = FILE_READ_TIMEOUT) -> str:

@@ -539,12 +539,16 @@ class TestPreApproval:
         with pytest.raises(ApprovalRequired):
             registry.dispatch(ToolCall(id="tc1", name="shell_exec", arguments={"command": "rm file.txt"}))
 
-    @pytest.mark.parametrize("permission", ["never", "ask", "always"])
+    @pytest.mark.parametrize("permission,command", [
+        ("never", "rm -rf /"),
+        ("ask", "rm -rf /"),
+        ("always", "rm -rf /"),
+        ("always", "r\u200bm -rf /"),
+    ])
     def test_blocked_command_logs_a_warning_and_returns_a_plain_refusal(
-        self, ws: Path, caplog: pytest.LogCaptureFixture, permission: str,
+        self, ws: Path, caplog: pytest.LogCaptureFixture, permission: str, command: str,
     ) -> None:
         """The blocklist logs and refuses commands before any permission or handler runs."""
-        command = "rm -rf /"
         registry = _registry(
             ws, {"shell_exec": permission}, shell_preapproved=["*"], can_request_approval=True,
         )
@@ -556,7 +560,7 @@ class TestPreApproval:
         assert result.content == "command blocked by security policy"
         warnings = [record for record in caplog.records if record.name == "faffmonkey.runtime.tools"]
         assert [(record.levelname, record.getMessage()) for record in warnings] == [
-            ("WARNING", f"blocklisted command: {command}"),
+            ("WARNING", "blocklisted command: rm -rf /"),
         ]
         handler.assert_not_called()
 
@@ -2558,11 +2562,13 @@ class TestFileEditWrapsOutput:
 
 
 class TestCommandSanitisation:
-    def test_carriage_return_stripped(self):
-        assert _sanitise_command("echo safe\recho evil") == "echo safeecho evil"
-
-    def test_null_byte_stripped(self):
-        assert _sanitise_command("echo\x00evil") == "echoevil"
+    def test_unicode_reaches_file_name_and_contents(self, ws):
+        """Shell commands preserve Unicode in both paths and written text."""
+        command = 'echo "Lunch £12 at Café Nero" >> café.md'
+        registry = _registry(ws, {"shell_exec": "always"})
+        result = registry.dispatch(ToolCall(id="unicode", name="shell_exec", arguments={"command": command}))
+        assert not result.is_error
+        assert (ws / "café.md").read_text(encoding="utf-8") == "Lunch £12 at Café Nero\n"
 
     def test_tab_and_newline_preserved(self):
         assert _sanitise_command("echo\thello\nworld") == "echo\thello\nworld"
@@ -2570,9 +2576,12 @@ class TestCommandSanitisation:
     def test_normal_command_unchanged(self):
         assert _sanitise_command("ls -la /tmp") == "ls -la /tmp"
 
-    def test_command_with_cr_sanitised_in_dispatch(self, ws):
+    @pytest.mark.parametrize("removed", [
+        "\r", "\x00", "\x7f", "".join(chr(code) for code in range(0x80, 0xa0)), "\u200b",
+    ], ids=["carriage-return", "null", "del", "c1", "invisible"])
+    def test_command_controls_and_invisibles_sanitised_in_dispatch(self, ws, removed):
         registry = _registry(ws, {"shell_exec": "ask"}, can_request_approval=True)
-        call = ToolCall(id="tc1", name="shell_exec", arguments={"command": "echo safe\recho evil"})
+        call = ToolCall(id="tc1", name="shell_exec", arguments={"command": f"echo safe{removed}echo evil"})
         with pytest.raises(ApprovalRequired) as request:
             registry.dispatch(call)
         assert request.value.call.arguments["command"] == "echo safeecho evil"
@@ -2653,7 +2662,9 @@ class TestPortAllowlist:
 
 
 class TestShellApprovalWhitespace:
-    @pytest.mark.parametrize("command", ["echo 'line1\nline2'", "printf 'col1\tcol2'"])
+    @pytest.mark.parametrize("command", [
+        "echo 'line1\nline2'", "printf 'col1\tcol2'",
+    ])
     def test_request_preserves_command_whitespace(self, ws, command):
         """Approval carries the full command, including meaningful whitespace."""
         registry = _registry(ws, {"shell_exec": "ask"}, can_request_approval=True)
