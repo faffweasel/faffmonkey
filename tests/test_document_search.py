@@ -85,7 +85,7 @@ def _write_settings(workspace: Path, **settings: object) -> None:
     path.write_text(json.dumps(settings))
 
 
-def _write_xlsx(path: Path) -> None:
+def _write_xlsx(path: Path, *, rows: str | None = None) -> None:
     content_types = (
         '<?xml version="1.0"?>'
         '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
@@ -101,16 +101,18 @@ def _write_xlsx(path: Path) -> None:
     )
     shared = (
         '<?xml version="1.0"?>'
-        '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="2" uniqueCount="2">'
-        '<si><t>projector</t></si><si><t>total cost</t></si></sst>'
+        '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="3" uniqueCount="3">'
+        '<si><t>projector</t></si><si><t>total cost</t></si><si><t/></si></sst>'
     )
+    if rows is None:
+        rows = (
+            '<row r="1"><c r="A1" t="s"><v>1</v></c><c r="B1"><v>4200</v></c></row>'
+            '<row r="2"><c r="A2" t="s"><v>0</v></c><c r="B2"><v>899</v></c></row>'
+        )
     sheet = (
         '<?xml version="1.0"?>'
         '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-        '<sheetData>'
-        '<row r="1"><c r="A1" t="s"><v>1</v></c><c r="B1"><v>4200</v></c></row>'
-        '<row r="2"><c r="A2" t="s"><v>0</v></c><c r="B2"><v>899</v></c></row>'
-        '</sheetData></worksheet>'
+        f'<sheetData>{rows}</sheetData></worksheet>'
     )
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr("[Content_Types].xml", content_types)
@@ -284,6 +286,51 @@ class TestIndexAndSearch:
         assert result.stdout == (
             "[Expenses rows 1-1]\nrent\n[Income rows 20-20]\nsalary\n"
             "End of documents/accounts.xlsx.\n"
+        )
+
+    @pytest.mark.parametrize("blank", [
+        '',
+        '<c r="B2"/>',
+        '<c r="B2" t="inlineStr"><is><t/></is></c>',
+        '<c r="B2" t="s"><v>2</v></c>',
+    ], ids=["missing", "no-value", "empty-inline", "empty-shared"])
+    def test_xlsx_blank_cells_keep_columns(self, workspace: Path, blank: str) -> None:
+        """Blank cells preserve field positions without trailing fields or blank rows."""
+        _write_xlsx(workspace / "documents/accounts.xlsx", rows=(
+            '<row r="1"><c r="A1" t="inlineStr"><is><t>Name</t></is></c>'
+            '<c r="B1" t="inlineStr"><is><t>Paid</t></is></c>'
+            '<c r="C1" t="inlineStr"><is><t>Due</t></is></c></row>'
+            '<row r="2"><c r="A2" t="inlineStr"><is><t>Ann</t></is></c>'
+            f'{blank}<c r="C2" t="inlineStr"><is><t>Friday</t></is></c>'
+            '<c r="D2"/><c r="E2" t="inlineStr"><is><t/></is></c>'
+            '<c r="F2" t="s"><v>2</v></c></row>'
+            '<row r="3"><c r="B3"><v>40</v></c><c r="XFD3"/></row>'
+            '<row r="4"><c r="B4" t="inlineStr"><is><t>   </t></is></c></row>'
+            '<row r="5"><c r="A5" t="inlineStr"><is><t>End</t></is></c></row>'
+            '<row r="6"><c r="A6" t="inlineStr"><is><t/></is></c>'
+            '<c r="B6" t="s"><v>2</v></c></row>'
+        ))
+
+        result = _run_script(workspace, "read", ["documents/accounts.xlsx"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == (
+            "[Budget rows 1-5]\nName, Paid, Due\nAnn, , Friday\n, 40\n,    \nEnd\n"
+            "End of documents/accounts.xlsx.\n"
+        )
+
+    def test_xlsx_missing_references_follow_previous_cells(self, workspace: Path) -> None:
+        """Unreferenced cells follow the previous cell's column, including blank cells."""
+        _write_xlsx(workspace / "documents/sequential.xlsx", rows=(
+            '<row r="1"><c><v>10</v></c><c><v>20</v></c></row>'
+            '<row r="2"><c r="B2"><v>40</v></c><c><v>50</v></c>'
+            '<c/><c><v>60</v></c></row>'
+        ))
+
+        result = _run_script(workspace, "read", ["documents/sequential.xlsx"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == (
+            "[Budget rows 1-2]\n10, 20\n, 40, 50, , 60\n"
+            "End of documents/sequential.xlsx.\n"
         )
 
     def test_fts_syntax_in_query_is_inert(self, workspace):
@@ -1388,6 +1435,22 @@ class TestSearchRefresh:
 
 
 class TestIncompleteReads:
+    def test_xlsx_out_of_range_column_marks_workbook_unreadable(self, workspace: Path) -> None:
+        """Out-of-range cell references reject the workbook and name the worksheet."""
+        _write_xlsx(workspace / "documents/invalid-column.xlsx", rows=(
+            '<row r="1"><c r="A1" t="inlineStr"><is><t>projector</t></is></c></row>'
+            '<row r="2"><c r="XFE2"><v>40</v></c></row>'
+        ))
+
+        result = _run_script(workspace, "index")
+        assert result.returncode == 0, result.stderr
+        assert "documents/invalid-column.xlsx: ValueError: worksheet 'Budget':" in result.stdout
+        result = _run_script(workspace, "search", ["projector"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == (
+            "No matches.\n1 file(s) could not be read in full; run index to list them.\n"
+        )
+
     def test_broken_worksheet_marks_workbook_unreadable(self, workspace: Path) -> None:
         """A malformed worksheet makes the whole workbook unreadable and names the sheet."""
         namespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"

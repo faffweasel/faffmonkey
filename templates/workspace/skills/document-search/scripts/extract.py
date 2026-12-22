@@ -60,6 +60,7 @@ def _extract_csv(path: Path) -> list[tuple[str, str]]:
 
 _XLSX_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _XLSX_REL_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+_XLSX_MAX_COLUMNS = 16_384
 
 
 def _xlsx_shared_strings(zf: zipfile.ZipFile) -> list[str]:
@@ -123,22 +124,41 @@ def _extract_xlsx(path: Path) -> list[tuple[str, str]]:
             for row in root.iter(f"{_XLSX_NS}row"):
                 row_number = int(row.get("r", str(row_number + 1)))
                 cells: list[str] = []
+                column = 0
                 for cell in row.iter(f"{_XLSX_NS}c"):
+                    reference = cell.get("r")
+                    if reference is None:
+                        column += 1
+                    else:
+                        match = re.fullmatch(r"([A-Z]{1,3})[1-9][0-9]*", reference)
+                        if match is None:
+                            raise ValueError(
+                                f"worksheet {sheet_name!r}: invalid cell reference {reference!r}"
+                            )
+                        column = 0
+                        for letter in match[1]:
+                            column = column * 26 + ord(letter) - ord("A") + 1
+                    if column > _XLSX_MAX_COLUMNS:
+                        raise ValueError(f"worksheet {sheet_name!r}: cell column exceeds XFD")
+                    text = ""
                     v = cell.find(f"{_XLSX_NS}v")
                     if v is None or v.text is None:
                         is_node = cell.find(f"{_XLSX_NS}is")
                         if is_node is not None:
-                            cells.append("".join(
+                            text = "".join(
                                 t.text or "" for t in is_node.iter(f"{_XLSX_NS}t")
-                            ))
-                        continue
-                    if cell.get("t") == "s":
+                            )
+                    elif cell.get("t") == "s":
                         try:
-                            cells.append(shared[int(v.text)])
+                            text = shared[int(v.text)]
                         except (ValueError, IndexError):
-                            cells.append(v.text)
+                            text = v.text
                     else:
-                        cells.append(v.text)
+                        text = v.text
+                    if text:
+                        if column > len(cells):
+                            cells.extend([""] * (column - len(cells)))
+                        cells[column - 1] = text
                 if cells:
                     rows.append((row_number, ", ".join(cells)))
             for start in range(0, len(rows), _CSV_BATCH_ROWS):
