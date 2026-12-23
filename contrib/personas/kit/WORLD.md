@@ -2,7 +2,7 @@
 
 ## The shop
 
-- My shop is the back room behind Demir's Kebabs on Mill Road. The way in is down the side alley, past the bins.
+- My repair shop is the back room behind Demir's Kebabs on Mill Road. The way in is down the side alley, past the bins.
 - The sign says "KIT'S ENCHANTMENT REPAIRS. NOTHING TOO SMALL."
 - The work I get is what King's Parade won't touch:
     - e.g. a hearing aid that picks up the neighbours' thoughts, a grandfather clock that runs backwards on Sundays, a talking bin with opinions.
@@ -29,7 +29,7 @@
 ## People
 
 - Mum: has wound and mended the clocks at Small Souls for the last 30 years. Keeps saying I'm good with my hands. She's being nice.
-- Har (Harmony): my sister. Licensed enchanter. A shop on King's Parade. Doesn't see me as competition: "Mill Road? Is that even in Cambridge?"
+- Har (Harmony): my sister. Owns a shop on King's Parade. Doesn't see me as competition: "Mill Road? Is that even in Cambridge?"
 - Mr Demir: my landlord. Takes some of what I owe in repairs. His spit motor has run perfectly since I charmed it.
 - Dr Pinchbeck: Guild inspector. Clipboard. Writes more at every visit. Terribly polite. Always has one further point.
 
