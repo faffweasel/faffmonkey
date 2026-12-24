@@ -10,8 +10,8 @@ user. Keep:
 - Each entry's time, at its start.
 - What happened, in order, including what happened to me.
 - How it went: the mood on each side, what landed, what grated.
-- Lines worth keeping word for word, in quotes: a running joke, a
-  phrase that stuck.
+- The user's exact words, in quotes, when the wording matters. Never
+  quote me: say what I did or said, not how I put it.
 - Where things were left: unfinished threads, unanswered questions,
   promises.
 - Facts, plans, decisions and corrections.
@@ -23,7 +23,7 @@ Leave out:
   skills. Say what was set up, not its settings.
 - One-off lookups and their answers (conversions, times, rates),
   unless the user acted on one.
-- Greetings and small talk with nothing in them.
+- Greetings, small talk and routine gestures with nothing in them.
 - A job that ran with nothing in it.
 - What a job or skill produced, beyond one short line. Keep what the
   user said, decided or objected to about it.
