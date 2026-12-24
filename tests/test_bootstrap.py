@@ -2,7 +2,9 @@ import json
 import logging
 import re
 import threading
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -12,6 +14,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 
+from faffmonkey.cli.__main__ import _build_agent_loop
 from faffmonkey.runtime.bootstrap import (
     _format_skills,
     _format_time,
@@ -25,10 +28,18 @@ from faffmonkey.runtime.bootstrap import (
     with_style_reminder,
     with_system_prompt,
 )
+from faffmonkey.runtime.loop import AgentLoop
+from faffmonkey.runtime.scheduler import _retire_main_session
+from faffmonkey.runtime.session import MAIN_SESSION_KEY, SessionStore
 from faffmonkey.runtime.tokens import count_tokens
+from faffmonkey.seams.search_provider import NoopSearchProvider
+from faffmonkey.seams.synthesiser import NoopSynthesiser
+from faffmonkey.seams.transcriber import NoopTranscriber
 from faffmonkey.types import Message
+from faffmonkey.wiring import Runtime
 
-from tests.faux_provider import TemplateProvider
+from tests.fakes import FakeChannel, inbound
+from tests.faux_provider import FauxProvider, TemplateProvider, faux_response
 from tests.helpers import make_config
 from tests.helpers import make_workspace as _make_workspace
 
@@ -232,6 +243,107 @@ def now_time():
     with patch("faffmonkey.runtime.bootstrap.datetime", wraps=datetime) as clock:
         clock.now.side_effect = lambda tz=None: now.astimezone(tz)
         yield now
+
+
+@pytest.fixture
+def daily_log_time() -> Iterator[datetime]:
+    now = datetime(2026, 11, 2, 18, 0, tzinfo=UTC)
+    with ExitStack() as stack:
+        for module in ("bootstrap", "session", "loop", "compaction"):
+            clock = stack.enter_context(patch(f"faffmonkey.runtime.{module}.datetime", wraps=datetime))
+            clock.now.side_effect = lambda tz=None: now.astimezone(tz)
+        yield now
+
+
+@pytest.mark.parametrize("first_at, last_at, end_conversation, include_today", [
+    pytest.param(
+        "2026-11-01T23:00:00+00:00", "2026-11-02T01:00:00+00:00",
+        lambda loop: loop.handle_message("/new"), False, id="ended-messages-all-local-yesterday",
+    ),
+    pytest.param(
+        "2026-11-02T17:00:00+00:00", "2026-11-02T17:01:00+00:00",
+        lambda loop: loop.handle_message("/new"), True, id="today-ended-with-new",
+    ),
+    pytest.param(
+        "2026-11-02T07:30:00+00:00", "2026-11-02T08:30:00+00:00",
+        lambda loop: _retire_main_session(loop._store, MAIN_SESSION_KEY, loop._session_id),
+        True, id="crossed-local-midnight-ended-by-rollover",
+    ),
+])
+def test_chat_daily_logs_depend_on_ended_conversation_messages(
+    tmp_path: Path, daily_log_time: datetime, first_at: str, last_at: str,
+    end_conversation: Callable[[AgentLoop], object], include_today: bool,
+) -> None:
+    """Chat needs today's log only when an ended main conversation holds today's messages."""
+    _make_workspace(tmp_path, {
+        "SOUL.md": "Be helpful.",
+        "memory/daily/2026-11-01.md": "YESTERDAY_LOG",
+        "memory/daily/2026-11-02.md": "TODAY_LOG",
+    })
+    state = tmp_path / "state"
+    state.mkdir()
+    config = _make_config(timezone=ZoneInfo("America/Los_Angeles"))
+    provider = FauxProvider([faux_response("Here is the answer.")])
+    runtime = Runtime(config, NoopTranscriber(), NoopSynthesiser(), NoopSearchProvider())
+    with patch.object(runtime, "resolve_provider", return_value=provider):
+        loop = _build_agent_loop(runtime, state, tmp_path / "workspace", FakeChannel(), allow_overflow=True)
+        loop._ensure_db()
+        try:
+            ended_id = loop._session_id
+            loop._store.append_message(ended_id, "user", "Earlier question.", timestamp=first_at)
+            loop._store.append_message(ended_id, "assistant", "Earlier answer.", timestamp=last_at)
+            loop._store.set_daily_note_at(ended_id, last_at)
+            end_conversation(loop)
+            current = loop._store.get_or_create_main_session(MAIN_SESSION_KEY)
+            assert current.id != ended_id
+            loop._store.append_message(
+                current.id, "user", "Current main conversation.",
+                timestamp=(daily_log_time - timedelta(minutes=5)).isoformat(),
+            )
+
+            loop.handle_message("Continue here.")
+        finally:
+            loop._store.close()
+
+    assert len(provider.calls) == 1
+    request_text = "\n".join(message.content or "" for message in provider.calls[0].messages)
+    assert "YESTERDAY_LOG" in request_text
+    assert ("TODAY_LOG" in request_text) is include_today
+
+
+def test_group_prompt_keeps_daily_logs_from_current_main_conversation(
+    tmp_path: Path, daily_log_time: datetime,
+) -> None:
+    """A group needs both logs when today's conversation is held in main."""
+    _make_workspace(tmp_path, {
+        "SOUL.md": "Be helpful.",
+        "memory/daily/2026-11-01.md": "YESTERDAY_LOG",
+        "memory/daily/2026-11-02.md": "TODAY_LOG",
+    })
+    state = tmp_path / "state"
+    state.mkdir()
+    store = SessionStore(state / "sessions.db")
+    try:
+        main = store.get_or_create_main_session(MAIN_SESSION_KEY)
+        store.append_message(main.id, "user", "Current main conversation.", timestamp=daily_log_time.isoformat())
+    finally:
+        store.close()
+    config = _make_config(timezone=ZoneInfo("America/Los_Angeles"))
+    provider = FauxProvider([faux_response("Here is the answer.")])
+    runtime = Runtime(config, NoopTranscriber(), NoopSynthesiser(), NoopSearchProvider())
+    with patch.object(runtime, "resolve_provider", return_value=provider):
+        loop = _build_agent_loop(
+            runtime, state, tmp_path / "workspace", FakeChannel(), allow_overflow=True, channel_id="discord",
+        )
+        try:
+            loop._turn(inbound("Hello room.", channel_id="discord", group_id="room"))
+        finally:
+            loop._store.close()
+
+    assert len(provider.calls) == 1
+    request_text = "\n".join(message.content or "" for message in provider.calls[0].messages)
+    assert "YESTERDAY_LOG" in request_text
+    assert "TODAY_LOG" in request_text
 
 
 _WORLD = "I live above the bakery."

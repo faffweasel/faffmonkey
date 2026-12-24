@@ -931,7 +931,9 @@ def _run_main(
             session = session_store.get_or_create_main_session(channel_id)
             history = session_store.get_history(session.id)
 
-            bootstrap = load_bootstrap(workspace, config, mode="full")
+            bootstrap = load_bootstrap(
+                workspace, config, mode="full", main_session_db=state_dir / "sessions.db",
+            )
             system_prompt = f"{bootstrap.text}\n\n{_NO_TOOLS_NOTICE}".strip()
             messages = with_system_prompt(history, system_prompt)
             messages.append(Message(role="user", content=prompt))

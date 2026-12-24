@@ -5,8 +5,9 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from faffmonkey.types import Message, ToolCall, dict_to_message
 
@@ -299,6 +300,25 @@ class SessionStore:
             (channel_id, since),
         ).fetchall()
         return self._messages_from_rows(rows)
+
+    def has_other_main_messages(self, day: date, tz: ZoneInfo) -> bool:
+        """Whether another main conversation holds messages on the local date.
+
+        Include compacted rows and resolve the current session from the store,
+        since a channel's cached session id can lag behind another channel.
+        """
+        rows = self._conn.execute(
+            "SELECT messages.timestamp FROM messages "
+            "JOIN sessions ON sessions.id = messages.session_id "
+            "WHERE sessions.channel_id = ? AND sessions.id IS NOT "
+            "(SELECT id FROM sessions WHERE channel_id = ? AND active = 1 "
+            "ORDER BY updated_at DESC LIMIT 1)",
+            (MAIN_SESSION_KEY, MAIN_SESSION_KEY),
+        )
+        return any(
+            datetime.fromisoformat(row["timestamp"]).astimezone(tz).date() == day
+            for row in rows
+        )
 
     def _messages_from_rows(self, rows: list[sqlite3.Row]) -> list[Message]:
         result: list[Message] = []

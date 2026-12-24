@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 from faffmonkey.config import Config, ModelConfig
 from faffmonkey.runtime.ingest import ingest as ingest_content
 from faffmonkey.runtime.retry import provider_complete_with_timeout
+from faffmonkey.runtime.session import SessionStore
 from faffmonkey.runtime.skills import scan_skills
 from faffmonkey.runtime.tokens import count_tokens
 from faffmonkey.runtime.trust import read_and_check_trust
@@ -414,12 +415,21 @@ def _read_location(workspace: Path) -> str:
         return ""
 
 
-def _daily_log_paths(workspace: Path, tz: ZoneInfo) -> list[Path]:
+def _daily_log_paths(
+    workspace: Path, tz: ZoneInfo, main_session_db: Path | None = None,
+) -> list[Path]:
     today = datetime.now(tz).date()
     yesterday = today - timedelta(days=1)
+    include_today = main_session_db is None
+    if main_session_db is not None and main_session_db.exists():
+        store = SessionStore(main_session_db)
+        try:
+            include_today = store.has_other_main_messages(today, tz)
+        finally:
+            store.close()
     daily_dir = workspace / "memory" / "daily"
     paths: list[Path] = []
-    for d in [yesterday, today]:
+    for d in [yesterday, today] if include_today else [yesterday]:
         path = daily_dir / f"{d.isoformat()}.md"
         if path.exists():
             paths.append(path)
@@ -442,7 +452,9 @@ def load_bootstrap(
     mode: str = "full",
     *,
     tools: dict[str, str] | None = None,
+    main_session_db: Path | None = None,
 ) -> BootstrapResult:
+    """Build context, limiting today's log to other conversations for main prompts."""
     file_tokens: dict[str, int] = {}
     sections: list[str] = []
     reminder = ""
@@ -524,7 +536,7 @@ def load_bootstrap(
 
         _add_untrusted(workspace / "MEMORY.md")
 
-        for log_path in _daily_log_paths(workspace, config.timezone):
+        for log_path in _daily_log_paths(workspace, config.timezone, main_session_db):
             _add_untrusted(log_path)
 
         carry_over = _load_carry_over(workspace)

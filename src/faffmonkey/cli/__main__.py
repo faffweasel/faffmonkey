@@ -120,14 +120,20 @@ def _build_agent_loop(
 
     # Rebuilt per turn so the clock, daily logs and
     # MEMORY.md keep advancing in a long-running process.
+    loop: AgentLoop | None = None
+
     def bootstrap_for_turn() -> BootstrapResult:
         return load_bootstrap(
             workspace_dir, runtime.config, mode="full",
             tools=tool_registry.offered(),
+            main_session_db=(
+                state_dir / "sessions.db"
+                if loop is None or loop._active_key == MAIN_SESSION_KEY else None
+            ),
         )
 
     bootstrap = bootstrap_for_turn()
-    return AgentLoop(
+    loop = AgentLoop(
         resolve_provider=runtime.resolve_provider,
         config=runtime.config,
         channel=channel,
@@ -149,6 +155,7 @@ def _build_agent_loop(
         transcriber=runtime.transcriber,
         synthesiser=runtime.synthesiser,
     )
+    return loop
 
 
 def cmd_chat(args: argparse.Namespace) -> None:

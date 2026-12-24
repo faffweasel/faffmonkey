@@ -1251,10 +1251,10 @@ class AgentLoop:
     def _refresh_system_prompt(self) -> None:
         """Rebuild the prompt so the agent's clock and memory keep moving.
 
-        The current time, today's daily log and MEMORY.md are baked into
-        the prompt, and session rotation reuses the same prompt string, so
-        a prompt built once at start-up would stay frozen for the life of
-        the container.
+        The current time, daily logs and MEMORY.md are baked into the prompt.
+        Main prompts need today's log only when another main conversation
+        holds messages from today in the configured timezone. A prompt built
+        once at start-up would stay frozen for the life of the container.
 
         Rebuilt once per turn, not per LLM call, so a turn making twenty
         tool calls still reads the workspace files once.

@@ -240,8 +240,9 @@ catalog (names and descriptions), the instruction-source policy (which
 sources may instruct the agent: the user, the identity files, cron job
 prompts and a SKILL.md loaded with skill_invoke) and the rule for `<untrusted>`
 blocks, workspace guidance (work in the workspace root and stay in it),
-the current time and the user's location, MEMORY.md, today's and
-yesterday's daily logs, and pending carry-over items.
+the current time and the user's location, MEMORY.md, yesterday's daily
+log, today's unless the conversation already holds it, and pending
+carry-over items.
 
 Main and agent cron jobs and the heartbeat's wake use this full prompt.
 `isolated` cron jobs get a reduced one: SOUL.md, IDENTITY.md, the
@@ -877,7 +878,9 @@ the first tick after restart. Manual runs never alert.
   sections (key facts, active projects, key people). Not the source of
   truth.
 - **Daily logs** (`memory/daily/YYYY-MM-DD.md`): the detailed record;
-  today's and yesterday's load into every full prompt. Written by the
+  yesterday's loads into every full prompt. In the main conversation,
+  today's loads only when another main conversation holds messages from
+  today, as after `/new`. Every other full prompt gets it. Written by the
   [daily note](#daily-note) and [rollover](#rollover); the agent writes
   to them only when asked.
 - **Person and project files** (`memory/people/`, `memory/projects/`):

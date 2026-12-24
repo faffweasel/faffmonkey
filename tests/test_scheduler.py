@@ -4,7 +4,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
@@ -26,6 +26,7 @@ from faffmonkey.runtime.scheduler import (
     _is_stale_ack,
     _matches_cron,
     _retire_main_session,
+    _run_agent,
     _run_heartbeat,
     _run_isolated,
     _run_main,
@@ -49,7 +50,7 @@ from faffmonkey.runtime.scheduler import (
 from faffmonkey.types import AuthError, CompletionResponse, Message, ProviderUnavailableError, RetryableError, TokenUsage, ToolCall
 from tests.fakes import FakeChannel
 from tests.faux_provider import FauxProvider, TemplateProvider, faux_response
-from tests.helpers import make_config
+from tests.helpers import make_config, make_workspace
 
 
 # Heartbeat tests pass this as `now`; on the wall clock they fail outside
@@ -761,6 +762,43 @@ def test_main_job_compacted_summary_in_first_system_message(tmp_path: Path, case
         ]
     finally:
         store.close()
+
+
+@pytest.mark.parametrize("run_job, session, include_today", [
+    pytest.param(_run_main, "main", False, id="main-already-holds-today"),
+    pytest.param(_run_agent, "agent", True, id="agent-needs-today-from-main"),
+])
+def test_job_daily_logs_depend_on_conversation_context(
+    tmp_path: Path, run_job: Callable[..., object], session: str, include_today: bool,
+) -> None:
+    """A job needs today's log only when its request lacks today's main conversation."""
+    from faffmonkey.runtime.session import SessionStore
+
+    now = datetime(2026, 11, 2, 18, 0, tzinfo=timezone.utc)
+    make_workspace(tmp_path, {
+        "SOUL.md": "Be helpful.",
+        "memory/daily/2026-11-01.md": "YESTERDAY_LOG",
+        "memory/daily/2026-11-02.md": "TODAY_LOG",
+    })
+    state = tmp_path / "state"
+    state.mkdir()
+    store = SessionStore(state / "sessions.db")
+    try:
+        main = store.get_or_create_main_session(MAIN_SESSION_KEY)
+        store.append_message(main.id, "user", "Current main conversation.", timestamp=now.isoformat())
+    finally:
+        store.close()
+    config = _make_config(timezone=ZoneInfo("America/Los_Angeles"))
+    provider = FauxProvider([faux_response("Here is the scheduled result.")])
+    job = CronJob(id="review", prompt="Review the day.", session=session, deliver_mode="none")
+    with patch("faffmonkey.runtime.bootstrap.datetime", wraps=datetime) as clock:
+        clock.now.side_effect = lambda tz=None: now.astimezone(tz)
+        run_job(job, config, lambda model: provider, tmp_path / "workspace", state)
+
+    assert len(provider.calls) == 1
+    request_text = "\n".join(message.content or "" for message in provider.calls[0].messages)
+    assert "YESTERDAY_LOG" in request_text
+    assert ("TODAY_LOG" in request_text) is include_today
 
 
 class TestMainSessionJobs:
