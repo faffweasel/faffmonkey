@@ -404,6 +404,17 @@ def restore_answer(state: State, today: str) -> Answer:
     return record
 
 
+def replace_answer(state: State, verdict: str, text: str | None, today: str) -> dict:
+    """Grade the last answer again, keeping its text if none is given.
+
+    The open question and the number left in the session stay as they are."""
+    open_question, remaining = state.open, state.daily.remaining
+    record = restore_answer(state, today)
+    graded = answer(state, record.id, verdict, record.text if text is None else text, today)
+    state.open, state.daily.remaining = open_question, remaining
+    return graded
+
+
 def hint(words: dict[str, Word], state: State) -> dict:
     question = state.open
     if question is None:
@@ -461,21 +472,27 @@ def main() -> int:
                 question = state.open
                 if question and question.id == args.id and question.id not in words:
                     raise ValueError("The open question is missing from words.json; restore its entry")
-                graded = answer(state, args.id, args.verdict, args.text, today)
-                message = feedback(words[graded["id"]], graded, today, config.phrases)
-                result = ask(words, state, config, today, exclude=graded["id"])
-                result["message"] = f'{message}\n\n{result["message"]}'
+                # The agent can answer a word before the user has replied, which opens
+                # the next one. The user's own reply then arrives for the last word.
+                last = state.last_answer
+                if (last and last.question.id == args.id and state.history[-1].date == today
+                        and not (question and question.id == args.id)):
+                    graded = replace_answer(state, args.verdict, args.text, today)
+                    message = feedback(words[graded["id"]], graded, today, config.phrases)
+                    result = practice_message(words, state, config, message)
+                else:
+                    graded = answer(state, args.id, args.verdict, args.text, today)
+                    message = feedback(words[graded["id"]], graded, today, config.phrases)
+                    result = ask(words, state, config, today, exclude=graded["id"])
+                    result["message"] = f'{message}\n\n{result["message"]}'
             case "undo":
                 record = restore_answer(state, today)
                 word = words[record.id].word
                 message = config.phrases["undone"].replace("{word}", word)
                 result = practice_message(words, state, config, message)
             case "regrade":
-                open_question = state.open
-                record = restore_answer(state, today)
-                graded = answer(state, record.id, args.verdict, record.text, today)
-                state.open = open_question
-                message = feedback(words[record.id], graded, today, config.phrases)
+                graded = replace_answer(state, args.verdict, None, today)
+                message = feedback(words[graded["id"]], graded, today, config.phrases)
                 result = practice_message(words, state, config, message)
             case "hint":
                 result = hint(words, state)

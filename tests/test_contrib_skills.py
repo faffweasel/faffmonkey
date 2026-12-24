@@ -5185,16 +5185,22 @@ class TestVocabPractice:
 
         return script, directory, run
 
-    def test_duplicate_answer_is_refused_without_saving(self, vocab):
+    def test_real_reply_replaces_an_answer_sent_before_it(self, vocab):
+        """A second answer to the last word leaves what that answer alone would have left."""
         _, directory, run = vocab
         run("ask")
         run("answer", "kouen", "right", "--text", "公园")
+        expected = run("answer", "honya", "wrong", "--text", "不知道")
         state = self._state(directory)
-        assert [a["id"] for a in state["history"]] == ["kouen"]
-        assert state["open"]["id"] == "honya"
-        saved = (directory / "state.json").read_bytes()
-        assert set(run("answer", "kouen", "right", "--text", "公园", code=1)) == {"error"}
-        assert (directory / "state.json").read_bytes() == saved
+        assert [(a["id"], a["verdict"]) for a in state["history"]] == [
+            ("kouen", "right"), ("honya", "wrong")]
+        assert state["open"]["id"] == "kouen"
+        run("reset", "--confirm")
+        run("ask")
+        run("answer", "kouen", "right", "--text", "公园")
+        run("answer", "honya", "right", "--text", "书店")
+        assert run("answer", "honya", "wrong", "--text", "不知道") == expected
+        assert self._state(directory) == state
 
     def test_only_the_named_open_word_can_be_answered(self, vocab):
         _, directory, run = vocab
@@ -5321,6 +5327,9 @@ class TestVocabPractice:
         assert run("answer", "honya", "right", "--text", "书店")["kind"] == "done"
         assert run("regrade", "wrong")["kind"] == "done"
         assert run("ask")["id"] == "kouen"
+        run("ask", "--count", "2")
+        assert run("answer", "honya", "right", "--text", "书店")["id"] == "kouen"
+        assert self._state(directory)["daily"]["remaining"] == 2
 
     @pytest.mark.parametrize("grade,skipped,status,next_id", [
         ("skip", {"kouen": "2026-12-18"}, None, "kouen"),
