@@ -424,7 +424,7 @@ asks the model to save anything still missing. The next stop ends the
 chunk, whatever the reply says. Each chunk has at most 25 model calls.
 Each finished chunk is saved at once, so a retry starts after the last
 finished chunk. A chunk that does not settle (all 25 model calls used, or
-the checks below still failing at the second stop) logs a WARNING with the chunk's date, the
+the daily log still failing its check at the second stop) logs a WARNING with the chunk's date, the
 reason, the number of model replies and the first 200 characters of the
 last reply, redacted.
 
@@ -439,15 +439,18 @@ non-blank line that has left USER.md to `memory/user-archive.md` as
 archive is not loaded, but memory-search finds it.
 
 **Checks.** After a chunk, the runtime checks every person and project
-file it edited or created: every non-blank line from before the chunk
-must still be there. A line counts as kept if only its dates changed, or
+file it edited or created: every non-blank line from before the chunk,
+headings aside, must still be there. A line counts as kept if only its dates changed, or
 if it gained a leading `- YYYY-MM-DD: ` or `- until YYYY-MM-DD: `; a
 leading `- ` is ignored. A file created in the chunk has no earlier lines
 to preserve. The daily log must exist and keep at
 least 40% of its size before the chunk. A failure goes to the model in the check-in, naming the file and check.
-If it persists at the second stop, the chunk fails: every
+At the second stop, the runtime puts each line still lost under the
+file's `## Past`, adding the section if needed: as
+`- until YYYY-MM-DD: <the line>`, or unchanged if it already starts with a
+date. If the daily log still fails, the chunk fails: every
 file it changed is restored and every file it created is deleted. The
-alert `memory-<check>.json` is dropped in the heartbeat's trigger tray
+alert `memory-log.json` is dropped in the heartbeat's trigger tray
 (see [Triggers](#triggers)). Progress stays
 before the failed chunk, the run logs an error and stays pending, and
 the next attempt sends that chunk's conversation to the model again.

@@ -3206,7 +3206,7 @@ class TestNightlyRollover:
         failed_tools = [{"name": "edit_file", "arguments": {"path": path, "edits": [
             {"old_text": "- Met Ana.\n", "new_text": ""},
         ]}}] + retry_tools[1:] + [
-            {"name": "write_log", "arguments": {"content": "Finished record."}},
+            {"name": "write_log", "arguments": {"content": "# 2026-10-20\n"}},
         ]
         scheduler, provider, store = self._make(tmp_path, [
             faux_response(tool_calls=[{"name": "edit_file", "arguments": {"path": path, "edits": [
@@ -3251,12 +3251,11 @@ class TestNightlyRollover:
                 for file in scheduler.workspace.rglob("*.md")
             } == expected
             assert not (scheduler.state_dir / "rollover").exists()
-            trigger = scheduler.workspace / "triggers/memory-lines.json"
+            trigger = scheduler.workspace / "triggers/memory-log.json"
             assert trigger.is_file()
             flag = json.loads(trigger.read_text())
             assert (flag["source"], flag["kind"]) == ("memory", "alert")
-            assert "- Met Ana." in flag["text"]
-            assert path in flag["text"]
+            assert "memory/daily/2026-10-20.md" in flag["text"]
             assert self._entry(scheduler)["settled_through"] == first
             assert self._entry(scheduler)["pending"] is True
             assert "backup" in self._entry(scheduler)

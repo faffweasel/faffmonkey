@@ -1065,36 +1065,92 @@ def test_line_check_accepts_dates_and_preserved_past_facts(chunk, tmp_path, roll
     assert not (tmp_path / "triggers").exists()
 
 
-@pytest.mark.parametrize("directory,missing", [
-    ("people", "- Works at Acme"),
-    ("projects", "## Notes"),
-    ("people", "# Ana"),
-], ids=["fact", "heading", "title"])
-def test_missing_original_line_gets_one_repair_then_restores(chunk, tmp_path, rollover_config, directory, missing, caplog):
-    """Every nonblank original line is protected, including titles and arbitrary headings."""
+@pytest.mark.parametrize("relative,original,updated,expected,missing", [
+    pytest.param(
+        "memory/people/ana.md",
+        "# Ana\n## Key Facts\n- Works at Acme\n- Lives in Leeds\n"
+        "## Past\n- until 2026-09-01: Lives in York\n"
+        "## Shared History\n- 2026-10-01: Met Ana in Leeds\n",
+        "# Ana\n## Key Facts\n- Works at Birch\n- Lives in Leeds\n"
+        "## Past\n- until 2026-09-01: Lives in York\n## Shared History\n",
+        "# Ana\n## Key Facts\n- Works at Birch\n- Lives in Leeds\n"
+        "## Past\n- until 2026-09-01: Lives in York\n"
+        "- until 2026-10-19: Works at Acme\n- 2026-10-01: Met Ana in Leeds\n"
+        "## Shared History\n",
+        ("- Works at Acme", "- 2026-10-01: Met Ana in Leeds"),
+        id="person-existing-past",
+    ),
+    pytest.param(
+        "memory/projects/shed.md",
+        "# Shed\n## Open Questions\n- Which paint to use\n",
+        "# Shed\n## Open Questions\n- Which roof to use\n",
+        "# Shed\n## Open Questions\n- Which roof to use\n\n"
+        "## Past\n- until 2026-10-19: Which paint to use\n",
+        ("- Which paint to use",),
+        id="project-new-past",
+    ),
+    pytest.param(
+        "memory/projects/shed.md",
+        "# Shed\n## Key Facts\n- until 2026-09-01: Uses oil paint\nNeeds two coats\n"
+        "## Past\n- 2026-08-01: Bought wood\n\n\n## Notes\nKeep this spacing.  \n\n",
+        "# Shed\n## Key Facts\n## Past\n- 2026-08-01: Bought wood\n"
+        "\n\n## Notes\nKeep this spacing.  \n\n",
+        "# Shed\n## Key Facts\n## Past\n- 2026-08-01: Bought wood\n"
+        "- until 2026-09-01: Uses oil paint\n- until 2026-10-19: Needs two coats\n"
+        "\n\n## Notes\nKeep this spacing.  \n\n",
+        ("- until 2026-09-01: Uses oil paint", "Needs two coats"),
+        id="dated-and-plain-before-trailing-blanks",
+    ),
+])
+def test_missing_original_lines_get_one_repair_then_archive(
+    chunk, tmp_path, rollover_config, relative, original, updated, expected, missing,
+):
+    """Unrepaired facts settle in Past in original order without changing the model's other text."""
     _seed_log(tmp_path, chunk.date)
-    relative = f"memory/{directory}/record.md"
     target = tmp_path / relative
     target.parent.mkdir(parents=True)
-    original = b"# Ana\r\n## Current\r\n- Works at Acme\r\n## History\r\n## Notes\r\n"
-    target.write_bytes(original)
+    target.write_text(original)
     provider = FauxProvider([
-        _replace(relative, missing + "\n", ""),
-        faux_response(text="ROLLOVER_DONE"), faux_response(text="ROLLOVER_DONE"),
+        _replace(relative, original, updated), faux_response(), faux_response(),
     ])
-    with caplog.at_level(logging.WARNING, logger="faffmonkey.runtime.rollover"):
-        settled = settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state")
-    assert settled is None
+
+    settled = settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state")
     assert len(provider.calls) == 3
     provider.assert_exhausted()
     repair = provider.calls[-1].messages[-1]
-    assert repair.role == "user" and relative in repair.content and missing in repair.content
-    assert target.read_bytes() == original
-    assert (tmp_path / "triggers/memory-lines.json").is_file()
-    assert all(part in _flag(tmp_path, "lines") for part in (relative, missing, "restored"))
-    warnings = [record for record in caplog.records
-                if record.name == "faffmonkey.runtime.rollover" and record.levelno == logging.WARNING]
-    assert len(warnings) == 1
+    assert repair.role == "user" and relative in repair.content
+    for line in missing:
+        assert line in repair.content
+    assert target.read_text() == expected
+    assert settled == {relative}
+    assert not (tmp_path / "triggers").exists()
+
+
+@pytest.mark.parametrize("missing", ["## Notes", "# Ana"], ids=["heading", "title"])
+def test_missing_heading_settles_without_reporting_or_restoring(
+    chunk, tmp_path, rollover_config, missing,
+):
+    """Headings contain no facts to report or archive when the model removes them."""
+    _seed_log(tmp_path, chunk.date)
+    relative = "memory/people/ana.md"
+    target = tmp_path / relative
+    target.parent.mkdir(parents=True)
+    original = "# Ana\n## Current\n- Works at Acme\n## Notes\n"
+    updated = original.replace(missing + "\n", "")
+    target.write_text(original)
+    provider = FauxProvider([
+        _replace(relative, missing + "\n", ""), faux_response(), faux_response(),
+    ])
+
+    settled = settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state")
+    assert len(provider.calls) == 3
+    provider.assert_exhausted()
+    check_in = provider.calls[-1].messages[-1]
+    assert check_in.role == "user"
+    assert missing not in check_in.content
+    assert target.read_text() == updated
+    assert settled == {relative}
+    assert not (tmp_path / "triggers").exists()
 
 
 @pytest.mark.parametrize("line,quoted_pattern", [
@@ -1125,11 +1181,11 @@ def test_line_retry_repairs_without_restore(chunk, tmp_path, rollover_config, ch
     assert not (tmp_path / "triggers").exists()
 
 
-def test_log_body_ratio_uses_utf8_bytes_and_working_copy(chunk, tmp_path, rollover_config):
+def test_log_body_ratio_uses_utf8_bytes_and_working_copy(chunk, tmp_path, rollover_config, checked_memory):
     """The 40 percent boundary includes equality and excludes the heading and surrounding whitespace."""
     path = f"memory/daily/{chunk.date}.md"
     target = tmp_path / path
-    target.parent.mkdir(parents=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
     rollover_config.memory.daily_log_kb = 1
     original = f"# {chunk.date}\n" + "é" * 600
     backup = tmp_path / "backup"
@@ -1145,15 +1201,20 @@ def test_log_body_ratio_uses_utf8_bytes_and_working_copy(chunk, tmp_path, rollov
         assert len(provider.calls) == 3
         assert not (tmp_path / "triggers").exists()
     target.write_text(original)
+    person = tmp_path / checked_memory
+    person_before = person.read_bytes()
     provider = FauxProvider([
+        _replace(checked_memory, "- Met Ana.  \n", ""),
         faux_response(tool_calls=[{"name": "write_log", "arguments": {"content": "x" * 300}}]),
         faux_response(text="ROLLOVER_DONE"), faux_response(text="ROLLOVER_DONE"),
     ])
     assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, backup, tmp_path / "state") is None
     provider.assert_exhausted()
-    retry = provider.calls[2].messages[-1].content
+    retry = provider.calls[3].messages[-1].content
     assert path in retry and "300" in retry and "1200" in retry
+    assert "- Met Ana." in retry
     assert target.read_text() == original
+    assert person.read_bytes() == person_before
     assert "restored" in _flag(tmp_path, "log")
     assert not (tmp_path / "triggers/memory-log-size.json").exists()
 
@@ -1165,19 +1226,28 @@ def test_log_body_ratio_uses_utf8_bytes_and_working_copy(chunk, tmp_path, rollov
     }])], "empty", ["memory/daily/2026-10-19.md\n"], id="heading-only"),
 ])
 def test_new_log_must_have_a_body(chunk, tmp_path, rollover_config, opening, reason, manifest):
-    """Missing or empty new logs retry once, fail and leave no created file behind."""
+    """Missing or empty logs fail, restoring a person file's lost line and deleting new logs."""
     path = f"memory/daily/{chunk.date}.md"
-    provider = FauxProvider(opening + [faux_response(text="ROLLOVER_DONE")] * 2)
+    person_path = "memory/people/ana.md"
+    person = tmp_path / person_path
+    person.parent.mkdir(parents=True)
+    original = b"# Ana\r\n## Key Facts\r\n- Works at Acme\r\n"
+    person.write_bytes(original)
+    provider = FauxProvider([
+        _replace(person_path, "- Works at Acme\n", ""),
+    ] + opening + [faux_response(text="ROLLOVER_DONE")] * 2)
     backup = tmp_path / "backup"
     assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, backup, tmp_path / "state") is None
     provider.assert_exhausted()
     assert "does not exist yet" in provider.calls[0].messages[1].content
     retry = provider.calls[-1].messages[-1].content
     assert "log" in retry and path in retry
+    assert "- Works at Acme" in retry
     text = _flag(tmp_path, "log")
     assert path in text and reason in text
     assert "chunk failed; all file changes restored to before this chunk" in text
     assert not (tmp_path / path).exists()
+    assert person.read_bytes() == original
     assert [p.read_text() for p in backup.glob("created.txt")] == manifest
 
 
@@ -1242,31 +1312,32 @@ def test_log_size_flags_without_retry_or_restore(chunk, tmp_path, rollover_confi
 
 @pytest.mark.parametrize("existing, prior", [
     pytest.param({}, "", id="absent"),
-    pytest.param({"memory-lines.json": "broken"}, "", id="broken"),
-    pytest.param({"memory-lines.json": "[]"}, "", id="list"),
-    pytest.param({"memory-lines.json": '{"text": 12}'}, "", id="non-string"),
-    pytest.param({"memory-lines.json": '{"text": "earlier alert"}'}, "earlier alert; ", id="earlier-alert"),
+    pytest.param({"memory-log.json": "broken"}, "", id="broken"),
+    pytest.param({"memory-log.json": "[]"}, "", id="list"),
+    pytest.param({"memory-log.json": '{"text": 12}'}, "", id="non-string"),
+    pytest.param({"memory-log.json": '{"text": "earlier alert"}'}, "earlier alert; ", id="earlier-alert"),
 ])
-def test_line_flags_accumulate_before_wake(
-    chunk, tmp_path, rollover_config, checked_memory, existing, prior,
+def test_log_flags_accumulate_before_wake(
+    chunk, tmp_path, rollover_config, existing, prior,
 ):
     """Unconsumed text survives multiple files' failures; invalid trigger data is replaced."""
     tray = tmp_path / "triggers"
     for name, content in existing.items():
         tray.mkdir(parents=True)
         (tray / name).write_text(content)
-    first = checked_memory
-    second = "memory/people/Ben.md"
-    (tmp_path / second).write_text((tmp_path / first).read_text().replace("Ana", "Ben"))
-    for path, name in ((first, "Ana"), (second, "Ben")):
+    first = "memory/daily/2026-10-19.md"
+    second = "memory/daily/2026-10-20.md"
+    for chunk_date in ("2026-10-19", "2026-10-20"):
+        _seed_log(tmp_path, chunk_date)
+        dated_chunk = Chunk(chunk_date, chunk.text, chunk.through)
         provider = FauxProvider([
-            _replace(path, f"- Met {name}.  ", "- Changed."),
+            faux_response(tool_calls=[{"name": "write_log", "arguments": {"content": ""}}]),
             faux_response(text="ROLLOVER_DONE"), faux_response(text="ROLLOVER_DONE"),
         ])
-        assert settle_chunk(chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") is None
+        assert settle_chunk(dated_chunk, tmp_path, lambda _: provider, rollover_config, tmp_path / "backup", tmp_path / "state") is None
         provider.assert_exhausted()
-    assert sorted(p.name for p in tray.iterdir()) == ["memory-lines.json"]
-    text = _flag(tmp_path, "lines")
+    assert sorted(p.name for p in tray.iterdir()) == ["memory-log.json"]
+    text = _flag(tmp_path, "log")
     assert text.startswith(f"{prior}{first}: ") and f"; {second}: " in text
 
 
@@ -1275,6 +1346,7 @@ def test_restore_error_fails_chunk(chunk, tmp_path, rollover_config, checked_mem
     path = checked_memory
     provider = FauxProvider([
         _replace(path, "- Met Ana.  ", "- Changed."),
+        faux_response(tool_calls=[{"name": "write_log", "arguments": {"content": ""}}]),
         faux_response(text="ROLLOVER_DONE"), faux_response(text="ROLLOVER_DONE"),
     ])
     copy2 = shutil.copy2
@@ -1586,7 +1658,7 @@ def test_rollover_failed_attempt_restores_before_user_forget_and_retry(
         {"name": "edit_file", "arguments": {"path": path, "edits": [
             {"old_text": "- Private fact.", "new_text": "- Wrong fact."},
         ]}},
-        {"name": "write_log", "arguments": {"content": "Unfinished record."}},
+        {"name": "write_log", "arguments": {"content": "# 2026-10-19\n"}},
     ])] + ending)
     progress = []
     with patch(
@@ -1636,7 +1708,7 @@ def test_rollover_failed_attempt_restores_before_user_forget_and_retry(
 
 
 def test_rollover_later_chunk_restores_all_its_files_and_keeps_settled_changes(rollover_workspace, rollover_config):
-    """Line loss restores every failed-chunk write while keeping earlier settlement and nightly originals."""
+    """A bad log restores every failed-chunk write while keeping earlier settlement and nightly originals."""
     workspace, state, store, live = rollover_workspace
     rollover_config.memory.retain_days = 0
     stamps = ["2026-10-19T04:00:00+00:00", "2026-10-20T04:00:00+00:00"]
@@ -1661,7 +1733,7 @@ def test_rollover_later_chunk_restores_all_its_files_and_keeps_settled_changes(r
         faux_response(), faux_response(text="ROLLOVER_DONE"),
         _replace(path, "- Met Ana.  ", "- Changed event."),
         _replace("memory/issues.md", "Original issue.", "Changed issue."),
-        faux_response(tool_calls=[{"name": "write_log", "arguments": {"content": "New record."}}]),
+        faux_response(tool_calls=[{"name": "write_log", "arguments": {"content": "# 2026-10-20\n"}}]),
         faux_response(text="ROLLOVER_DONE"),
         _replace(path, "- Moved to Hanoi.", "- Another event."),
         faux_response(text="ROLLOVER_DONE"),
@@ -1683,9 +1755,8 @@ def test_rollover_later_chunk_restores_all_its_files_and_keeps_settled_changes(r
     assert index.read_bytes() == index_before and issues.read_bytes() == issues_before
     assert not (workspace / log_path).exists() and not (state / "rollover").exists()
     assert (backup / "created.txt").read_text() == log_path + "\n"
-    assert (workspace / "triggers/memory-lines.json").is_file()
-    text = _flag(workspace, "lines")
-    assert all(part in text for part in (path, "- Met Ana.", "- Moved to Hanoi.", "chunk failed", "all file changes restored"))
+    assert (workspace / "triggers/memory-log.json").is_file()
+    assert log_path in _flag(workspace, "log")
 
 
 def test_rollover_recovers_killed_chunk_before_the_model(rollover_workspace, rollover_config):

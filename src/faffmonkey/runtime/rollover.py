@@ -328,6 +328,54 @@ def _normalise_memory_line(line: str) -> str:
     return re.sub(r"\d{4}-\d{2}(?:-\d{2})?", "<date>", line)
 
 
+def _missing_memory_lines(workspace: Path, working_dir: Path, path: str) -> list[str]:
+    backup = working_dir / path
+    original = backup.read_bytes().decode("utf-8") if backup.is_file() else ""
+    target = workspace / path
+    current = (
+        {_normalise_memory_line(line) for line in target.read_text(encoding="utf-8").splitlines()}
+        if target.exists() else set()
+    )
+    return [
+        line for line in original.splitlines()
+        if line.strip() and not line.startswith("#") and _normalise_memory_line(line) not in current
+    ]
+
+
+def _archive_memory_lines(workspace: Path, working_dir: Path, relative: str, chunk_date: str) -> None:
+    path = validate_workspace_path(workspace, relative)
+    if path is None or path.relative_to(workspace.resolve()).as_posix() != relative:
+        raise ValueError(f"rollover archive path rejected: {relative}")
+    missing = _missing_memory_lines(workspace, working_dir, relative)
+    content = path.read_bytes().decode("utf-8")
+    lines = content.splitlines(keepends=True)
+    past = next((i for i, line in enumerate(lines) if line.rstrip() == "## Past"), None)
+    addition = ""
+    if past is None:
+        position = len(lines)
+        if content and not content.endswith(("\n", "\r")):
+            addition += "\n"
+        if not lines or lines[-1].strip():
+            addition += "\n"
+        addition += "## Past\n"
+    else:
+        position = past + 1
+        for i in range(position, len(lines)):
+            if re.match(r"#{1,2}(?:\s|$)", lines[i]):
+                break
+            if lines[i].strip():
+                position = i + 1
+        if not lines[position - 1].endswith(("\n", "\r")):
+            addition += "\n"
+    addition += "".join(
+        (line if re.match(r"^- (?:until )?\d{4}-\d{2}-\d{2}: ", line)
+         else f"- until {chunk_date}: {line.removeprefix('- ')}") + "\n"
+        for line in missing
+    )
+    lines[position:position] = [addition]
+    _safe_write_bytes(path, "".join(lines).encode("utf-8"))
+
+
 def _log_body_size(text: str) -> int:
     first, _, rest = text.partition("\n")
     return len((rest if first.startswith("# ") else text).strip().encode("utf-8"))
@@ -340,20 +388,10 @@ def _check_memory_files(
     for path in sorted(changed):
         if not path.startswith(("memory/people/", "memory/projects/")):
             continue
-        backup = working_dir / path
-        original = backup.read_bytes().decode("utf-8") if backup.is_file() else ""
-        target = workspace / path
-        current = (
-            {_normalise_memory_line(line) for line in target.read_text(encoding="utf-8").splitlines()}
-            if target.exists() else set()
-        )
-        missing = [
-            line.rstrip() for line in original.splitlines()
-            if line.strip() and _normalise_memory_line(line) not in current
-        ]
+        missing = _missing_memory_lines(workspace, working_dir, path)
         if missing:
             failures.append(_CheckFailure(
-                "lines", path, "missing lines: " + "; ".join(missing),
+                "lines", path, "missing lines: " + "; ".join(line.rstrip() for line in missing),
             ))
     log = workspace / log_path
     if not log.exists():
@@ -741,6 +779,8 @@ def settle_chunk(
                 messages.append(Message(role="user", content=check_in))
                 checked_in = True
                 continue
+            missing_files = [failure.path for failure in failures if failure.check == "lines"]
+            failures = [failure for failure in failures if failure.check != "lines"]
             if failures:
                 _recover_chunk(workspace, state_dir)
                 for failure in failures:
@@ -760,6 +800,8 @@ def settle_chunk(
                 ), "left as it is")
             if "USER.md" in changed:
                 _archive_user_lines(workspace, backup_dir, working_dir, chunk.date)
+            for path in missing_files:
+                _archive_memory_lines(workspace, working_dir, path, chunk.date)
             if working_dir.exists():
                 working_dir.rename(state_dir / "rollover/settled")
             return changed

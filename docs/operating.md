@@ -450,10 +450,9 @@ settle logs a WARNING in the container logs saying why, with the start of
 the model's last reply.
 
 A memory flag from rollover, delivered through a heartbeat wake, names
-the file and what rollover did. It means a line lost from a person or
-project file, a missing or empty log, a log below 40% of its previous
-size, or a file over its size limit. A lost line or a daily log failure
-gets one model retry. If it persists, the
+the file and what rollover did. It means a missing or empty log, a log
+below 40% of its previous size, or a file over its size limit. A daily log
+failure gets one model retry. If it persists, the
 chunk fails: rollover restores every file it changed to its pre-chunk
 bytes and deletes every file it created. The run logs an error and stays
 pending without advancing progress past that chunk. The next attempt
