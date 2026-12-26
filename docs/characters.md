@@ -139,6 +139,20 @@ The workspace AGENTS.md's working rules (giving you lines for `state/`
 instead of writing them) apply to every agent, one that
 does not know it is an AI included.
 
+## Known issues
+
+**The character keeps coming back to the same thing.** A phrase, object or
+person can feed itself: the character says it, the daily log records it, and
+the log is in the next day's prompt. There is no complete fix. Two things
+can help:
+
+- **Use `/retry` as soon as it appears:**
+  `/retry your reply should not mention tea`. This replaces the reply, which
+  helps keep the subject from building up in the daily log.
+- **Remove it from the files the character reads:** yesterday's log in
+  `memory/daily/`, then USER.md, WORLD.md, NOW.md, SOUL.md and IDENTITY.md.
+  Delete the lines about it, not the whole file.
+
 ## Going further
 
 - [selfie](../contrib/skills/selfie/HUMAN.md): images of the character,
