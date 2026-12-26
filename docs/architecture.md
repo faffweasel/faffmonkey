@@ -179,9 +179,11 @@ in the conversation instead of stopping the channel.
 
 - **Main**: the one continuous conversation, persisted in sessions.db
   and resumed on restart. Telegram, Discord and the CLI channel share it.
-  Turns are serialised by a session lock held for the whole turn and by
+  Turns are serialised by a session lock and by
   `state/main-session.lock`, which excludes other processes on the same
-  data root, `faff cron run` included. Each loop reloads its history
+  data root, `faff cron run` included. Both are released while the reply
+  is sent, then taken again for compaction and the daily note, which are
+  skipped if the conversation ended in between. Each loop reloads its history
   from the store at the start of every turn, so writes from another loop
   or process reach the next turn. It never switches session mid-turn,
   because the current message was just persisted to it; the only
@@ -302,6 +304,7 @@ list.
 Compaction runs when the request reaches `compaction.threshold` of the
 context window, when the uncompacted messages reach
 `compaction.hard_message_limit`, on `/compact`, or when the provider returns a context-length error. The
+first two are checked after the reply is sent. The
 size comes from the provider's prompt count for the last request, which
 includes tool definitions, images and the style reminder, plus an
 estimate of what was stored since; without one, from an estimate of the
@@ -332,8 +335,8 @@ gets an error result placed beside it.
 
 ### Daily note
 
-Recording the day is the loop's job, not the model's. After a reply in
-the main session, when
+Recording the day is the loop's job, not the model's. After a reply is
+sent in the main session, when
 [`daily_note.every_turns`](configuration.md#daily_note) user turns or
 `daily_note.every_minutes` minutes have passed since the last note,
 capture sends the user and assistant text since then to the

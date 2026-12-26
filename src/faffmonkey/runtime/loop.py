@@ -551,6 +551,7 @@ class AgentLoop:
         self.history: list[Message] = []
         self._turn_is_group = False
         self._turn_fallback_model: str | None = None
+        self._after_reply_due = False
         self._db_path = db_path
         self._state_dir = state_dir
         self._store: SessionStore | None = None
@@ -759,9 +760,9 @@ class AgentLoop:
     def _maybe_compact(self) -> None:
         """Compact if needed, and never lose a turn because it failed.
 
-        This runs after the model has already produced a reply. A session
-        that is too large is a problem for the next turn; a reply thrown
-        away is a problem now.
+        This runs after reply delivery is attempted. A session that is too
+        large is a problem for the next turn, so compaction must not hold
+        up the reply.
         """
         if not (self._store and self._session_id):
             return
@@ -792,8 +793,8 @@ class AgentLoop:
 
         An instruction in AGENTS.md to append to today's log is not
         reliably followed, and a single end-of-day job that fails loses
-        the whole day. Runs after the reply for the same reason compaction
-        does.
+        the whole day. Runs after reply delivery is attempted for the same
+        reason compaction does.
         """
         if self._active_key != MAIN_SESSION_KEY:
             return
@@ -1351,6 +1352,7 @@ class AgentLoop:
         return None
 
     def handle_message(self, text: str, images: list[str] | None = None) -> str:
+        self._after_reply_due = False
         self.last_response_empty = False
         self._ensure_db()
         self._refresh_system_prompt()
@@ -1403,10 +1405,7 @@ class AgentLoop:
             return f"Config error: {e}"
 
         result = self._complete(model_config, correction=correction)
-
-        self._maybe_compact()
-        self._maybe_daily_note()
-
+        self._after_reply_due = True
         return result
 
     def _resolve_inbound_text(self, msg: InboundMessage) -> tuple[str | None, bool]:
@@ -1450,7 +1449,7 @@ class AgentLoop:
         return out
 
     def _turn(self, msg: InboundMessage) -> None:
-        """One inbound message, start to reply.
+        """One inbound message, through delivery and after-reply work.
 
         Errors are contained here, not allowed out: an exception escaping
         run() kills this channel's thread for the lifetime of the process
@@ -1483,11 +1482,13 @@ class AgentLoop:
             f"{self._channel_id}:{msg.group_id}" if msg.group_id
             else self._session_key
         )
-        # One turn at a time across every loop on the shared session: two
+        # One model turn at a time across loops on the shared session: two
         # channels answering at once would interleave two tool-call
-        # sequences in one history. RLock, because the persist calls inside
-        # the turn take the same lock.
+        # sequences in one history. Delivery releases the lock; after-reply
+        # work takes it again. RLock, because persist calls take it too.
         _lock = self._session_lock or nullcontext()
+        after_reply_due = False
+        session_id: str | None = None
         try:
             with _lock:
                 self._switch_session(key)
@@ -1496,6 +1497,8 @@ class AgentLoop:
                 self._turn_is_group = bool(msg.group_id)
                 try:
                     response_text = self.handle_message(text, images=images)
+                    after_reply_due = self._after_reply_due
+                    session_id = self._session_id
                 finally:
                     self._turn_is_group = False
         except Exception as e:
@@ -1515,15 +1518,27 @@ class AgentLoop:
                     ))
                 except Exception:
                     logger.exception("failed to send attachment notice on channel %s", self._channel_id)
-            return
-        if self._turn_fallback_model is not None:
+        else:
+            if self._turn_fallback_model is not None:
+                try:
+                    self.channel.send(OutboundMessage(
+                        text=redact(f"(answered by fallback model {self._turn_fallback_model})"),
+                        group_id=msg.group_id,
+                    ))
+                except Exception:
+                    logger.exception("failed to send fallback notice on channel %s", self._channel_id)
+
+        if after_reply_due:
             try:
-                self.channel.send(OutboundMessage(
-                    text=redact(f"(answered by fallback model {self._turn_fallback_model})"),
-                    group_id=msg.group_id,
-                ))
+                with _lock:
+                    if self._store is not None and (
+                        session_id is None or not self._store.is_session_active(session_id)
+                    ):
+                        return
+                    self._maybe_compact()
+                    self._maybe_daily_note()
             except Exception:
-                logger.exception("failed to send fallback notice on channel %s", self._channel_id)
+                logger.exception("after-reply work failed on channel %s", self._channel_id)
 
     def run(self) -> None:
         try:

@@ -44,7 +44,7 @@ from faffmonkey.types import (
     ToolResult,
 )
 
-from tests.fakes import FakeChannel, FakeSynthesiser, FakeTranscriber
+from tests.fakes import FakeChannel, FakeSynthesiser, FakeTranscriber, inbound
 from tests.faux_provider import FauxProvider, TemplateProvider, faux_response
 from tests.helpers import make_config as _make_config
 
@@ -550,27 +550,47 @@ class TestRetryCommand:
         assert loop.channel.sent[-1].group_id == group_id
 
     def test_after_reply_steps_run_in_order(
-        self, retry_turn: tuple[AgentLoop, MagicMock],
+        self, retry_turn: tuple[AgentLoop, MagicMock], tmp_path: Path,
     ) -> None:
-        """The replacement is stored before compaction and then the daily-note check."""
+        """The replacement is saved and sent before compaction and a due daily note."""
         loop, provider = retry_turn
         loop._store.append_message(loop._session_id, "user", "Question")
-        order = MagicMock()
-        order.attach_mock(provider.complete, "complete")
+        loop._workspace = tmp_path / "workspace"
+        loop.config.daily_note = DailyNoteConfig(every_turns=1)
+        provider.complete.side_effect = [
+            faux_response("New answer"),
+            faux_response(tool_calls=[{
+                "name": "daily_note", "arguments": {"content": "The answer was corrected."},
+            }]),
+        ]
+        order: list[str] = []
+        saved_at_send: list[str] = []
 
-        def check_stored_reply() -> None:
-            assert loop._store.get_history(loop._session_id)[-1].content == "New answer"
+        class RecordingChannel(FakeChannel):
+            def send(self, message: OutboundMessage) -> None:
+                store = SessionStore(tmp_path / "sessions.db")
+                try:
+                    saved_at_send.append(store.get_history(loop._session_id)[-1].content)
+                finally:
+                    store.close()
+                super().send(message)
+                order.append("send")
+
+        loop.channel = RecordingChannel()
 
         with (
-            patch.object(loop, "_maybe_compact") as compact,
-            patch.object(loop, "_maybe_daily_note") as note,
+            patch.object(loop, "_maybe_compact", side_effect=lambda: order.append("compact")),
+            patch.object(loop, "_maybe_daily_note", wraps=loop._maybe_daily_note,
+                         side_effect=lambda: order.append("note") or DEFAULT),
         ):
-            order.attach_mock(compact, "compact")
-            order.attach_mock(note, "note")
-            compact.side_effect = check_stored_reply
-            loop.handle_message("/retry")
+            loop._turn(inbound("/retry"))
 
-        assert [call[0] for call in order.mock_calls] == ["complete", "compact", "note"]
+        assert saved_at_send == ["New answer"]
+        assert loop.channel.sent_text == ["New answer"]
+        today = datetime.now(loop.config.timezone).date().isoformat()
+        log = loop._workspace / "memory" / "daily" / f"{today}.md"
+        assert "The answer was corrected." in log.read_text()
+        assert order == ["send", "compact", "note"]
 
     def test_compacted_user_and_tools_are_still_the_same_stored_turn(
         self, retry_turn: tuple[AgentLoop, MagicMock],
@@ -617,7 +637,7 @@ class TestRetryCommand:
         noted_at = store.get_history(session)[-1].timestamp
         store.set_daily_note_at(session, noted_at)
 
-        loop.handle_message("/retry")
+        loop._turn(inbound("/retry"))
 
         assert log.read_text() == "# Daily log\nNote of the original answer.\n"
         assert store.daily_note_at(session) == noted_at
@@ -729,7 +749,7 @@ class TestProviderSizedCompaction:
                 routing={"conversation": "main", "compaction": "main"},
                 compaction=CompactionConfig(threshold=0.5, protect_last_n=1),
             ),
-            channel=NoopChannel(), db_path=tmp_path / "sessions.db",
+            channel=FakeChannel(), db_path=tmp_path / "sessions.db",
             session_key=MAIN_SESSION_KEY, **kwargs,
         )
 
@@ -756,8 +776,10 @@ class TestProviderSizedCompaction:
         caplog.clear()
         try:
             with caplog.at_level("WARNING"), patch.object(loop, "_do_compact") as compact:
-                assert loop.handle_message("One") == "reply"
-                assert loop.handle_message("Two") == "reply"
+                loop._turn(inbound("One"))
+                assert loop.channel.sent[-1].text == "reply"
+                loop._turn(inbound("Two"))
+                assert loop.channel.sent[-1].text == "reply"
             assert compact.call_count == 2
             warnings = [
                 record for record in caplog.records
@@ -791,9 +813,9 @@ class TestProviderSizedCompaction:
         )
         try:
             with caplog.at_level("WARNING"), patch.object(loop, "_do_compact") as compact:
-                loop.handle_message("One")
-                loop.handle_message("Two")
-                loop.handle_message("Three")
+                loop._turn(inbound("One"))
+                loop._turn(inbound("Two"))
+                loop._turn(inbound("Three"))
             assert compact.call_count == 2
             warnings = [
                 record.message for record in caplog.records
@@ -815,11 +837,11 @@ class TestProviderSizedCompaction:
         loop = self._loop(tmp_path, provider, system_prompt="x" * 6000)
         try:
             with patch.object(loop, "_do_compact"):
-                loop.handle_message("One")
+                loop._turn(inbound("One"))
                 assert "Fixed request content reaches compaction threshold" not in caplog.text
                 loop.config.models["main"].context_window = 2000
                 caplog.clear()
-                loop.handle_message("Two")
+                loop._turn(inbound("Two"))
             assert "Fixed request content reaches compaction threshold (1500 / 1000 tokens)" in caplog.text
         finally:
             if loop._store is not None:
@@ -831,12 +853,13 @@ class TestProviderSizedCompaction:
         config.models["main"].context_window = 1000
         provider = _make_provider("reply")
         loop = AgentLoop(
-            resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
+            resolve_provider=lambda m: provider, config=config, channel=FakeChannel(),
             system_prompt="x" * (751 * 4), context_window=1000, allow_overflow=True,
         )
         caplog.clear()
         with caplog.at_level("WARNING"), patch.object(loop, "_do_compact") as compact:
-            assert loop.handle_message("Hello") == "reply"
+            loop._turn(inbound("Hello"))
+            assert loop.channel.sent[-1].text == "reply"
         compact.assert_not_called()
         assert not caplog.records
 
@@ -857,7 +880,7 @@ class TestProviderSizedCompaction:
         provider = TemplateProvider([faux_response("reply")], keep=False)
         with pytest.raises(ConfigError) as exc:
             AgentLoop(
-                resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
+                resolve_provider=lambda m: provider, config=config, channel=FakeChannel(),
                 system_prompt=prompt, reminder=reminder, tool_registry=registry,
                 bootstrap_file_tokens=files, context_window=1000,
             )
@@ -870,7 +893,7 @@ class TestProviderSizedCompaction:
         assert f"tool definitions: {tool_tokens} tokens" in caplog.text
         assert "reminder: 100 tokens" in caplog.text
         loop = AgentLoop(
-            resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
+            resolve_provider=lambda m: provider, config=config, channel=FakeChannel(),
             system_prompt=prompt, reminder=reminder, tool_registry=registry,
             bootstrap_file_tokens=files, context_window=1000, allow_overflow=True,
             db_path=tmp_path / "sessions.db",
@@ -878,7 +901,8 @@ class TestProviderSizedCompaction:
         caplog.clear()
         try:
             with caplog.at_level("WARNING"), patch.object(loop, "_do_compact") as compact:
-                assert loop.handle_message("Hello") == "reply"
+                loop._turn(inbound("Hello"))
+                assert loop.channel.sent[-1].text == "reply"
             compact.assert_called_once_with()
             assert caplog.messages == [
                 f"Fixed request content reaches compaction threshold ({total} / 750 tokens)."
@@ -911,7 +935,8 @@ class TestProviderSizedCompaction:
         )
         loop = self._loop(tmp_path, provider)
         with patch.object(loop, "_do_compact") as compact:
-            assert loop.handle_message(question) == reply
+            loop._turn(inbound(question))
+            assert loop.channel.sent[-1].text == reply
         assert compact.call_count == int(expected)
 
     def test_only_the_last_response_supplies_the_prompt_count(self, tmp_path):
@@ -923,8 +948,8 @@ class TestProviderSizedCompaction:
         ]
         loop = self._loop(tmp_path, provider)
         with patch.object(loop, "_do_compact") as compact:
-            loop.handle_message("first")
-            loop.handle_message("second")
+            loop._turn(inbound("first"))
+            loop._turn(inbound("second"))
             compact.assert_not_called()
 
     @pytest.mark.parametrize("part", ["content", "tool_arguments", "tool_result"])
@@ -936,7 +961,7 @@ class TestProviderSizedCompaction:
         )
         loop = self._loop(tmp_path, provider)
         with patch.object(loop, "_do_compact") as compact:
-            loop.handle_message("question")
+            loop._turn(inbound("question"))
             compact.assert_not_called()
             large = "x" * 4000
             loop._persist_message(
@@ -971,7 +996,7 @@ class TestProviderSizedCompaction:
 
         provider.complete.side_effect = respond
         with patch.object(loop, "_do_compact") as compact:
-            loop.handle_message("question")
+            loop._turn(inbound("question"))
             compact.assert_called_once_with()
         assert all(m.content != "x" * 4000 for m in loop.history)
 
@@ -984,11 +1009,11 @@ class TestProviderSizedCompaction:
         )
         loop = self._loop(tmp_path, provider)
         with patch.object(loop, "_do_compact") as compact:
-            loop.handle_message("question")
+            loop._turn(inbound("question"))
             compact.assert_called_once_with()
             compact.reset_mock()
             if transition.startswith("/"):
-                loop.handle_message(transition)
+                loop._turn(inbound(transition))
             elif transition == "rollover":
                 other = SessionStore(tmp_path / "sessions.db")
                 try:
@@ -1012,7 +1037,7 @@ class TestProviderSizedCompaction:
         )
         loop = self._loop(tmp_path, provider)
         with patch.object(loop, "_do_compact") as compact:
-            loop.handle_message("question")
+            loop._turn(inbound("question"))
             compact.assert_called_once_with()
             compact.reset_mock()
             other = SessionStore(tmp_path / "sessions.db")
@@ -1039,7 +1064,7 @@ class TestProviderSizedCompaction:
         old = loop._store.append_message(loop._session_id, "user", "old")
         loop._store.mark_compacted(loop._session_id, [old])
         with patch.object(loop, "_do_compact") as compact:
-            loop.handle_message("x" * 10000)
+            loop._turn(inbound("x" * 10000))
             compact.assert_not_called()
 
     def test_local_compaction_discards_usage(self, tmp_path):
@@ -1050,7 +1075,7 @@ class TestProviderSizedCompaction:
             CompletionResponse(text="## Goal\nsummary", model="main"),
         ]
         loop = self._loop(tmp_path, provider)
-        loop.handle_message("question")
+        loop._turn(inbound("question"))
         assert loop.history[0].content == "## Goal\nsummary"
         with patch.object(loop, "_do_compact") as compact:
             loop._maybe_compact()
@@ -1082,7 +1107,8 @@ class TestCompactionWithoutWorkspace:
             provider, "complete", wraps=provider.complete,
             side_effect=[*before_error, ContextLengthError("context window exceeded"), DEFAULT, DEFAULT],
         ):
-            assert loop.handle_message("question") == "recovered reply"
+            loop._turn(inbound("question"))
+            assert loop.channel.sent[-1].text == "recovered reply"
 
         assert loop._store.message_count(loop._session_id) == 6
         assert provider.calls[-1].messages[0].role == "system"
@@ -1113,7 +1139,7 @@ class TestSessionSlashCommands:
         provider = _make_provider("## Goal\nKeep the conversation concise.")
         loop = AgentLoop(
             resolve_provider=lambda m: provider,
-            config=config, channel=NoopChannel(),
+            config=config, channel=FakeChannel(),
             db_path=tmp_path / "sessions.db", channel_id="cli", workspace=workspace,
         )
         loop._ensure_db()
@@ -1125,7 +1151,8 @@ class TestSessionSlashCommands:
             for path in workspace.rglob("*")
         }
 
-        result = loop.handle_message("/compact")
+        loop._turn(inbound("/compact"))
+        result = loop.channel.sent[-1].text
 
         assert result.startswith("Compaction complete.")
         assert loop._store.message_count(loop._session_id) == 6
@@ -1145,17 +1172,18 @@ class TestSessionSlashCommands:
         provider = _make_provider("response")
         loop = AgentLoop(
             resolve_provider=lambda m: provider,
-            config=_make_config(), channel=NoopChannel(),
+            config=_make_config(), channel=FakeChannel(),
             db_path=tmp_path / "sessions.db", channel_id="cli",
             session_key=MAIN_SESSION_KEY, workspace=workspace,
         )
-        loop.handle_message("hello")
+        loop._turn(inbound("hello"))
         original_id = loop._session_id
         stored = loop._store.get_history(original_id)
         with patch("faffmonkey.runtime.compaction.daily_note", return_value=False) as capture:
             if raises:
                 capture.side_effect = RuntimeError("capture unavailable")
-            result = loop.handle_message("/new")
+            loop._turn(inbound("/new"))
+            result = loop.channel.sent[-1].text
 
         assert result == (
             "Started a new session. This conversation couldn't be noted in "
@@ -1188,15 +1216,17 @@ class TestSessionSlashCommands:
         loop = AgentLoop(
             resolve_provider=lambda m: provider,
             config=_make_config(daily_note=DailyNoteConfig(every_turns=10)),
-            channel=NoopChannel(), db_path=tmp_path / "sessions.db", channel_id="cli",
+            channel=FakeChannel(), db_path=tmp_path / "sessions.db", channel_id="cli",
             session_key=MAIN_SESSION_KEY, workspace=tmp_path / "workspace",
             state_dir=state_dir,
         )
-        loop.handle_message("Tuesday works")
+        loop._turn(inbound("Tuesday works"))
         old_id = loop._session_id
-        assert loop.handle_message("/new") == "Started a new session."
+        loop._turn(inbound("/new"))
+        assert loop.channel.sent[-1].text == "Started a new session."
         assert loop._session_id != old_id
-        assert loop.handle_message("hello again") == "new reply"
+        loop._turn(inbound("hello again"))
+        assert loop.channel.sent[-1].text == "new reply"
         assert len(provider.calls) == 3
         assert provider.calls[1].messages[0].content.endswith("\n\nMemory rules:\n" + rules)
         assert [m.content for m in provider.calls[1].messages if m.role != "system"] == [
@@ -1257,13 +1287,14 @@ class TestSessionSlashCommands:
     def test_clear_does_not_trigger_capture_with_db(self, tmp_path):
         loop = AgentLoop(
             resolve_provider=lambda m: _make_provider("response"),
-            config=_make_config(), channel=NoopChannel(),
+            config=_make_config(), channel=FakeChannel(),
             db_path=tmp_path / "sessions.db", channel_id="cli",
             session_key=MAIN_SESSION_KEY, workspace=tmp_path / "workspace",
         )
-        loop.handle_message("hello")
+        loop._turn(inbound("hello"))
         with patch("faffmonkey.runtime.compaction.daily_note") as capture:
-            result = loop.handle_message("/clear")
+            loop._turn(inbound("/clear"))
+            result = loop.channel.sent[-1].text
         capture.assert_not_called()
         assert result == (
             "Deleted this conversation and its notes in the daily log. "
@@ -1944,6 +1975,39 @@ class TestDispatchTimeout:
 
 
 class TestLockNotHeldDuringDispatch:
+    def test_another_thread_can_take_the_session_lock_during_send(self, tmp_path: Path) -> None:
+        """Sending a reply leaves the session lock available to another thread."""
+        lock = threading.RLock()
+        acquired = threading.Event()
+        acquired_during_send: list[bool] = []
+
+        def take_lock() -> None:
+            with lock:
+                acquired.set()
+
+        worker = threading.Thread(target=take_lock, daemon=True)
+
+        class CheckingChannel(FakeChannel):
+            def send(self, message: OutboundMessage) -> None:
+                worker.start()
+                acquired_during_send.append(acquired.wait(timeout=2))
+                super().send(message)
+
+        provider = FauxProvider([faux_response("reply")])
+        channel = CheckingChannel()
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider, config=_make_config(), channel=channel,
+            db_path=tmp_path / "sessions.db", session_key=MAIN_SESSION_KEY,
+            session_lock=lock,
+        )
+        try:
+            loop._turn(inbound("hello"))
+            worker.join(timeout=2)
+            assert channel.sent_text == ["reply"]
+            assert acquired_during_send == [True]
+        finally:
+            loop._store.close()
+
     def test_session_lock_released_during_tool_dispatch(self):
         config = _make_config()
         provider = MagicMock()
@@ -3107,12 +3171,12 @@ class TestMediaAttachmentsReachTheChannel:
             db_path=tmp_path / "sessions.db", session_key=MAIN_SESSION_KEY,
         )
 
-        loop.handle_message("Read the image skill.")
+        loop._turn(inbound("Read the image skill."))
         assert "Print MEDIA: lines to send files.\nMEDIA: example.png\n" in next(
             m.content for m in provider.calls[1].messages if m.tool_call_id == "load"
         )
-        loop.handle_message(transition)
-        loop.handle_message("Draw a picture.")
+        loop._turn(inbound(transition))
+        loop._turn(inbound("Draw a picture."))
 
         assert [m for m in provider.calls[3].messages if m.tool_call_id == "load"] == []
         assert not (tmp_path / "turn.png").exists()
@@ -3430,21 +3494,111 @@ class TestModelProviderSwitch:
 class TestDailyNoteFromTheLoop:
     """The loop asks for a daily note itself once enough turns have passed."""
 
+    def test_ended_conversation_during_send_skips_after_reply_work(self, tmp_path: Path) -> None:
+        """Ending a conversation during delivery skips its work and preserves its replacement."""
+        provider = FauxProvider([
+            faux_response("reply"),
+            faux_response(tool_calls=[{
+                "name": "daily_note", "arguments": {"content": "The ended conversation."},
+            }]),
+        ])
+        config = _make_config(daily_note=DailyNoteConfig(every_turns=1))
+        lock = threading.RLock()
+        other = AgentLoop(
+            resolve_provider=lambda m: provider, config=config, channel=FakeChannel(),
+            db_path=tmp_path / "sessions.db", session_key=MAIN_SESSION_KEY,
+            workspace=tmp_path / "workspace", session_lock=lock,
+        )
+        replacements: list[tuple[str, list[Message]]] = []
+
+        class EndingChannel(FakeChannel):
+            def send(self, message: OutboundMessage) -> None:
+                other._turn(inbound("/new"))
+                other._store.append_message(other._session_id, "user", "Next question")
+                other._store.append_message(other._session_id, "assistant", "Keep this reply")
+                replacements.append((other._session_id, other._store.get_history(other._session_id)))
+                super().send(message)
+
+        channel = EndingChannel()
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider, config=config, channel=channel,
+            db_path=tmp_path / "sessions.db", session_key=MAIN_SESSION_KEY,
+            workspace=tmp_path / "workspace", session_lock=lock,
+        )
+        loop._ensure_db()
+        old_id = loop._session_id
+        try:
+            with (
+                patch.object(loop, "_maybe_compact", wraps=loop._maybe_compact) as compact,
+                patch.object(loop, "_maybe_daily_note", wraps=loop._maybe_daily_note) as note,
+            ):
+                loop._turn(inbound("hello"))
+
+            assert channel.sent_text == ["reply"]
+            assert len(replacements) == 1
+            new_id, before = replacements[0]
+            assert new_id != old_id
+            assert [
+                (m.role, m.content) for m in loop._store.get_history(old_id, include_compacted=True)
+            ] == [("user", "hello"), ("assistant", "reply")]
+            assert loop._store._conn.execute(
+                "SELECT active FROM sessions WHERE id = ?", (old_id,),
+            ).fetchone()[0] == 0
+            assert loop._store.get_or_create_main_session(MAIN_SESSION_KEY).id == new_id
+            assert loop._store.get_history(new_id, include_compacted=True) == before
+            assert loop._store.daily_note_at(new_id) is None
+            assert (compact.call_count, note.call_count) == (0, 0)
+        finally:
+            loop._store.close()
+            other._store.close()
+
+    def test_send_failure_still_compacts_and_writes_daily_note(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A failed delivery still checks compaction and writes the due daily note."""
+        provider = FauxProvider([
+            faux_response("reply"),
+            faux_response(tool_calls=[{
+                "name": "daily_note", "arguments": {"content": "Delivery was discussed."},
+            }]),
+        ])
+        channel = FakeChannel(send_errors=[RuntimeError("delivery unavailable")])
+        loop = AgentLoop(
+            resolve_provider=lambda m: provider,
+            config=_make_config(daily_note=DailyNoteConfig(every_turns=1)), channel=channel,
+            db_path=tmp_path / "sessions.db", session_key=MAIN_SESSION_KEY,
+            workspace=tmp_path / "workspace",
+        )
+        try:
+            with patch.object(loop, "_maybe_compact", wraps=loop._maybe_compact) as compact:
+                loop._turn(inbound("hello"))
+
+            assert "failed to send reply" in caplog.text
+            compact.assert_called_once_with()
+            today = datetime.now(loop.config.timezone).date().isoformat()
+            log = loop._workspace / "memory" / "daily" / f"{today}.md"
+            assert "Delivery was discussed." in log.read_text()
+            assert loop._store.daily_note_at(loop._session_id) is not None
+            provider.assert_exhausted()
+        finally:
+            loop._store.close()
+
     def test_new_during_outage_is_caught_up_on_next_ordinary_turn(self, tmp_path):
         """A retired conversation reaches today's log before the new session is due."""
         provider = _make_provider("reply")
         loop = AgentLoop(
             resolve_provider=lambda m: provider,
             config=_make_config(daily_note=DailyNoteConfig(every_turns=10)),
-            channel=NoopChannel(), db_path=tmp_path / "sessions.db", channel_id="cli",
+            channel=FakeChannel(), db_path=tmp_path / "sessions.db", channel_id="cli",
             session_key=MAIN_SESSION_KEY, workspace=tmp_path / "workspace",
         )
-        loop.handle_message("The delivery is due Tuesday")
-        loop.handle_message("Use the side entrance")
+        loop._turn(inbound("The delivery is due Tuesday"))
+        loop._turn(inbound("Use the side entrance"))
         old_id = loop._session_id
         old_messages = loop._store.get_history(old_id)
         provider.complete.side_effect = RuntimeError("all providers down")
-        result = loop.handle_message("/new")
+        loop._turn(inbound("/new"))
+        result = loop.channel.sent[-1].text
         assert "Started a new session." in result and "it's kept" in result
         assert loop._session_id != old_id
         assert loop._store.get_history(old_id) == old_messages
@@ -3457,7 +3611,8 @@ class TestDailyNoteFromTheLoop:
                 "arguments": {"content": "Delivery Tuesday, using the side entrance."},
             }]),
         ]
-        assert loop.handle_message("hello again") == "welcome back"
+        loop._turn(inbound("hello again"))
+        assert loop.channel.sent[-1].text == "welcome back"
         assert provider.complete.call_count == 2
         request = provider.complete.call_args.args[0]
         assert [t["function"]["name"] for t in request.tools] == ["daily_note"]
@@ -3479,7 +3634,7 @@ class TestDailyNoteFromTheLoop:
         )
         loop = AgentLoop(
             resolve_provider=lambda m: _make_provider("reply"), config=config,
-            channel=NoopChannel(), db_path=tmp_path / "sessions.db", channel_id="cli",
+            channel=FakeChannel(), db_path=tmp_path / "sessions.db", channel_id="cli",
             session_key=MAIN_SESSION_KEY, workspace=tmp_path / "workspace",
         )
         loop._ensure_db()
@@ -3499,7 +3654,7 @@ class TestDailyNoteFromTheLoop:
             patch("faffmonkey.runtime.compaction.daily_note", return_value=True) as capture,
         ):
             clock.now.return_value = now.astimezone(config.timezone)
-            loop.handle_message("new turn")
+            loop._turn(inbound("new turn"))
         assert [call.args[1] for call in capture.call_args_list] == [today]
         assert loop._store.daily_note_at(yesterday) is None
 
@@ -3511,7 +3666,7 @@ class TestDailyNoteFromTheLoop:
         loop = AgentLoop(
             resolve_provider=lambda m: _make_provider("reply"),
             config=_make_config(daily_note=DailyNoteConfig(every_turns=1)),
-            channel=NoopChannel(), db_path=tmp_path / "sessions.db", channel_id="cli",
+            channel=FakeChannel(), db_path=tmp_path / "sessions.db", channel_id="cli",
             session_key=MAIN_SESSION_KEY, workspace=tmp_path / "workspace",
             state_dir=state_dir,
         )
@@ -3529,7 +3684,7 @@ class TestDailyNoteFromTheLoop:
             patch("faffmonkey.runtime.compaction.daily_note", side_effect=[failure, True, True]) as capture,
         ):
             clock.now.return_value = now
-            loop.handle_message("current conversation")
+            loop._turn(inbound("current conversation"))
         assert [call.args[1] for call in capture.call_args_list] == [
             retired[1], retired[0], loop._session_id,
         ]
@@ -3550,7 +3705,7 @@ class TestDailyNoteFromTheLoop:
         loop = AgentLoop(
             resolve_provider=lambda m: provider,
             config=_make_config(daily_note=DailyNoteConfig(every_turns=3, every_minutes=60)),
-            channel=NoopChannel(),
+            channel=FakeChannel(),
             db_path=tmp_path / "state" / "sessions.db",
             channel_id="cli",
             session_key=MAIN_SESSION_KEY,
@@ -3558,12 +3713,12 @@ class TestDailyNoteFromTheLoop:
         )
         (tmp_path / "workspace").mkdir()
 
-        loop.handle_message("one")
-        loop.handle_message("two")
+        loop._turn(inbound("one"))
+        loop._turn(inbound("two"))
         assert provider.complete.call_count == 2
         assert loop._store.daily_note_at(loop._session_id) is None
 
-        loop.handle_message("three")
+        loop._turn(inbound("three"))
 
         assert provider.complete.call_count == 4
         note_request = provider.complete.call_args[0][0]
@@ -3601,15 +3756,17 @@ class TestClearConversation:
             timezone=ZoneInfo("Asia/Bangkok"), daily_note=DailyNoteConfig(every_turns=1),
         )
         loop = AgentLoop(
-            resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
+            resolve_provider=lambda m: provider, config=config, channel=FakeChannel(),
             session_key=MAIN_SESSION_KEY, workspace=workspace, db_path=tmp_path / "sessions.db",
         )
         with patch.object(SessionStore, "_now", return_value="2026-08-25T08:00:00+00:00"):
-            assert loop.handle_message("Quince delivery Tuesday") == "noted"
+            loop._turn(inbound("Quince delivery Tuesday"))
+            assert loop.channel.sent[-1].text == "noted"
         old_id = loop._session_id
         log = workspace / "memory" / "daily" / "2026-08-25.md"
         assert "Quince" in log.read_text()
-        search_results = loop.handle_message("/skill memory-search search Quince")
+        loop._turn(inbound("/skill memory-search search Quince"))
+        search_results = loop.channel.sent[-1].text
         assert "File: memory/daily/2026-08-25.md" in search_results
         assert "Quince delivery Tuesday." in search_results
         loop._store.mark_compacted(old_id, [m.id for m in loop._store.get_history(old_id)])
@@ -3618,7 +3775,8 @@ class TestClearConversation:
 
         with patch("faffmonkey.runtime.loop.datetime", wraps=datetime) as dt:
             dt.now.return_value = datetime(2026, 8, 25, 16, tzinfo=config.timezone)
-            result = loop.handle_message("/clear")
+            loop._turn(inbound("/clear"))
+            result = loop.channel.sent[-1].text
         assert log.read_bytes() == b"# 2026-08-25\n"
         assert result == (
             "Deleted this conversation and its notes in the daily log. "
@@ -3627,14 +3785,16 @@ class TestClearConversation:
         with sqlite3.connect(tmp_path / "sessions.db") as conn:
             assert conn.execute("SELECT id FROM sessions WHERE id = ?", (old_id,)).fetchone() is None
             assert conn.execute("SELECT id FROM messages WHERE session_id = ?", (old_id,)).fetchall() == []
-        assert loop.handle_message("/skill memory-search search Quince").strip() == "No results found."
+        loop._turn(inbound("/skill memory-search search Quince"))
+        assert loop.channel.sent[-1].text.strip() == "No results found."
         assert loop.history == []
         assert loop.usage_total == TokenUsage()
         assert all(path.read_bytes() == content for path, content in memories.items())
         new_id = loop._session_id
         assert new_id != old_id
         config.daily_note = DailyNoteConfig(every_turns=10)
-        assert loop.handle_message("hello again") == "fresh reply"
+        loop._turn(inbound("hello again"))
+        assert loop.channel.sent[-1].text == "fresh reply"
         assert loop._session_id == new_id
         assert [m.content for m in loop._store.get_history(new_id)] == ["hello again", "fresh reply"]
         provider.assert_exhausted()
@@ -3647,7 +3807,7 @@ class TestClearConversation:
             daily_note=DailyNoteConfig(every_turns=10, every_minutes=10**9),
         )
         loop = AgentLoop(
-            resolve_provider=lambda m: provider, config=config, channel=NoopChannel(),
+            resolve_provider=lambda m: provider, config=config, channel=FakeChannel(),
             session_key=MAIN_SESSION_KEY, workspace=tmp_path / "workspace",
             db_path=tmp_path / "sessions.db",
         )
@@ -3656,10 +3816,11 @@ class TestClearConversation:
             patch("faffmonkey.runtime.loop.datetime", wraps=datetime) as dt,
         ):
             dt.now.return_value = datetime(2026, 8, 25, 10, tzinfo=config.timezone)
-            loop.handle_message("earlier conversation")
+            loop._turn(inbound("earlier conversation"))
             old_id = loop._session_id
             provider.complete.side_effect = RuntimeError("provider down")
-            assert "couldn't be noted" in loop.handle_message("/new")
+            loop._turn(inbound("/new"))
+            assert "couldn't be noted" in loop.channel.sent[-1].text
             assert loop._store.daily_note_at(old_id) is None
 
         provider.complete.side_effect = [
@@ -3677,11 +3838,12 @@ class TestClearConversation:
             patch("faffmonkey.runtime.loop.datetime", wraps=datetime) as dt,
         ):
             dt.now.return_value = datetime(2026, 8, 25, 10, 1, tzinfo=config.timezone)
-            assert loop.handle_message("current conversation") == "welcome back"
+            loop._turn(inbound("current conversation"))
+            assert loop.channel.sent[-1].text == "welcome back"
             current_id = loop._session_id
             log = tmp_path / "workspace" / "memory" / "daily" / "2026-08-25.md"
             assert "Current conversation note." in log.read_text()
-            loop.handle_message("/clear")
+            loop._turn(inbound("/clear"))
         assert log.read_bytes() == b"# 2026-08-25\n\n- 10:00 Earlier conversation note.\n"
         assert loop._store.get_history(old_id)
         assert loop._store.get_history(current_id, include_compacted=True) == []
@@ -3778,7 +3940,8 @@ class TestConversationApprovals:
         provider.complete.return_value = CompletionResponse(model="llama3", text="", tool_calls=calls)
         loop = _approval_loop(tmp_path, provider, channel_id)
         with patch.object(loop, "_maybe_compact") as compact, patch.object(loop, "_maybe_daily_note") as daily:
-            reply = loop.handle_message("run this")
+            loop._turn(inbound("run this"))
+            reply = loop.channel.sent[-1].text
         assert reply == f"Approval needed: {command}. Reply /approve or /decline."
         assert provider.complete.call_count == 1
         compact.assert_called_once_with()

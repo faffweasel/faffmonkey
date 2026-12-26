@@ -105,7 +105,7 @@ class TestCompactionIsWiredToTheLoop:
 
             loop = install.loop()
             for i in range(turns):
-                loop.handle_message(f"question {i}")
+                loop._turn(inbound(f"question {i}"))
 
             history = install.history()
             assert [(m.role, m.content) for m in history] == [

@@ -185,6 +185,13 @@ class SessionStore:
 
             return session
 
+    def is_session_active(self, session_id: str) -> bool:
+        """Return whether the session exists and is active, without changing it."""
+        return self._conn.execute(
+            "SELECT 1 FROM sessions WHERE id = ? AND active = 1",
+            (session_id,),
+        ).fetchone() is not None
+
     def _create_session(self, channel_id: str) -> Session:
         now = self._now()
         session_id = uuid.uuid4().hex
