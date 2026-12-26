@@ -35,10 +35,6 @@ _ISSUE_LINE = re.compile(
 _MEMORY_PATH = re.compile(
     r"(?<![\w./])memory/(?:people|projects)/[^\s/<>\[\]()'\"`]+\.md(?![\w./])"
 )
-_CORRECTION = (
-    "You answered without finishing. Use read_file, edit_file and write_log as needed, "
-    "then reply with exactly ROLLOVER_DONE."
-)
 
 
 @dataclass
@@ -227,7 +223,7 @@ def _system_prompt(date: str, daily_log_kb: int, agent_name: str, user_limit: Me
         "When the user says an issue is fixed or to leave it, set status "
         f"to fixed {date} or accepted {date}, respectively. "
         "Otherwise preserve its status. Leave lines that do not match the format unchanged. "
-        "When finished, reply with exactly ROLLOVER_DONE."
+        "When finished, stop using tools."
     )
 
 
@@ -698,8 +694,7 @@ def settle_chunk(
         return provider_complete_with_timeout(resolve_provider(model), request, float(model.timeout))
 
     changed: set[str] = set()
-    corrected = False
-    retried_checks = False
+    checked_in = False
     try:
         for replies in range(1, MAX_ROLLOVER_ROUNDS + 1):
             try:
@@ -730,10 +725,10 @@ def settle_chunk(
                         content=redact(f"Error: {result.content}" if result.is_error else result.content),
                     ))
                 continue
-            reply_lines = response.text.rstrip().splitlines()
-            if reply_lines and reply_lines[-1].strip() == "ROLLOVER_DONE":
-                failures = _check_memory_files(workspace, working_dir, changed, log_path)
-                if failures and not retried_checks:
+            failures = _check_memory_files(workspace, working_dir, changed, log_path)
+            if not checked_in:
+                check_in = f"Files changed so far: {', '.join(sorted(changed)) or 'none'}"
+                if failures:
                     repair_lines = []
                     for failure in failures:
                         reason = failure.reason
@@ -741,42 +736,33 @@ def settle_chunk(
                             description, _, quoted = reason.partition(": ")
                             reason = f"{description}:\n{redact(ingest(quoted, label=failure.path))}"
                         repair_lines.append(f"{failure.check}: {failure.path}: {reason}")
-                    messages.append(Message(role="user", content=(
-                        "\n".join(repair_lines)
-                        + "\nFix these with the tools, then reply with exactly ROLLOVER_DONE."
-                    )))
-                    retried_checks = True
-                    continue
-                if failures:
-                    _recover_chunk(workspace, state_dir)
-                    for failure in failures:
-                        _flag_memory_failure(
-                            workspace, failure, "chunk failed; all file changes restored to before this chunk",
-                        )
-                    logger.warning(
-                        f"rollover chunk {chunk.date}: memory checks still failing after repair; "
-                        f"{replies} model replies; last reply: {redact(response.text)[:200]!r}"
+                    check_in += "\n\nFix these with the tools:\n" + "\n".join(repair_lines)
+                check_in += "\n\nIf anything in the messages still needs saving, save it now. If not, stop."
+                messages.append(Message(role="user", content=check_in))
+                checked_in = True
+                continue
+            if failures:
+                _recover_chunk(workspace, state_dir)
+                for failure in failures:
+                    _flag_memory_failure(
+                        workspace, failure, "chunk failed; all file changes restored to before this chunk",
                     )
-                    return None
-                log = workspace / log_path
-                if log.exists() and (size := log.stat().st_size) > config.memory.daily_log_kb * 1024:
-                    _flag_memory_failure(workspace, _CheckFailure(
-                        "log-size", log_path,
-                        f"log file is {size / 1024:.3f} KB, over {config.memory.daily_log_kb} KB",
-                    ), "left as it is")
-                if "USER.md" in changed:
-                    _archive_user_lines(workspace, backup_dir, working_dir, chunk.date)
-                if working_dir.exists():
-                    working_dir.rename(state_dir / "rollover/settled")
-                return changed
-            if corrected:
                 logger.warning(
-                    f"rollover chunk {chunk.date}: unfinished, no ROLLOVER_DONE after correction; "
+                    f"rollover chunk {chunk.date}: memory checks still failing after repair; "
                     f"{replies} model replies; last reply: {redact(response.text)[:200]!r}"
                 )
                 return None
-            messages.append(Message(role="user", content=_CORRECTION))
-            corrected = True
+            log = workspace / log_path
+            if log.exists() and (size := log.stat().st_size) > config.memory.daily_log_kb * 1024:
+                _flag_memory_failure(workspace, _CheckFailure(
+                    "log-size", log_path,
+                    f"log file is {size / 1024:.3f} KB, over {config.memory.daily_log_kb} KB",
+                ), "left as it is")
+            if "USER.md" in changed:
+                _archive_user_lines(workspace, backup_dir, working_dir, chunk.date)
+            if working_dir.exists():
+                working_dir.rename(state_dir / "rollover/settled")
+            return changed
         logger.warning(
             f"rollover chunk {chunk.date}: round limit reached; "
             f"{MAX_ROLLOVER_ROUNDS} model replies; last reply: {redact(response.text)[:200]!r}"

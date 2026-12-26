@@ -418,11 +418,13 @@ unchanged to `## Past` as `- until YYYY-MM-DD: <the line>`. In an existing
 USER.md it adds lasting facts the user stated about themselves and
 replaces a line that stops being true; it cannot create the file. A write matching an injection pattern is stored with
 the match redacted and a `[WARNING: rollover write flagged: <reason>]`
-line. The model ends with `ROLLOVER_DONE`, within 25 model calls per
-chunk. Each finished chunk is saved at once, so a retry starts after the
-last finished chunk. A chunk that does not settle (no `ROLLOVER_DONE`
-after one correction, all 25 model calls used, or the checks below still
-failing after their retry) logs a WARNING with the chunk's date, the
+line. When the model first stops using tools, the runtime checks in once: it
+names the files changed so far and any failure of the checks below, and
+asks the model to save anything still missing. The next stop ends the
+chunk, whatever the reply says. Each chunk has at most 25 model calls.
+Each finished chunk is saved at once, so a retry starts after the last
+finished chunk. A chunk that does not settle (all 25 model calls used, or
+the checks below still failing at the second stop) logs a WARNING with the chunk's date, the
 reason, the number of model replies and the first 200 characters of the
 last reply, redacted.
 
@@ -442,8 +444,8 @@ must still be there. A line counts as kept if only its dates changed, or
 if it gained a leading `- YYYY-MM-DD: ` or `- until YYYY-MM-DD: `; a
 leading `- ` is ignored. A file created in the chunk has no earlier lines
 to preserve. The daily log must exist and keep at
-least 40% of its size before the chunk. A failure goes back to the model
-once, naming the file and check. If it persists, the chunk fails: every
+least 40% of its size before the chunk. A failure goes to the model in the check-in, naming the file and check.
+If it persists at the second stop, the chunk fails: every
 file it changed is restored and every file it created is deleted. The
 alert `memory-<check>.json` is dropped in the heartbeat's trigger tray
 (see [Triggers](#triggers)). Progress stays

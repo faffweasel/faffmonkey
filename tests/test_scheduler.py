@@ -2910,9 +2910,9 @@ class TestNightlyRollover:
         log_path = "memory/daily/2026-10-20.md"
         responses = []
         for old, new, answers in [
-            ("original", "partial", ["Still working.", "Not finished."]),
-            ("original", "finished", ["ROLLOVER_DONE"]),
-            ("finished", "next night", ["ROLLOVER_DONE"]),
+            ("original", "partial", [RuntimeError("provider failed after writes")]),
+            ("original", "finished", [faux_response(), faux_response(text="ROLLOVER_DONE")]),
+            ("finished", "next night", [faux_response(), faux_response(text="ROLLOVER_DONE")]),
         ]:
             responses.append(faux_response(tool_calls=[
                 {"name": "edit_file", "arguments": {"path": person_path, "edits": [
@@ -2920,7 +2920,7 @@ class TestNightlyRollover:
                 ]}},
                 {"name": "write_log", "arguments": {"content": new}},
             ]))
-            responses.extend(faux_response(text=answer) for answer in answers)
+            responses.extend(answers)
         scheduler, provider, store = self._make(tmp_path, responses)
         person = scheduler.workspace / person_path
         person.parent.mkdir(parents=True)
@@ -2996,7 +2996,6 @@ class TestNightlyRollover:
         """A backup I/O failure stops settlement before the corresponding file changes."""
         scheduler, provider, store = self._make(tmp_path, [
             faux_response(tool_calls=[{"name": tool, "arguments": arguments}]),
-            faux_response(text="ROLLOVER_DONE"),
         ])
         target = scheduler.workspace / path
         target.parent.mkdir(parents=True)
@@ -3059,7 +3058,7 @@ class TestNightlyRollover:
         """Startup reads the live conversation, compacted rows included, and later retirements, but nothing before its cursor."""
         from faffmonkey.runtime.loop import AgentLoop
 
-        scheduler, provider, store = self._make(tmp_path, [faux_response(text="ROLLOVER_DONE")])
+        scheduler, provider, store = self._make(tmp_path, [faux_response(), faux_response(text="ROLLOVER_DONE")])
         baseline = "2026-10-19T19:00:00.123456+00:00"
         scheduler._state_path.write_text(json.dumps({"jobs": {"rollover": entry}}))
         try:
@@ -3101,7 +3100,7 @@ class TestNightlyRollover:
             self._seed_logs(scheduler, "2026-10-19T20:00:00+00:00")
             assert scheduler.tick(self._time())[0].status == "success"
             provider.assert_exhausted()
-            assert len(provider.calls) == 1
+            assert len(provider.calls) == 2
             conversation = provider.calls[0].messages[1].content.split("\n\nCurrent log", 1)[0]
             assert conversation == (
                 "Messages:\n" + initial_text
@@ -3146,7 +3145,7 @@ class TestNightlyRollover:
         """Each completed date is durable before the next, and idle nights do no settlement."""
         from faffmonkey.runtime.rollover import settle_chunk
 
-        scheduler, provider, store = self._make(tmp_path, [faux_response(text="ROLLOVER_DONE")] * 2)
+        scheduler, provider, store = self._make(tmp_path, [faux_response(), faux_response(text="ROLLOVER_DONE")] * 2)
         through = ["2026-10-18T20:00:00+00:00", "2026-10-19T20:00:00+00:00"]
         observed = []
 
@@ -3181,7 +3180,8 @@ class TestNightlyRollover:
             assert self._entry(scheduler)["settled_through"] == through[1]
             provider.assert_exhausted()
             assert [c.messages[1].content.split("\n")[1] for c in provider.calls] == [
-                "[2026-10-19 03:00] user: Day 0", "[2026-10-20 03:00] user: Day 1",
+                "[2026-10-19 03:00] user: Day 0", "[2026-10-19 03:00] user: Day 0",
+                "[2026-10-20 03:00] user: Day 1", "[2026-10-20 03:00] user: Day 1",
             ]
         finally:
             store.close()
@@ -3212,13 +3212,13 @@ class TestNightlyRollover:
             faux_response(tool_calls=[{"name": "edit_file", "arguments": {"path": path, "edits": [
                 {"old_text": original, "new_text": settled},
             ]}}]),
-            faux_response(text="ROLLOVER_DONE"),
+            faux_response(), faux_response(text="ROLLOVER_DONE"),
             faux_response(tool_calls=failed_tools),
             faux_response(text="ROLLOVER_DONE"), faux_response(text="ROLLOVER_DONE"),
             faux_response(tool_calls=retry_tools + [
                 {"name": "write_log", "arguments": {"content": "Finished record. " * 80}},
             ]),
-            faux_response(text="ROLLOVER_DONE"),
+            faux_response(), faux_response(text="ROLLOVER_DONE"),
         ])
         first, second = "2026-10-18T20:00:00+00:00", "2026-10-19T20:00:00+00:00"
         person = scheduler.workspace / path
@@ -3242,8 +3242,8 @@ class TestNightlyRollover:
             run, = scheduler.tick(self._time())
 
             assert (run.status, run.error) == ("error", f"rollover chunk through {second} did not settle")
-            assert len(provider.calls) == 5
-            results = [message.content for message in provider.calls[3].messages if message.role == "tool"]
+            assert len(provider.calls) == 6
+            results = [message.content for message in provider.calls[4].messages if message.role == "tool"]
             assert len(results) == 4
             assert all(not result.startswith("Error:") for result in results)
             assert {
@@ -3272,8 +3272,8 @@ class TestNightlyRollover:
             restarted._get_backoff("rollover").next_retry_after = 0
             assert restarted.tick(self._time(hour=12))[0].status == "success"
             provider.assert_exhausted()
-            assert "Unsettled day" in provider.calls[5].messages[1].content
-            assert "Finished day" not in provider.calls[5].messages[1].content
+            assert "Unsettled day" in provider.calls[6].messages[1].content
+            assert "Finished day" not in provider.calls[6].messages[1].content
             assert person.read_text() == settled.replace("- Met Ana.\n", "").replace(
                 "## Current\nHanoi", "## Current\nParis\n- until 2026-10-20: Hanoi",
             )
@@ -3285,7 +3285,7 @@ class TestNightlyRollover:
             assert store.message_count(new.id) == 0
             assert restarted.tick(self._time(day=21))[0].status == "success"
             assert store.get_or_create_main_session(MAIN_SESSION_KEY).id == new.id
-            assert len(provider.calls) == 7
+            assert len(provider.calls) == 9
         finally:
             store.close()
 
@@ -3300,7 +3300,7 @@ class TestNightlyRollover:
         """Failure and shutdown preserve finished chunks and keep the live session for retry."""
         from faffmonkey.runtime.rollover import settle_chunk
 
-        scheduler, provider, store = self._make(tmp_path, [faux_response(text="ROLLOVER_DONE")] * 2)
+        scheduler, provider, store = self._make(tmp_path, [faux_response(), faux_response(text="ROLLOVER_DONE")] * 2)
         first, second = "2026-10-18T20:00:00+00:00", "2026-10-19T20:00:00+00:00"
         attempts = []
 
@@ -3343,8 +3343,8 @@ class TestNightlyRollover:
             assert restarted.tick(self._time(hour=12))[0].status == "success"
             provider.assert_exhausted()
             assert "Finished day" in provider.calls[0].messages[1].content
-            assert "Finished day" not in provider.calls[1].messages[1].content
-            assert "Unsettled day" in provider.calls[1].messages[1].content
+            assert "Finished day" not in provider.calls[2].messages[1].content
+            assert "Unsettled day" in provider.calls[2].messages[1].content
             assert store.get_or_create_main_session(MAIN_SESSION_KEY).id != live.id
             assert not self._entry(restarted).get("pending", False)
         finally:
@@ -3353,7 +3353,7 @@ class TestNightlyRollover:
     def test_busy_lock_reads_nothing_and_retries(self, tmp_path, locked_main_session_file):
         """Another process using main defers rollover without reading the conversation."""
         _, child = locked_main_session_file
-        scheduler, provider, store = self._make(tmp_path, [faux_response(text="ROLLOVER_DONE")])
+        scheduler, provider, store = self._make(tmp_path, [faux_response(), faux_response(text="ROLLOVER_DONE")])
         try:
             live = store.get_or_create_main_session(MAIN_SESSION_KEY)
             store.append_message(live.id, "user", "Pending", timestamp="2026-10-19T20:00:00+00:00")
@@ -3377,7 +3377,7 @@ class TestNightlyRollover:
         """Capture cannot re-note settled messages from either session retired today."""
         from faffmonkey.runtime.compaction import daily_note
 
-        scheduler, provider, store = self._make(tmp_path, [faux_response(text="ROLLOVER_DONE")] * 2)
+        scheduler, provider, store = self._make(tmp_path, [faux_response(), faux_response(text="ROLLOVER_DONE")] * 2)
         try:
             earlier = store.get_or_create_main_session(MAIN_SESSION_KEY)
             store.append_message(earlier.id, "user", "Baseline", timestamp="2026-10-18T20:00:00+00:00")
@@ -3399,9 +3399,9 @@ class TestNightlyRollover:
                     scheduler.resolve_provider, scheduler.config,
                 )
             provider.assert_exhausted()
-            assert len(provider.calls) == 2
-            assert "After midnight" in provider.calls[1].messages[1].content
-            assert "Before rollover" in provider.calls[1].messages[1].content
+            assert len(provider.calls) == 4
+            assert "After midnight" in provider.calls[2].messages[1].content
+            assert "Before rollover" in provider.calls[2].messages[1].content
         finally:
             store.close()
 
