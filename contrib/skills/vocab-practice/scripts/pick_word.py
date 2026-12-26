@@ -15,6 +15,9 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 
+# Too soon for the user to have read a new question and replied.
+MIN_ANSWER_SECONDS = 5
+
 DEFAULT_PHRASES = {
     "question": "What does it mean?",
     "next_review": "Next review {date}.",
@@ -73,6 +76,7 @@ class Question:
     date: str
     shown: list[str] = field(default_factory=list)
     hints: list[str] = field(default_factory=list)
+    opened: float = 0.0
 
 
 @dataclass
@@ -266,7 +270,7 @@ def progress(words: dict[str, Word], state: State, config: Settings, today: str)
 
 
 def ask(words: dict[str, Word], state: State, config: Settings, today: str,
-        exclude: str | None = None) -> dict:
+        now: float, exclude: str | None = None) -> dict:
     reviews, new = queues(words, state, today)
     reviews = reviews[:max(0, config.review_limit - state.daily.reviewed)]
     if state.open and state.open.id not in words:
@@ -285,7 +289,7 @@ def ask(words: dict[str, Word], state: State, config: Settings, today: str,
             wid = candidates[0]
             shown = [layer for layer in ("phonetic", "transliteration")
                      if getattr(config, layer) and getattr(words[wid], layer)]
-            state.open = Question(wid, kind, today, shown)
+            state.open = Question(wid, kind, today, shown, opened=now)
     return practice_message(words, state, config)
 
 
@@ -458,7 +462,8 @@ def main() -> int:
         directory = root / args.language
         if not directory.resolve().is_relative_to(root.resolve()):
             raise ValueError("language directory must stay inside SKILL_DATA")
-        today = datetime.now(ZoneInfo(os.environ.get("TZ") or "UTC")).date().isoformat()
+        clock = datetime.now(ZoneInfo(os.environ.get("TZ") or "UTC"))
+        today, now = clock.date().isoformat(), clock.timestamp()
         words = load_words(directory / "words.json")
         path = directory / "state.json"
         state = load_state(path, today)
@@ -467,7 +472,7 @@ def main() -> int:
         match args.command:
             case "ask":
                 state.daily.remaining = args.count
-                result = ask(words, state, config, today)
+                result = ask(words, state, config, today, now)
             case "answer":
                 question = state.open
                 if question and question.id == args.id and question.id not in words:
@@ -481,9 +486,16 @@ def main() -> int:
                     message = feedback(words[graded["id"]], graded, today, config.phrases)
                     result = practice_message(words, state, config, message)
                 else:
+                    if (question and question.id == args.id
+                            and 0 <= now - question.opened < MIN_ANSWER_SECONDS):
+                        raise ValueError(
+                            f"{args.id} was only just asked, so the user cannot have answered it; "
+                            "answer refused and nothing saved. If the agent already has a message "
+                            "from this turn, it must send that message."
+                        )
                     graded = answer(state, args.id, args.verdict, args.text, today)
                     message = feedback(words[graded["id"]], graded, today, config.phrases)
-                    result = ask(words, state, config, today, exclude=graded["id"])
+                    result = ask(words, state, config, today, now, exclude=graded["id"])
                     result["message"] = f'{message}\n\n{result["message"]}'
             case "undo":
                 record = restore_answer(state, today)

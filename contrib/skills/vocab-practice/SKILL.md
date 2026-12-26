@@ -24,8 +24,11 @@ If `answer` is refused, nothing was saved. Send the `message` you already
 have from this turn. If you have none, run `pick_word --language ja ask` and
 send its `message`.
 
-A reply answers the open word unless it is clearly about something else,
-such as a comment on the last word; then reply to that and record nothing.
+A reply answers the word it fits. Replies can arrive late: if it does not
+fit the open word but fits the last word, and you marked that close or
+wrong, run `answer` again with the last word's `id`. That replaces the grade
+and leaves the open question waiting. Otherwise it answers the open word. If
+it is not an answer, reply to it and record nothing.
 With two languages open, a reply answers the most recently asked. "Stop"
 ends the session and records nothing. Never show a word's meaning before the
 user has answered it.

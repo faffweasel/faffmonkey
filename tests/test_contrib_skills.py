@@ -5173,11 +5173,15 @@ class TestVocabPractice:
         monkeypatch.setenv("WORKSPACE", str(tmp_path))
         monkeypatch.setenv("SKILL_DATA", str(tmp_path))
         monkeypatch.setenv("TZ", "UTC")
+        elapsed = 0
 
-        def run(*args, day="2026-12-18", code=0):
+        def run(*args, day="2026-12-18", code=0, wait=10):
+            nonlocal elapsed
+            elapsed += wait
             with patch.object(sys, "argv", ["pick_word.py", "--language", "ja", *args]), \
                     patch.object(script, "datetime", wraps=datetime) as clock:
-                clock.now.return_value = datetime.fromisoformat(f"{day}T12:00:00+00:00")
+                clock.now.return_value = (datetime.fromisoformat(f"{day}T12:00:00+00:00")
+                                          + timedelta(seconds=elapsed))
                 status = script.main()
             output = capsys.readouterr()
             assert status == code, output.out + output.err
@@ -5200,7 +5204,23 @@ class TestVocabPractice:
         run("answer", "kouen", "right", "--text", "公园")
         run("answer", "honya", "right", "--text", "书店")
         assert run("answer", "honya", "wrong", "--text", "不知道") == expected
-        assert self._state(directory) == state
+        replaced = self._state(directory)
+        for saved in (state, replaced):
+            del saved["open"]["opened"], saved["last_answer"]["question"]["opened"]
+        assert replaced == state
+
+    def test_word_asked_moments_ago_cannot_be_answered(self, vocab):
+        """No reply can be to a word the user has not had time to read; the last word still can be."""
+        _, directory, run = vocab
+        run("ask")
+        run("answer", "kouen", "wrong", "--text", "学校")
+        saved = (directory / "state.json").read_bytes()
+        assert set(run("answer", "honya", "right", "--text", "书店", code=1, wait=3)) == {"error"}
+        assert (directory / "state.json").read_bytes() == saved
+        assert run("answer", "kouen", "right", "--text", "公园", wait=1)["id"] == "honya"
+        run("answer", "honya", "right", "--text", "书店")
+        assert [(a["id"], a["verdict"]) for a in self._state(directory)["history"]] == [
+            ("kouen", "right"), ("honya", "right")]
 
     def test_only_the_named_open_word_can_be_answered(self, vocab):
         _, directory, run = vocab
