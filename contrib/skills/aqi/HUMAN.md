@@ -54,14 +54,16 @@ aqi pin 1451
 
 (or tell the agent "pin station 1451"). From then on `aqi current`, which is
 what the agent uses for a plain "what's the air like" and for the morning
-briefing, reads that station. The pin lives in `skills-data/aqi/config.json`;
-`aqi unpin` clears it and restores nearest-station selection.
+briefing, reads that station. When the configured location is more than
+50 km from the pinned station, as on a trip, `aqi current` reads the
+nearest station instead; the pin applies again when you are back. The pin
+lives in `skills-data/aqi/config.json`; `aqi unpin` clears it and restores
+nearest-station selection.
 
 ## Sensor: readings and a threshold alert
 
 `scripts/run.py` is the sensor entry point. On a `session: "none"` cron
-job it appends the current reading (the pinned station, otherwise the
-nearest station to the configured coordinates) to
+job it appends the current reading (the station `aqi current` reads) to
 `workspace/readings/aqi.jsonl`, kept for seven days, and drops a
 heartbeat trigger the first time each day the AQI is above your
 threshold. The heartbeat then wakes the agent with the reading and

@@ -452,7 +452,7 @@ class TestAqi:
         assert result.returncode == 1
         assert result.stdout.strip() == "Usage: aqi.py search <keyword>"
 
-    def _current(self, monkeypatch, tmp_path, config, body):
+    def _current(self, monkeypatch, tmp_path, config, *bodies):
         _write_location(tmp_path, 38.722, -9.139)
         skill_data = tmp_path / "skills-data" / "aqi"
         skill_data.mkdir(parents=True)
@@ -463,36 +463,54 @@ class TestAqi:
         monkeypatch.setenv("AQICN_API_KEY", "test-key")
         monkeypatch.setattr(sys, "argv", ["aqi.py", "current"])
         with patch("urllib.request.urlopen") as urlopen:
-            urlopen.return_value.__enter__.return_value.read.return_value = json.dumps(body).encode()
+            urlopen.return_value.__enter__.return_value.read.side_effect = [
+                json.dumps(body).encode() for body in bodies
+            ]
             with pytest.raises(SystemExit) as exited:
                 runpy.run_path(str(_CONTRIB_SKILLS / "aqi" / "scripts" / "aqi.py"), run_name="__main__")
-        urlopen.assert_called_once()
-        return exited.value.code, urlopen.call_args.args[0].full_url
+        assert urlopen.call_count == len(bodies)
+        return exited.value.code, [call.args[0].full_url for call in urlopen.call_args_list]
 
     @pytest.mark.parametrize("pinned", [False, True])
     def test_current_displays_one_station(self, monkeypatch, tmp_path, capsys, pinned):
-        """Current selects the pin or nearest station and reports its own reading."""
+        """Current selects the pin within reach of the location, or the nearest station, and reports its own reading."""
         config = {"pinned_station": {"uid": 4321, "name": "Riverside Park"}} if pinned else None
-        code, url = self._current(monkeypatch, tmp_path, config, {"status": "ok", "data": {
+        code, urls = self._current(monkeypatch, tmp_path, config, {"status": "ok", "data": {
             "aqi": 101, "dominentpol": "pm25",
-            "city": {"name": "Riverside Park"}, "time": {"s": "2026-08-23 14:00"},
+            "city": {"name": "Riverside Park", "geo": [38.75, -9.15]}, "time": {"s": "2026-08-23 14:00"},
         }})
         assert code == 0
         endpoint = "@4321" if pinned else "geo:38.722;-9.139"
-        assert url == f"https://api.waqi.info/feed/{endpoint}/?token=test-key"
+        assert urls == [f"https://api.waqi.info/feed/{endpoint}/?token=test-key"]
         output = capsys.readouterr().out
         assert "Riverside Park: AQI 101" in output
         assert "Measured: 2026-08-23 14:00" in output
         assert ("[pinned station]" in output) is pinned
         assert "Range:" not in output and "avg" not in output
 
+    def test_pin_far_from_location_reads_nearest_station(self, monkeypatch, tmp_path, capsys):
+        """A pinned station more than 50 km from the configured location gives way to the nearest station."""
+        config = {"pinned_station": {"uid": 4321, "name": "Hanoi UNIS"}}
+        code, urls = self._current(
+            monkeypatch, tmp_path, config,
+            {"status": "ok", "data": {"aqi": 190, "city": {"name": "Hanoi UNIS", "geo": [21.07, 105.82]}}},
+            {"status": "ok", "data": {"aqi": 42, "city": {"name": "Lisbon Avenida", "geo": [38.72, -9.14]}}},
+        )
+        assert code == 0
+        assert urls[1] == "https://api.waqi.info/feed/geo:38.722;-9.139/?token=test-key"
+        output = capsys.readouterr().out
+        assert "Lisbon Avenida: AQI 42" in output
+        assert "Pinned station Hanoi UNIS is" in output and "km away" in output
+        assert "AQI 190" not in output and "[pinned station]" not in output
+        assert json.loads((tmp_path / "skills-data" / "aqi" / "config.json").read_text()) == config
+
     def test_failed_pin_does_not_select_another_station(self, monkeypatch, tmp_path, capsys):
         """An unavailable pinned station stays pinned and its error is reported."""
         config = {"pinned_station": {"uid": 4321, "name": "Riverside Park"}, "watch_threshold": 180}
-        _, url = self._current(
+        _, urls = self._current(
             monkeypatch, tmp_path, config, {"status": "error", "data": "station unavailable"},
         )
-        assert "/feed/@4321/" in url
+        assert "/feed/@4321/" in urls[0]
         assert "station unavailable" in capsys.readouterr().out
         assert json.loads((tmp_path / "skills-data" / "aqi" / "config.json").read_text()) == config
 

@@ -12,6 +12,7 @@ Features:
   - Forecast (3-5 days PM2.5)
 """
 import json
+import math
 import os
 import sys
 import urllib.error
@@ -21,6 +22,7 @@ from pathlib import Path
 TOKEN = os.environ.get("AQICN_API_KEY", "")
 BASE = "https://api.waqi.info"
 USER_AGENT = "faffmonkey"
+PIN_RADIUS_KM = 50
 
 
 def _fetch(url):
@@ -208,15 +210,46 @@ def save_pin(pin):
         f.write("\n")
 
 
+def _distance_km(lat1, lng1, lat2, lng2):
+    """Great-circle distance by the haversine formula."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lng2 - lng1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * 6371 * math.asin(math.sqrt(a))
+
+
+def _pin_distance(result, loc):
+    """Kilometres from the configured location to the pinned station, or None if unknown."""
+    geo = result.get("geo")
+    if loc is None or not isinstance(geo, list) or len(geo) < 2:
+        return None
+    try:
+        return _distance_km(loc[0], loc[1], float(geo[0]), float(geo[1]))
+    except (TypeError, ValueError):
+        return None
+
+
 def get_current() -> dict:
-    """Read the pinned station, otherwise the nearest to the configured coordinates."""
+    """Read the pinned station, otherwise the nearest to the configured coordinates.
+
+    A pin belongs to one place: when the configured location is more than
+    PIN_RADIUS_KM from the pinned station, the nearest station is read instead.
+    """
     pin = load_pin()
+    loc = _load_location()
     if pin is not None:
         result = get_aqi_by_id(pin["uid"])
-        if "error" not in result:
+        if "error" in result:
+            return result
+        distance = _pin_distance(result, loc)
+        if distance is None or distance <= PIN_RADIUS_KM:
             result["pinned"] = True
-        return result
-    loc = _load_location()
+            return result
+        lat, lng, _ = loc
+        nearest = get_aqi_by_geo(lat, lng)
+        if "error" not in nearest:
+            nearest["pin_away"] = f"Pinned station {result['city']} is {round(distance)} km away, so the nearest station is used"
+        return nearest
     if not loc:
         return {"error": "No location configured: set real coordinates in "
                 "config/location.json (or pin a station: aqi pin <uid>)"}
@@ -313,6 +346,8 @@ def _print_reading(result):
     poll_str = _format_pollutants(result.get('pollutants', {}))
     tag = " [pinned station]" if result.get("pinned") else ""
     print(f"{result['city']}: AQI {result['aqi']} ({level}){tag}")
+    if result.get("pin_away"):
+        print(f"  {result['pin_away']}")
     print(f"  Dominant: {result['dominant']}, Measured: {result['time']}")
     if poll_str:
         print(f"  Pollutants: {poll_str}")
